@@ -1810,6 +1810,8 @@ struct RepairDetail:Decodable {
     let draft:DraftReview?
     let composer:Bool?
     let validation:[String]?
+    struct TaskBatch:Decodable {let tasks:[[String]]}
+    let batch:TaskBatch?
     var validDraft:Bool {
         guard let draft else{return agent != "patch" && agent != "question"}
         guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
@@ -1908,5 +1910,45 @@ struct RepairDetail:Decodable {
         \(String(list.prefix(5900)))
         """
         return try ProjectTool(role:"studio",tool:"codex").draft(input:prompt,space:space,commit:profile.commit)
+    }
+}
+
+struct PreferencePage: Codable, Equatable {
+    struct Field: Codable, Equatable {
+        let value, version: Int
+        var pending: Int?
+        var sent: Int?
+        var issue: String?
+    }
+    static let cloud = "00000000-0000-0000-0000-000000000000"
+    static let limits = ["parallel":1...32,"retries":0...20,"parallelFeatures":1...16,
+                         "scriptLimit":0...500,"assetLimit":0...500,"downloadMB":1...8192,"parallelJobs":0...32]
+    static let desktopKeys = Set("autopilot autoResolve validateUnity autoMerge stopOnFailure autoApprove autoAccept quickEdit notifications autoPresets autoPR allowBatch onlineAssets defaultFolders updates parallel retries parallelFeatures scriptLimit assetLimit downloadMB".split(separator:" ").map(String.init))
+    static let cloudKeys: Set<String> = ["pauseQueue","parallelJobs","allowFilms"]
+    static func accepts(_ name:String,_ value:Int,feed:String)->Bool {
+        (feed==cloud ? cloudKeys : desktopKeys).contains(name) && (limits[name] ?? 0...1).contains(value)
+    }
+    let revision:Int
+    let fields:[String:Field]
+    func valid(for feed:String)->Bool {
+        revision>=0 && fields.allSatisfy { key,row in
+            row.version>0 && row.version<=revision && Self.accepts(key,row.value,feed:feed)
+            && (row.pending.map{feed != Self.cloud && Self.accepts(key,$0,feed:feed)} ?? true)
+            && (row.issue.map{["save","changed"].contains($0)} ?? true)
+        }
+    }
+}
+struct PreferenceEdit:Codable,Equatable {
+    let feed,name:String
+    let value,version:Int
+    let stamp:UUID
+    var id:String { feed+"/"+name }
+}
+struct PreferenceCache:Codable {
+    var pages:[String:PreferencePage]=[:]
+    var outbox:[String:PreferenceEdit]=[:]
+    var conflicts:Set<String>=[]
+    mutating func receive(_ page:PreferencePage,feed:String) {
+        if page.revision >= (pages[feed]?.revision ?? 0) {pages[feed]=page}
     }
 }

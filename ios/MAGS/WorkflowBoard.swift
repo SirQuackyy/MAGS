@@ -1078,6 +1078,7 @@ struct DesktopControlSection: View {
             ForEach(studio.devices.filter { !reviewsOnly || $0.hasRequests(on:inboxPage,index:studio.verifiedReviews) }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
+                    if !reviewsOnly { NavigationLink { SyncedSettings(initial:device.feed) } label: {Label("Desktop settings",systemImage:"gearshape")} }
                     HStack(spacing:6) {
                         Circle().fill(device.online ? Color.signal : Color.secondary).frame(width:8,height:8)
                         Text(device.online ? "Connected" : "Offline")
@@ -1762,6 +1763,12 @@ private struct MergeRecovery:View {
                 Label(v.stage=="remaining" ? "A check still needs attention":"Review stopped. Inspect the current files to continue.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)
             }
             if v.draft==nil {Text(v.explanation).font(.subheadline)}
+            if let batch=v.batch {
+                Label("Combined review · \(batch.tasks.count) tasks",systemImage:"arrow.triangle.merge").font(.subheadline.bold())
+                Text(batch.tasks.compactMap{$0.first}.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)
+            } else if !v.task.isEmpty {
+                Text("Task · "+v.task).font(.caption).foregroundStyle(Color.quiet)
+            }
             ForEach(v.validation ?? [], id:\.self) { line in
                 Label(line, systemImage:line.contains("passed") ? "checkmark.circle" : "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(line.contains("passed") ? Color.green : Color.orange)
@@ -1823,6 +1830,11 @@ private struct MergeRecovery:View {
                 Text(manual ? "Combine unique edits on the desktop, then recheck the merge." : reviewing ? "Check the proposed changes before deciding." : v.primaryAction=="repair-plan" ? "Get a proposal on this desktop. You decide what to apply." : v.primaryAction=="repair-recheck" ? "Runs merge checks only. Completed tasks stay done." : "Compare local files with completed work. No files will change.")
                     .font(.caption).foregroundStyle(Color.quiet)
             }.padding(.vertical,3)
+        }
+        if reviewing && v.agent=="patch" && v.batch==nil && !open {
+            Button { send("repair-plan",feedback:"Combine all remaining completed task branches for this role. Keep compatible fixes from the previous review and show the full conflict resolution together.") }
+            label:{ Label("Rebuild with remaining tasks",systemImage:"arrow.triangle.merge") }
+                .buttonStyle(.borderless).disabled(!canSend)
         }
         if !v.files.isEmpty {
             if (!reviewing && !manual) || open {
@@ -1932,7 +1944,7 @@ private struct MergeRecovery:View {
                 }
             }
             if let row,!row.diff.isEmpty,let draft=v.draft {
-                let base=(v.reason=="edits" ? "Task " : "Current ")+String((v.reason=="edits" ? draft.incoming : draft.parent).prefix(8))
+                let base=v.batch != nil && v.reason=="edits" ? "Task group" : (v.reason=="edits" ? "Task " : "Current ")+String((v.reason=="edits" ? draft.incoming : draft.parent).prefix(8))
                 let changes=draft.rows.compactMap { item -> CodeChange? in
                     guard !item.diff.isEmpty,v.files.indices.contains(item.index) else {return nil}
                     return CodeChange(path:v.files[item.index].path,patch:item.diff,base:base)

@@ -34,6 +34,7 @@
 		E006E23D03F40E9E571C0E42 /* SignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ECE2E00BFBDF8218889E106 /* SignIn.swift */; };
 		E7419EF0E6E0B2B3DBE681A0 /* AgentHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E5488946B6739018088BED0 /* AgentHome.swift */; };
 		E8305663A219B54F3D1E5870 /* Course.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E8343174567066B3288498 /* Course.swift */; };
+		EB5FFB391C23E6EBD3B5F4CE /* SyncedSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4721D7A146AC24D24F23E30 /* SyncedSettings.swift */; };
 		F27ED63A6845AF8A51BBBCF5 /* Studio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDAB1595326E111697C491 /* Studio.swift */; };
 		F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F38B328F24984718FB7BCFC9 /* Assets.xcassets */; };
 		F74842074E59685AE2331069 /* RepositoryBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */; };
@@ -68,6 +69,7 @@
 		9B407F5842AE663F33B7EC00 /* Playtest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playtest.swift; sourceTree = "<group>"; };
 		B3006E35E5A956FD8F682764 /* ToolLibrary.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = ToolLibrary.html; sourceTree = "<group>"; };
 		B31046CF4F60FA3D0F12F478 /* tool-map.tsv */ = {isa = PBXFileReference; path = "tool-map.tsv"; sourceTree = "<group>"; };
+		C4721D7A146AC24D24F23E30 /* SyncedSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncedSettings.swift; sourceTree = "<group>"; };
 		DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryBridge.swift; sourceTree = "<group>"; };
 		E72F84C66C53DA157364F54E /* Review.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Review.swift; sourceTree = "<group>"; };
 		F38B328F24984718FB7BCFC9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -102,6 +104,7 @@
 				E72F84C66C53DA157364F54E /* Review.swift */,
 				4ECE2E00BFBDF8218889E106 /* SignIn.swift */,
 				5DCDAB1595326E111697C491 /* Studio.swift */,
+				C4721D7A146AC24D24F23E30 /* SyncedSettings.swift */,
 				B3006E35E5A956FD8F682764 /* ToolLibrary.html */,
 				15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */,
 				2DB194B7E12EB2CDF9BFA220 /* ToolShelf.swift */,
@@ -257,6 +260,7 @@
 				949997FEFC2863E95BD30ED9 /* Review.swift in Sources */,
 				E006E23D03F40E9E571C0E42 /* SignIn.swift in Sources */,
 				F27ED63A6845AF8A51BBBCF5 /* Studio.swift in Sources */,
+				EB5FFB391C23E6EBD3B5F4CE /* SyncedSettings.swift in Sources */,
 				289B2F190177DD4C6E149554 /* ToolLibrary.swift in Sources */,
 				4D273A3741536F5FB20DA3A7 /* ToolShelf.swift in Sources */,
 				ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */,
@@ -274,7 +278,7 @@
 				CODE_SIGN_ENTITLEMENTS = Companion.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 53;
+				CURRENT_PROJECT_VERSION = 54;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -416,7 +420,7 @@
 				CODE_SIGN_ENTITLEMENTS = Companion.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 53;
+				CURRENT_PROJECT_VERSION = 54;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

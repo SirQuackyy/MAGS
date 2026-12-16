@@ -461,6 +461,7 @@ struct Account:View {
     var body:some View {
         List {
                 Section {
+                    NavigationLink { SyncedSettings() } label: { Label("Desktop & cloud settings",systemImage:"gearshape") }
                     NavigationLink { NotificationPreferences() } label: {
                         LabeledContent {Text(alerts.enabled ? "On":"Off")} label: {Label("Notifications",systemImage:"bell.badge")}
                     }

@@ -3,6 +3,7 @@
 //! results come back as `StudioEvent`s.
 
 pub mod caps;
+pub mod preferences;
 pub mod doctor;
 pub mod usage;
 pub mod update;
@@ -93,17 +94,24 @@ impl Backend {
         self.config.lock().unwrap().clone()
     }
 
-    pub fn save_config(&self, cfg: StudioConfig) {
-        if let Some(p) = &self.config_path {
-            if let Err(e) = cfg.save(p) {
-                self.log(Level::Error, "config", format!("saving config: {e:#}"));
-            }
-        }
-        // every open project (active and background) follows the machine config
+    fn persist_locked(&self, current: &mut StudioConfig, cfg: StudioConfig) -> anyhow::Result<()> {
+        if let Some(p) = &self.config_path { cfg.save(p)?; }
         for (_, s, _, _) in self.engines.loaded() {
             s.set_config(cfg.clone());
         }
-        *self.config.lock().unwrap() = cfg;
+        *current=cfg;
+        Ok(())
+    }
+    pub fn save_config(&self, cfg: StudioConfig) {
+        if let Err(e)=self.persist_locked(&mut self.config.lock().unwrap(),cfg){
+            self.log(Level::Error,"config",format!("saving config: {e:#}"));
+        }
+    }
+
+    pub fn save_settings(&self, cfg:StudioConfig, base:&preferences::Values) -> anyhow::Result<()> {
+        let mut current=self.config.lock().unwrap();
+        anyhow::ensure!(preferences::values(&current)==*base,"Settings changed in Companion. Check the refreshed values and save again.");
+        self.persist_locked(&mut current,cfg)
     }
 
     pub fn log(&self, level: Level, source: &str, msg: impl Into<String>) {

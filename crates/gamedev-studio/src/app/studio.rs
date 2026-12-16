@@ -434,6 +434,9 @@ impl StudioApp {
         }
         if plan.qa { line = line.child(chip("QA failed",WARN)); }
         panel=panel.child(line);
+        if let Some(batch)=&plan.batch {
+            panel=panel.child(hint(format!("One review for {} tasks · {}",batch.tasks.len(),batch.tasks.iter().map(|t|t.0.as_str()).collect::<Vec<_>>().join(", "))));
+        }
         for entry in &plan.validation {
             panel=panel.child(hint(entry.clone()));
         }
@@ -474,6 +477,9 @@ impl StudioApp {
             buttons=buttons.child(files.on_click(cx.listener(move |this,_,_,cx| {
                 this.nav.repair_confirm=None;this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
             })));
+        }
+        if reviewing && plan.agent=="patch" && plan.batch.is_none() {
+            buttons=buttons.child(action("repair-plan","Rebuild with remaining tasks",false,cx));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
         if total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {

@@ -19,6 +19,9 @@ struct Connection {
     tools: Vec<String>,
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
+    cloud_settings: Option<serde_json::Value>,
+    cloud_edit: Option<serde_json::Value>,
+    cloud_error: bool,
     connected: bool,
     resume_checked: bool,
     watch_open: bool,
@@ -130,6 +133,7 @@ pub struct SettingsForm {
     pub lib_mb: Entity<TextInput>,
     pub update_repo: Entity<TextInput>,
     pub draft: StudioConfig,
+    synced: crate::backend::preferences::Values,
 }
 
 fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entity<TextInput> {
@@ -143,6 +147,7 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
+            synced: crate::backend::preferences::values(cfg),
             workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or review feedback", true)),
             cloud_choices: Default::default(),
             cloud_confirmation: None,
@@ -289,6 +294,7 @@ impl StudioApp {
                 // history query must never prevent a live tool decision.
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
+                let mut sync_failures = crate::backend::preferences::Values::new();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 while let Some(line) = lines.next_line().await? {
                     if matches!(line.as_str(), "MAGS_LOCKED" | "MAGS_UNPAIRED" | "MAGS_MISMATCH" |
@@ -306,6 +312,26 @@ impl StudioApp {
                             b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
                         }
                     }
+                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_PREFS ") {
+                        if reviews && watching && raw.len()<4096 {
+                            if let Ok(doc)=serde_json::from_str::<serde_json::Value>(raw) {
+                                let mut map=state.lock().unwrap();
+                                let view=map.entry(root.clone()).or_default();
+                                if doc["fields"].is_object(){view.cloud_settings=Some(doc.clone());}
+                                if doc["reply"].is_string() && view.cloud_edit.as_ref().is_some_and(|e|e["ticket"]==doc["reply"]){
+                                    view.cloud_edit=None;
+                                }
+                                view.cloud_error=doc["error"]==true;
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_SETTINGS ") {
+                        if reviews && watching && raw.len()<=8192 && b.studio().is_some_and(|s|s.paths.root==root && std::sync::Arc::ptr_eq(&s,&studio)) {
+                            sync_failures=b.receive_settings(raw);
+                        }
+                        continue;
+                    }
                     if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
                         // Transient, adapter-initiated exchange. Tool arguments must
                         // never become a project file, database entry, or log line.
@@ -313,6 +339,9 @@ impl StudioApp {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
+                                    response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
+                                    response["settingsFailed"]=serde_json::json!(&sync_failures);
                                     if report_job.as_ref().is_some_and(|h|h.is_finished()) {
                                         if let Some(done)=report_job.take(){
                                             if let Ok(report)=done.await { response["projectReports"]=report; }
@@ -518,6 +547,36 @@ impl StudioApp {
                 this.project_session(&path, verb, arg);
             }))
         };
+        let panel=if view.connected {
+            let mut row=div().flex().flex_wrap().gap_2().items_center().child("Cloud queue");
+            if let Some(doc)=&view.cloud_settings {
+                let field=|name:&str|doc["fields"][name]["value"].as_u64().unwrap_or_default();
+                let pause=field("pauseQueue");
+                let films=field("allowFilms");
+                let count=field("parallelJobs");
+                let change=|id:&'static str,label:&'static str,name:&'static str,value:u64,cx:&mut Context<Self>| {
+                    let path=root.clone();
+                    let data=serde_json::json!({"scope":doc["scope"],"name":name,"value":value,
+                        "version":doc["fields"][name]["version"],"ticket":format!("{:?}",std::time::SystemTime::now())});
+                    button(id,label,ACCENT).on_click(cx.listener(move|this,_,_,cx|{
+                        let mut map=this.settings.connections.lock().unwrap();
+                        let c=map.entry(path.clone()).or_default();
+                        if c.connected && c.cloud_edit.is_none(){c.cloud_edit=Some(data.clone());c.cloud_error=false;}
+                        cx.notify();
+                    }))
+                };
+                if view.cloud_edit.is_some() {row=row.child("Saving cloud settings…");}
+                else {
+                    row=row.child(change("cloud-freeze",if pause==1 {"Resume new jobs"} else {"Pause new jobs"},"pauseQueue",u64::from(pause==0),cx))
+                        .child(change("cloud-films",if films==1 {"Disable new videos"} else {"Allow new videos"},"allowFilms",u64::from(films==0),cx))
+                        .child(if count==0 {"Concurrency · service default".to_owned()}else{format!("Concurrency · {count}")});
+                    if count>0 {row=row.child(change("cloud-less","−","parallelJobs",count-1,cx))}
+                    if count<32 {row=row.child(change("cloud-more","+","parallelJobs",count+1,cx))}
+                }
+            } else {row=row.child("Reading cloud settings…")}
+            if view.cloud_error {row=row.child(div().text_color(rgb(WARN)).child("Couldn’t confirm this change. Check the latest settings."));}
+            panel.child(row).child(div().text_xs().text_color(rgb(MUTED)).child("Shared with Companion for this workspace. Running jobs continue."))
+        } else {panel};
         let import_root = root.clone();
         let export_root = root.clone();
         let panel = panel
@@ -614,6 +673,27 @@ impl StudioApp {
     pub(super) fn settings_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let models: Vec<String> = self.backend.codex.lock().unwrap().models.iter().map(|m| m.model.clone()).collect();
+        // Refresh untouched controls without discarding local form edits.
+        let live=crate::backend::preferences::values(&self.backend.config());
+        if self.settings.synced!=live {
+            let draft=crate::backend::preferences::values(&self.settings.draft);
+            for (name,value) in &live {
+                let previous=self.settings.synced.get(name);
+                if previous==Some(value){continue}
+                let field=match name.as_str(){
+                    "parallel"=>Some(&self.settings.parallel),"retries"=>Some(&self.settings.retries),
+                    "parallelFeatures"=>Some(&self.settings.ap_parallel),"scriptLimit"=>Some(&self.settings.ap_scripts),
+                    "assetLimit"=>Some(&self.settings.ap_assets),"downloadMB"=>Some(&self.settings.lib_mb),_=>None
+                };
+                if let Some(field)=field {
+                    if field.read(cx).text.trim().parse::<u64>().ok().as_ref()==previous {
+                        field.update(cx,|t,_| t.text=value.to_string());
+                    }
+                }
+                if draft.get(name)==previous {let _=crate::backend::preferences::set(&mut self.settings.draft,name,*value);}
+            }
+            self.settings.synced=live;
+        }
         let d = self.settings.draft.clone();
         let toggle = |id: &'static str, label: &'static str, on: bool, f: fn(&mut StudioConfig)| {
             button(id, format!("{}{label}", if on { "● " } else { "○ " }), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -726,7 +806,10 @@ impl StudioApp {
                 this.local_models_commit(&mut c, cx);
                 match c.validate() {
                     Ok(()) => {
-                        this.backend.save_config(c.clone());
+                        if let Err(e)=this.backend.save_settings(c.clone(),&this.settings.synced) {
+                            this.backend.log(Level::Error,"settings",e.to_string());cx.notify();return;
+                        }
+                        this.settings.synced=crate::backend::preferences::values(&c);
                         this.settings.draft = c;
                         this.backend.log(Level::Info, "settings", "saved (max-parallel changes apply after reopening the project)");
                     }
@@ -758,6 +841,7 @@ impl StudioApp {
                 .child(crate::app::desk::field("Auto-approval patterns", self.settings.auto_approve.clone()))
                 .child(div().flex().flex_col().gap_1().children(toggles)))
             .child(sections.panel("Automation")
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Saved changes sync with Companion on paired workspaces. These settings apply to every project on this desktop."))
                 .child(div().flex().flex_wrap().gap_2().child(crate::app::desk::field("Parallel features", self.settings.ap_parallel.clone())).child(crate::app::desk::field("Script limit", self.settings.ap_scripts.clone())).child(crate::app::desk::field("Asset limit", self.settings.ap_assets.clone())))
                 .child(div().flex().flex_col().gap_1().children(ap_toggles)))
             .child(sections.panel("Budget")

@@ -8,6 +8,7 @@ import SwiftUI
     @Published var space:Workspace? {
         didSet {
             if oldValue?.scope != space?.scope {
+                activatePreferences()
                 suspendDesktops()
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
@@ -513,6 +514,79 @@ import SwiftUI
         guard id==generation else { throw Issue.account }
         return Transport(profile:p,token:fresh.access)
     }
+    @Published private(set) var preferences=PreferenceCache()
+    @Published private(set) var settingsDelayed=false
+    private var settingsWriter:Task<Void,Never>?
+    private var settingsGeneration=UUID()
+    private var settingsKey:String? {
+        guard let scope=space?.scope,let profile,let credentials else{return nil}
+        return "MAGS.preferences."+Data((profile.namespace+"|"+credentials.subject+"|"+scope).utf8).digest
+    }
+    private func activatePreferences(){
+        settingsGeneration=UUID()
+        settingsWriter?.cancel();settingsWriter=nil;settingsDelayed=false
+        preferences=settingsKey.flatMap{UserDefaults.standard.data(forKey:$0)}.flatMap{try? JSONDecoder().decode(PreferenceCache.self,from:$0)} ?? PreferenceCache()
+    }
+    private func persistPreferences(){
+        if let key=settingsKey,let data=try? JSONEncoder().encode(preferences){
+            UserDefaults.standard.set(data,forKey:key)
+        }
+    }
+    func reloadSettings(_ feed:String) async {
+        guard let scope=space?.scope,let key=settingsKey else{return}
+        do {
+            let page=try await client().preferences(scope:scope,feed:feed)
+            guard key==settingsKey,!Task.isCancelled else{return}
+            if preferences.pages[feed] != page {preferences.receive(page,feed:feed);persistPreferences()}
+            settingsDelayed=false
+            sendPreferences()
+        }catch{if key==settingsKey && !Task.isCancelled {settingsDelayed=true}}
+    }
+    func changeSetting(_ feed:String,_ name:String,_ value:Int,version:Int){
+        guard settingsKey != nil,PreferencePage.accepts(name,value,feed:feed) else{return}
+        let edit=PreferenceEdit(feed:feed,name:name,value:value,version:version,stamp:UUID())
+        guard preferences.pages[feed]?.fields[name]?.version==version else{
+            preferences.conflicts.insert(edit.id);persistPreferences();return
+        }
+        preferences.conflicts.remove(edit.id)
+        preferences.outbox[edit.id]=edit
+        persistPreferences()
+        sendPreferences()
+    }
+    private func sendPreferences(){
+        guard settingsWriter==nil,!preferences.outbox.isEmpty,let scope=space?.scope,let key=settingsKey else{return}
+        let generation=settingsGeneration
+        settingsWriter=Task { [weak self] in
+            guard let self else{return}
+            defer{if self.settingsGeneration==generation{self.settingsWriter=nil}}
+            try? await Task.sleep(for:.milliseconds(320))
+            var deferred=Set<UUID>()
+            while !Task.isCancelled,self.settingsKey==key,self.settingsGeneration==generation,
+                  let edit=self.preferences.outbox.values.first(where:{!deferred.contains($0.stamp)}) {
+                do {
+                    let api=try await self.client()
+                    guard self.settingsKey==key,!Task.isCancelled,self.preferences.outbox[edit.id]==edit else{continue}
+                    let page=try await api.preferences(scope:scope,feed:edit.feed,edit:edit)
+                    guard self.settingsKey==key,self.settingsGeneration==generation else{return}
+                    self.preferences.receive(page,feed:edit.feed)
+                    if self.preferences.outbox[edit.id]==edit { self.preferences.outbox.removeValue(forKey:edit.id) }
+                    self.persistPreferences()
+                } catch Issue.conflict {
+                    guard self.settingsKey==key,self.settingsGeneration==generation else{return}
+                    if self.preferences.outbox[edit.id]==edit {
+                        self.preferences.outbox.removeValue(forKey:edit.id)
+                        self.preferences.conflicts.insert(edit.id)
+                        self.persistPreferences()
+                    }
+                    await self.reloadSettings(edit.feed)
+                } catch {
+                    guard self.settingsKey==key,self.settingsGeneration==generation,!Task.isCancelled else{return}
+                    self.settingsDelayed=true
+                    deferred.insert(edit.stamp)
+                }
+            }
+        }
+    }
     func monitor(_ on:Bool){
         let previous=timer
         previous?.cancel()
@@ -525,6 +599,7 @@ import SwiftUI
             var delay=4
             while !Task.isCancelled {
                 guard let self else { return }
+                self.sendPreferences()
                 await self.sync()
                 delay=self.note==nil || self.conflict ? 4 : min(120,delay*2)
                 try? await Task.sleep(for:.seconds(delay))

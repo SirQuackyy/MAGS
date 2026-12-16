@@ -13,6 +13,37 @@ struct SignIn {
 }
 
 @main struct Reconnect {
+    @MainActor static func syncPreferences(_ profile:Profile) async throws {
+        let scope=String(repeating:"c",count:40),feed=UUID().uuidString.lowercased()
+        let edit=PreferenceEdit(feed:feed,name:"autoResolve",value:1,version:12,stamp:UUID())
+        var requests=0
+        let api=Transport(profile:profile,token:"fixture"){ request in
+            let data=try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:Any]
+            precondition(request.url!.path.hasSuffix("/"+scope+"/"+feed))
+            precondition(data["op"] as? String=="settings-edit" && data["name"] as? String==edit.name)
+            precondition(data["value"] as? Int==1 && data["version"] as? Int==12)
+            requests+=1
+            let reply=PreferencePage(revision:13,fields:["autoResolve":.init(value:0,version:13,pending:1)])
+            return (try JSONEncoder().encode(reply),HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        let page=try await api.preferences(scope:scope,feed:feed,edit:edit)
+        precondition(page.fields["autoResolve"]?.pending==1)
+        var cache=PreferenceCache()
+        cache.receive(page,feed:feed)
+        cache.receive(PreferencePage(revision:12,fields:[:]),feed:feed)
+        precondition(cache.pages[feed]==page)
+        cache.outbox[edit.id]=edit
+        let saved=try JSONDecoder().decode(PreferenceCache.self,from:JSONEncoder().encode(cache))
+        precondition(saved.outbox[edit.id]==edit)
+        for target in [PreferencePage.cloud,UUID().uuidString.lowercased()] {
+            do { _=try await api.preferences(scope:scope,feed:target,edit:edit);preconditionFailure() }catch Issue.invalid {}
+        }
+        precondition(requests==1 && !page.valid(for:PreferencePage.cloud))
+        precondition(!PreferencePage.accepts("credentials",1,feed:feed))
+        precondition(!PreferencePage.accepts("parallelJobs",33,feed:PreferencePage.cloud))
+        precondition(PreferencePage.accepts("parallelJobs",0,feed:PreferencePage.cloud))
+        print("PASS • scoped preference edits, cached offline changes, pending state and stale snapshots")
+    }
     @MainActor static func reviewBoard(_ profile:Profile) async throws {
         let app=Studio()
         let scope=String(repeating:"a",count:40)
@@ -165,6 +196,7 @@ struct SignIn {
         print("PASS • notification scope, authorization, preference encoding and token isolation")
         try await repairProgress(p)
         try await reviewBoard(p)
+        try await syncPreferences(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
         try await inputFiles(p,dir)

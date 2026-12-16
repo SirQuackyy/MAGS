@@ -39,8 +39,16 @@ pub struct RepairView {
     pub composer: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validation: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<draft::Batch>,
 }
 impl RepairView {
+    fn original_files(&self) -> &[RepairFile] {
+        &self.files[..self
+            .batch
+            .as_ref()
+            .map_or(self.files.len(), |b| b.original.min(self.files.len()))]
+    }
     pub fn digest(&self) -> String {
         digest(&serde_json::to_string(self).unwrap_or_default())
     }
@@ -360,6 +368,7 @@ impl Studio {
             draft: None,
             composer: true,
             validation: vec![],
+            batch: None,
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -690,7 +699,17 @@ impl Studio {
                 scan.mark("working");
                 self.save_repair(&scan)?;
                 if matches!(scan.reason.as_str(), "edits" | "conflict") && !scan.files.is_empty() {
-                    let outcome = self.propose(&mut scan, prior, feedback).await;
+                    let planner = self.clone();
+                    let mut candidate=scan.clone();
+                    let outcome=async {
+                        scan=tokio::task::spawn_blocking(move || -> Result<_> {
+                            planner.expand_review(&mut candidate)?;
+                            Ok(candidate)
+                        }).await??;
+                        scan.mark("working");
+                        self.save_repair(&scan)?;
+                        self.propose(&mut scan, prior, feedback).await
+                    }.await;
                     if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
                         // A failed revision never silently replaces the prior proposal.
                         if prior.draft.is_some()
@@ -741,13 +760,14 @@ impl Studio {
                 self.authorize_auto(prior)?;
             }
             if prior.agent == "patch" {
+                self.check_expansion(prior, &scan)?;
                 self.check_draft(prior)?;
             }
             if matches!(prior.agent.as_str(), "resolve" | "patch") && scan.reason == "conflict" {
                 v = prior.clone();
             } else {
                 ensure!(
-                    scan.reason == "edits" && scan.files.len() == prior.files.len(),
+                    scan.reason == "edits" && scan.files.len() == prior.original_files().len(),
                     "Invalid archive"
                 );
                 let s = self.clone();
@@ -762,7 +782,12 @@ impl Studio {
                     let folder = s
                         .worktrees
                         .path_for(&format!("{}-{}", record.role, record.id));
-                    let saved = archive(&folder, &record.files, &record.id, &record.snapshot)?;
+                    let saved = archive(
+                        &folder,
+                        record.original_files(),
+                        &record.id,
+                        &record.snapshot,
+                    )?;
                     record.backup = Some(saved.clone());
                     record.mark("working");
                     s.save_repair(&record)?;
@@ -773,7 +798,7 @@ impl Studio {
                     if automatic {
                         s.authorize_auto(prior_for_check.as_ref().context("No approved draft")?)?;
                     }
-                    park(&folder, &record.files, &saved)?;
+                    park(&folder, record.original_files(), &saved)?;
                     Ok(record)
                 })
                 .await??;

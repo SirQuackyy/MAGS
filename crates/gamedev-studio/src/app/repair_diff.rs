@@ -148,7 +148,7 @@ impl Preview {
                 hunks,
             });
         }
-        let baseline = if plan.reason == "edits" {
+        let baseline = if plan.reason=="edits" && plan.batch.is_some() {"Task group".into()} else if plan.reason == "edits" {
             format!("Task · {:.8}", draft.incoming)
         } else {
             format!("Current · {:.8}", draft.parent)

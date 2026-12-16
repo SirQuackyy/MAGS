@@ -1,4 +1,4 @@
-# Merge recovery in MAGS 53
+# Merge recovery in MAGS 54
 
 Open **Workflows → Merge blocked** on the desktop or **Review → the blocked workflow** in Companion. The desktop that owns the checkout handles repairs. A paused, cancelled, discarded, deleted or merged workflow cannot start recovery.
 
@@ -9,6 +9,22 @@ Open **Workflows → Merge blocked** on the desktop or **Review → the blocked 
 3. If the agent asks a question, reply with the behavior you want. A question cannot be applied. When a draft is ready, choose **Review proposed changes**. Each file shows which version is proposed and why. For local edits, the diff shows what the draft adds to the integrated task version. For a branch conflict, it shows changes from the current branch. Check any local files marked for backup only.
 4. Use **Ask a question or request changes** to discuss or revise the draft. The proposal stays separate from your checkout until you confirm **Accept edits and recheck**. The desktop verifies the exact versions again, backs up uncommitted work before setting it aside, applies the reviewed resolution to the role branch and runs normal integration checks. Both parent commits remain in Git. Completed tasks keep their progress.
 5. Check any remaining blockers. A workflow can have several conflicting branches. Review the final merge separately after the checks pass. A completed QA task can still report a failed verdict.
+
+## One review for overlapping task branches
+
+**Fix with agent** checks every remaining completed task tip for the affected role in dependency order. MAGS builds a temporary comparison in the Git object database without moving a branch. For each overlap, the agent gets the source blob IDs from all contributing tasks and must supply an explicit decision or ask a question. Unresolved deletions, renames, binary files and protected Unity objects may need manual attention. A failed revision keeps the previous proposal available when the inputs still match.
+
+A combined review lists its tasks. The code preview focuses on the files needing a decision. Clean changes also enter the candidate for compilation. If you are looking at an older single-task draft, choose **Rebuild with remaining tasks** to request a fresh combined proposal. This costs an agent turn. The pending proposal does not grant permission to apply the replacement.
+
+On acceptance, MAGS checks the task audits, heads, checkout and proposed bytes again. The role receives one commit with all the original task parents. A different role, new branch changes or a final integration gate can still require another decision. MAGS never runs a completed task to resolve a merge.
+
+## Synced settings
+
+On iPhone, tap the cloud icon and open **Desktop & cloud settings**. Use the selector at the top to choose a computer or **Cloud**. On desktop, save changes in Settings. Each computer publishes its supported settings to its paired workspaces. Machine settings apply across its projects. Changes on one computer do not set the same values on a different computer.
+
+Companion saves each edit automatically. If the phone loses connectivity, it retains edits for that account and workspace and retries when it is active and connected. If the computer is offline, the cloud holds changes until that desktop reconnects. A pending value is shown separately from its confirmation. If an edit conflicts with a newer value, check the current value before changing it again. No paths, credentials, plug-in grants or command approval rules are synced.
+
+**Cloud** settings belong to this workspace. **Pause new cloud jobs** stops the runner taking new project jobs. **Concurrent jobs** limits new starts within service capacity. Zero uses the service default. **Allow new cloud videos** controls new cloud render requests. Changes leave running work alone. The same controls appear in **Project sync** on desktop. Cloud settings do not enable paid execution, bypass approvals or change spending limits.
 
 ## Reading a proposal
 
