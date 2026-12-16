@@ -1,0 +1,566 @@
+//! Inspector cards project the attached Editor's snapshot. Opening a card
+//! requests that component's serialized properties and signature. A list row
+//! alone never authorizes a component mutation.
+use super::*;
+use crate::app::editor::shell::{label, row};
+use crate::app::perf::tip;
+use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELECTED, TEXT, WARN};
+use gpui::{Div, FontWeight, Stateful};
+mod properties;
+
+fn stack() -> Div {
+    div().flex().flex_col().min_w_0().flex_none().gap_1()
+}
+
+fn line(s: impl Into<SharedString>) -> Div {
+    div().min_w_0().flex_1().truncate().child(s.into())
+}
+
+fn text<'a>(v: &'a Value, field: &str) -> &'a str {
+    v[field].as_str().unwrap_or_default()
+}
+
+fn available(e: &Editor) -> Option<&'static str> {
+    if !e.connected {
+        Some("Connect Unity to inspect components.")
+    } else if !e.modern || e.state["componentInspector"] != 1 {
+        Some("Update AgentBridge in Unity to inspect components.")
+    } else if e.state["playing"] != false {
+        Some("Components are read only during Play Mode.")
+    } else if e.components.pending || e.busy {
+        Some("Waiting for Unity…")
+    } else if e.capture || e.drag.is_some() || e.camera_drag.is_some() || e.resizing.is_some() {
+        Some("Finish the current gesture first.")
+    } else {
+        None
+    }
+}
+
+fn can_expand(item: &Value) -> bool {
+    !text(item, "key").is_empty() && item["missing"] == false && item["hidden"] == false
+}
+
+fn has_detail(item: &Value, detail: &Value) -> bool {
+    can_expand(item) && text(detail, "key") == text(item, "key") && detail["properties"].is_array()
+}
+
+struct Cards<'a> {
+    app: &'a StudioApp,
+    blocked: Option<&'static str>,
+    #[cfg(debug_assertions)]
+    marked: std::cell::RefCell<std::collections::HashSet<&'static str>>,
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn inspector_components(&self, cx: &mut Context<Self>) -> Div {
+        let e = &self.editor;
+        let panel = &e.components;
+        let cards = Cards {
+            app: self,
+            blocked: available(e),
+            #[cfg(debug_assertions)]
+            marked: Default::default(),
+        };
+        let mut body = stack()
+            .text_xs()
+            .pt_1()
+            .border_t_1()
+            .border_color(rgb(BORDER));
+        let mut title = row().h(px(26.)).child(
+            line(match panel.data["count"].as_u64() {
+                Some(count) => format!("Components  ·  {count}"),
+                None => "Components".into(),
+            })
+            .font_weight(FontWeight::SEMIBOLD),
+        );
+        let offline = !e.connected || !e.modern || e.state["componentInspector"] != 1;
+        if offline {
+            title = title.child(cards.control(
+                "component-unity",
+                0,
+                "Open in Unity",
+                "Open the project in Unity",
+                json!({"op":"unity"}),
+                cx,
+            ));
+        } else if panel.confirm.is_none() && panel.catalog.is_null() {
+            let page = panel.data["page"].as_u64().unwrap_or_default();
+            let mut request = json!({"op":"read","page":page});
+            if let Some(key) = panel.data["detail"]["key"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                request["key"] = json!(key);
+                request["propertyPage"] = json!(panel.data["detail"]["page"].as_u64().unwrap_or(0));
+            }
+            title = title
+                .child(cards.control(
+                    "component-refresh",
+                    0,
+                    "↻",
+                    "Refresh this component page from Unity",
+                    request,
+                    cx,
+                ))
+                .child(cards.control(
+                    "component-search",
+                    0,
+                    "+ Add",
+                    "Find a component to add",
+                    json!({"op":"search"}),
+                    cx,
+                ));
+        }
+        body = body.child(title);
+        if !panel.notice.is_empty() {
+            body = body.child(div().text_color(rgb(WARN)).child(panel.notice.clone()));
+        }
+        if let Some(reason) = cards.blocked {
+            body = body.child(label(reason));
+        }
+        if let Some(action) = &panel.confirm {
+            return body.child(cards.confirm(action, cx));
+        }
+        if !panel.catalog.is_null() {
+            return body.child(cards.catalog(&panel.catalog, cx));
+        }
+        if offline {
+            return body;
+        }
+        let data = &panel.data;
+        let Some(rows) = data["components"].as_array() else {
+            return body;
+        };
+        let page = data["page"].as_u64().unwrap_or(0);
+        if let Some(pager) = cards.pages(
+            data,
+            ("inspector-prev", "inspector-next"),
+            |page| json!({"op":"read","page":page}),
+            cx,
+        ) {
+            body = body.child(pager);
+        }
+        for (index, entry) in rows.iter().enumerate() {
+            body = body.child(cards.card(entry, index, page, &data["detail"], cx));
+        }
+        if rows.is_empty() {
+            body = body.child(label("No components on this page."));
+        }
+        body
+    }
+}
+
+impl Cards<'_> {
+    // One action path for docked and floating Inspectors. Check eligibility
+    // again on click and leave final scope/signature validation to the owner.
+    fn control(
+        &self,
+        tag: &'static str,
+        index: usize,
+        title: impl Into<SharedString>,
+        help: impl Into<SharedString>,
+        action: Value,
+        cx: &mut Context<StudioApp>,
+    ) -> Stateful<Div> {
+        let local = matches!(text(&action, "op"), "cancel" | "closeCatalog" | "unity");
+        let blocked = self.blocked.filter(|_| !local);
+        let enabled = !action.is_null() && blocked.is_none();
+        let help = blocked
+            .map(SharedString::from)
+            .unwrap_or_else(|| help.into());
+        let button = row()
+            .id((tag, index))
+            .px_1()
+            .h(px(23.))
+            .rounded_sm()
+            .bg(rgb(PANEL2))
+            .text_color(rgb(if enabled { TEXT } else { MUTED }))
+            .justify_center()
+            .tooltip(tip(help))
+            .child(div().min_w_0().truncate().child(title.into()));
+        if !enabled {
+            return button;
+        }
+        let token = self.app.editor.components.token.clone();
+        let button = self.measured(tag, &action, button);
+        button
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(0x385789)))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if !s.editor_visible()
+                    || !s.editor_unobstructed()
+                    || (!local && available(&s.editor).is_some())
+                {
+                    return;
+                }
+                w.focus(&s.pane_focus(w), cx);
+                s.editor.dock.select_scene();
+                s.editor.panel = Panel::Inspector;
+                s.component_action(&token, action.clone(), cx);
+            }))
+    }
+
+    fn pages(
+        &self,
+        data: &Value,
+        tags: (&'static str, &'static str),
+        request: impl Fn(u64) -> Value,
+        cx: &mut Context<StudioApp>,
+    ) -> Option<Div> {
+        let (page, pages) = (data["page"].as_u64()?, data["pages"].as_u64()?);
+        if pages < 2 || page >= pages {
+            return None;
+        }
+        let previous = page.checked_sub(1).map(&request).unwrap_or_default();
+        let next = (page + 1 < pages)
+            .then(|| request(page + 1))
+            .unwrap_or_default();
+        Some(
+            row()
+                .child(
+                    self.control(tags.0, 0, "‹", "Previous page", previous, cx)
+                        .w(px(28.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_center()
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} / {pages}", page + 1)),
+                )
+                .child(
+                    self.control(tags.1, 0, "›", "Next page", next, cx)
+                        .w(px(28.)),
+                ),
+        )
+    }
+
+    fn card(
+        &self,
+        item: &Value,
+        index: usize,
+        page: u64,
+        detail: &Value,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let key = text(item, "key");
+        let missing = item["missing"] == true;
+        let passive = !can_expand(item);
+        let expanded = has_detail(item, detail);
+        let name = match text(item, "name") {
+            "" if missing => "Missing script",
+            "" => "Unknown component",
+            name => name,
+        };
+        let reason = text(item, "reason");
+        let mut card = stack()
+            .gap_0()
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if expanded { 0x476797 } else { BORDER }));
+        let mut head = row()
+            .px_1()
+            .h(px(29.))
+            .bg(rgb(if expanded { SELECTED } else { PANEL2 }));
+        if passive {
+            head = head.child(line(name.to_owned()).text_color(rgb(if missing {
+                WARN
+            } else {
+                MUTED
+            })));
+        } else {
+            let request = if expanded {
+                json!({"op":"read","page":page})
+            } else {
+                json!({"op":"read","page":page,"key":key,"propertyPage":0})
+            };
+            let tag = if expanded {
+                "component-fold"
+            } else if text(item, "type") == "UnityEngine.Transform" || name == "Transform" {
+                "component-transform"
+            } else {
+                "component-read"
+            };
+            let arrow = if expanded { "▾" } else { "▸" };
+            let help = format!("{}  ·  {}", name, text(item, "type"));
+            head = head.child(
+                self.control(tag, index, format!("{arrow}  {name}"), help, request, cx)
+                    .flex_1()
+                    .justify_start()
+                    .bg(gpui::transparent_black())
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        }
+        if item["override"] == true {
+            head = head.child(
+                div()
+                    .id(("component-override", index))
+                    .text_color(rgb(ACCENT))
+                    .tooltip(tip("Prefab override"))
+                    .child("◆"),
+            );
+        }
+        if let Some(enabled) = item["enabled"].as_bool().filter(|_| !passive) {
+            let caption = if enabled { "On" } else { "Off" };
+            if expanded && item["toggleable"] == true {
+                head = head.child(
+                    self.control(
+                        "component-toggle",
+                        index,
+                        caption,
+                        format!("{} {name}", if enabled { "Disable" } else { "Enable" }),
+                        json!({"op":"toggle","key":key,"value":!enabled}),
+                        cx,
+                    )
+                    .flex_none()
+                    .w(px(35.))
+                    .when(enabled, |d| d.bg(rgb(0x2858c9))),
+                );
+            } else {
+                head = head.child(label(caption).px_1());
+            }
+        }
+        if expanded && item["removable"] == true {
+            head = head.child(
+                self.control(
+                    "component-remove",
+                    index,
+                    "Remove…",
+                    format!("Review removing {name}"),
+                    json!({"op":"remove","key":key,"label":name}),
+                    cx,
+                )
+                .flex_none()
+                .text_color(rgb(ERR)),
+            );
+        }
+        card = card.child(head);
+        if passive {
+            return card.child(
+                label(
+                    if !reason.is_empty() {
+                        reason
+                    } else if missing {
+                        "Missing script. Inspect this slot in Unity."
+                    } else {
+                        "Hidden in Unity"
+                    }
+                    .to_owned(),
+                )
+                .px_2()
+                .py_1(),
+            );
+        }
+        if !expanded {
+            return card;
+        }
+        card = card.child(self.properties(detail, page, cx));
+        if !reason.is_empty() && (item["removable"] != true || item["toggleable"] != true) {
+            card = card.child(label(reason.to_owned()).px_1().pb_1());
+        }
+        card
+    }
+
+    fn catalog(&self, data: &Value, cx: &mut Context<StudioApp>) -> Div {
+        let query = text(data, "query");
+        let caption = if query.is_empty() {
+            "Search components…"
+        } else {
+            query
+        };
+        let mut out = stack().child(
+            row()
+                .child(
+                    self.control(
+                        "component-search",
+                        0,
+                        caption.to_owned(),
+                        "Search the component catalog",
+                        json!({"op":"search"}),
+                        cx,
+                    )
+                    .flex_1()
+                    .justify_start()
+                    .bg(rgb(BG)),
+                )
+                .child(self.control(
+                    "component-close",
+                    0,
+                    "Close",
+                    "Return to the component list",
+                    json!({"op":"closeCatalog"}),
+                    cx,
+                )),
+        );
+        if let Some(pager) = self.pages(
+            data,
+            ("catalog-prev", "catalog-next"),
+            |page| json!({"op":"catalog","query":query,"page":page}),
+            cx,
+        ) {
+            out = out.child(pager);
+        }
+        if let Some(count) = data["count"].as_u64() {
+            out = out.child(label(match count {
+                0 => "No matches. Try another name.".into(),
+                1 => "1 match".into(),
+                _ => format!("{count} matches"),
+            }));
+        }
+        for (index, item) in data["items"].as_array().into_iter().flatten().enumerate() {
+            let name = text(item, "name");
+            let ty = text(item, "type");
+            let menu = text(item, "menu");
+            let reason = text(item, "reason");
+            let allowed = !ty.is_empty() && !name.is_empty() && reason.is_empty();
+            let subtitle = if !reason.is_empty() {
+                reason
+            } else if !menu.is_empty() && menu != name {
+                menu
+            } else {
+                ty
+            };
+            let mut entry = row().p_1().rounded_sm().bg(rgb(PANEL)).child(
+                stack()
+                    .flex_1()
+                    .gap_0()
+                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                    .child(
+                        label(subtitle.to_owned())
+                            .min_w_0()
+                            .truncate()
+                            .when(!reason.is_empty(), |d| d.text_color(rgb(WARN))),
+                    ),
+            );
+            if allowed {
+                entry = entry.child(
+                    self.control(
+                        "component-add",
+                        index,
+                        "Add…",
+                        format!("{name}  ·  {ty}"),
+                        json!({"op":"add","type":ty,"label":name}),
+                        cx,
+                    )
+                    .flex_none()
+                    .text_color(rgb(ACCENT)),
+                );
+            }
+            out = out.child(
+                entry
+                    .id(("catalog-item", index))
+                    .tooltip(tip(format!("{subtitle}  ·  {ty}"))),
+            );
+        }
+        out
+    }
+
+    fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Div {
+        let remove = action["op"] == "remove";
+        let verb = if remove { "Remove" } else { "Add" };
+        let name = text(action, "label");
+        let target = text(&self.app.editor.state["selection"], "name");
+        stack()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{verb} {name}?")),
+            )
+            .child(label(format!("On {target}  ·  Undo in Unity")))
+            .child(
+                row()
+                    .justify_end()
+                    .child(self.control(
+                        "component-cancel",
+                        0,
+                        "Cancel",
+                        "Return without changes",
+                        json!({"op":"cancel"}),
+                        cx,
+                    ))
+                    .child(
+                        self.control(
+                            "component-confirm",
+                            0,
+                            verb,
+                            format!("{verb} {name}"),
+                            json!({"op":"confirm"}),
+                            cx,
+                        )
+                        .text_color(rgb(if remove { ERR } else { ACCENT })),
+                    ),
+            )
+    }
+}
+
+impl Cards<'_> {
+    // Capture the actual painted buttons in an opt-in disposable test window.
+    // A hidden or disabled control never registers a new replay target.
+    fn measured(
+        &self,
+        _tag: &'static str,
+        _action: &Value,
+        button: Stateful<Div>,
+    ) -> Stateful<Div> {
+        #[cfg(debug_assertions)]
+        if self.app.editor.lab.is_some() && std::env::var_os("MAGS_CHECK_INPUT").is_some() {
+            let e = &self.app.editor;
+            let label = if _tag == "component-read" {
+                e.components.data["components"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|c| c["key"] == _action["key"])
+                    .map(|c| text(c, "name"))
+                    .unwrap_or("")
+            } else {
+                text(_action, "label")
+            };
+            let exact = match (_tag, label) {
+                ("component-read", "Light") => Some("component-read-light"),
+                ("component-read", "Box Collider" | "BoxCollider") => Some("component-read-box"),
+                ("component-read", "Rigidbody" | "Rigid Body") => Some("component-read-rigidbody"),
+                ("component-add", "Light") => Some("component-add-light"),
+                ("component-add", "Box Collider" | "BoxCollider") => Some("component-add-box"),
+                ("component-add", "Rigidbody" | "Rigid Body") => Some("component-add-rigidbody"),
+                ("property-edit", _) if _action["path"] == "m_Intensity" => {
+                    Some("property-intensity")
+                }
+                ("property-toggle", _) if _action["path"] == "m_IsTrigger" => {
+                    Some("property-is-trigger")
+                }
+                _ => None,
+            };
+            let names = [Some(_tag), exact]
+                .into_iter()
+                .flatten()
+                .filter(|tag| self.marked.borrow_mut().insert(*tag))
+                .collect::<Vec<_>>();
+            if !names.is_empty() {
+                let hits = e.lab_targets.clone();
+                return button.relative().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, _, _| {
+                            let mut hits = hits.borrow_mut();
+                            for name in &names {
+                                hits.insert(*name, bounds);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                );
+            }
+        }
+        button
+    }
+}

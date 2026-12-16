@@ -1,0 +1,366 @@
+//! Controls reflect the value kind and editability supplied by Unity. Never
+//! synthesize a valid-looking zero, checkbox or enum member for an unknown value.
+use super::*;
+
+fn number(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| (n as f32).is_finite())
+}
+
+fn vector(v: &Value, n: usize) -> bool {
+    v.as_array()
+        .is_some_and(|a| a.len() == n && a.iter().all(number))
+}
+
+fn enumeration(p: &Value) -> Option<(usize, &[Value])> {
+    let options = p["options"].as_array()?;
+    let i = usize::try_from(p["value"].as_u64()?).ok()?;
+    (i < options.len() && options.iter().all(Value::is_string)).then_some((i, options))
+}
+
+fn can_edit(key: &str, p: &Value) -> bool {
+    if key.is_empty() || text(p, "path").is_empty() || p["editable"] != true {
+        return false;
+    }
+    let value = &p["value"];
+    match text(p, "kind") {
+        "bool" => value.is_boolean(),
+        "int" => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+        "float" => number(value),
+        "string" => value
+            .as_str()
+            .is_some_and(|s| s.encode_utf16().count() <= 256),
+        "vector2" => vector(value, 2),
+        "vector3" => vector(value, 3),
+        "color" | "vector4" => vector(value, 4),
+        "enum" => enumeration(p).is_some_and(|(_, options)| options.len() > 1),
+        _ => false,
+    }
+}
+
+// Only explicit neighboring choices can dispatch a write. Do not wrap an
+// endpoint or replace an obsolete enum value by the first available option.
+fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
+    if !can_edit(key, p) {
+        return None;
+    }
+    let path = text(p, "path");
+    let kind = text(p, "kind");
+    let value = match kind {
+        "bool" => json!(!p["value"].as_bool()?),
+        "enum" => {
+            let (index, options) = enumeration(p)?;
+            let next = if forward {
+                index.checked_add(1)?
+            } else {
+                index.checked_sub(1)?
+            };
+            options.get(next)?;
+            json!(next)
+        }
+        _ => {
+            return Some(json!({"op":"edit","key":key,"path":path,"kind":kind,
+            "label":p["label"],"value":p["value"]}))
+        }
+    };
+    Some(json!({"op":"set","key":key,"path":path,"value":value}))
+}
+
+fn formatted(p: &Value) -> String {
+    let v = &p["value"];
+    match text(p, "kind") {
+        "enum" => {
+            if let Some((index, options)) = enumeration(p) {
+                return options[index].as_str().unwrap_or_default().to_owned();
+            }
+        }
+        "bool" if v.is_boolean() => return if v == true { "On" } else { "Off" }.into(),
+        _ => {}
+    }
+    match v {
+        Value::Array(a) => a
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("  "),
+        Value::String(s) => s.clone(),
+        Value::Null => "Unavailable".to_owned(),
+        _ => v.to_string(),
+    }
+}
+
+fn swatch(p: &Value) -> Option<u32> {
+    let v = &p["value"];
+    if p["kind"] != "color" || !vector(v, 4) {
+        return None;
+    }
+    let channel =
+        |i: usize| -> Option<u32> { Some((v[i].as_f64()?.clamp(0., 1.) * 255.).round() as u32) };
+    Some(channel(0)? << 16 | channel(1)? << 8 | channel(2)?)
+}
+
+impl Cards<'_> {
+    pub(super) fn properties(&self, detail: &Value, page: u64, cx: &mut Context<StudioApp>) -> Div {
+        let key = text(detail, "key");
+        let mut rows = stack().p_1();
+        if let Some(pager) = self.pages(
+            detail,
+            ("property-prev", "property-next"),
+            |property_page| json!({"op":"read","key":key,"page":page,"propertyPage":property_page}),
+            cx,
+        ) {
+            rows = rows.child(pager);
+        }
+        if detail["truncated"] == true || !text(detail, "reason").is_empty() {
+            let why = match text(detail, "reason") {
+                "" => "Some properties were omitted. Inspect the rest in Unity.",
+                reason => reason,
+            };
+            rows = rows.child(label(why.to_owned()).text_color(rgb(WARN)));
+        }
+        let props = detail["properties"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if props.is_empty() {
+            return rows.child(label("No visible properties."));
+        }
+        for (index, p) in props.iter().enumerate() {
+            let title = text(p, "label");
+            let path = text(p, "path");
+            let name = if title.is_empty() { path } else { title };
+            let kind = text(p, "kind");
+            let reason = text(p, "reason");
+            let value = formatted(p);
+            let caption = if value.is_empty() {
+                "(empty)".into()
+            } else {
+                value.clone()
+            };
+            let editable = can_edit(key, p);
+            let overridden = p["override"] == true;
+            let status = if !editable {
+                "Read only"
+            } else if overridden {
+                "Prefab override"
+            } else {
+                kind
+            };
+            let hint = if reason.is_empty() {
+                format!("{name}  ·  {path}  ·  {status}")
+            } else {
+                format!("{name}  ·  {path}  ·  {reason}")
+            };
+            let wide = matches!(kind, "vector3" | "vector4" | "color")
+                || value.chars().count() > 18
+                || value.contains('\n');
+            let depth = p["depth"].as_u64().unwrap_or(0).min(3);
+            let name_tag = row()
+                .id(("property-name", index))
+                .pl(px(depth as f32 * 5.))
+                .min_w_0()
+                .when(!wide, |d| d.w(gpui::relative(0.41)).flex_none())
+                .when(overridden, |d| d.border_l_2().border_color(rgb(ACCENT)))
+                .text_color(rgb(if overridden { ACCENT } else { MUTED }))
+                .tooltip(tip(hint))
+                .child(line(name.to_owned()))
+                .when(wide && !editable, |d| d.child(label("Read only")));
+            let mut field = row().min_w_0().when(!wide, |d| d.flex_1());
+            if let Some(color) = swatch(p) {
+                field = field.child(
+                    div()
+                        .id(("property-color", index))
+                        .flex_none()
+                        .size(px(16.))
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .rounded_sm()
+                        .tooltip(tip("RGB preview clipped to 0–1. Values are RGBA.")),
+                );
+            }
+            if !editable {
+                let read = div()
+                    .id(("property-text", index))
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(75.))
+                    .overflow_scroll()
+                    .py_1()
+                    .text_color(rgb(MUTED))
+                    .child(div().whitespace_nowrap().child(caption));
+                field = field.child(read);
+                if !p["value"].is_null() && !value.is_empty() && self.app.editor.lab.is_none() {
+                    let token = self.app.editor.components.token.clone();
+                    field = field.child(
+                        row()
+                            .id(("property-copy", index))
+                            .flex_none()
+                            .h(px(22.))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(rgb(ACCENT))
+                            .hover(|d| d.bg(rgb(SELECTED)))
+                            .tooltip(tip(format!("Copy {name}")))
+                            .child("Copy")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.editor.lab.is_none()
+                                    && token
+                                        .as_ref()
+                                        .zip(s.editor.components.token.as_ref())
+                                        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+                                {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        value.clone(),
+                                    ));
+                                    s.editor.message = "Copied property value".into();
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            } else if kind == "enum" {
+                let step = |next: bool, cx: &mut Context<StudioApp>| {
+                    let action = request(key, p, next).unwrap_or_default();
+                    let title = action["value"]
+                        .as_u64()
+                        .and_then(|i| p["options"][i as usize].as_str())
+                        .map(|next| format!("Set {name} to {next}"))
+                        .unwrap_or_else(|| "End of list".into());
+                    let (tag, arrow) = if next {
+                        ("property-enum-next", "›")
+                    } else {
+                        ("property-enum-prev", "‹")
+                    };
+                    self.control(tag, index, arrow, title, action, cx)
+                        .flex_none()
+                        .w(px(21.))
+                };
+                field = field
+                    .child(step(false, cx))
+                    .child(
+                        line(caption.clone())
+                            .id(("enum-name", index))
+                            .tooltip(tip(caption))
+                            .text_center(),
+                    )
+                    .child(step(true, cx));
+            } else {
+                let toggle = kind == "bool";
+                let tag = if toggle {
+                    "property-toggle"
+                } else {
+                    "property-edit"
+                };
+                let help = if toggle {
+                    format!("Toggle {name}")
+                } else {
+                    format!("Edit {name}  ·  {caption}")
+                };
+                field = field.child(
+                    self.control(
+                        tag,
+                        index,
+                        caption,
+                        help,
+                        request(key, p, true).unwrap_or_default(),
+                        cx,
+                    )
+                    .flex_1()
+                    .bg(rgb(if toggle && p["value"] == true {
+                        0x2858c9
+                    } else {
+                        BG
+                    }))
+                    .when(!toggle, |d| d.justify_start()),
+                );
+            }
+            let layout = if wide { stack().gap_0() } else { row() };
+            rows = rows.child(layout.child(name_tag).child(field));
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_cards_require_the_selected_slots_serialized_details() {
+        let detail = json!({"key":"component.4","properties":[]});
+        let mut item = json!({"key":"component.4","name":"Light","hidden":false,"missing":false});
+        assert!(has_detail(&item, &detail));
+        assert!(!has_detail(&item, &Value::Null));
+        assert!(!has_detail(&item, &json!({"key":"component.4"})));
+        item["key"] = json!("component.7");
+        assert!(!has_detail(&item, &detail));
+        item["key"] = json!("component.4");
+        for blocked in ["missing", "hidden"] {
+            item[blocked] = json!(true);
+            assert!(!can_expand(&item) && !has_detail(&item, &detail));
+            item[blocked] = json!(false);
+        }
+    }
+
+    #[test]
+    fn component_cards_preserve_typed_raw_values_and_reject_malformed_edits() {
+        for (kind, value) in [
+            ("vector2", json!([1, -1])),
+            ("color", json!([-1, 0.5, 4, 1])),
+            ("float", json!(0.02)),
+            ("string", json!(" — 日本語 ")),
+            ("int", json!(-4)),
+        ] {
+            let p =
+                json!({"editable":true,"kind":kind,"path":"m_Size","label":"Size","value":value});
+            let action = request("k", &p, true).unwrap();
+            assert_eq!(
+                action,
+                json!({"op":"edit","key":"k","path":"m_Size","label":"Size","kind":kind,"value":value})
+            );
+            assert!(request("", &p, true).is_none());
+            if kind == "color" {
+                assert_eq!(swatch(&p), Some(0x0080ff));
+            }
+        }
+        for (kind, value) in [
+            ("bool", json!(1)),
+            ("int", json!(2147483648u64)),
+            ("float", json!(1e80)),
+            ("vector3", json!([1, 2])),
+            ("color", json!([1, 2, null, 1])),
+            ("reference", json!("Script")),
+            ("string", json!("🎨".repeat(129))),
+        ] {
+            let p = json!({"editable":true,"path":"m_Foo","kind":kind,"value":value});
+            assert!(request("k", &p, true).is_none());
+        }
+        let mut checkbox =
+            json!({"editable":true,"path":"m_IsTrigger","kind":"bool","value":false});
+        assert_eq!(
+            request("k", &checkbox, true).unwrap(),
+            json!({"op":"set","key":"k","path":"m_IsTrigger","value":true})
+        );
+        checkbox["editable"] = json!(false);
+        assert!(request("k", &checkbox, true).is_none());
+    }
+
+    #[test]
+    fn component_cards_never_wrap_or_guess_an_enum_index() {
+        let mut p = json!({"editable":true,"kind":"enum","path":"m_Mode","value":0,"options":["Soft","Hard"]});
+        assert_eq!(formatted(&p), "Soft");
+        assert!(request("k", &p, false).is_none());
+        assert_eq!(request("k", &p, true).unwrap()["value"], 1);
+        p["value"] = json!(1);
+        assert!(request("k", &p, true).is_none());
+        assert_eq!(request("k", &p, false).unwrap()["value"], 0);
+        for wrong in [json!(-1), json!(2), json!(0.8), Value::Null] {
+            p["value"] = wrong;
+            assert!(request("k", &p, true).is_none() && request("k", &p, false).is_none());
+        }
+        p["value"] = json!(0);
+        p["options"] = json!(["Soft", null]);
+        assert!(request("k", &p, true).is_none());
+    }
+}
