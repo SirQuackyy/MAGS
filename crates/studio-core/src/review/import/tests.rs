@@ -259,6 +259,46 @@ fn importer_changed_by_commit_hook_cannot_receive_a_receipt_or_replay() {
 }
 
 #[test]
+fn recovery_distinguishes_generated_and_retained_importer_evidence() {
+    let lab = Lab::new();
+    lab.db.with(|c|c.execute_batch("CREATE TRIGGER stop_receipt BEFORE INSERT ON meta WHEN NEW.key LIKE 'review-import-v1:%' BEGIN SELECT RAISE(ABORT, 'test interruption'); END;")).unwrap();
+    assert!(matches!(
+        lab.decide().err().unwrap().downcast_ref::<ImportFailure>(),
+        Some(ImportFailure::Inspect)
+    ));
+    let row = lab.db.review_item(lab.id).unwrap().unwrap();
+    let path = lab.journal.join("plan.json");
+    let mut evidence: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let importer = format!("{DEST}.meta");
+    let expected = evidence["metadata"][&importer].clone();
+    assert!(expected.is_string());
+    let inspect = |evidence: &serde_json::Value| {
+        fs::write(&path, serde_json::to_vec(evidence).unwrap()).unwrap();
+        import_plan(&row).unwrap().recovery
+    };
+    // Earlier journals had only the generated metadata map.
+    evidence
+        .as_object_mut()
+        .unwrap()
+        .remove("retained_metadata");
+    assert!(matches!(inspect(&evidence), Some(Recovery::Confirm(_))));
+    let mut missing = evidence.clone();
+    missing["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&importer);
+    assert_eq!(inspect(&missing), Some(Recovery::Inspect));
+    let mut ambiguous = evidence.clone();
+    ambiguous["retained_metadata"][&importer] = expected.clone();
+    assert_eq!(inspect(&ambiguous), Some(Recovery::Inspect));
+    evidence["retained_metadata"]["Assets/Unrelated.glb.meta"] = expected;
+    assert_eq!(inspect(&evidence), Some(Recovery::Inspect));
+    assert!(lab.root.join(STAGED).is_file());
+    assert!(lab.journal.is_dir());
+}
+
+#[test]
 fn lost_sqlite_receipt_after_commit_preserves_journal_and_prevents_replay_on_reopen() {
     let mut lab = Lab::new();
     let meta = lab.root.join(format!("{DEST}.meta"));
@@ -295,6 +335,13 @@ fn lost_sqlite_receipt_after_commit_preserves_journal_and_prevents_replay_on_reo
     let mut stale = receipt.clone();
     stale.revision += 1;
     assert!(recover_receipt(&db, lab.id, &stale).is_err());
+    let plan_path = lab.journal.join("plan.json");
+    let plan = fs::read(&plan_path).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&plan).unwrap();
+    legacy.as_object_mut().unwrap().remove("retained_metadata");
+    fs::write(&plan_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(import_plan(&row).unwrap().recovery, Some(Recovery::Inspect));
+    fs::write(plan_path, plan).unwrap();
     fs::write(&meta, b"edited").unwrap();
     assert_eq!(import_plan(&row).unwrap().recovery, Some(Recovery::Inspect));
     assert!(recover_receipt(&db, lab.id, &receipt).is_err());
