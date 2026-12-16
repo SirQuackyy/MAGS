@@ -1,0 +1,245 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Object=UnityEngine.Object;
+
+// The bridge assembly is deliberately not auto-referenced. Exercise its real
+// edit and read contracts without linking the disposable editor tests to it.
+public class PreviewInspectorEditTests
+{
+    const BindingFlags Static=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static;
+    Type edit,read,json;
+    Scene scene;
+    GameObject go;
+    BoxCollider box;
+    object Call(Type type,string name,params object[] args) => type.GetMethod(name,Static).Invoke(null,args);
+    object Parse(string text) => json.GetMethod("Parse",new[]{typeof(string)}).Invoke(null,new object[]{text});
+    object Value(string raw) => json.GetProperty("Item",new[]{typeof(string)}).GetValue(
+        Parse("{\"value\":"+raw+"}"),new object[]{"value"});
+    static string Quote(string value) => "\""+value.Replace("\\","\\\\").Replace("\"","\\\"")+"\"";
+    string Key(Component c) => c ? (string)Call(read,"Key",c) : "";
+    string Signature(GameObject target,string key) => (string)Call(read,"Signature",target,key);
+    object Request(Component c,string op,string extra="")
+    {
+        var key=Key(c);
+        return Parse("{\"op\":"+Quote(op)+",\"key\":"+Quote(key)+",\"signature\":"+
+            Quote(Signature(c ? c.gameObject : go,key))+extra+"}");
+    }
+    void Apply(object request,GameObject target=null) => Call(edit,"Apply",target ? target : go,request);
+    object Set(Component c,string path,string raw) => Request(c,"set",",\"path\":"+Quote(path)+",\"value\":"+raw);
+
+    static void Rejected(Action attempt)
+    {
+        var error=Assert.Throws<TargetInvocationException>(()=>attempt());
+        Assert.AreEqual("CliException",error.InnerException?.GetType().Name,error.ToString());
+    }
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable")) Assert.Ignore("Disposable projects only");
+        Type Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a=>a.GetType("Studio.AgentBridge."+name)).FirstOrDefault(t=>t!=null);
+        edit=Find("EditorInspectorEdit");
+        read=Find("EditorInspector");
+        if (edit==null || read==null) Assert.Ignore("Requires the editable Inspector bridge.");
+        json=edit.GetMethod("Apply",Static).GetParameters()[1].ParameterType;
+        scene=EditorSceneManager.NewPreviewScene();
+        go=new GameObject("Editable inspector fixture");
+        SceneManager.MoveGameObjectToScene(go,scene);
+        box=go.AddComponent<BoxCollider>();
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (go)
+        {
+            foreach (var component in go.GetComponents<Component>()) if (component) Undo.ClearUndo(component);
+            Undo.ClearUndo(go);
+        }
+        if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
+    }
+
+    [Test]
+    public void TypedValueIsVisibleThroughUnityAndOneUndoRestoresIt()
+    {
+        var before=box.center;
+        var request=Set(box,"m_Center","[2.5,-1,3]");
+        Apply(request);
+        Assert.AreEqual(new Vector3(2.5f,-1,3),box.center);
+        Rejected(()=>Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(before,box.center);
+    }
+
+    [TestCase("m_Enabled","false")]
+    [TestCase("m_GameObject","null")]
+    [TestCase("m_Center.x","5")]
+    [TestCase("m_Center","[1,2]")]
+    [TestCase("m_Center","[1,2,3,4]")]
+    [TestCase("m_Center","[1,2,\"3\"]")]
+    [TestCase("m_Center","[1,2,1e99]")]
+    [TestCase("m_Center","[0,0,0]")]
+    [TestCase("m_IsTrigger","1")]
+    [TestCase("m_Size.Array.size","0")]
+    [TestCase("doesNotExist","false")]
+    public void MalformedHiddenAndNoOpFieldsDoNotRecordUndo(string path,string value)
+    {
+        var request=Set(box,path,value);
+        var before=Undo.GetCurrentGroup();
+        Rejected(()=>Apply(request));
+        Assert.AreEqual(before,Undo.GetCurrentGroup());
+        Assert.AreEqual(Vector3.zero,box.center);
+        Assert.IsTrue(box.enabled);
+        Assert.IsFalse(box.isTrigger);
+    }
+
+    [Test]
+    public void FieldChangesAndComponentListChangesInvalidateTheReview()
+    {
+        var field=Set(box,"m_Center","[1,2,3]");
+        var toggle=Request(box,"toggle",",\"value\":false");
+        var add=Request(null,"add",",\"type\":"+Quote(typeof(SphereCollider).AssemblyQualifiedName));
+        box.size=Vector3.one*2f;
+        Rejected(()=>Apply(field));
+        Rejected(()=>Apply(toggle));
+        go.AddComponent<AudioSource>();
+        Rejected(()=>Apply(add));
+        Assert.IsFalse(go.GetComponent<SphereCollider>());
+        Assert.AreEqual(Vector3.one*2f,box.size);
+        Assert.IsTrue(box.enabled);
+    }
+
+    [Test]
+    public void ToggleIsAnExplicitBooleanWithOneUndo()
+    {
+        Rejected(()=>Apply(Request(box,"toggle")));
+        Rejected(()=>Apply(Request(box,"toggle",",\"value\":0")));
+        Rejected(()=>Apply(Request(box,"toggle",",\"value\":true")));
+        var request=Request(box,"toggle",",\"value\":false");
+        Apply(request);
+        Assert.IsFalse(box.enabled);
+        Rejected(()=>Apply(request));
+        Undo.PerformUndo();
+        Assert.IsTrue(box.enabled);
+    }
+
+    [Test]
+    public void AddThenRemoveUseDistinctUndoStepsAndNoImplicitDependencies()
+    {
+        var original=go.GetComponents<Component>().Length;
+        var add=Request(null,"add",",\"type\":"+Quote(typeof(SphereCollider).AssemblyQualifiedName));
+        Apply(add);
+        var sphere=go.GetComponent<SphereCollider>();
+        Assert.IsTrue(sphere);
+        Assert.AreEqual(original+1,go.GetComponents<Component>().Length);
+        Rejected(()=>Apply(add));
+        Apply(Request(sphere,"remove"));
+        Assert.IsFalse(go.GetComponent<SphereCollider>());
+        Undo.PerformUndo();
+        Assert.IsTrue(go.GetComponent<SphereCollider>());
+        Undo.PerformUndo();
+        Assert.IsFalse(go.GetComponent<SphereCollider>());
+        Assert.AreEqual(original,go.GetComponents<Component>().Length);
+    }
+
+    [Test]
+    public void DependenciesTransformAndWrongTypesFailBeforeMutation()
+    {
+        Rejected(()=>Apply(Request(go.transform,"remove")));
+        Rejected(()=>Apply(Set(go.transform,"m_LocalPosition","[1,2,3]")));
+        Rejected(()=>Apply(Request(null,"add",",\"type\":\"UnityEngine.BoxCollider\"")));
+        Rejected(()=>Apply(Request(null,"add",",\"type\":"+Quote(typeof(Transform).AssemblyQualifiedName))));
+        Rejected(()=>Apply(Request(null,"add",",\"type\":"+Quote(typeof(FixedJoint).AssemblyQualifiedName))));
+        Assert.IsFalse(go.GetComponent<Rigidbody>());
+        var body=go.AddComponent<Rigidbody>();
+        var joint=go.AddComponent<FixedJoint>();
+        Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",body));
+        Rejected(()=>Apply(Request(body,"remove")));
+        Assert.IsTrue(joint && body && go.transform);
+    }
+
+    [Test]
+    public void PrefabPropertyEditStaysAnOverrideAndNeverChangesItsSource()
+    {
+        if (!File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/North Pier.unity"))
+            Assert.Ignore("North Pier lab required.");
+        var asset=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Lantern.prefab");
+        Assert.IsTrue(asset);
+        var original=asset.GetComponent<Light>().intensity;
+        var instance=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+        var light=instance.GetComponent<Light>();
+        var value=(original+.75f).ToString("R",CultureInfo.InvariantCulture);
+        Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",light));
+        Apply(Set(light,"m_Intensity",value),instance);
+        Assert.AreEqual(original+.75f,light.intensity);
+        Assert.AreEqual(original,asset.GetComponent<Light>().intensity);
+        using (var so=new SerializedObject(light))
+            Assert.IsTrue(so.FindProperty("m_Intensity").prefabOverride);
+        Undo.PerformUndo();
+        Assert.AreEqual(original,light.intensity);
+        Assert.AreEqual(original,asset.GetComponent<Light>().intensity);
+        Undo.ClearUndo(light);
+    }
+
+    public enum Choice { First=5, Second=19 }
+    public class Values : ScriptableObject
+    {
+        public int number;
+        public float scalar;
+        public bool flag;
+        public Choice choice;
+        public string text;
+        public Vector2 pair;
+        public Vector3 triple;
+        public Vector4 quad;
+        public Color tint;
+    }
+
+    [Test]
+    public void EverySupportedKindDecodesWithoutCoercingTypesOrEnumOrdinals()
+    {
+        var values=ScriptableObject.CreateInstance<Values>();
+        try
+        {
+            using var so=new SerializedObject(values);
+            void Assign(string path,string kind,string raw) =>
+                Call(edit,"Assign",so.FindProperty(path),kind,Value(raw));
+            Assign("number","int","-2147483648");
+            Assign("scalar","float","3.25");
+            Assign("flag","bool","true");
+            Assign("choice","enum","1");
+            Assign("text","string",Quote("Lamp"));
+            Assign("pair","vector2","[1,2]");
+            Assign("triple","vector3","[3,4,5]");
+            Assign("quad","vector4","[6,7,8,9]");
+            Assign("tint","color","[0.5,0.25,1.5,1]");
+            so.ApplyModifiedPropertiesWithoutUndo();
+            Assert.AreEqual(int.MinValue,values.number);
+            Assert.AreEqual(3.25f,values.scalar);
+            Assert.IsTrue(values.flag);
+            Assert.AreEqual(Choice.Second,values.choice);
+            Assert.AreEqual("Lamp",values.text);
+            Assert.AreEqual(new Vector2(1,2),values.pair);
+            Assert.AreEqual(new Vector3(3,4,5),values.triple);
+            Assert.AreEqual(new Vector4(6,7,8,9),values.quad);
+            Assert.AreEqual(new Color(.5f,.25f,1.5f,1),values.tint);
+            Rejected(()=>Assign("number","int","2147483648"));
+            Rejected(()=>Assign("number","int","1.25"));
+            Rejected(()=>Assign("choice","enum","19"));
+            Rejected(()=>Assign("flag","bool","1"));
+            Rejected(()=>Assign("text","string",Quote(new string('a',257))));
+            Rejected(()=>Assign("scalar","float","1e99"));
+            Rejected(()=>Assign("tint","color","[1,2,3]"));
+        }
+        finally { Object.DestroyImmediate(values); }
+    }
+}

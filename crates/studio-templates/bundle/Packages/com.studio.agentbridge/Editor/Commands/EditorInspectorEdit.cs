@@ -1,0 +1,323 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Studio.AgentBridge
+{
+    // Called only by the main-thread editor_objects handler, after its project,
+    // epoch, revision, selection, gesture and add-catalog checks.
+    internal static class EditorInspectorEdit
+    {
+        const HideFlags Protected=HideFlags.NotEditable|HideFlags.HideInInspector|HideFlags.DontSaveInEditor;
+        static bool applying;
+
+        static string ObjectIssue(GameObject go)
+        {
+            if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go) ||
+                (go.hideFlags&Protected)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
+                return "Select an editable scene object.";
+            if (applying || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                return "Wait for Unity to be idle in the main stage in Edit Mode.";
+            return "";
+        }
+
+        static string ComponentIssue(Component c)
+        {
+            if (!c || c is Transform || (c.hideFlags&Protected)!=0 || EditorUtility.IsPersistent(c))
+                return "Use the Transform controls or open this component in Unity.";
+            return ObjectIssue(c.gameObject);
+        }
+
+        // Include inherited requirements. A RequireComponent can name up to
+        // three dependencies. Never silently insert or tear down a second one.
+        static IEnumerable<Type> Dependencies(Type type)
+        {
+            // Some built-in pairings are enforced in native code rather
+            // than by a managed RequireComponent attribute.
+            if (typeof(Joint).IsAssignableFrom(type)) yield return typeof(Rigidbody);
+            if (typeof(Joint2D).IsAssignableFrom(type)) yield return typeof(Rigidbody2D);
+            if (type==typeof(MeshRenderer)) yield return typeof(MeshFilter);
+            foreach (RequireComponent attr in type.GetCustomAttributes(typeof(RequireComponent),true))
+            {
+                if (attr.m_Type0!=null) yield return attr.m_Type0;
+                if (attr.m_Type1!=null) yield return attr.m_Type1;
+                if (attr.m_Type2!=null) yield return attr.m_Type2;
+            }
+        }
+
+        internal static string AddIssue(GameObject go,Type type)
+        {
+            var issue=ObjectIssue(go);
+            if (issue!="") return issue;
+            if (type==null || !type.IsSubclassOf(typeof(Component)) || type==typeof(Behaviour) ||
+                type==typeof(MonoBehaviour) || type.IsAbstract || type.IsGenericType || type.ContainsGenericParameters ||
+                typeof(Transform).IsAssignableFrom(type) || type.IsDefined(typeof(ObsoleteAttribute),true) ||
+                type.GetCustomAttributes(typeof(AddComponentMenu),false).OfType<AddComponentMenu>()
+                    .Any(a=>string.IsNullOrEmpty(a.componentMenu)))
+                return "This component is not available in Add Component.";
+            var parts=go.GetComponents<Component>();
+            if (parts.Any(c=>!c)) return "Resolve missing scripts in Unity first.";
+            for (var baseType=type;baseType!=null && baseType!=typeof(Component);baseType=baseType.BaseType)
+                if (baseType.IsDefined(typeof(DisallowMultipleComponent),false) &&
+                    parts.Any(c=>baseType.IsInstanceOfType(c)))
+                    return "A component in this family is already attached.";
+            if (typeof(Renderer).IsAssignableFrom(type) && parts.Any(c=>c is Renderer))
+                return "A renderer is already attached.";
+            if (parts.Any(c=>c.GetType()==type) && !typeof(MonoBehaviour).IsAssignableFrom(type) &&
+                !typeof(Collider).IsAssignableFrom(type) && !typeof(Collider2D).IsAssignableFrom(type) &&
+                type!=typeof(AudioSource))
+                return "Already attached. Add another instance in Unity if supported.";
+            if (type==typeof(ParticleSystem) || type==typeof(ParticleSystemRenderer))
+                return "Add the paired particle system and renderer in Unity.";
+            if ((type==typeof(Rigidbody) && parts.Any(c=>c is Rigidbody2D || c is CharacterController || c is ArticulationBody)) ||
+                (type==typeof(Rigidbody2D) && parts.Any(c=>c is Rigidbody)) ||
+                ((type==typeof(CharacterController) || type==typeof(ArticulationBody)) && parts.Any(c=>c is Rigidbody)))
+                return "Resolve the conflicting physics components in Unity.";
+#if STUDIO_HAS_URP
+            if ((type==typeof(Camera) || type==typeof(Light)) &&
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)
+                return "Add this component with its URP data in Unity.";
+#endif
+            foreach (var required in Dependencies(type))
+                if (!parts.Any(c=>required.IsInstanceOfType(c))) return $"Add {required.Name} first.";
+            return "";
+        }
+
+        internal static string RemoveIssue(Component c)
+        {
+            var issue=ComponentIssue(c);
+            if (issue!="") return issue;
+            if (PrefabUtility.IsPartOfPrefabInstance(c) && !PrefabUtility.IsAddedComponentOverride(c))
+                return "Remove inherited prefab components in Unity.";
+            if (c is ParticleSystem || c is ParticleSystemRenderer)
+                return "Remove the paired particle system and renderer in Unity.";
+            var parts=c.gameObject.GetComponents<Component>();
+            if (parts.Any(p=>!p)) return "Resolve missing scripts in Unity first.";
+#if STUDIO_HAS_URP
+            if ((c is UnityEngine.Rendering.Universal.UniversalAdditionalLightData && parts.Any(p=>p is Light)) ||
+                (c is UnityEngine.Rendering.Universal.UniversalAdditionalCameraData && parts.Any(p=>p is Camera)))
+                return "The attached URP component needs this data.";
+#endif
+            foreach (var other in parts)
+            {
+                if (other==c) continue;
+                foreach (var required in Dependencies(other.GetType()))
+                    if (required.IsInstanceOfType(c) && !parts.Any(p=>p!=c && required.IsInstanceOfType(p)))
+                        return $"Required by {other.GetType().Name}.";
+            }
+            return "";
+        }
+
+        internal static string ToggleIssue(Component c)
+        {
+            var issue=ComponentIssue(c);
+            if (issue!="") return issue;
+            int state=EditorUtility.GetObjectEnabled(c);
+            return state==0 || state==1 ? "" : "This component has no enabled switch.";
+        }
+
+        static void Require(string issue)
+        {
+            if (issue!="") throw new CliException(issue);
+        }
+
+        static string Text(JObject args,string field,int limit)
+        {
+            var token=args?[field];
+            if (token?.Type!=JTokenType.String || string.IsNullOrEmpty((string)token) ||
+                ((string)token).Length>limit || ((string)token).Any(char.IsControl))
+                throw new CliException($"Invalid Inspector {field}.");
+            return (string)token;
+        }
+
+        static int Integer(JToken token)
+        {
+            if (token?.Type!=JTokenType.Integer || !int.TryParse(token.ToString(),NumberStyles.Integer,
+                CultureInfo.InvariantCulture,out var value))
+                throw new CliException("Enter a signed 32-bit integer.");
+            return value;
+        }
+
+        static float Scalar(JToken token)
+        {
+            if (token?.Type!=JTokenType.Integer && token?.Type!=JTokenType.Float)
+                throw new CliException("Enter a finite number.");
+            double value=(double)token;
+            if (!double.IsFinite(value) || !float.IsFinite((float)value) || (value!=0 && (float)value==0))
+                throw new CliException("Number is outside the supported float range.");
+            return (float)value;
+        }
+
+        static bool Flag(JToken token)
+        {
+            if (token?.Type!=JTokenType.Boolean) throw new CliException("Choose On or Off.");
+            return (bool)token;
+        }
+
+        static void Assign(SerializedProperty p,string kind,JToken value)
+        {
+            switch (kind)
+            {
+                case "bool": p.boolValue=Flag(value); break;
+                case "int": p.intValue=Integer(value); break;
+                case "float": p.floatValue=Scalar(value); break;
+                case "enum":
+                    int index=Integer(value);
+                    if (index<0 || index>=p.enumDisplayNames.Length)
+                        throw new CliException("Choose a listed enum option.");
+                    p.enumValueIndex=index;
+                    break;
+                case "string":
+                    if (value?.Type!=JTokenType.String || ((string)value).Length>256 || ((string)value).Contains('\0'))
+                        throw new CliException("Enter text up to 256 characters without nulls.");
+                    p.stringValue=(string)value;
+                    break;
+                case "vector2": case "vector3": case "vector4": case "color":
+                    int size=kind=="vector2" ? 2 : kind=="vector3" ? 3 : 4;
+                    if (!(value is JArray fields) || fields.Count!=size)
+                        throw new CliException($"Expected exactly {size} values.");
+                    var numbers=fields.Select(Scalar).ToArray();
+                    if (kind=="vector2") p.vector2Value=new Vector2(numbers[0],numbers[1]);
+                    else if (kind=="vector3") p.vector3Value=new Vector3(numbers[0],numbers[1],numbers[2]);
+                    else if (kind=="vector4") p.vector4Value=new Vector4(numbers[0],numbers[1],numbers[2],numbers[3]);
+                    else p.colorValue=new Color(numbers[0],numbers[1],numbers[2],numbers[3]);
+                    break;
+                default: throw new CliException("Open this field in Unity.");
+            }
+        }
+
+        static void Change(GameObject go,string label,Action write)
+        {
+            // One isolated synchronous group. Only revert our own operations
+            // if a native add, callback or validation changes the result.
+            Undo.IncrementCurrentGroup();
+            int group=Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(label);
+            applying=true;
+            try
+            {
+                write();
+                Undo.FlushUndoRecordObjects();
+                if (!go || !go.scene.isLoaded) throw new CliException("The target changed during the edit.");
+                if (!go.scene.isDirty && !EditorSceneManager.IsPreviewScene(go.scene))
+                    EditorSceneManager.MarkSceneDirty(go.scene);
+                Undo.CollapseUndoOperations(group);
+            }
+            catch
+            {
+                Undo.FlushUndoRecordObjects();
+                Undo.RevertAllDownToGroup(group);
+                throw;
+            }
+            finally
+            {
+                applying=false;
+                Undo.IncrementCurrentGroup();
+            }
+        }
+
+        static void Set(Component c,JObject args)
+        {
+            var path=Text(args,"path",512);
+            using var so=new SerializedObject(c);
+            so.Update();
+            if (!EditorInspector.Visible(so,path))
+                throw new CliException("Field is hidden or no longer available. Refresh Inspector.");
+            using var p=so.FindProperty(path);
+            if (p==null || p.propertyPath!=path || !p.editable || p.hasMultipleDifferentValues ||
+                p.name=="m_Script" || p.name=="m_Enabled")
+                throw new CliException("Field is not editable. Refresh Inspector.");
+            var info=EditorInspector.Property(p);
+            if (info==null || (string)info["path"]!=path || info["editable"]?.Type!=JTokenType.Boolean ||
+                !(bool)info["editable"]) throw new CliException("Field is read-only. Refresh Inspector.");
+            string kind=(string)info["kind"];
+            Assign(p,kind,args["value"]);
+            var expected=EditorInspector.Property(p)?["value"];
+            if (expected==null || JToken.DeepEquals(info["value"],expected))
+                throw new CliException("Value is unchanged.");
+            Change(c.gameObject,"MAGS Edit "+p.displayName,()=>
+            {
+                // SerializedObject records Undo and prefab overrides itself.
+                if (!so.ApplyModifiedProperties() || !c)
+                    throw new CliException("Unity rejected the property change.");
+                using var current=new SerializedObject(c);
+                using var check=current.FindProperty(path);
+                if (check==null || !JToken.DeepEquals(expected,EditorInspector.Property(check)?["value"]))
+                    throw new CliException("Unity changed the requested value. Check the field constraints.");
+            });
+        }
+
+        internal static void Apply(GameObject go,JObject args)
+        {
+            try
+            {
+                Require(ObjectIssue(go));
+                var op=Text(args,"op",16);
+                var key=op=="add" ? "" : Text(args,"key",1024);
+                if (op=="add" && args["key"]!=null && (args["key"].Type!=JTokenType.String || (string)args["key"]!=""))
+                    throw new CliException("Refresh the component list before adding.");
+                if (Text(args,"signature",256)!=EditorInspector.Signature(go,key))
+                    throw new CliException("Components or fields changed. Refresh Inspector first.");
+                if (op=="add")
+                {
+                    string name=Text(args,"type",1024);
+                    // Match an already loaded type. Never load an assembly from an input string.
+                    var type=TypeCache.GetTypesDerivedFrom<Component>().SingleOrDefault(t=>t.AssemblyQualifiedName==name);
+                    Require(AddIssue(go,type));
+                    var before=go.GetComponents<Component>();
+                    Change(go,"MAGS Add "+type.Name,()=>
+                    {
+                        var added=Undo.AddComponent(go,type);
+                        var after=go.GetComponents<Component>();
+                        if (!added || added.GetType()!=type || after.Length!=before.Length+1 ||
+                            before.Contains(added) || before.Any(c=>!c || !after.Contains(c)))
+                            throw new CliException("Unity could not add exactly this component. Use Unity to resolve dependencies.");
+                    });
+                    return;
+                }
+                var c=EditorInspector.Resolve(go,key);
+                Require(ComponentIssue(c));
+                if (c.gameObject!=go || EditorInspector.Key(c)!=key)
+                    throw new CliException("Selected component changed. Refresh Inspector.");
+                switch (op)
+                {
+                    case "set": Set(c,args); return;
+                    case "toggle":
+                        Require(ToggleIssue(c));
+                        bool enabled=Flag(args["value"]);
+                        if (EditorUtility.GetObjectEnabled(c)==(enabled ? 1 : 0))
+                            throw new CliException("Enabled state is unchanged.");
+                        Change(go,"MAGS Toggle "+c.GetType().Name,()=>
+                        {
+                            Undo.RecordObject(c,"MAGS Toggle Component");
+                            EditorUtility.SetObjectEnabled(c,enabled);
+                            if (!c || EditorUtility.GetObjectEnabled(c)!=(enabled ? 1 : 0))
+                                throw new CliException("Unity rejected the enabled state.");
+                            if (PrefabUtility.IsPartOfPrefabInstance(c))
+                                PrefabUtility.RecordPrefabInstancePropertyModifications(c);
+                        });
+                        return;
+                    case "remove":
+                        Require(RemoveIssue(c));
+                        var remaining=go.GetComponents<Component>().Where(p=>p!=c).ToArray();
+                        Change(go,"MAGS Remove "+c.GetType().Name,()=>
+                        {
+                            Undo.DestroyObjectImmediate(c);
+                            if (c || !go || !remaining.SequenceEqual(go.GetComponents<Component>()))
+                                throw new CliException("Unity could not remove only this component.");
+                        });
+                        return;
+                    default: throw new CliException("Unknown Inspector edit.");
+                }
+            }
+            catch (CliException) { throw; }
+            catch (Exception) { throw new CliException("Inspector edit failed. Check the component in Unity before trying again."); }
+        }
+    }
+}
