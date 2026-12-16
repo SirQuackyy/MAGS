@@ -84,6 +84,56 @@ struct SignIn {
         precondition(app.reviewCount==0 && app.reviewIndex==nil && app.devices.isEmpty)
         print("PASS • review count combines pending tool, cloud and Mac decisions, reuses verified records and clears on switch")
     }
+    @MainActor static func repairProgress(_ profile:Profile) async throws {
+        let app=Studio()
+        let feed=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
+        let scope=String(repeating:"a",count:40)
+        let base=Workspace(scope:scope,head:Pointer(revision:1,digest:String(repeating:"c",count:64)),manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        let run=DesktopActivity.Run(id:"idea",title:"Test",gate:"approved",updated:1,revision:nil,review:nil,
+            tasks:[.init(id:"test",title:"Checks",role:"qa",status:"done",deps:[],summary:"Done",attempts:1,retries:0)],mergeState:"merge blocked")
+        let index=ReviewIndex(scope:scope,entries:[],cloud:[],desktop:[.init(v:1,feed:feed,items:[run])])
+        let raw:[String:Any]=["id":"idea","stage":"inspected","binding":String(repeating:"b",count:64),"snapshot":String(repeating:"c",count:64),
+            "at":1,"files":[["change":"new","path":"Assets/New.cs"]],"reason":"edits","role":"unity-systems","agent":"","task":"","choices":[],"qa":true,"advice":[]]
+        let bytes=try JSONSerialization.data(withJSONObject:raw)
+        let offer=RepairOffer(id:"idea",digest:bytes.digest,stage:"inspected")
+        var host=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Desktop",session:session,online:true,age:1,last:nil)
+        host.repairs=[offer]
+        app.space=base;app.devices=[host]
+        precondition(ReviewSummary(jobs:[],devices:[host],index:index).phone==1)
+        precondition(ReviewSummary(jobs:[],devices:[host],index:index).waiting==0)
+        var paused=run;paused.manualPause=true
+        precondition(!paused.canRepair(on:host,feed:feed) && !run.canRepair(on:host,feed:"wrong"))
+        var scans=0,posts=0,reads=0,ticket=""
+        app.testTransport=Transport(profile:profile,token:"fixture"){ req in
+            let url=req.url!
+            func reply(_ data:Data)->(Data,HTTPURLResponse){(data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)}
+            if req.httpMethod=="GET"{reads+=1;return reply(bytes)}
+            let query=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
+            if query["op"]=="repair-inspect" {
+                ticket=query["id"]!;posts+=1
+                return try reply(JSONSerialization.data(withJSONObject:["op":"repair-inspect","state":"queued","id":ticket]))
+            }
+            precondition(query["op"]=="devices")
+            scans+=1
+            let stage=scans==1 ? "working":"inspected"
+            let row:[String:Any]=["reviewVersion":2,"feed":feed,"label":"Desktop","session":session,"online":true,"age":1,
+                "last":["id":ticket,"state":"started","op":"repair-inspect"],
+                "repairs":[["id":"idea","stage":stage,"digest":String(repeating:scans==1 ? "d":"e",count:64)]]]
+            return try reply(JSONSerialization.data(withJSONObject:["devices":[row]]))
+        }
+        let result=try await app.repairDetail(offer,feed:feed,scope:scope,session:session)
+        _=try await app.repairDetail(offer,feed:feed,scope:scope,session:session)
+        precondition(reads==1 && result.primaryAction=="repair-plan" && result.different==1)
+        for _ in 0..<2 {app.sendRepair("repair-inspect",offer:offer,owner:host,target:host,base:base)}
+        let key=feed+"/idea"
+        precondition(app.repairRequests[key]?.progress=="Sending request…")
+        for _ in 0..<100 where scans==0 {try await Task.sleep(for:.milliseconds(10))}
+        precondition(scans==1 && app.repairRequests[key]?.pending==true)
+        for _ in 0..<250 where app.repairRequests[key] != nil {try await Task.sleep(for:.milliseconds(10))}
+        precondition(posts==1 && scans==2 && app.repairRequests[key]==nil)
+        do{_=try await app.repairDetail(offer,feed:feed,scope:scope,session:session);fatalError("Reused a stale comparison")}catch Issue.stale{}
+        print("PASS • repair inbox routing, verified cache, duplicate tap, sending, started, completed and stale comparison")
+    }
     @MainActor static func main() async throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -113,6 +163,7 @@ struct SignIn {
             fatalError("Accepted unrelated service")
         }catch Issue.invalid{}
         print("PASS • notification scope, authorization, preference encoding and token isolation")
+        try await repairProgress(p)
         try await reviewBoard(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)

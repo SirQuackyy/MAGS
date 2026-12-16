@@ -301,12 +301,14 @@ impl StudioApp {
             || !remove && matches!(v.gate,Some(studio_core::blueprint::GateState::Approved|studio_core::blueprint::GateState::AwaitingApproval));
         let confirming=self.nav.confirm_workflow.as_ref()==Some(&(end_id.clone(),remove));
         let retry_id = id.to_owned();
+        let blocked = status.label == "Merge blocked" && done == total && total > 0;
+        let repair = blocked && !held && self.backend.studio().is_some_and(|s| s.repair_view(id).is_ok());
         let check_id = id.to_owned();
         let open_id = id.to_owned();
-        let row = div().flex().items_center().flex_wrap().gap_3().p_4()
+        let row = div().flex().flex_col().gap_3().p_4()
             .bg(rgb(PANEL)).rounded_lg().border_1().border_color(rgb(BORDER))
             .hover(|d| d.border_color(rgb(0x506077)));
-        let controls=row.child(summary).child(div().flex().items_center().flex_wrap().gap_2()
+        let controls=div().flex().items_center().flex_wrap().gap_3().child(summary).child(div().flex().items_center().flex_wrap().gap_2()
             .child(self.film_controls(id,cx))
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
@@ -325,7 +327,7 @@ impl StudioApp {
                 }))))
             .when(confirming,|d|d.child(hint("Project files and commits are kept."))
                 .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
-            .when(status.label == "Merge blocked" && done == total && total > 0, |d| d.child(
+            .when(blocked && !held && !repair, |d| d.child(
                 button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(studio) = this.backend.studio() {
@@ -355,71 +357,130 @@ impl StudioApp {
                     this.go_tab(Tab::Blueprint);
                     cx.notify();
                 })))));
-        div().flex().flex_col().gap_1().child(controls)
-            .when(status.label=="Merge blocked" && done==total && total>0, |d|d.child(self.recovery_card(id,cx)))
+        row.child(controls).when(repair, |d| d.child(self.recovery_card(id, cx)))
     }
 
     fn recovery_card(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
         let Some(studio) = self.backend.studio() else { return div() };
         let Ok(plan) = studio.repair_view(id) else { return div() };
-        let expanded = self.nav.repair_open.as_deref() == Some(id);
         let digest = plan.digest();
-        let busy = matches!(plan.stage.as_str(), "working" | "checking");
-        let mut panel = div().flex().flex_col().gap_2().px_4().py_3().bg(rgb(tint(ACCENT))).rounded_lg();
-        let mut buttons = div().flex().flex_wrap().gap_2().items_center();
-        let name=id.to_string();
-        let action = |op: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            let (workflow,hash) = (name.clone(),digest.clone());
-            button(SharedString::from(format!("{op}-{workflow}")),label,if op=="repair-apply"{ERR}else{ACCENT})
-                .on_click(cx.listener(move |this, _, _, cx|{
-                    if let Some(s)=this.backend.studio(){
-                        this.nav.repair_open=Some(workflow.clone());
-                        this.backend.spawn("merge recovery",s.repair_command(workflow.clone(),op.into(),hash.clone(),String::new(),None));
+        let pending = self.nav.repair_pending.get(id)
+            .and_then(|(msg, token)| token.upgrade().map(|_| *msg));
+        let reviewing = plan.stage == "review";
+        let expanded = self.nav.repair_open.as_ref().is_some_and(|(key,hash)|
+            key == id && (hash == &digest || (!reviewing && hash.is_empty())));
+        let more = self.nav.repair_more.as_deref() == Some(id);
+        let action = |op: &'static str, label: &'static str, main: bool, cx: &mut Context<Self>| {
+            let (workflow, hash) = (id.to_string(), digest.clone());
+            let key = SharedString::from(format!("{op}-{workflow}"));
+            let control = if main { primary(key,label,ACCENT) } else { button(key,label,MUTED) };
+            control.on_click(cx.listener(move |this, _, _, cx| {
+                if this.nav.repair_pending.get(&workflow).is_some_and(|(_,p)| p.upgrade().is_some()) { return }
+                let Some(owner) = this.backend.studio() else { return };
+                let message = match op {
+                    "repair-inspect" => "Comparing local files with completed tasks…",
+                    "repair-plan" => "Agent reviewing changes…",
+                    "repair-prepare" => "Preparing a backup plan…",
+                    "repair-dismiss" => "Dismissing the plan…",
+                    "repair-apply" => "Applying the reviewed plan and checking the merge…",
+                    _ => "Checking the completed branches…",
+                };
+                let token = std::sync::Arc::new(());
+                this.nav.repair_pending.insert(workflow.clone(), (message, std::sync::Arc::downgrade(&token)));
+                this.nav.repair_more = None;
+                this.nav.repair_open = (op == "repair-inspect").then(|| (workflow.clone(), String::new()));
+                let (key, revision, backend) = (workflow.clone(), hash.clone(), this.backend.clone());
+                this.backend.spawn("merge recovery", async move {
+                    let result = owner.repair_command(key,op.into(),revision,String::new(),None).await;
+                    drop(token);
+                    if result.is_ok() {
+                        backend.log(Level::Info, "merge", format!("{op} completed"));
                     }
-                    cx.notify();
-                }))
+                    result
+                });
+                cx.notify();
+            }))
         };
-        let status=match plan.stage.as_str(){
-            "working"=>"Inspecting the checkout and reviewing changes…",
-            "checking"=>"Running the merge checks. Tasks are preserved.",
-            "interrupted"=>"Recovery was interrupted. Inspect the current files to continue.",
-            "review"=>"Review this backup plan before applying it",
-            "remaining"=>"Another check needs attention",
-            "failed"=>"Recovery stopped. Inspect again or open the merge log.",
-            "manual"=>"Agent review complete. Your input is needed.",
-            "inspected"=>"File comparison ready",
-            _=>"Merge recovery",
+        let busy = pending.is_some() || matches!(plan.stage.as_str(), "working" | "checking");
+        let total = plan.files.len();
+        let different = plan.files.iter().filter(|f| f.change != "same").count();
+        let status = match plan.stage.as_str() {
+            "working" => "Reviewing changes…",
+            "checking" => "Checking the completed branches…",
+            "interrupted" => "Interrupted. Inspect the files to continue.",
+            "review" if plan.agent=="resolve" => "Review the proposed file versions",
+            "review" => "Review the backup plan",
+            "remaining" => "A check still needs attention",
+            "failed" => "Recovery stopped. Inspect again or open the merge log.",
+            "manual" => "Agent review complete. Check the files that differ.",
+            "inspected" => "Inspection complete",
+            _ => "Review the merge blocker",
         };
-        panel=panel.child(title(status)).child(hint(plan.explanation()));
-        if plan.qa{panel=panel.child(hint("QA reported a failed integration verdict. Review the QA task before merging."));}
-        if !plan.role.is_empty(){panel=panel.child(hint(format!("{}  ·  {}",plan.role,studio.paths.root.file_name().unwrap_or_default().to_string_lossy())));}
-        if let Some(oid)=&plan.backup{panel=panel.child(hint(format!("Saved Git backup  ·  {oid}")));}
-        if !busy{
-            buttons=buttons.child(action("repair-inspect","Inspect files",cx)).child(action("repair-plan","Fix with agent",cx));
-            if plan.stage=="review"{
-                panel=panel.child(hint(if plan.agent=="resolve"{"Apply only the listed versions to the task integration. Both parent commits are kept. The project merge still requires review."}else{"This will save every listed change in a local Git recovery snapshot, set those edits aside and recheck the completed task branches. It will not merge into the project."}));
-                if expanded{buttons=buttons.child(action("repair-apply",if plan.agent=="resolve"{"Apply choices and recheck"}else{"Back up edits and recheck"},cx));}
-                buttons=buttons.child(action("repair-dismiss","Dismiss plan",cx));
-            }else if !plan.files.is_empty() && plan.reason=="edits"{
-                buttons=buttons.child(action("repair-prepare","Prepare backup plan",cx));
+        let mut panel = div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(BORDER));
+        let mut line = div().flex().items_center().gap_2().flex_wrap()
+            .child(title(pending.unwrap_or(status)));
+        if !busy && total>0 {
+            line = line.child(chip(format!("{total} files  ·  {different} differ"),BLUE));
+        }
+        if plan.qa { line = line.child(chip("QA failed",WARN)); }
+        panel=panel.child(line);
+        if busy { return panel.child(hint("You can leave this view. Completed tasks stay saved.")); }
+        panel=panel.child(hint(if reviewing {
+            if plan.agent=="resolve" { "Check each proposed version. Both parent commits will be kept. Final merge requires separate approval." }
+            else { "This sets every listed edit aside in a local Git backup. Only the completed task commits will be checked." }
+        } else { plan.explanation() }));
+        if plan.agent=="manual" {
+            panel=panel.child(hint("Some edits may be unique. Combine the versions in the working folder, then recheck the merge."));
+        }
+        if !plan.advice.is_empty(){panel=panel.child(hint(plan.advice.join(" · ")));}
+        let mut buttons=div().flex().gap_2().flex_wrap().items_center();
+        let manual = plan.agent=="manual" && total>0;
+        if !reviewing && !manual {
+            buttons=buttons.child(if matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
+                action("repair-inspect","Inspect conflicts",true,cx)
+            } else if plan.agent=="recheck" {
+                action("repair-recheck","Recheck merge",true,cx)
+            } else { action("repair-plan","Fix with agent",true,cx) });
+        }
+        if total>0 {
+            let (key,hash)=(id.to_owned(),digest.clone());
+            let tag=SharedString::from(format!("changes-{id}"));
+            let files=if (reviewing || manual) && !expanded { primary(tag,if reviewing {"Review proposed changes"} else {"Review files"},ACCENT) }
+                else { button(tag,if expanded {"Hide files"} else {"Compare files"},MUTED) };
+            buttons=buttons.child(files.on_click(cx.listener(move |this,_,_,cx| {
+                this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
+            })));
+        }
+        let key=id.to_owned();
+        buttons=buttons.child(button(SharedString::from(format!("repair-more-{id}")),if more {"Fewer actions"} else {"More actions"},MUTED)
+            .on_click(cx.listener(move|this,_,_,cx| {this.nav.repair_more=(!more).then(||key.clone());cx.notify();})));
+        panel=panel.child(buttons);
+        if more {
+            let mut extra=div().flex().flex_wrap().gap_2();
+            if reviewing { extra=extra.child(action("repair-dismiss","Dismiss plan",false,cx)); }
+            else {
+                if !matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
+                    extra=extra.child(action("repair-inspect","Inspect again",false,cx));
+                } else { extra=extra.child(action("repair-plan","Fix with agent",false,cx)); }
+                if manual {extra=extra.child(action("repair-plan","Ask the agent again",false,cx));}
+                if total>0 && plan.reason=="edits" {extra=extra.child(action("repair-prepare","Prepare backup plan",false,cx));}
+                if plan.agent!="recheck" {extra=extra.child(action("repair-recheck","Recheck merge",false,cx));}
+            }
+            panel=panel.child(extra);
+        }
+        if let Some(oid)=plan.backup {panel=panel.child(hint(format!("Saved Git backup  ·  {oid}")));}
+        if expanded {
+            for (i,file) in plan.files.iter().enumerate(){
+                let choice=plan.choices.get(i).map(|v|format!("  ·  keep {v} version")).unwrap_or_default();
+                panel=panel.child(div().flex().items_center().flex_wrap().gap_2()
+                    .child(chip(file.change.clone(),if file.change=="same"{OK}else{WARN}))
+                    .child(hint(format!("{}{choice}",file.path))));
+            }
+            if reviewing {
+                panel=panel.child(div().flex().child(action("repair-apply",if plan.agent=="resolve"{"Apply choices and recheck"}else{"Back up edits and recheck"},true,cx)));
             }
         }
-        if !plan.agent.is_empty(){
-            let label=match plan.agent.as_str(){"resolve"=>"Compare each proposed version below.","manual"=>"Compare the unique changes before proceeding.","archive"=>"Preserve the edits separately and use the completed branches.","owner"=>"Owner selected the backup plan.",_=>"Run the checks again."};
-            panel=panel.child(hint(format!("{}  {}",label,plan.advice.join(" · "))));
-        }
-        if !plan.files.is_empty(){
-            let key=name.clone();
-            buttons=buttons.child(button(SharedString::from(format!("changes-{name}")), if expanded{"Hide comparison"}else{"Review files"},MUTED)
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.repair_open=if expanded{None}else{Some(key.clone())};cx.notify();})));
-            panel=panel.child(hint(format!("{} files  ·  {} with differing versions",plan.files.len(),plan.files.iter().filter(|f|matches!(f.change.as_str(),"overlap"|"diverged")).count())));
-            if expanded{
-                for (index,f) in plan.files.iter().enumerate(){
-                    panel=panel.child(hint(format!("{}   ·   {}   {}",f.change,f.path,plan.choices.get(index).map(|v|format!("→ keep {v} version")).unwrap_or_default())));
-                }
-            }
-        }
-        panel.child(buttons)
+        panel
     }
 
     pub(super) fn workflows(&self, preview: bool, cx: &mut Context<Self>) -> gpui::Div {

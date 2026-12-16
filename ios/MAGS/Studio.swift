@@ -65,6 +65,10 @@ import SwiftUI
         }
     }
     func suspendDesktops() {
+        repairLoads.values.forEach { $0.task.cancel() }
+        repairLoads.removeAll()
+        repairCache.removeAll()
+        repairRequests.removeAll()
         liveProbe=UUID()
         liveDesktop=nil
         liveDelayed=false
@@ -106,6 +110,95 @@ import SwiftUI
         guard let current=space else { return }
         _ = try? await reviews(in:current)
     }
+    // Immutable, verified previews can be reused while the same session still offers them.
+    private var repairCache:[String:RepairDetail]=[:]
+    private var repairLoads:[String:(id:UUID,task:Task<RepairDetail,Error>)]=[:]
+    func repairDetail(_ offer:RepairOffer,feed:String,scope:String,session:String) async throws->RepairDetail {
+        func live()->Bool {
+            space?.scope==scope && devices.contains{$0.feed==feed && $0.online && $0.session==session && $0.repairs?.contains(offer)==true}
+        }
+        guard live(),offer.valid else {throw Issue.stale}
+        let key=[scope,feed,session,offer.id,offer.stage,offer.digest].joined(separator:"/")
+        if let value=repairCache[key]{return value}
+        if repairLoads[key]==nil {
+            repairLoads[key]=(UUID(),Task {
+                let bytes=try await self.client().object(scope,offer.digest)
+                try Task.checkCancellation()
+                return try offer.verified(bytes)
+            })
+        }
+        guard let load=repairLoads[key] else {throw Issue.stale}
+        defer {if repairLoads[key]?.id==load.id {repairLoads[key]=nil}}
+        let value=try await load.task.value
+        guard live() else{throw Issue.stale}
+        if repairCache.count>=12 {repairCache.removeAll()}
+        repairCache[key]=value
+        return value
+    }
+    struct RepairRequest {
+        let id:UUID, op,session,original,target:String
+        let sent=Date()
+        var receipt:DesktopDevice.Receipt?
+        var error:String?
+        var pending:Bool {error==nil}
+        var progress:String {
+            if receipt==nil {return "Sending request…"}
+            if receipt?.state=="queued" {return "Queued · Waiting for desktop…"}
+            switch op {
+            case "repair-inspect":return "Comparing files…"
+            case "repair-plan":return "Agent reviewing changes…"
+            case "repair-prepare":return "Preparing a backup…"
+            case "repair-apply":return "Applying changes and checking the merge…"
+            case "repair-recheck":return "Checking completed branches…"
+            case "repair-consult":return "Waiting for a second opinion…"
+            default:return "Updating review…"
+            }
+        }
+    }
+    @Published private(set) var repairRequests:[String:RepairRequest]=[:]
+    func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace){
+        let key=owner.feed+"/"+offer.id
+        guard space?.scope==base.scope,let session=owner.session,repairRequests[key]?.pending != true else{return}
+        let id=UUID()
+        repairRequests[key]=RepairRequest(id:id,op:op,session:session,original:offer.digest,target:target.feed)
+        // Keep monitoring if the user navigates away. Never replay an uncertain command.
+        Task {
+            @MainActor func active()->Bool {space?.scope==base.scope && repairRequests[key]?.id==id}
+            do{
+                let reply=try await client().requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id)
+                guard active() else{return}
+                repairRequests[key]?.receipt=reply
+                for pass in 0..<90 {
+                    guard active() else{return}
+                    await pollDesktops()
+                    guard active() else{return}
+                    if !deviceError {
+                        guard let host=devices.first(where:{$0.feed==owner.feed}),host.session==session,host.online,
+                              let dest=devices.first(where:{$0.feed==target.feed}),dest.online,dest.session==target.session
+                        else {throw Issue.stale}
+                        let ack=dest.confirmed(repairRequests[key]?.receipt ?? reply)
+                        if !["queued","started"].contains(ack.state) {
+                            repairRequests[key]?.error=ack.message
+                            return
+                        }
+                        if repairRequests[key]?.receipt?.state != ack.state {repairRequests[key]?.receipt=ack}
+                        let next=host.repairs?.first{$0.id==offer.id && $0.stage != "advice"}
+                        let consulted=dest.repairs?.contains{$0.id==offer.id && $0.stage=="advice" && target.repairs?.contains($0) != true}==true
+                        let completed=next.map{$0.digest != offer.digest && !$0.busy} ?? false
+                        if (op=="repair-consult" ? consulted:completed) || (ack.state=="started" && next==nil && ["repair-apply","repair-recheck"].contains(op)) {
+                            repairRequests[key]=nil
+                            if op=="repair-apply" || op=="repair-recheck" {await sync();await refreshReviewIndex()}
+                            return
+                        }
+                    }
+                    try await Task.sleep(for:.milliseconds(pass<6 ? 850:pass<15 ? 1700:3500))
+                }
+                if active(){repairRequests[key]?.error="Still waiting for a result. Refresh before trying again."}
+            }catch{
+                if active(){repairRequests[key]?.error="Couldn’t confirm the result. Refresh before sending another request."}
+            }
+        }
+    }
     @Published var devices:[DesktopDevice]=[]
     @Published var deviceCheck:Date?
     @Published var deviceError=false
@@ -130,7 +223,7 @@ import SwiftUI
     func monitorDesktops() async {
         while !Task.isCancelled && space != nil {
             await pollDesktops()
-            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil}) ? 3 : 10)) }
+            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : 10)) }
             catch { return }
         }
     }

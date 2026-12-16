@@ -92,7 +92,6 @@ struct WorkflowBoard: View {
                     if studio.devices.contains(where:{!($0.pickups ?? []).isEmpty}){
                         NavigationLink {InterruptedTasks(source:nil)} label:{Label("Interrupted tasks and cloud pickups",systemImage:"icloud.and.arrow.up")}
                     }
-                    NavigationLink {ServiceActivity()} label:{Label("Recent activity",systemImage:"clock.arrow.circlepath")}
                     ForEach(liveOnly) { item in
                         NavigationLink { LiveRunView(initial:item.row) } label: {
                             VStack(alignment:.leading,spacing:4) {
@@ -102,9 +101,6 @@ struct WorkflowBoard: View {
                             }
                         }
                     }
-                }
-                if filter == .all {
-                    NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"waveform").foregroundStyle(Color.linkBlue) }
                 }
                 if filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
             }
@@ -158,7 +154,6 @@ struct WorkflowBoard: View {
             if filter == .all {
                 Section {
                     NavigationLink {List{ DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices")} label:{DesktopStatusLine()}
-                    NavigationLink { ProjectReports() } label:{Label("Project reports",systemImage:"chart.bar.doc.horizontal")}
                 }
             }
             if filter == .backlog { Section("Up next") {
@@ -197,7 +192,16 @@ struct WorkflowBoard: View {
         .navigationTitle(filter == .backlog ? "Backlog" : "Workflows")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if filter != .backlog { ToolbarItem(placement:.topBarTrailing){ NavigationLink("All jobs"){Board()} } }
+            if filter != .backlog {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Menu {
+                        NavigationLink {LiveWorkflows()}label:{Label("Live agent output",systemImage:"waveform")}
+                        NavigationLink {ServiceActivity()}label:{Label("Recent activity",systemImage:"clock.arrow.circlepath")}
+                        NavigationLink {Board()}label:{Label("All jobs",systemImage:"list.bullet")}
+                        NavigationLink {ProjectReports()}label:{Label("Project reports",systemImage:"chart.bar.doc.horizontal")}
+                    }label:{Image(systemName:"ellipsis.circle").accessibilityLabel("Workflow tools")}
+                }
+            }
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
             if filter != .backlog {
@@ -243,9 +247,13 @@ struct WorkflowBoard: View {
         let key=feed.id+"/"+run.id
         let showRetry=Binding<Bool>(get:{desktopRetry==key},set:{if !$0 {desktopRetry=nil}})
         return List {
-            Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
-            Text(run.stateLabel)
-            Text(progress(run)).font(.subheadline)
+            if run.showsMergeChecks,let scope=studio.space?.scope {
+                WorkflowMergeChecks(run:run,feed:feed.id,scope:scope)
+            }else{
+                Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
+                Text(run.stateLabel)
+                Text(progress(run)).font(.subheadline)
+            }
             if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
             else { WorkflowFilm(idea:run.id,feed:feed.id).id(key+"/"+(studio.space?.scope ?? "")) }
             if latest == nil || !studio.onlineFeeds.contains(feed.id) {
@@ -255,9 +263,6 @@ struct WorkflowBoard: View {
             if run.allDone, run.mergeState == "merged", let commit=run.mergeCommit {
                 Text("Merge commit " + String(commit.prefix(10))).font(.system(.caption,design:.monospaced))
             }
-            if run.showsMergeChecks,let scope=studio.space?.scope {
-                WorkflowMergeChecks(run:run,feed:feed.id,scope:scope)
-            }
             if run.gate=="awaiting-approval" {
                 if let scope=studio.space?.scope,let plan=run.plan {
                     DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
@@ -266,10 +271,13 @@ struct WorkflowBoard: View {
                 }
             }
             if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
-                StoredTaskGraph(nodes: run.tasks.map { task in
+                let nodes=run.tasks.map { task in
                     LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
                              deps: task.deps ?? [], summary: task.summary)
-                })
+                }
+                if run.showsMergeChecks {
+                    DisclosureGroup("Task dependencies"){StoredTaskGraph(nodes:nodes)}
+                }else{StoredTaskGraph(nodes:nodes)}
             }
             if run.canRetry {
                 Button("Retry failed tasks on this desktop") { desktopRetry=key }
@@ -279,10 +287,12 @@ struct WorkflowBoard: View {
                     }
             }
             if let message { Text(message).font(.callout) }
-            ForEach(run.tasks) { task in
-                DesktopTaskSummary(run:run,feed:feed.id,task:task,current:latest != nil)
+            if !run.showsMergeChecks {
+                ForEach(run.tasks) { task in
+                    DesktopTaskSummary(run:run,feed:feed.id,task:task,current:latest != nil)
+                }
             }
-        }.navigationTitle(run.displayTitle)
+        }.navigationTitle(run.showsMergeChecks ? "Merge review":run.displayTitle)
     }
     private func load() async {
         guard let base = studio.space else { checkpoint=nil; return }
@@ -844,23 +854,21 @@ struct WorkflowDetail: View {
 
 struct ReviewCenter:View {
     @EnvironmentObject private var studio:Studio
-    @State private var inboxPage=0
-    private var summary:ReviewSummary { studio.reviewSummary }
-    private var index:ReviewIndex? { studio.verifiedReviews }
-    private var cloud:[WorkspaceWorkflow] {
-        (index?.cloud ?? []).filter { item in
-            let waiting=item.value.gate=="merge-needs-review" && !item.value.canClose
-            return item.value.needsReview && inboxPage == (waiting ? 1:0)
-        }
+    @State private var refreshing=false
+    @State private var refreshed:Date?
+    @State private var history=false
+    private var summary:ReviewSummary {studio.reviewSummary}
+    private var index:ReviewIndex? {studio.verifiedReviews}
+    private var cloud:[WorkspaceWorkflow] {(index?.cloud ?? []).filter{$0.value.needsReview}}
+    private func offered(_ feed:DesktopActivity)->[DesktopActivity.Run] {
+        let device=studio.devices.first{$0.feed==feed.feed}
+        return feed.items.filter{$0.waitsForMerge(on:device,feed:feed.feed) || $0.gate=="awaiting-approval"}
+            .sorted {lhs,rhs in
+                let a=lhs.canRepair(on:device,feed:feed.feed),b=rhs.canRepair(on:device,feed:feed.feed)
+                return a != b ? a:lhs.updated>rhs.updated
+            }
     }
-    private func offered(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
-        let ready=studio.devices.first(where:{$0.feed==feed.feed})?.ready == true
-        return feed.items.filter { run in
-            if run.waitsForMerge(on:studio.devices.first{$0.feed==feed.feed},feed:feed.feed) {return inboxPage==1}
-            return run.gate=="awaiting-approval" && inboxPage == (run.plan==nil ? 2 : ready ? 0:1)
-        }
-    }
-    private var desktops:[DesktopActivity] { (index?.desktop ?? []).filter { !offered($0).isEmpty } }
+    private var desktops:[DesktopActivity] {(index?.desktop ?? []).filter{!offered($0).isEmpty}}
     private var reviewed:[Job] {
         studio.jobs.filter { job in
             if let recovery=job.recovery {return recovery.scope==studio.space?.scope && !recovery.pending}
@@ -869,13 +877,15 @@ struct ReviewCenter:View {
     }
     var body:some View {
         List {
-            EditorStrip(labels:["iPhone · \(summary.phone)","Waiting · \(summary.waiting)","Mac · \(summary.mac)","Recent"],index:$inboxPage)
-                .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
-            if inboxPage==1 {
-                Text("These decisions need a Mac to reconnect, a request to finish or a workflow issue to be resolved.").font(.footnote).foregroundStyle(Color.quiet)
-            }
-            if inboxPage==2 {
-                Text("Open MAGS on the Mac for restricted decisions and plans with incomplete details.").font(.footnote).foregroundStyle(Color.quiet)
+            if !history && (summary.total>0 || refreshed != nil) {
+                VStack(alignment:.leading,spacing:5) {
+                    Text(summary.total==1 ? "1 pending review":"\(summary.total) pending reviews").font(.title2.bold())
+                    let counts=[summary.phone>0 ? "\(summary.phone) ready here":nil,summary.waiting>0 ? "\(summary.waiting) waiting":nil,summary.mac>0 ? "\(summary.mac) on desktop":nil].compactMap{$0}
+                    if !counts.isEmpty {Text(counts.joined(separator:" · ")).font(.subheadline).foregroundStyle(Color.quiet)}
+                    if let refreshed,studio.note==nil,!studio.deviceError,studio.reviewError==nil {
+                        Text("Updated "+refreshed.formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(Color.quiet)
+                    }
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top:0,leading:0,bottom:8,trailing:0))
             }
             if studio.deviceError || studio.reviewError != nil || studio.note != nil {
                 Section("Sync status") {
@@ -887,84 +897,81 @@ struct ReviewCenter:View {
             } else if studio.deviceCheck==nil || index==nil {
                 ProgressView("Checking the workspace and connected Macs…")
             }
-            if inboxPage==3 { recent } else { inbox }
+            if history { recent } else { inbox }
         }
-        .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge:.bottom,spacing:0) {
-            if inboxPage==0 && summary.phone>0 {
-                Group {
-                    if let first=cloud.first {
-                        NavigationLink {WorkflowDetail(flow:first)} label:{Label("Review next",systemImage:"arrow.right")}
-                    } else if let job=studio.ready.first {
-                        NavigationLink {Detail(id:job.id)} label:{Label("Review next",systemImage:"arrow.right")}
-                    } else if let feed=desktops.first,let run=offered(feed).first,let plan=run.plan,let scope=studio.space?.scope {
-                        NavigationLink {List{DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)}.navigationTitle(run.title).navigationBarTitleDisplayMode(.inline)} label:{Label("Review next",systemImage:"arrow.right")}
-                    } else if let scope=studio.space?.scope,
-                              let mac=studio.devices.first(where:{$0.ready && !$0.reviewOffers(in:index).isEmpty}),
-                              let session=mac.session,let offer=mac.reviewOffers(in:index).first {
-                        NavigationLink {
-                            MacMergeReview(feed:mac.feed,scope:scope,session:session,offer:offer)
-                                .id(scope+mac.feed+session+offer.digest)
-                        } label:{Label("Review merge",systemImage:"arrow.triangle.merge")}
-                    }
-                }.buttonStyle(EditorButton(primary:true)).padding(12).background(Color.chrome)
+        .navigationTitle(history ? "Recent decisions":"Review").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement:.topBarLeading){
+                Button{history.toggle()}label:{Image(systemName:history ? "tray":"clock.arrow.circlepath")}
+                    .accessibilityLabel(history ? "Pending reviews":"Recent decisions")
+            }
+            ToolbarItem(placement:.topBarTrailing) {
+                Button {Task{await refresh()}}label:{
+                    if refreshing {ProgressView()}else{Image(systemName:"arrow.clockwise")}
+                }.accessibilityLabel("Refresh pending decisions").disabled(refreshing)
             }
         }
-        .toolbar { ToolbarItem(placement:.topBarTrailing) {
-            Button { Task { await refresh() } } label:{ Image(systemName:"arrow.clockwise") }
-                .accessibilityLabel("Refresh pending decisions")
-        } }
-        .refreshable { await refresh() }
+        .refreshable {await refresh()}
         .scrollContentBackground(.hidden).background(Color.ink)
     }
     private func refresh() async {
+        guard !refreshing else{return}
+        refreshing=true;defer{refreshing=false}
+        async let desktops:Void=studio.pollDesktops()
         await studio.sync()
-        await studio.pollDesktops()
         await studio.refreshReviewIndex()
+        await desktops
+        refreshed=Date()
     }
     @ViewBuilder private var inbox:some View {
-        if [summary.phone,summary.waiting,summary.mac][min(inboxPage,2)]==0,studio.deviceCheck != nil,index != nil,!studio.deviceError,studio.reviewError==nil,studio.note==nil {
-            ContentUnavailableView(summary.total==0 ? "You’re caught up" : "No decisions in this tab",systemImage:"checkmark.circle",description:Text("New requests appear here as the workspace syncs."))
+        if summary.total==0,studio.deviceCheck != nil,index != nil,!studio.deviceError,studio.reviewError==nil,studio.note==nil {
+            ContentUnavailableView("You’re caught up",systemImage:"checkmark.circle",description:Text("New requests will appear here."))
         }
-        if studio.devices.contains(where:{ $0.hasRequests(on:inboxPage,index:studio.verifiedReviews) }) {DesktopControlSection(reviewsOnly:true,inboxPage:inboxPage)}
         if let scope=studio.space?.scope {
             ForEach(desktops) { feed in
-                Section(studio.devices.first(where:{$0.feed==feed.feed})?.name ?? "Paired Mac · "+feed.feed.prefix(4).uppercased()) {
-                    ForEach(offered(feed)) { run in
+                let device=studio.devices.first{$0.feed==feed.feed}
+                Section(studio.desktopName(feed.feed)){
+                    ForEach(offered(feed)){run in
+                        let repair=device?.repairs?.first{$0.id==run.id && $0.stage != "advice"}
                         NavigationLink {
                             List {
-                                Text(run.displayTitle).font(.title2.bold())
                                 if run.showsMergeChecks {
                                     WorkflowMergeChecks(run:run,feed:feed.feed,scope:scope)
-                                    ForEach(run.tasks) { task in
-                                        DesktopTaskSummary(run:run,feed:feed.feed,task:task,current:true)
-                                    }
-                                } else if let plan=run.plan {
+                                }else if let plan=run.plan{
                                     DesktopReview(run:run,plan:plan,feed:feed.feed,scope:scope)
-                                } else {
-                                    Label("Open this plan on the Mac to see all of its details.",systemImage:"macbook")
-                                }
+                                }else{Label("Open this plan on the desktop for full details.",systemImage:"desktopcomputer")}
                             }.scrollContentBackground(.hidden).background(Color.ink)
-                            .navigationTitle(run.showsMergeChecks ? "Merge checks" : "Mac blueprint").navigationBarTitleDisplayMode(.inline)
-                        } label: {
-                            VStack(alignment:.leading,spacing:6) {
-                                Label(run.displayTitle,systemImage:run.mergeBlocked ? "exclamationmark.shield" : "list.bullet.rectangle").font(.headline)
-                                if run.mergeBlocked {Text("Merge blocked · Review checks").foregroundStyle(.orange)}
-                                else if run.showsMergeChecks {Text("Waiting for a merge offer · Review checks").foregroundStyle(.secondary)}
-                                else if run.plan==nil {Text("Review on Mac").foregroundStyle(.orange)}
-                                else if studio.devices.first(where:{$0.feed==feed.feed})?.ready != true {
-                                    Text("Waiting for the Mac").foregroundStyle(.orange)
-                                } else {Text("Approve, request changes or reject").foregroundStyle(Color.signal)}
-                            }.font(.callout)
+                                .navigationTitle(run.showsMergeChecks ? "Merge review":"Blueprint").navigationBarTitleDisplayMode(.inline)
+                        }label:{
+                            VStack(alignment:.leading,spacing:8){
+                                if run.mergeBlocked {
+                                    Label("Merge blocked",systemImage:"exclamationmark.triangle.fill").font(.caption.bold()).foregroundStyle(.orange)
+                                }
+                                Text(run.displayTitle).font(.headline)
+                                if device?.online != true {Label("Waiting for desktop",systemImage:"clock").foregroundStyle(Color.quiet)}
+                                else if run.manualPause==true {Text("Workflow paused").foregroundStyle(Color.quiet)}
+                                else if let pending=studio.repairRequests[feed.feed+"/"+run.id],pending.pending {
+                                    HStack{ProgressView();Text(pending.progress)}
+                                } else if run.mergeBlocked {
+                                    Label(repair?.inboxLabel ?? "View merge checks",systemImage:repair?.busy==true ? "clock":"doc.text.magnifyingglass").foregroundStyle(Color.linkBlue)
+                                }else if run.showsMergeChecks {Text("Waiting for merge checks").foregroundStyle(Color.quiet)}
+                                else if run.plan==nil {Text("Review on desktop").foregroundStyle(.orange)}
+                                else {Text("Review plan").foregroundStyle(Color.signal)}
+                            }.font(.subheadline).padding(.vertical,5)
+                        }.task(id:(device?.session ?? "")+(repair?.digest ?? "")){
+                            if let session=device?.session,let repair,run.mergeBlocked,!repair.busy {
+                                _=try? await studio.repairDetail(repair,feed:feed.feed,scope:scope,session:session)
+                            }
                         }
                     }
-                }
+                }.listRowBackground(Color.panel)
             }
         }
+        if studio.devices.contains(where:{$0.hasRequests(on:nil,index:index)}){DesktopControlSection(reviewsOnly:true)}
         if !cloud.isEmpty {
             Section("Cloud workflows") { ForEach(cloud) { flowRow($0) } }.listRowBackground(Color.panel)
         }
-        if inboxPage==0 && !studio.ready.isEmpty {
+        if !studio.ready.isEmpty {
             Section("Project results") {
                 ForEach(studio.ready) { job in
                     NavigationLink { Detail(id:job.id) } label: {
@@ -976,12 +983,6 @@ struct ReviewCenter:View {
                     }
                 }
             }
-        }
-        Section {
-            NavigationLink { List {DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices").navigationBarTitleDisplayMode(.inline) } label: { DesktopStatusLine() }
-            NavigationLink { LiveWorkflows() } label: { Label("Live workflows and agent output",systemImage:"point.3.connected.trianglepath.dotted") }
-        } footer: {
-            Text("Both devices sign in to this workspace through MAGS. A Mac action needs that Mac online. Cloud reviews work independently.")
         }
     }
     private func flowRow(_ flow:WorkspaceWorkflow)->some View {
@@ -1056,7 +1057,7 @@ struct DesktopStatusLine:View {
 private extension DesktopDevice {
     func hasRequests(on page:Int?,index:ReviewIndex?) -> Bool {
         guard pendingReviews>0 else {return false}
-        guard let page else {return true}
+        guard let page else {return pendingReviews>hiddenMergeCount(in:index)}
         let local=(tool?.local==true ? 1:0)+(merges?.local ?? 0)+(assets?.local ?? 0)
         return page==2 ? local>0 : (pendingReviews-hiddenMergeCount(in:index)>local && page==(ready ? 0:1))
     }
@@ -1654,6 +1655,7 @@ private struct MergeCheckRows:View {
 private struct MergeRecovery:View {
     @EnvironmentObject private var studio:Studio
     let feed,scope,idea:String
+    let paused:Bool
     @State private var detail:RepairDetail?
     @State private var loaded=""
     @State private var status=""
@@ -1661,16 +1663,21 @@ private struct MergeRecovery:View {
     @State private var approval:RepairOffer?
     @State private var showApproval=false
     @State private var destination=""
-    @State private var receipt:DesktopDevice.Receipt?
-    @State private var receiptFeed=""
     @State private var advice=""
     @State private var cloudJob=""
-    @State private var showFiles=false
-    private var host:DesktopDevice?{
+    @State private var expanded=""
+    @State private var showAll=false
+    @State private var showOptions=false
+    @State private var search=""
+    @State private var previousSnapshot=""
+    @State private var unchanged=false
+    @State private var reload=0
+    private var host:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first{$0.feed==feed}:nil
     }
     private var offer:RepairOffer? {host?.repairs?.first{$0.id==idea && $0.stage != "advice"}}
-    private var verified:RepairDetail? {loaded==offer?.digest ? detail:nil}
+    private var verified:RepairDetail? {loaded==revision ? detail:nil}
+    private var request:Studio.RepairRequest? {studio.repairRequests[feed+"/"+idea]}
     private var target:String {destination.isEmpty ? feed:destination}
     private var peers:[DesktopDevice] {studio.devices.filter{$0.online && $0.feed != feed && $0.repairs != nil}}
     private var revision:String { [scope,feed,idea,host?.session ?? "",offer?.digest ?? ""].joined(separator:"|") }
@@ -1679,131 +1686,218 @@ private struct MergeRecovery:View {
               let draft=try? v.consultation(in:base,profile:profile),profile.permits(draft) else{return nil}
         return draft
     }
-    private var latest:DesktopDevice.Receipt?{
-        guard let ticket=receipt else{return nil}
-        return studio.devices.first{$0.feed==receiptFeed}?.confirmed(ticket) ?? ticket
+    private var canSend:Bool {
+        !paused && host?.ready==true && !submitting && offer?.busy==false &&
+        offer?.stage != "passed" && request?.pending != true && verified != nil
     }
-    private var canSend:Bool {host?.ready==true && !submitting && offer?.busy==false && latest?.state != "queued"}
     var body:some View {
-        Section {
-            Label(studio.desktopName(feed),systemImage:"desktopcomputer").font(.headline)
-            if host?.online != true {
-                Text("Waiting for the owning desktop to reconnect. Your tasks and any saved plan are preserved.")
-            }else if let v=verified,let offer{
-                Text(v.explanation).font(.subheadline)
-                if v.qa{Label("QA reported a failed verdict. Check the QA task before merging.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)}
-                if let backup=v.backup{
-                    DisclosureGroup("Local Git backup"){
-                        Text(backup).font(.caption.monospaced()).textSelection(.enabled)
-                        Text("The original edits remain recoverable on the owning desktop.").font(.footnote)
-                    }
-                }
-                if offer.busy{
-                    ProgressView(offer.stage=="checking" ? "Rechecking merge…":"Inspecting the changes…")
-                }else{
-                    if ["interrupted","failed","remaining"].contains(v.stage){
-                        Label(v.stage=="interrupted" ? "Interrupted. Inspect current files to continue.":v.stage=="failed" ? "Recovery stopped. Inspect again or check the desktop log.":"A check still needs attention.",systemImage:"exclamationmark.circle")
-                            .font(.footnote).foregroundStyle(.orange)
-                    }
-                    if !v.files.isEmpty{
-                        Button {showFiles=true} label:{
-                            Label("Compare \(v.files.count) files",systemImage:"doc.on.doc")
-                        }
-                    }
-                    if !v.recommendation.isEmpty{
-                        Text(v.recommendation).font(.subheadline)
-                        if !v.findings.isEmpty{Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)}
-                    }
-                    if v.stage=="review"{
-                        Text(v.agent=="resolve" ? "Apply the selected file versions to the role branch and keep both parent commits. A final project merge still requires review.":"Save every listed edit in a local Git backup, set those edits aside and check the completed branches. The final project merge remains a separate decision.").font(.footnote)
-                        Button{showFiles=true} label:{Label("Review proposed repair",systemImage:"checklist")}.disabled(!canSend)
-                        Button("Dismiss plan"){send("repair-dismiss")}.disabled(!canSend)
-                    }else{
-                        Button{send("repair-inspect")} label:{Label("Inspect conflicts",systemImage:"doc.text.magnifyingglass")}.disabled(!canSend)
-                        if !v.files.isEmpty && v.reason=="edits"{
-                            Button{send("repair-prepare")} label:{Label("Prepare a backup plan",systemImage:"archivebox")}.disabled(!canSend)
-                        }
-                    }
-                    agent(v)
-                    Button{send("repair-recheck")} label:{Label("Recheck merge",systemImage:"arrow.triangle.2.circlepath")}.disabled(!canSend)
-                }
-            }else if offer != nil && loaded != offer?.digest{
-                ProgressView("Loading recovery options…")
-            }else{
-                Text(offer==nil ? "This desktop hasn’t offered a repair yet. Open MAGS 49 or later on the owning computer.":"The recovery details couldn’t be verified. Refresh checks to try again.").font(.footnote)
+        Group {
+            if paused {
+                Label("Resume the workflow to review this merge.",systemImage:"pause.circle")
+            } else if studio.deviceError {
+                Label("Couldn’t reach the service. Refresh to reconnect.",systemImage:"wifi.exclamationmark")
+            } else if host?.online != true {
+                Label("Waiting for the owning desktop to reconnect. Your work is saved.",systemImage:"desktopcomputer.trianglebadge.exclamationmark")
+            } else if let request,request.pending {
+                progress(offer?.stage=="checking" ? "Checking the merge…":offer?.stage=="working" && request.receipt?.state != "started" ? "Review in progress…":request.progress, since:request.sent)
+            } else if submitting {
+                progress("Sending to cloud…")
+            } else if let o=offer,o.busy || o.stage=="passed" {
+                progress(o.inboxLabel)
+            } else if let v=verified,let o=offer {
+                summary(v)
+                if let error=request?.error,request?.original==o.digest {Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)}
+                if host?.ready != true {progress("Waiting for the desktop to finish its last request…")}
+                if !status.isEmpty {Text(status).font(.footnote)}
+                if !advice.isEmpty {Text(advice).font(.footnote)}
+                controls(v,o)
+            } else if offer != nil && loaded != revision {
+                progress("Reading the comparison…")
+            } else if offer != nil {
+                Button("Couldn’t verify the comparison. Try again"){reload+=1}
+            } else {
+                Text("Waiting for a repair option from this desktop. Keep MAGS open and check its connection.").font(.footnote)
             }
-            if let last=latest{Text(last.message).font(.footnote).foregroundStyle(.secondary)}
-            if !status.isEmpty{Text(status).font(.footnote)}
-            if !advice.isEmpty{Text(advice).font(.footnote)}
-        } header:{Text("Merge recovery")} footer:{
-            Text("Only the owning desktop can change its working files. Completed tasks stay done. Review and failure notifications follow your alert settings.")
-        }.task(id:revision){await load()}
-        .task(id:peerKey){await loadAdvice()}
-        .sheet(isPresented:$showFiles){comparison}
-    }
-    @ViewBuilder private func agent(_ v:RepairDetail)->some View{
-        Picker("Review on",selection:$destination){
-            Text(studio.desktopName(feed)+" · Owner").tag("")
-            ForEach(peers){d in Text(studio.desktopName(d.feed)).tag(d.feed)}
-            if cloudDraft != nil{Text("Cloud · Advice only").tag("cloud")}
         }
-        if target != feed{
-            Text(target=="cloud" ? "A cloud agent reviews the synced checkpoint and file list. Usage may be billed. Find its report in cloud tasks.":"Ask another connected desktop for a read-only second opinion.").font(.caption).foregroundStyle(.secondary)
+        .task(id:revision+String(reload)){await load()}
+        .task(id:peerKey+revision+target){await loadAdvice()}
+        .onChange(of:revision){_,_ in
+            approval=nil;showApproval=false;showAll=false;search="";showOptions=false
+            if cloudJob.isEmpty { status="" }
         }
-        Button{
-            if target=="cloud"{Task{await cloud()}}
-            else{send(target==feed ? "repair-plan":"repair-consult")}
-        }label:{Label(target==feed ? "Fix with agent":"Request second opinion",systemImage:"wand.and.stars")}
-        .disabled(!canSend || (target=="cloud" && (cloudDraft==nil || !cloudJob.isEmpty)) || (target != "cloud" && target != feed && !peers.contains{$0.feed==target && $0.ready}))
     }
-    private var comparison:some View{
-        NavigationStack {
-            List{
-                if let v=verified,let o=offer{
-                    Section{
-                        Text(v.explanation)
-                        if !v.recommendation.isEmpty{Text(v.recommendation)}
-                        Text("Local and task IDs identify the exact file contents. Different IDs require review.").font(.footnote).foregroundStyle(.secondary)
+    private func progress(_ message:String,since:Date?=nil)->some View {
+        HStack(spacing:12){
+            ProgressView().tint(.linkBlue)
+            VStack(alignment:.leading,spacing:4){
+                HStack {
+                    Text(message).font(.subheadline.weight(.semibold))
+                    if let since {Text(since,style:.timer).font(.caption.monospacedDigit()).foregroundStyle(Color.quiet).fixedSize()}
+                }
+                Text("You can leave this screen. Completed tasks stay saved.").font(.caption).foregroundStyle(Color.quiet)
+            }
+        }.accessibilityElement(children:.combine).accessibilityAddTraits(.updatesFrequently)
+    }
+    private func summary(_ v:RepairDetail)->some View {
+        VStack(alignment:.leading,spacing:8) {
+            if v.stage=="manual" {
+                Label("Agent review complete",systemImage:"checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
+            }
+            if v.stage=="inspected" {
+                Label(unchanged ? "Inspection complete · No changes since last scan":"Inspection complete",systemImage:"checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
+            } else if ["failed","interrupted","remaining"].contains(v.stage) {
+                Label(v.stage=="remaining" ? "A check still needs attention":"Review stopped. Inspect the current files to continue.",systemImage:"exclamationmark.circle").foregroundStyle(.orange)
+            }
+            Text(v.explanation).font(.subheadline)
+            if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
+            if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
+            if !v.findings.isEmpty {Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)}
+            if v.stage=="inspected" && v.files.isEmpty {Text("No affected files found. Recheck the merge or inspect the desktop log.").font(.footnote)}
+        }.padding(.vertical,3)
+    }
+    @ViewBuilder private func controls(_ v:RepairDetail,_ o:RepairOffer)->some View {
+        let open=expanded==revision
+        let reviewing=v.stage=="review"
+        let manual=v.primaryAction=="files"
+        if (!reviewing && !manual) || !open {
+            VStack(alignment:.leading,spacing:7) {
+                Button {
+                    if reviewing || manual {expanded=revision;showAll=reviewing;search=""}
+                    else {send(v.primaryAction)}
+                } label: {
+                    switch v.primaryAction {
+                    case "files":Label("Review \(v.files.count) files",systemImage:"doc.on.doc")
+                    case "review":Label("Review proposed changes",systemImage:"checklist")
+                    case "repair-inspect":Label("Inspect conflicts",systemImage:"doc.text.magnifyingglass")
+                    case "repair-recheck":Label("Recheck merge",systemImage:"arrow.triangle.2.circlepath")
+                    default:Label("Fix with agent",systemImage:"wand.and.stars")
                     }
-                    Section("Affected files · \(v.files.count)"){
-                        ForEach(v.files){f in
-                            DisclosureGroup{
-                                Text("Local   "+(f.local ?? "Deleted")).textSelection(.enabled)
-                                Text("Task    "+(f.committed ?? "Missing")).textSelection(.enabled)
-                            }label:{
-                                VStack(alignment:.leading,spacing:4){
-                                    Text(f.path).font(.subheadline).textSelection(.enabled)
-                                    Text(f.label).font(.caption).foregroundStyle(.secondary)
-                                    if v.agent=="resolve",let index=v.files.firstIndex(where:{$0.path==f.path}),v.choices.indices.contains(index){
-                                        Text(v.choices[index]=="task" ? "Keep completed task version":"Keep current role version").font(.caption.bold()).foregroundStyle(.blue)
-                                    }
-                                }
-                            }.font(.caption.monospaced())
+                }.buttonStyle(EditorButton(primary:true)).disabled(!reviewing && !manual && !canSend)
+                Text(manual ? "Combine unique edits on the desktop, then recheck the merge." : reviewing ? "Check the proposed changes before deciding." : v.primaryAction=="repair-plan" ? "Get a proposal on this desktop. You decide what to apply." : v.primaryAction=="repair-recheck" ? "Runs merge checks only. Completed tasks stay done." : "Compare local files with completed work. No files will change.")
+                    .font(.caption).foregroundStyle(Color.quiet)
+            }.padding(.vertical,3)
+        }
+        if !v.files.isEmpty {
+            if (!reviewing && !manual) || open {
+                Button {
+                    expanded=open ? "":revision;showAll=reviewing;search=""
+                } label:{
+                    HStack {
+                        Image(systemName:"doc.on.doc")
+                        VStack(alignment:.leading,spacing:3){
+                            Text("\(v.files.count) files compared").font(.subheadline.bold())
+                            Text("\(v.different) differ · \(v.files.count-v.different) match").font(.caption).foregroundStyle(Color.quiet)
                         }
+                        Spacer()
+                        Image(systemName:open ? "chevron.up":"chevron.down").font(.caption.bold())
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityValue(open ? "Expanded":"Collapsed")
+            }
+            if open {
+                comparison(v,o)
+                if manual {
+                    VStack(alignment:.leading,spacing:6){
+                        Text("After combining any unique edits on the desktop, run the checks again.").font(.footnote).foregroundStyle(Color.quiet)
+                        Button("Recheck merge"){send("repair-recheck")}.buttonStyle(EditorButton(primary:true)).disabled(!canSend)
                     }
-                    if v.stage=="review"{
-                        Section{
-                            Button(v.agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"){approval=o;showApproval=true}.disabled(!canSend)
-                            .confirmationDialog(v.agent=="resolve" ? "Apply the reviewed choices on "+studio.desktopName(feed)+"?":"Set aside all \(v.files.count) edits on \(studio.desktopName(feed))?",isPresented:$showApproval,titleVisibility:.visible){
-                                Button(v.agent=="resolve" ? "Apply choices and recheck":"Save backup and recheck"){guard let a=approval,a==offer else{status="The review changed. Inspect again.";return};showFiles=false;send("repair-apply",expected:a)}
-                                Button("Cancel",role:.cancel){}
-                            }message:{Text(v.agent=="resolve" ? "Both parent commits are preserved. Only the reviewed versions will be used. No final merge is approved.":"Use the completed task commits for integration. The listed edits will be saved separately on this desktop. No project merge is approved.")}
-                        }
+                }
+            }
+        }
+        DisclosureGroup(isExpanded:$showOptions) {
+            if reviewing {
+                Button("Dismiss proposal",role:.destructive){send("repair-dismiss")}.disabled(!canSend)
+            }else{
+                if v.primaryAction != "repair-inspect" {
+                    Button("Inspect again"){send("repair-inspect")}.disabled(!canSend)
+                }
+                if v.primaryAction != "repair-recheck" && !(manual && open) {
+                    Button("Recheck merge"){send("repair-recheck")}.disabled(!canSend)
+                }
+                if v.primaryAction != "repair-plan" {
+                    Button(manual ? "Ask the agent again":"Fix with agent"){send("repair-plan")}.disabled(!canSend)
+                }
+                if !v.files.isEmpty && v.reason=="edits" {
+                    VStack(alignment:.leading,spacing:5) {
+                        Button("Prepare a backup without an agent"){send("repair-prepare")}.disabled(!canSend)
+                        Text("Preview a plan to set local edits aside. Nothing moves until you confirm.").font(.caption).foregroundStyle(Color.quiet)
                     }
-                }else{Text("The comparison changed. Close and reopen to review the current version.")}
-            }.navigationTitle("Review changes").navigationBarTitleDisplayMode(.inline)
-                .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){showFiles=false}}}
+                }
+            }
+            if !peers.isEmpty || cloudDraft != nil {secondOpinion}
+            if let backup=v.backup {
+                Text("Saved Git backup\n"+backup).font(.caption.monospaced()).textSelection(.enabled)
+            }
+        } label:{Label("More options",systemImage:"ellipsis.circle").font(.subheadline)}
+    }
+    private var secondOpinion:some View {
+        Group {
+            Picker("Second opinion",selection:$destination){
+                Text("Choose reviewer").tag("")
+                ForEach(peers){d in Text(studio.desktopName(d.feed)).tag(d.feed)}
+                if cloudDraft != nil{Text("Cloud").tag("cloud")}
+            }
+            if target != feed {
+                Text(target=="cloud" ? "Cloud review uses the synced checkpoint and file list. Usage may be billed. Find the report in cloud tasks.":"This desktop can advise without changing the owner’s files.").font(.caption).foregroundStyle(Color.quiet)
+                Button("Request second opinion"){
+                    if target=="cloud"{Task{await cloud()}}else{send("repair-consult")}
+                }.disabled(!canSend || (target=="cloud" ? cloudDraft==nil || !cloudJob.isEmpty : !peers.contains{$0.feed==target && $0.ready}))
+            }
         }
     }
-    private func load() async{
+    @ViewBuilder private func comparison(_ v:RepairDetail,_ o:RepairOffer)->some View {
+        let reviewing=v.stage=="review"
+        let indices=v.files.indices.filter{search.isEmpty || v.files[$0].path.localizedCaseInsensitiveContains(search)}
+        let shown=showAll || !search.isEmpty ? indices:Array(indices.prefix(4))
+        if reviewing {
+            Text(v.agent=="resolve" ? "Check each selected version. Both parent commits are preserved.":"Every listed edit will be saved separately on this desktop. Only completed task commits will be checked.").font(.footnote)
+        } else if v.files.count>4 {
+            TextField("Find a file",text:$search).textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        if shown.isEmpty {Text("No files match your search.").font(.footnote)}
+        ForEach(shown,id:\.self) {i in
+            let file=v.files[i]
+            DisclosureGroup {
+                Text(file.path).font(.caption).textSelection(.enabled)
+                Text("Local   "+(file.local ?? "Deleted")+"\nTask    "+(file.committed ?? "Missing")).font(.caption.monospaced()).textSelection(.enabled)
+            }label:{
+                VStack(alignment:.leading,spacing:4){
+                    Text((file.path as NSString).lastPathComponent).font(.subheadline.weight(.medium))
+                    Text(file.label).font(.caption).foregroundStyle(file.change=="same" ? Color.signal:Color.quiet)
+                    if v.agent=="resolve",v.choices.indices.contains(i){
+                        Text(v.choices[i]=="task" ? "Keep task version":"Keep current version").font(.caption.bold()).foregroundStyle(Color.linkBlue)
+                    }
+                }
+            }
+        }
+        if !reviewing && search.isEmpty && v.files.count>4 {
+            Button(showAll ? "Show fewer files":"Show all \(v.files.count) files"){showAll.toggle()}
+        }
+        if reviewing {
+            Button(v.agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"){approval=o;showApproval=true}
+                .buttonStyle(EditorButton(primary:true)).disabled(!canSend)
+                .confirmationDialog(v.agent=="resolve" ? "Apply the reviewed choices on "+studio.desktopName(feed)+"?":"Set aside all \(v.files.count) edits on \(studio.desktopName(feed))?",isPresented:$showApproval,titleVisibility:.visible){
+                    Button(v.agent=="resolve" ? "Apply choices and recheck":"Save backup and recheck"){
+                        guard let a=approval,a==offer else{status="The review changed. Inspect again.";return}
+                        send("repair-apply",expected:a)
+                    }
+                    Button("Cancel",role:.cancel){}
+                }message:{Text(v.agent=="resolve" ? "Both parent commits are preserved. Only the reviewed versions will be used. No final merge is approved.":"Use the completed task commits for integration. The listed edits will be saved separately on this desktop. No project merge is approved.")}
+        }
+    }
+    private func load() async {
         let key=revision
-        detail=nil;loaded=""
-        guard let o=offer else{return}
+        guard let o=offer,!o.busy,let session=host?.session else{return}
         do{
-            let bytes=try await studio.client().object(scope,o.digest)
+            let value=try await studio.repairDetail(o,feed:feed,scope:scope,session:session)
             guard !Task.isCancelled,key==revision else{return}
-            detail=try o.verified(bytes);loaded=o.digest
-        }catch{if key==revision && !Task.isCancelled{loaded=o.digest}}
+            if value.stage=="inspected" && loaded != key {
+                unchanged = !previousSnapshot.isEmpty && previousSnapshot==value.snapshot
+                previousSnapshot=value.snapshot
+                expanded=key
+            }
+            detail=value;loaded=key
+        }catch{if key==revision && !Task.isCancelled{detail=nil;loaded=key}}
     }
     private var peerKey:String{
         guard let d=peers.first(where:{$0.feed==target}) else{return ""}
@@ -1819,16 +1913,11 @@ private struct MergeRecovery:View {
     private func send(_ op:String,expected:RepairOffer?=nil){
         guard canSend,let device=host,let o=offer,let v=verified,let base=studio.space,base.scope==scope,
               expected==nil || expected==o,op != "repair-apply" || (expected==o && v.stage=="review"),
-              let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{return}
-        submitting=true;status="";let ticket=UUID()
-        Task{
-            defer{submitting=false}
-            do{
-                let reply=try await studio.client().requestRepair(op,offer:o,owner:device,target:dest,in:base,ticket:ticket)
-                receipt=reply;receiptFeed=dest.feed
-            }catch{status="Couldn’t confirm this request. Check the latest result before trying again."}
-            await studio.pollDesktops()
+              let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{
+            status="The review changed. Refresh before trying again.";return
         }
+        showOptions=false;status=""
+        studio.sendRepair(op,offer:o,owner:device,target:dest,base:base)
     }
     private func cloud()async{
         guard !submitting,let draft=cloudDraft,cloudJob.isEmpty else{return}
@@ -1860,59 +1949,83 @@ struct WorkflowMergeChecks:View {
         [scope,feed,run.id,entry?.blob?.h ?? "-",current?.mergeState ?? "-"].joined(separator:"/")
     }
     private var evidence:MergeSnapshot? {loaded==version ? snapshot:nil}
+    @State private var refreshing=false
+    @State private var refreshed:Date?
+    @State private var retry=0
     var body:some View {
+        let active=current ?? run
         Section {
+            VStack(alignment:.leading,spacing:9){
+                HStack {
+                    Label(active.mergeBlocked ? "Merge blocked":active.stateLabel,systemImage:active.mergeBlocked ? "exclamationmark.triangle.fill":"arrow.triangle.merge")
+                        .foregroundStyle(active.mergeBlocked ? Color.orange:Color.signal)
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Button {Task{await refresh()}} label:{
+                        if refreshing {ProgressView().frame(width:44,height:44)}
+                        else {Image(systemName:"arrow.clockwise").frame(width:44,height:44).contentShape(Rectangle())}
+                    }.buttonStyle(.borderless).accessibilityLabel("Refresh merge status").disabled(refreshing || studio.space?.scope != scope)
+                }
+                Text(active.displayTitle).font(.headline)
+                Label(studio.desktopName(feed)+" · \(active.tasks.count) tasks complete",systemImage:"desktopcomputer")
+                    .font(.caption).foregroundStyle(Color.quiet)
+                if let refreshed {
+                    Text(problem || studio.deviceError || studio.note != nil ? "Refresh incomplete. Pull down to try again.":"Refreshed "+refreshed.formatted(date:.omitted,time:.standard))
+                        .font(.caption).foregroundStyle(Color.quiet)
+                }
+            }.padding(.bottom,5)
             if let offer=current?.mergeOffer(on:device,feed:feed),let session=device?.session {
                 NavigationLink {
                     MacMergeReview(feed:feed,scope:scope,session:session,offer:offer)
                         .id(scope+feed+session+offer.digest)
-                } label: {
-                    VStack(alignment:.leading,spacing:5) {
-                        Label("Review changes and merge",systemImage:"arrow.triangle.merge").font(.headline)
-                        Text("Verify the files and both commits before approving.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } else if (current ?? run).mergeBlocked {
-                Label("Merge blocked · Completed tasks are preserved",systemImage:"lock.shield").foregroundStyle(.orange)
+                }label:{Label("Review changes and merge",systemImage:"arrow.triangle.merge").font(.headline)}
+            } else if active.mergeBlocked {
+                MergeRecovery(feed:feed,scope:scope,idea:run.id,paused:active.manualPause==true)
+                    .id(scope+feed+run.id+String(retry))
+            } else if active.mergeState=="merged" {
+                Label("Merged on "+studio.desktopName(feed),systemImage:"checkmark.circle").foregroundStyle(Color.signal)
             } else if current==nil || device?.online != true {
-                Label("Last synced results. Reconnect the paired desktop to approve.",systemImage:"clock")
+                Label("Last synced results. Reconnect the owning desktop to approve.",systemImage:"clock")
             } else if current?.manualPause==true {
                 Label("Resume this workflow before merging.",systemImage:"pause.circle")
             } else {
-                Label("Waiting for a verified merge offer. Check the desktop for local edits or required team reviews.",systemImage:"lock.shield")
+                Label("Waiting for the desktop to verify the merge.",systemImage:"clock")
             }
             if let record=evidence {
-                if record.state == .stale || (record.state == .blocked) != (current ?? run).mergeBlocked {
-                    Label("Earlier check results. Refresh for the current revision.",systemImage:"clock.arrow.circlepath")
-                        .foregroundStyle(.orange)
-                }
-                MergeCheckRows(rows:record.rows)
-                if let time=record.checked {
-                    LabeledContent("Checked") {
-                        Text(Date(timeIntervalSince1970:Double(time)/1000).formatted(date:.abbreviated,time:.shortened))
-                    }.font(.footnote)
-                }
-                if let base=record.base,let head=record.head {
-                    DisclosureGroup("Checked commits") {
-                        Text("Project\n"+base+"\n\nIntegration\n"+head)
-                            .font(.caption.monospaced()).textSelection(.enabled)
+                DisclosureGroup {
+                    if record.state == .stale || (record.state == .blocked) != active.mergeBlocked {
+                        Label("Earlier results. Refresh to check the current revision.",systemImage:"clock.arrow.circlepath").foregroundStyle(.orange)
                     }
-                }
-            } else if loaded != version {
+                    MergeCheckRows(rows:record.rows)
+                    if let time=record.checked {
+                        LabeledContent("Checked"){Text(Date(timeIntervalSince1970:Double(time)/1000).formatted(date:.abbreviated,time:.shortened))}.font(.footnote)
+                    }
+                    if let base=record.base,let head=record.head {
+                        Text("Project\n"+base+"\n\nIntegration\n"+head).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }label:{Label("Merge checks · \(record.rows.count)",systemImage:"checklist").font(.subheadline)}
+            }else if loaded != version {
                 ProgressView("Reading checks…")
-            } else {
-                Text(problem ? "Couldn’t verify the report for this desktop." : "Detailed results haven’t synced yet. You can still inspect the completed tasks below.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            }else{
+                Text(problem ? "Couldn’t verify the latest checks. Refresh to retry.":"Waiting for detailed checks to sync.").font(.footnote).foregroundStyle(Color.quiet)
             }
-            Button { Task { await studio.sync(); await studio.pollDesktops(); await load() } } label:{
-                Label("Refresh checks",systemImage:"arrow.clockwise")
-            }.disabled(studio.space?.scope != scope)
-        } header:{Text("Merge checks")} footer:{
-            Text("Refresh downloads the latest results. Recheck merge runs the checks on the owning desktop.")
-        }.task(id:version){await load()}
-        if (current ?? run).mergeBlocked{
-            MergeRecovery(feed:feed,scope:scope,idea:run.id).id(scope+feed+run.id)
-        }
+            DisclosureGroup {
+                ForEach(active.tasks) { task in
+                    DesktopTaskSummary(run:active,feed:feed,task:task,current:current != nil)
+                }
+            }label:{Label("Completed tasks · \(active.tasks.count)",systemImage:"checkmark.circle").font(.subheadline)}
+        }.listRowBackground(Color.panel).task(id:version){await load()}
+    }
+    private func refresh()async{
+        guard !refreshing else{return}
+        refreshing=true;defer{refreshing=false}
+        async let desktops:Void=studio.pollDesktops()
+        await studio.sync()
+        await studio.refreshReviewIndex()
+        await desktops
+        guard studio.space?.scope==scope else{return}
+        await load()
+        retry+=1;refreshed=Date()
     }
     private func load() async {
         let key=version
@@ -1978,41 +2091,27 @@ private struct MacMergeReview: View {
                         Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
                         Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
                     }.font(.caption.monospaced()).textSelection(.enabled)
-                    NavigationLink {
-                        if let only=d.files.first,d.files.count==1 {
-                            MacMergeFile(change:only,plan:d,scope:scope)
-                        } else {
-                            List{files(d)}.navigationTitle("Changed files").navigationBarTitleDisplayMode(.inline)
-                        }
-                    } label:{
-                        LabeledContent("Review changed files",value:String(d.files.count)).foregroundStyle(Color.linkBlue)
-                    }
+                    Text("\(d.files.count) changed files").font(.subheadline.weight(.semibold))
                     HStack {
                         Text("+\(d.files.reduce(0){$0+$1.insertions})").foregroundStyle(Color.signal)
                         Text("−\(d.files.reduce(0){$0+$1.deletions})").foregroundStyle(.red)
                         Spacer()
                         Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
                     }.font(.callout.monospacedDigit())
-                    DisclosureGroup("Checks and revisions") {
-                        Text("Mac checks completed "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
-                        if d.qa.isEmpty {Text("This workflow has no separate QA task.").foregroundStyle(.secondary)}
+                    DisclosureGroup("Checks, QA and revisions") {
+                        if let rows=d.checks {MergeCheckRows(rows:rows)}
+                        else {Text("This desktop supplied a combined check result.").foregroundStyle(.secondary)}
+                        Text("Checked "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
+                        if d.qa.isEmpty {Text("No separate QA task.").foregroundStyle(.secondary)}
+                        ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
                         Text("Current\n"+d.base+"\n\nProposed\n"+d.head).font(.caption.monospaced()).textSelection(.enabled)
-                    }
-                }
-                Section("Merge checks") {
-                    if let rows=d.checks { MergeCheckRows(rows:rows) }
-                    else { Text("This desktop supplied an aggregate check only. See Checks and revisions for QA and the checked commits.").foregroundStyle(.secondary) }
-                    if !d.qa.isEmpty {
-                        DisclosureGroup("QA summaries · "+String(d.qa.count)) {
-                            ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
-                        }
                     }
                 }
                 files(d)
                 if receipt==nil {
                     Section {
                         Button {confirmation=true} label:{
-                            Label(sending ? "Sending to Mac…" : "Approve and merge…",systemImage:"arrow.triangle.merge").font(.headline)
+                            Label(sending ? "Sending to desktop…" : "Approve and merge…",systemImage:"arrow.triangle.merge").font(.headline)
                         }.disabled(!enabled)
                     } footer: {
                         Text("Save open Unity scenes first. The Mac checks both branches again and creates one local merge commit. Push separately. You can use Undo merge on the Mac.")
@@ -2028,7 +2127,7 @@ private struct MacMergeReview: View {
             await load()
         }
         .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
-            Button("Approve and merge on Mac"){Task{await decide()}}
+            Button("Approve and merge on desktop"){Task{await decide()}}
         } message: {
             if let d=detail {
                 Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Mac")? This updates the local checkout. It won’t push to GitHub.")
