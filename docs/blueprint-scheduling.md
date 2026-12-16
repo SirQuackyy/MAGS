@@ -25,7 +25,7 @@ When generating a backlog from the GDD, the planner supplies keys and direct pre
 
 ## How review works
 
-Unity Systems, QA and specialists responsible for the proposed work independently review each candidate. A major finding can be advisory when implementation can safely address it. A blocker, an unsafe start, an unresolved dependency, a required outside decision or an incomplete review prevents automatic approval. The script and asset limits apply separately.
+Unity Systems, QA and specialists responsible for the proposed work independently review each candidate. A major finding can be advisory when implementation can safely address it. A blocker, an unsafe start, an unresolved dependency, a required outside decision or an incomplete review prevents automatic approval. Script and asset counts are estimates. They never block auto-approval. Existing count limits are ignored when settings load. Asset review, budget and concurrency rules still apply.
 
 With automatic approval enabled, the planner revises actionable findings and all assigned reviewers check the result again. Review stops when there is nothing left to fix here, a draft repeats, two passes make no improvement, or six passes have run. MAGS retains the best reviewed candidate. A request for a declared prerequisite is routed to that workflow's planning context and future task turns. It cannot change the other workflow's approved scope or permissions.
 

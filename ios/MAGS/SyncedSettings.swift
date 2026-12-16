@@ -91,9 +91,7 @@ struct SyncedSettings: View {
                         toggle("notifications","Desktop notifications")
                     } header:{Text("Execution")} footer:{Text("Changes to parallel agents take effect when the project reopens. Your iPhone notification preferences stay separate.")}
                     Section {
-                        toggle("autoApprove","Auto-approve blueprints","Allow eligible blueprints within your limits to proceed without a separate approval.")
-                        number("scriptLimit","Script limit")
-                        number("assetLimit","Asset limit")
+                        toggle("autoApprove","Auto-approve blueprints","Start blueprints of any size once dependencies, reviews and budget checks pass.")
                         toggle("autoAccept","Accept passing assets","Accept assets that passed the automated checks with no warnings.")
                         toggle("autoPresets","Apply import presets")
                         toggle("autoPR","Open PR after QA","Allow this computer to open a pull request after passing QA.")

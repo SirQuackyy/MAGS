@@ -251,10 +251,8 @@ pub struct AutopilotConfig {
     pub max_parallel_features: usize,
     /// Prepare read-only plans while other workflows execute or await approval.
     pub plan_ahead: bool,
-    /// Approve Tier-1 blueprints with no blocker/major critique findings and a scope within the limits below.
+    /// Approve eligible blueprints after dependency and review checks, regardless of size.
     pub auto_approve_blueprints: bool,
-    pub max_scripts: u32,
-    pub max_assets: u32,
     /// Accept & Import review items whose automated gate passed with no warnings.
     pub auto_accept_passing_assets: bool,
     /// Merge finished features into your project's current branch (local only) when QA passed and the tree is clean.
@@ -276,8 +274,6 @@ impl Default for AutopilotConfig {
             max_parallel_features: 1,
             plan_ahead: true,
             auto_approve_blueprints: false,
-            max_scripts: 6,
-            max_assets: 6,
             auto_accept_passing_assets: false,
             auto_merge_to_main: false,
             auto_resolve_conflicts: false,

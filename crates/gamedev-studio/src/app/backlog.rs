@@ -99,7 +99,7 @@ impl StudioApp {
         };
         let policies = vec![
             policy("ap-ahead", "Prepare blueprints ahead of execution", ap.plan_ahead, |a| a.plan_ahead = !a.plan_ahead),
-            policy("ap-approve", "Auto-approve after dependencies, reviews and scope checks pass", ap.auto_approve_blueprints, |a| a.auto_approve_blueprints = !a.auto_approve_blueprints),
+            policy("ap-approve", "Auto-approve blueprints of any size after dependency and review checks", ap.auto_approve_blueprints, |a| a.auto_approve_blueprints = !a.auto_approve_blueprints),
             policy("ap-accept", "Auto-accept assets that passed every automated check with zero warnings", ap.auto_accept_passing_assets, |a| a.auto_accept_passing_assets = !a.auto_accept_passing_assets),
             policy("ap-merge", "Auto-merge into my project when QA passed and my tree is clean (local only)", ap.auto_merge_to_main, |a| a.auto_merge_to_main = !a.auto_merge_to_main),
             policy("ap-quick", "Route small tweaks to Quick Edit automatically", ap.quick_edit_auto, |a| a.quick_edit_auto = !a.quick_edit_auto),
@@ -295,8 +295,8 @@ impl StudioApp {
             .child(sections.panel("Automation rules")
                 .child(div().flex().flex_col().gap_1().children(policies))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} executing at once · up to {} scripts and {} assets per approval. Planning shares the agent limit. Use “Depends on: #3” or “Depends on: #3/task-id” in a request.",
-                ap.max_parallel_features, ap.max_scripts, ap.max_assets
+                "{} executing at once. Script and asset counts do not limit approval. Planning shares the agent limit. Use “Depends on: #3” or “Depends on: #3/task-id” in a request.",
+                ap.max_parallel_features
             ))))
             .child(sections.panel("Session report")
                 .child(button("rep-now", "Write report now (Docs/Reports/)", ACCENT).on_click(cx.listener(|this, _, _, cx| {

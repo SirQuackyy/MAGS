@@ -719,7 +719,7 @@ extension Transport {
         }
         let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONSerialization.data(withJSONObject:body),method:"POST")
         guard data.count<=16384 else{throw Issue.oversized}
-        let page=try JSONDecoder().decode(PreferencePage.self,from:data)
+        let page=try JSONDecoder().decode(PreferencePage.self,from:data).currentFields(for:feed)
         guard page.valid(for:feed) else{throw Issue.invalid}
         return page
     }

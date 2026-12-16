@@ -28,13 +28,7 @@ pub fn auto_approve_blockers(bp: &FeatureBlueprint, p: &AutopilotConfig) -> Vec<
     for c in bp.critique.iter().filter(|c| blocks_start(c)) {
         why.push(format!("{} critique finding: {}", c.severity, c.title));
     }
-    if bp.scope.scripts > p.max_scripts {
-        why.push(format!("{} scripts > limit {}", bp.scope.scripts, p.max_scripts));
-    }
-    let assets = (bp.assets.len() as u32).max(bp.scope.models.saturating_add(bp.scope.animations).saturating_add(bp.scope.ui_screens).saturating_add(bp.scope.sfx));
-    if assets > p.max_assets {
-        why.push(format!("{assets} assets > limit {}", p.max_assets));
-    }
+    // Scope estimates inform planning. Approval depends on policy and review.
     why
 }
 
@@ -379,12 +373,38 @@ mod tests {
         bp.critique.push(CritiqueFinding { owner:String::new(),start_gate:String::new(),role: Role::UnitySystems, severity: "major".into(), title: "save break".into(), detail: String::new(), suggestion: String::new() });
         let why = auto_approve_blockers(&bp, &on());
         assert!(why.iter().any(|w| w.contains("save break")), "{why:?}");
-        bp.critique.clear();
-        bp.scope.scripts = 20;
-        assert!(!should_auto_approve(&bp, &on()));
-        bp.scope.scripts = 1;
-        bp.scope.sfx = 9;
-        assert!(auto_approve_blockers(&bp, &on()).iter().any(|w| w.contains("assets")));
+    }
+
+    #[test]
+    fn counts_never_block_ready_blueprints_even_with_legacy_settings() {
+        let mut bp = crate::blueprint::tests::sample();
+        let policy: AutopilotConfig = toml::from_str(
+            "enabled=true\nauto_approve_blueprints=true\nmax_scripts=0\nmax_assets=1",
+        ).unwrap();
+        let saved = toml::to_string(&policy).unwrap();
+        assert!(!saved.contains("max_scripts") && !saved.contains("max_assets"));
+        bp.scope.scripts = 43;
+        assert!(should_auto_approve(&bp, &policy));
+        let asset = bp.assets[0].clone();
+        for n in 0..600 {
+            let mut declared = asset.clone();
+            declared.id = format!("prop-{n}");
+            bp.assets.push(declared);
+        }
+        assert!(should_auto_approve(&bp, &policy));
+        bp.scope.scripts = u32::MAX;
+        bp.scope.models = u32::MAX;
+        bp.scope.animations = u32::MAX;
+        bp.scope.ui_screens = u32::MAX;
+        bp.scope.sfx = u32::MAX;
+        assert!(should_auto_approve(&bp, &policy));
+        assert!(!should_auto_approve(&bp, &AutopilotConfig { auto_approve_blueprints: false, ..policy.clone() }));
+        bp.critique.push(CritiqueFinding {
+            owner: String::new(), start_gate: "dependency".into(), role: Role::QaTelemetry,
+            severity: "major".into(), title: "Missing upstream contract".into(),
+            detail: String::new(), suggestion: String::new(),
+        });
+        assert_eq!(auto_approve_blockers(&bp, &policy), ["major critique finding: Missing upstream contract"]);
     }
 
     #[test]

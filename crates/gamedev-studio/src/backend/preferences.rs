@@ -40,18 +40,21 @@ shared! {
     "onlineAssets"=>asset_library.online, "defaultFolders"=>asset_library.include_default_folders,
     "updates"=>updates.check_on_startup;
     "parallel"=>harness.max_parallel_agents 1 32, "retries"=>harness.max_task_retries 0 20,
-    "parallelFeatures"=>autopilot.max_parallel_features 1 16, "scriptLimit"=>autopilot.max_scripts 0 500,
-    "assetLimit"=>autopilot.max_assets 0 500, "downloadMB"=>asset_library.max_download_mb 1 8192
+    "parallelFeatures"=>autopilot.max_parallel_features 1 16, "downloadMB"=>asset_library.max_download_mb 1 8192
 }
 
 fn patched(current: &StudioConfig, patch: &BTreeMap<String, Edit>) -> Result<StudioConfig> {
     let mut next = current.clone();
     let existing = values(current);
+    // Older gateway snapshots can still contain pending count edits. Retire
+    // just those keys without dropping simultaneous changes to active fields.
+    let retired = |name: &str| matches!(name, "scriptLimit" | "assetLimit");
     ensure!(
-        !patch.is_empty() && patch.len() <= existing.len(),
+        !patch.is_empty() && patch.keys().filter(|k| !retired(k)).count() <= existing.len(),
         "Invalid setting count"
     );
     for (name, edit) in patch {
+        if retired(name) { continue; }
         ensure!(
             edit.version > 0 && existing.contains_key(name),
             "Unknown preference"
@@ -132,7 +135,17 @@ mod tests {
         assert!(apply("autoResolve", 0, 2).is_err());
         assert!(apply("parallelFeatures", 1, 42).is_err());
         assert!(apply("auto_approve_commands", 0, 1).is_err());
-        assert_eq!(values(&c).len(), 21);
+        assert_eq!(values(&c).len(), 19);
+        let mut changes = BTreeMap::new();
+        for name in ["scriptLimit", "assetLimit"] {
+            assert!(!values(&c).contains_key(name));
+            assert!(set(&mut c.clone(), name, 30).is_err());
+            changes.insert(name.into(), Edit { from: 30, to: 10, version: 1 });
+        }
+        changes.insert("autoResolve".into(), Edit { from: 0, to: 1, version: 2 });
+        assert!(patched(&c, &changes).unwrap().autopilot.auto_resolve_conflicts);
+        changes.insert("unrecognized".into(), Edit { from: 0, to: 1, version: 3 });
+        assert!(patched(&c, &changes).is_err());
         assert_eq!(
             apply("parallelFeatures", 1, 3)
                 .unwrap()

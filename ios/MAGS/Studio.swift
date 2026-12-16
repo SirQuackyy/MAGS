@@ -533,6 +533,7 @@ import SwiftUI
         settingsGeneration=UUID()
         settingsWriter?.cancel();settingsWriter=nil;settingsDelayed=false
         preferences=settingsKey.flatMap{UserDefaults.standard.data(forKey:$0)}.flatMap{try? JSONDecoder().decode(PreferenceCache.self,from:$0)} ?? PreferenceCache()
+        preferences.discardRetiredLimits()
     }
     private func persistPreferences(){
         if let key=settingsKey,let data=try? JSONEncoder().encode(preferences){

@@ -2000,9 +2000,16 @@ struct PreferencePage: Codable, Equatable {
     }
     static let cloud = "00000000-0000-0000-0000-000000000000"
     static let limits = ["parallel":1...32,"retries":0...20,"parallelFeatures":1...16,
-                         "scriptLimit":0...500,"assetLimit":0...500,"downloadMB":1...8192,"parallelJobs":0...32]
-    static let desktopKeys = Set("autopilot autoResolve validateUnity autoMerge stopOnFailure autoApprove autoAccept quickEdit notifications autoPresets autoPR allowBatch onlineAssets defaultFolders updates parallel retries parallelFeatures scriptLimit assetLimit downloadMB".split(separator:" ").map(String.init))
+                         "downloadMB":1...8192,"parallelJobs":0...32]
+    static let desktopKeys = Set("autopilot autoResolve validateUnity autoMerge stopOnFailure autoApprove autoAccept quickEdit notifications autoPresets autoPR allowBatch onlineAssets defaultFolders updates parallel retries parallelFeatures downloadMB".split(separator:" ").map(String.init))
     static let cloudKeys: Set<String> = ["pauseQueue","parallelJobs","allowFilms"]
+    static let retiredDesktopKeys: Set<String> = ["scriptLimit", "assetLimit"]
+    // Older gateways may still return a pending count edit. Never let it
+    // invalidate unrelated preferences or become editable on a new client.
+    func currentFields(for feed: String) -> Self {
+        guard feed != Self.cloud else { return self }
+        return Self(revision: revision, fields: fields.filter { !Self.retiredDesktopKeys.contains($0.key) })
+    }
     static func accepts(_ name:String,_ value:Int,feed:String)->Bool {
         (feed==cloud ? cloudKeys : desktopKeys).contains(name) && (limits[name] ?? 0...1).contains(value)
     }
@@ -2026,6 +2033,13 @@ struct PreferenceCache:Codable {
     var pages:[String:PreferencePage]=[:]
     var outbox:[String:PreferenceEdit]=[:]
     var conflicts:Set<String>=[]
+    mutating func discardRetiredLimits() {
+        for (feed, page) in pages { pages[feed] = page.currentFields(for: feed) }
+        outbox = outbox.filter { !PreferencePage.retiredDesktopKeys.contains($0.value.name) }
+        conflicts = conflicts.filter { id in
+            !PreferencePage.retiredDesktopKeys.contains(where: { id.hasSuffix("/" + $0) })
+        }
+    }
     mutating func receive(_ page:PreferencePage,feed:String) {
         if page.revision >= (pages[feed]?.revision ?? 0) {pages[feed]=page}
     }

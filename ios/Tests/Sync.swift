@@ -23,7 +23,10 @@ struct SignIn {
             precondition(data["op"] as? String=="settings-edit" && data["name"] as? String==edit.name)
             precondition(data["value"] as? Int==1 && data["version"] as? Int==12)
             requests+=1
-            let reply=PreferencePage(revision:13,fields:["autoResolve":.init(value:0,version:13,pending:1)])
+            let reply=PreferencePage(revision:13,fields:[
+                "autoResolve":.init(value:0,version:13,pending:1),
+                "scriptLimit":.init(value:30,version:11,pending:5),
+                "assetLimit":.init(value:30,version:12)])
             return (try JSONEncoder().encode(reply),HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         let page=try await api.preferences(scope:scope,feed:feed,edit:edit)
@@ -35,6 +38,23 @@ struct SignIn {
         cache.outbox[edit.id]=edit
         let saved=try JSONDecoder().decode(PreferenceCache.self,from:JSONEncoder().encode(cache))
         precondition(saved.outbox[edit.id]==edit)
+        precondition(page.fields.count==1 && page.valid(for:feed))
+        var legacy=saved
+        let other=UUID().uuidString.lowercased()
+        legacy.pages[other]=PreferencePage(revision:7,fields:[
+            "assetLimit":.init(value:30,version:3),"parallel":.init(value:4,version:7)])
+        legacy.conflicts.insert(edit.id)
+        for name in ["assetLimit","scriptLimit"] {
+            precondition(!PreferencePage.accepts(name,30,feed:feed))
+            let obsolete=PreferenceEdit(feed:other,name:name,value:5,version:3,stamp:UUID())
+            legacy.outbox[obsolete.id]=obsolete
+            legacy.conflicts.insert(obsolete.id)
+        }
+        legacy.discardRetiredLimits()
+        precondition(legacy.pages[other]?.fields.count==1 && legacy.pages[other]?.fields["parallel"]?.value==4)
+        precondition(legacy.outbox==saved.outbox && legacy.conflicts==[edit.id])
+        let bad=PreferencePage(revision:4,fields:["unknown":.init(value:0,version:4)])
+        precondition(!bad.currentFields(for:feed).valid(for:feed))
         for target in [PreferencePage.cloud,UUID().uuidString.lowercased()] {
             do { _=try await api.preferences(scope:scope,feed:target,edit:edit);preconditionFailure() }catch Issue.invalid {}
         }

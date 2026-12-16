@@ -131,8 +131,6 @@ pub struct SettingsForm {
     pub seed_gb: Entity<TextInput>,
     pub auto_approve: Entity<TextInput>,
     pub ap_parallel: Entity<TextInput>,
-    pub ap_scripts: Entity<TextInput>,
-    pub ap_assets: Entity<TextInput>,
     pub lib_folders: Entity<TextInput>,
     pub lib_mb: Entity<TextInput>,
     pub update_repo: Entity<TextInput>,
@@ -167,8 +165,6 @@ impl SettingsForm {
             seed_gb: input(cx, "Seed worktree Library up to N GB (0 = off)", cfg.harness.seed_library_max_gb.to_string()),
             auto_approve: input(cx, "Auto-approve sandbox escalations (regexes, comma separated)", cfg.harness.auto_approve_commands.join(", ")),
             ap_parallel: input(cx, "Workflows executing at once", cfg.autopilot.max_parallel_features.to_string()),
-            ap_scripts: input(cx, "Auto-approve: max scripts", cfg.autopilot.max_scripts.to_string()),
-            ap_assets: input(cx, "Auto-approve: max assets", cfg.autopilot.max_assets.to_string()),
             lib_folders: input(
                 cx,
                 r"Asset pack folders (Kenney, Quaternius, itch bundles…), separated by ;",
@@ -693,8 +689,7 @@ impl StudioApp {
                 if previous==Some(value){continue}
                 let field=match name.as_str(){
                     "parallel"=>Some(&self.settings.parallel),"retries"=>Some(&self.settings.retries),
-                    "parallelFeatures"=>Some(&self.settings.ap_parallel),"scriptLimit"=>Some(&self.settings.ap_scripts),
-                    "assetLimit"=>Some(&self.settings.ap_assets),"downloadMB"=>Some(&self.settings.lib_mb),_=>None
+                    "parallelFeatures"=>Some(&self.settings.ap_parallel),"downloadMB"=>Some(&self.settings.lib_mb),_=>None
                 };
                 if let Some(field)=field {
                     if field.read(cx).text.trim().parse::<u64>().ok().as_ref()==previous {
@@ -721,7 +716,7 @@ impl StudioApp {
         let ap_toggles = vec![
             toggle("s-ap-on", "Autopilot enabled (works through the Backlog)", d.autopilot.enabled, |c| c.autopilot.enabled = !c.autopilot.enabled),
             toggle("s-ap-ahead", "Prepare blueprints while other workflows run", d.autopilot.plan_ahead, |c| c.autopilot.plan_ahead = !c.autopilot.plan_ahead),
-            toggle("s-ap-approve", "Auto-approve ready blueprints after dependency, review and scope checks", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
+            toggle("s-ap-approve", "Auto-approve blueprints of any size after dependency and review checks", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
             toggle("s-ap-accept", "Auto-accept assets that passed with zero warnings", d.autopilot.auto_accept_passing_assets, |c| c.autopilot.auto_accept_passing_assets = !c.autopilot.auto_accept_passing_assets),
             toggle("s-ap-resolve", "Auto-resolve new merge conflicts · back up local work, test Unity drafts and accept verified repairs", d.autopilot.auto_resolve_conflicts, |c| c.autopilot.auto_resolve_conflicts = !c.autopilot.auto_resolve_conflicts),
             toggle("s-ap-draft-qa", "Also run Unity compilation and tests on manual drafts before review", d.autopilot.validate_unity_drafts, |c| c.autopilot.validate_unity_drafts = !c.autopilot.validate_unity_drafts),
@@ -803,12 +798,6 @@ impl StudioApp {
                 if let Ok(n) = read(&this.settings.ap_parallel, cx).parse::<usize>() {
                     c.autopilot.max_parallel_features = n.max(1);
                 }
-                if let Ok(n) = read(&this.settings.ap_scripts, cx).parse() {
-                    c.autopilot.max_scripts = n;
-                }
-                if let Ok(n) = read(&this.settings.ap_assets, cx).parse() {
-                    c.autopilot.max_assets = n;
-                }
                 c.asset_library.folders =
                     read(&this.settings.lib_folders, cx).split(';').map(|s| s.trim()).filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect();
                 if let Ok(n) = read(&this.settings.lib_mb, cx).parse() {
@@ -854,7 +843,7 @@ impl StudioApp {
                 .child(div().flex().flex_col().gap_1().children(toggles)))
             .child(sections.panel("Automation")
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Saved changes sync with Companion on paired workspaces. These settings apply to every project on this desktop."))
-                .child(div().flex().flex_wrap().gap_2().child(crate::app::desk::field("Parallel features", self.settings.ap_parallel.clone())).child(crate::app::desk::field("Script limit", self.settings.ap_scripts.clone())).child(crate::app::desk::field("Asset limit", self.settings.ap_assets.clone())))
+                .child(crate::app::desk::field("Parallel features", self.settings.ap_parallel.clone()))
                 .child(div().flex().flex_col().gap_1().children(ap_toggles)))
             .child(sections.panel("Budget")
                 .child(budgets))
