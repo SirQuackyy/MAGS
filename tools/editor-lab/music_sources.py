@@ -18,7 +18,7 @@ def verify(log):
             if line.startswith("MAGS_STEMS ")]
     need([r["before"] for r in rows] == ["open", "return", "finish"], "Incomplete source tour")
     need([r["tab"] for r in rows] == ["Music", "Review", "Music"], "Wrong source or return panel")
-    need(all(r["scene"] and not r["mix"] and r["active"] == 1 for r in rows),
+    need(all(r["scene"] and not r["mix"] and r["active"] == 1 and r["peaks"] == 2 for r in rows),
          "Lost Scene, started the mix or changed the selection")
     for r in rows[::2]:
         need(r["target"] and not r["count"] and r["source"] is None,

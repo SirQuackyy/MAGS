@@ -1145,7 +1145,10 @@ impl StudioApp {
             });
             // Project browsing is local and remains available with Unity offline.
             #[cfg(debug_assertions)]
-            if (e.patch_sample || (self.tab == Tab::Cutscenes && e.lab.is_some()
+            if (e.patch_sample || ((self.tab == Tab::Cutscenes
+                || (self.tab == Tab::Music && root.join(".mags-music-sources").is_file()
+                    && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music-sources")))
+                && e.lab.is_some()
                 && !root.join("ProjectSettings").exists()
                 && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")))
                 && e.cached.is_none() && e.cache_request.is_none() {

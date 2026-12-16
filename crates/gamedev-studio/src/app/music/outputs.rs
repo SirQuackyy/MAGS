@@ -1,6 +1,6 @@
 //! The Inspector follows the selected source, never a rendered mix or a different project.
 use super::{MusicProject, Sel};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::app) struct Sources {
@@ -13,10 +13,7 @@ fn relative_audio(file: &str) -> Option<PathBuf> {
     let path = Path::new(file);
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     (matches!(ext.as_str(), "wav" | "mp3" | "ogg" | "flac")
-        && !file.contains(['\\', ':'])
-        && path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_))))
+        && studio_core::music::audio_binding(file))
     .then(|| path.to_owned())
 }
 
@@ -31,7 +28,11 @@ fn sources(
     let mut omitted = 0;
     let (title, target, entries) = match selection {
         Sel::Stinger(id) => {
-            let sound = project.stingers.iter().find(|s| s.id == *id)?;
+            let mut matches = project.stingers.iter().filter(|s| s.id == *id);
+            let sound = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
             (
                 format!("Stinger · {id}"),
                 Some(id),
@@ -44,7 +45,14 @@ fn sources(
                 Sel::Cue(id) => (id.as_str(), None),
                 _ => (cue?, None),
             };
-            let cue = project.cue(id)?;
+            let mut matches = project.cues.iter().filter(|c| c.id == id);
+            let cue = matches.next()?;
+            if matches.next().is_some()
+                || layer
+                    .is_some_and(|target| cue.layers.iter().filter(|l| l.id == *target).count() > 1)
+            {
+                return None;
+            }
             (
                 format!("Cue · {id}"),
                 layer,
@@ -67,9 +75,9 @@ fn sources(
         }
     }
     let mut caption = title;
-    if let Some(target) = target {
+    if let Some(target) = target.filter(|_| !matches!(selection, Sel::Stinger(_))) {
         caption.push_str(&format!(" / {target}"));
-    } else if !files.is_empty() {
+    } else if target.is_none() && !files.is_empty() {
         focus = Some(0);
     }
     if omitted > 0 {
@@ -79,7 +87,11 @@ fn sources(
         let name = files[i].file_name()?.to_string_lossy();
         caption.push_str(&format!("\n{name} · original audio"));
     } else {
-        caption.push_str("\nSelect a layer linked to WAV, OGG, MP3 or FLAC.");
+        caption.push_str(if matches!(selection, Sel::Stinger(_)) {
+            "\nLink this stinger to WAV, OGG, MP3 or FLAC."
+        } else {
+            "\nSelect a layer linked to WAV, OGG, MP3 or FLAC."
+        });
     }
     // Do not substitute another stem when the requested one is outside the viewer limit.
     if files.len() > 512 {
@@ -159,6 +171,24 @@ mod tests {
             Path::new("Project")
         )
         .is_none());
+    }
+
+    #[test]
+    fn repeated_ids_are_not_a_stable_review_target() {
+        let mut p = template(Template::Action, "Lab");
+        let mut dupe = p.cues[0].layers[0].clone();
+        let selection = Sel::Layer(p.cues[0].id.clone(), dupe.id.clone());
+        dupe.file = "Assets/Different.wav".into();
+        p.cues[0].layers.push(dupe);
+        assert!(sources(&p, None, &selection, Path::new("Project")).is_none());
+        let mut sound = p.stingers[0].clone();
+        let selection = Sel::Stinger(sound.id.clone());
+        let empty = sources(&p, None, &selection, Path::new("Project")).unwrap();
+        assert!(empty.caption.contains("Link this stinger"));
+        assert!(empty.focus.is_none());
+        sound.file = "Assets/Alert.wav".into();
+        p.stingers.push(sound);
+        assert!(sources(&p, None, &selection, Path::new("Project")).is_none());
     }
 
     #[test]

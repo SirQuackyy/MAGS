@@ -11,6 +11,8 @@
 //! * [`view`]: pure view-model helpers for the Music tab (grid, lanes, graph, labels).
 //! * [`hooks`]: the gameplay calls (`MusicDirector.Instance.SetState("combat")` …).
 
+mod asset_path;
+pub use asset_path::{audio_binding, audio_path};
 pub mod hooks;
 pub mod mix;
 pub mod studio;
@@ -718,9 +720,13 @@ fn check_file(v: &mut Vec<Issue>, t: Target, file: &str, root: Option<&Path>) {
         v.push(issue(Level::Error, t, format!("{file} is not an audio file"), "Use .wav, .ogg, .mp3, .flac or .aif."));
         return;
     }
+    if !audio_binding(file) {
+        v.push(issue(Level::Error, t, format!("Invalid audio path {file}"), "Select a project-relative file under Assets/."));
+        return;
+    }
     if let Some(root) = root {
-        if !root.join(file).is_file() {
-            v.push(issue(Level::Error, t, format!("{file} is missing"), "Press Relink if it moved, or generate/import it again."));
+        if audio_path(root, file, false).is_err() {
+            v.push(issue(Level::Error, t, format!("{file} is missing or not a direct project file"), "Press Relink if it moved, or generate/import it again."));
         }
     }
 }

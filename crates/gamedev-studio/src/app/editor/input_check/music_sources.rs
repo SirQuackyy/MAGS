@@ -32,7 +32,21 @@ impl StudioApp {
         self.music_ui.cue = Some(cue.id.clone());
         self.music_ui.loaded_root = Some(root.clone());
         self.music_ui.project = Some(p);
+        let root_for_peaks = root.clone();
         self._tasks.push(cx.spawn(async move |this,cx|{
+            let peaks = cx.background_executor().spawn(async move {
+                ["Assets/Bed.wav","Assets/Detail.wav"].map(|file| {
+                    (file.to_owned(), crate::backend::music::peaks(&root_for_peaks,file))
+                })
+            }).await;
+            let _=this.update(cx,|app,cx|{
+                if app.backend.studio().is_none() && app.editor.lab.as_ref()==Some(&root) {
+                    for (file, result) in peaks {
+                        if let Ok(values) = result {app.music_ui.peaks.insert(file, values);}
+                    }
+                    cx.notify();
+                }
+            });
             for step in ["open","return","finish"] {
                 cx.background_executor().timer(Duration::from_millis(1950)).await;
                 let Ok(Some((window, hit)))=this.update(cx,|app,cx|{
@@ -46,7 +60,7 @@ impl StudioApp {
                         "before":step,"tab":format!("{:?}",app.tab),"active":active,
                         "scene":app.editor.cached.is_some(),"target":target.is_some(),
                         "source":name,"kind":kind,"duration":duration,"state":state,"count":count,
-                        "mix":app.music_ui.playing.is_some()
+                        "mix":app.music_ui.playing.is_some(),"peaks":app.music_ui.peaks.len()
                     }));
                     Some((app.editor.windows.main?,target))
                 }) else {break};
