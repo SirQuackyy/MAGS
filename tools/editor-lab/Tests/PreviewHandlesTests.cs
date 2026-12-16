@@ -9,11 +9,11 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
-// The fixture uses an additive, never-saved scene so Unity's real Undo stack
+// The fixture uses a dedicated preview scene so Unity's real Undo stack
 // can be exercised on ordinary editable Transforms. No loaded assets are used.
 public class PreviewHandlesTests
 {
-    Scene previous,scene;
+    Scene scene;
     Transform parent,source,copy,offset;
     object handles;
     long Stamp => Read<long>("Projection");
@@ -34,14 +34,17 @@ public class PreviewHandlesTests
             .Select(a=>a.GetType("Studio.AgentBridge.PreviewHandles")).FirstOrDefault(t=>t!=null);
         if (type==null) Assert.Ignore("Requires the handle-mode bridge");
         handles=Activator.CreateInstance(type,true);
-        previous=SceneManager.GetActiveScene();
-        scene=EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Additive);
-        Assert.IsTrue(SceneManager.SetActiveScene(scene));
+        // The Test Runner may already own a dirty, untitled scratch scene.
+        // Never change the active scene or save it to make these tests work.
+        scene=EditorSceneManager.NewPreviewScene();
         parent=new GameObject("Rotated nonuniform parent").transform;
+        SceneManager.MoveGameObjectToScene(parent.gameObject,scene);
         parent.SetPositionAndRotation(new Vector3(1,2,3),Quaternion.Euler(11,42,0));
         parent.localScale=new Vector3(1.25f,1,.85f);
         source=new GameObject("Off-center mesh root").transform;
+        SceneManager.MoveGameObjectToScene(source.gameObject,scene);
         copy=new GameObject("Preview surrogate").transform;
+        SceneManager.MoveGameObjectToScene(copy.gameObject,scene);
         foreach (var t in new[]{source,copy})
         {
             t.SetParent(parent,false);
@@ -50,6 +53,7 @@ public class PreviewHandlesTests
             t.localScale=new Vector3(.7f,1,1.3f);
         }
         offset=GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
+        SceneManager.MoveGameObjectToScene(offset.gameObject,scene);
         Object.DestroyImmediate(offset.GetComponent<Collider>());
         offset.SetParent(source,false);
         offset.localPosition=new Vector3(2,.5f,-.2f);
@@ -62,8 +66,7 @@ public class PreviewHandlesTests
     public void TearDown()
     {
         if (source) Undo.ClearUndo(source);
-        if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
-        if (scene.IsValid() && scene.isLoaded) EditorSceneManager.CloseScene(scene,true);
+        if (scene.IsValid() && scene.isLoaded) EditorSceneManager.ClosePreviewScene(scene);
     }
 
     void CommitAndUndo(object edit,int tool,int axis,float value)
