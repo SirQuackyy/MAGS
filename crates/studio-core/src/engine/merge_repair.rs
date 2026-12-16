@@ -1,5 +1,6 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
+mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
 use anyhow::ensure;
@@ -31,6 +32,10 @@ pub struct RepairView {
     pub choices: Vec<String>,
     #[serde(default)]
     pub task: String,
+    #[serde(default)]
+    pub draft: Option<draft::Draft>,
+    #[serde(default)]
+    pub composer: bool,
 }
 impl RepairView {
     pub fn digest(&self) -> String {
@@ -349,6 +354,8 @@ impl Studio {
             advice: vec![],
             choices: vec![],
             task: String::new(),
+            draft: None,
+            composer: true,
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -364,6 +371,7 @@ impl Studio {
         {
             v.stage = "interrupted".into();
         }
+        v.composer = true;
         Ok(v)
     }
     fn save_repair(&self, v: &RepairView) -> Result<()> {
@@ -403,8 +411,7 @@ impl Studio {
         }
         json!(out)
     }
-    fn scan_repair(&self, id: &str) -> Result<RepairView> {
-        let mut v = self.repair_seed(id)?;
+    fn reviewed_heads(&self, id: &str) -> Result<std::collections::BTreeMap<String, String>> {
         let repo = Repository::open(&self.paths.root)?;
         let refs = repo.references_glob(&format!("refs/heads/studio/{id}/*"))?;
         let mut tips = std::collections::BTreeMap::new();
@@ -415,6 +422,11 @@ impl Studio {
                 r.peel_to_commit()?.id().to_string(),
             );
         }
+        Ok(tips)
+    }
+    fn scan_repair(&self, id: &str) -> Result<RepairView> {
+        let mut v = self.repair_seed(id)?;
+        let tips = self.reviewed_heads(id)?;
         if v.reason == "conflict" {
             let msg = self
                 .db
@@ -565,7 +577,7 @@ impl Studio {
             return result;
         }
         ensure!(
-            body.is_empty()
+            (body.is_empty() || (op == "repair-plan" && draft::context_ok(&body)))
                 && matches!(
                     op.as_str(),
                     "repair-inspect"
@@ -587,7 +599,10 @@ impl Studio {
             }
             bail!("Review changed or another action is running");
         }
-        let result = self.clone().perform_repair(&prior, &op, ticket).await;
+        let result = self
+            .clone()
+            .perform_repair(&prior, &op, ticket, &body)
+            .await;
         self.executing.lock().remove(&id);
         if result.is_err() {
             if let Ok(mut v) = self.repair_view(&id) {
@@ -604,6 +619,7 @@ impl Studio {
         prior: &RepairView,
         op: &str,
         ticket: Option<String>,
+        feedback: &str,
     ) -> Result<()> {
         let id = &prior.id;
         let mut v = self.repair_seed(id)?;
@@ -613,11 +629,24 @@ impl Studio {
                 prior.stage == "review" && !prior.files.is_empty(),
                 "No reviewed plan"
             );
+            ensure!(
+                matches!(
+                    prior.agent.as_str(),
+                    "patch" | "resolve" | "archive" | "owner"
+                ),
+                "Unrecognized proposal"
+            );
         }
         if op == "repair-prepare" {
             ensure!(
                 !prior.files.is_empty() && prior.reason == "edits",
                 "Inspect the edits first"
+            );
+        }
+        if op == "repair-plan" && (prior.draft.is_some() || !feedback.is_empty()) {
+            ensure!(
+                self.scan_repair(id)?.snapshot == prior.snapshot,
+                "Proposal expired. Inspect the changes again."
             );
         }
         v.backup = prior.backup.clone();
@@ -655,6 +684,25 @@ impl Studio {
             if op == "repair-plan" {
                 scan.mark("working");
                 self.save_repair(&scan)?;
+                if matches!(scan.reason.as_str(), "edits" | "conflict") && !scan.files.is_empty() {
+                    let outcome = self.propose(&mut scan, prior, feedback).await;
+                    if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
+                        // A failed revision never silently replaces the prior proposal.
+                        if prior.draft.is_some()
+                            && self
+                                .scan_repair(id)
+                                .is_ok_and(|now| now.snapshot == prior.snapshot)
+                        {
+                            let mut old = prior.clone();
+                            old.mark(&prior.stage);
+                            old.advice = vec!["revisionFailed".into()];
+                            self.save_repair(&old)?;
+                        }
+                        outcome?;
+                        bail!("Files changed during review")
+                    }
+                    return self.save_repair(&scan);
+                }
                 self.assess_repair(&mut scan, false).await?;
                 let s = self.clone();
                 let key = id.clone();
@@ -678,7 +726,10 @@ impl Studio {
                 );
                 return self.save_repair(&scan);
             }
-            if prior.agent == "resolve" && scan.reason == "conflict" {
+            if prior.agent == "patch" {
+                self.check_draft(prior)?;
+            }
+            if matches!(prior.agent.as_str(), "resolve" | "patch") && scan.reason == "conflict" {
                 v = prior.clone();
             } else {
                 ensure!(
@@ -686,7 +737,11 @@ impl Studio {
                     "Invalid archive"
                 );
                 let s = self.clone();
-                let mut record = scan.clone();
+                let mut record = if prior.agent == "patch" {
+                    prior.clone()
+                } else {
+                    scan.clone()
+                };
                 v = tokio::task::spawn_blocking(move || -> Result<RepairView> {
                     let _guard = s.checkout_lock.lock();
                     let folder = s
@@ -714,10 +769,8 @@ impl Studio {
         self.save_repair(&v)?;
         self.db.meta_delete(&format!("merge-done:{id}"))?;
         self.db.meta_delete(&format!("phone-merge-pin:{id}"))?;
-        if op == "repair-apply" && prior.agent == "resolve" {
-            self.approved_repair
-                .lock()
-                .insert(id.clone(), prior.clone());
+        if op == "repair-apply" && matches!(prior.agent.as_str(), "resolve" | "patch") {
+            self.approved_repair.lock().insert(id.clone(), v.clone());
         }
         self.clone().merge_queue(id, false).await;
         self.approved_repair.lock().remove(id);
@@ -852,7 +905,7 @@ impl Studio {
         let Some(plan) = self.approved_repair.lock().get(idea).cloned() else {
             return Ok(false);
         };
-        if plan.task != task {
+        if plan.agent != "resolve" || plan.task != task {
             return Ok(false);
         }
         let current = self.scan_repair(idea)?;
@@ -879,9 +932,9 @@ mod tests {
         worktree::{commit_all, tests::init_repo},
     };
     use std::fs;
-    const SCRIPT: &str = "Assets/_Project/Scripts/A.cs";
-    const NEW: &str = "Assets/_Project/Scripts/Extra.cs";
-    async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String, PathBuf, PathBuf) {
+    pub(super) const SCRIPT: &str = "Assets/_Project/Scripts/A.cs";
+    pub(super) const NEW: &str = "Assets/_Project/Scripts/Extra.cs";
+    pub(super) async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String, PathBuf, PathBuf) {
         let tmp = init_repo();
         fs::write(
             tmp.path().join(".gitignore"),
@@ -932,7 +985,7 @@ mod tests {
         .unwrap();
         (tmp, s, id, role, task)
     }
-    async fn command(s: &Arc<Studio>, id: &str, op: &str) -> Result<()> {
+    pub(super) async fn command(s: &Arc<Studio>, id: &str, op: &str) -> Result<()> {
         s.clone()
             .repair_command(
                 id.into(),

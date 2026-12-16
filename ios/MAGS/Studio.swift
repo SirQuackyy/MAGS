@@ -146,7 +146,7 @@ import SwiftUI
             if receipt?.state=="queued" {return "Queued · Waiting for desktop…"}
             switch op {
             case "repair-inspect":return "Comparing files…"
-            case "repair-plan":return "Agent reviewing changes…"
+            case "repair-plan":return "Agent preparing a draft…"
             case "repair-prepare":return "Preparing a backup…"
             case "repair-apply":return "Applying changes and checking the merge…"
             case "repair-recheck":return "Checking completed branches…"
@@ -156,7 +156,7 @@ import SwiftUI
         }
     }
     @Published private(set) var repairRequests:[String:RepairRequest]=[:]
-    func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace){
+    func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace,feedback:String=""){
         let key=owner.feed+"/"+offer.id
         guard space?.scope==base.scope,let session=owner.session,repairRequests[key]?.pending != true else{return}
         let id=UUID()
@@ -165,10 +165,10 @@ import SwiftUI
         Task {
             @MainActor func active()->Bool {space?.scope==base.scope && repairRequests[key]?.id==id}
             do{
-                let reply=try await client().requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id)
+                let reply=try await client().requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id,feedback:feedback)
                 guard active() else{return}
                 repairRequests[key]?.receipt=reply
-                for pass in 0..<90 {
+                for pass in 0..<110 {
                     guard active() else{return}
                     await pollDesktops()
                     guard active() else{return}

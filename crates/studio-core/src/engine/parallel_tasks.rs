@@ -34,6 +34,7 @@ impl Studio {
             anyhow::ensure!(worktree::git(&path,&["rev-parse","HEAD"])?.trim()==head,"{id} changed during audit");
             verified.push((node.role,id,head));
         }
+        self.integrate_patch(idea,&verified)?;
         for (role,id,head) in verified {
             let target=self.worktrees.ensure(role,idea)?;
             anyhow::ensure!(worktree::git(&target.path,&["symbolic-ref","--short","HEAD"])?.trim()==target.branch,"{role} branch changed");
