@@ -49,6 +49,8 @@ With Autopilot enabled, a new fixable error can retry within the configured task
 
 A task can declare `contract.waitFor` in the reviewed blueprint. For example, `["#12/core-types", "#18/rig"]` means this task needs both verified outputs. Use `["#12"]` for a task that needs the project merge itself. Keep same-workflow prerequisites in `deps`. Leave `waitFor` empty on independent tasks.
 
+When two producers work on the same file and the task needs one implementation plus a contract comparison, use `["read:#12/core-types", "#18/rig"]`. Both tasks must deliver verified revisions. The worker reads the exact contract via Git and receives only the implementation in its checkout. Both revisions remain in the receipt and both project merges remain required for publication. A read-only reference cannot substitute for a required imported dependency. If both implementations are required, keep both inputs and resolve overlapping work before publication.
+
 The desktop checks the original workflow identities, holds, saved checkpoints or sealed deliveries before reserving a worker. A waiting task keeps its checkpoint and leaves the agent slot free. The desktop and Companion show the blocking queue numbers. The scheduler wakes when workers finish and checks again after a restart. A completed turn alone cannot release a consumer. A changed input, missing evidence, approval hold or conflicting source edit requires a fresh check. Publishing still requires the upstream project merges and the normal QA gates.
 
 When the only blocker discovered during an approved task is a named producer, the final status can include a wait request.

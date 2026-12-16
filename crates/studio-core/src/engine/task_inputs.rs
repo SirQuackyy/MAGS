@@ -101,12 +101,20 @@ impl Studio {
                 "Invalid prerequisite list for {consumer}"
             );
             for name in refs {
-                let spec = name
+                // Some tasks need to compare an owner's approved contract
+                // without inheriting a second implementation of shared files.
+                let reference = name.strip_prefix("read:");
+                let spec = reference
+                    .unwrap_or(name)
                     .strip_prefix('#')
                     .context("Use #queue/task or #queue")?;
                 let (q, t) = spec
                     .split_once('/')
                     .map_or((spec, None), |(q, t)| (q, Some(t)));
+                ensure!(
+                    reference.is_none() || t.is_some(),
+                    "A reference needs a specific task"
+                );
                 let queue = q.parse::<i64>()?;
                 ensure!(
                     queue > 0 && queue.to_string() == q,
@@ -136,9 +144,14 @@ impl Studio {
                     queue,
                     producer,
                     task: t.map(str::to_owned),
-                    signal: false,
+                    signal: reference.is_some(),
                 };
                 let v = links.entry(consumer.clone()).or_default();
+                ensure!(
+                    !v.iter()
+                        .any(|old| old.label() == edge.label() && old.signal != edge.signal),
+                    "Choose either a reference or a checkout for {name}"
+                );
                 if !v.contains(&edge) {
                     v.push(edge);
                 }
@@ -358,7 +371,16 @@ impl Studio {
         }
         self.db
             .meta_set(&receipt(id, task), &serde_json::to_string(&pins)?)?;
-        Ok(pins.into_iter().map(|(tag,sha)|format!("Verified prerequisite {tag} at {sha}. Inspect the exact revision with git show when needed. Do not merge branches. Preserve the producer's ownership. Reuse completed checks and assets.")).collect())
+        let links = self.task_links(id)?;
+        let edges = links.get(task).context("Missing task inputs")?;
+        Ok(pins.into_iter().map(|(tag,sha)|{
+            let usage=if edges.iter().any(|e|e.signal && e.label()==tag){
+                "Read-only contract. Use git show at this revision to compare the owner's fields, layout and tests. Preserve both owners' requirements. Do not import the competing implementation. Report any incompatible behavior before publication."
+            }else{
+                "Use this exact input revision. Preserve the producer's ownership."
+            };
+            format!("Verified prerequisite {tag} at {sha}. {usage} Do not merge branches. Reuse completed checks and assets.")
+        }).collect())
     }
     pub(super) fn require_cross_merges(&self, id: &str) -> Result<()> {
         let links = self.task_links(id)?;
@@ -696,6 +718,43 @@ mod tests {
         Ok(pin)
     }
     #[tokio::test]
+    async fn wait_for_both_owners_but_only_materialize_the_implementation() -> Result<()> {
+        let (_dir, s) = fixture().await;
+        let (qa, a) = add(&s, "Contract owner", &sample())?;
+        let (qb, b) = add(&s, "Implementation owner", &sample())?;
+        let mut bp = sample();
+        let contract = format!("#{qa}/core");
+        let code = format!("#{qb}/core");
+        bp.tasks[0].contract.wait_for = vec![format!("read:{contract}"), code.clone()];
+        let (_, id) = add(&s, "Compare", &bp)?;
+        s.bind_task_links(&id, &bp)?;
+        let binary = release(&s, &b, "Owner")?;
+        assert!(s.input_wait(&id, "core").unwrap().contains(&contract));
+        let revision = release(&s, &a, "Reference")?;
+        let pins = s.cross_inputs(&id, "core")?;
+        assert_eq!(pins[&contract], revision);
+        assert_eq!(s.source_pins(&id, "core")?, Pins::from([(code, binary)]));
+        let wt = s.worktrees.ensure(Role::UnitySystems, &id)?.path;
+        let prompts = s.attach_inputs(&id, "core", &wt, true, true)?;
+        assert!(prompts
+            .iter()
+            .any(|n| n.contains("Read-only contract") && n.contains(&revision)));
+        assert!(!wt
+            .join("Assets/_Project/Scripts/Shared/Reference.cs")
+            .exists());
+        assert!(wt.join("Assets/_Project/Scripts/Shared/Owner.cs").is_file());
+        assert_eq!(
+            serde_json::from_str::<Pins>(&s.db.meta_get(&receipt(&id, "core"))?.unwrap())?,
+            pins
+        );
+        assert!(s.require_cross_merges(&id).is_err());
+        bp.tasks[0].contract.wait_for.push(contract);
+        assert!(s.bind_task_links(&id, &bp).is_err());
+        bp.tasks[0].contract.wait_for = vec![format!("read:#{qa}")];
+        assert!(s.bind_task_links(&id, &bp).is_err());
+        Ok(())
+    }
+    #[tokio::test]
     async fn two_producers_release_one_consumer_using_only_verified_snapshots() -> Result<()> {
         let (_dir, s) = fixture().await;
         let (qa, a) = add(&s, "Alpha", &sample())?;
@@ -858,10 +917,16 @@ mod tests {
         (req.queue, req.idea) = mapping[&req.queue].clone();
         req.producers = req.producers.keys().map(|q| mapping[q].clone()).collect();
         for input in req.inputs.values_mut().flatten() {
-            let (q, suffix) = input[1..]
+            let prefix = if input.starts_with("read:") {
+                "read:"
+            } else {
+                ""
+            };
+            let input_id = &input[prefix.len() + 1..];
+            let (q, suffix) = input_id
                 .split_once('/')
-                .map_or((&input[1..], String::new()), |(q, t)| (q, format!("/{t}")));
-            *input = format!("#{}{suffix}", mapping[&q.parse::<i64>()?].0);
+                .map_or((input_id, String::new()), |(q, t)| (q, format!("/{t}")));
+            *input = format!("{prefix}#{}{suffix}", mapping[&q.parse::<i64>()?].0);
         }
         let id = req.idea.clone();
         let task = req.failed_task.clone();
@@ -875,7 +940,9 @@ mod tests {
         assert!(blocked.is_none());
         s.install_repairs(&before, reqs)?;
         let why = s.input_wait(&id, &task).unwrap();
-        assert!(labels.iter().all(|tag| why.contains(tag)));
+        assert!(labels
+            .iter()
+            .all(|tag| why.contains(tag.trim_start_matches("read:"))));
         let rows = s.db.tasks(&id)?;
         assert!(rows.iter().all(|(n, _, _)| n.status == TaskStatus::Pending));
         assert_eq!(
