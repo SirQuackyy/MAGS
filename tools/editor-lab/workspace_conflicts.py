@@ -1,0 +1,122 @@
+"""Check read-only Workspace comparisons on one disposable, offline Git index."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from workspace_browser import require
+
+
+def run(desktop, out):
+    desktop = desktop.resolve(strict=True)
+    out = out.resolve()
+    require(sys.platform == "darwin", "Use a development Mac desktop")
+    out.mkdir(mode=0o700)
+    root = out / "Conflict Lab"
+    root.mkdir()
+    home = out / "home"
+    home.mkdir()
+    env = dict(PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               HOME=str(home), LANG="en_US.UTF-8", XDG_CONFIG_HOME=str(home),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.devnull,
+               GIT_AUTHOR_NAME="Lab", GIT_AUTHOR_EMAIL="lab@example.invalid",
+               GIT_COMMITTER_NAME="Lab", GIT_COMMITTER_EMAIL="lab@example.invalid",
+               GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="", MAGS_EDITOR="1",
+               MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM="1",
+               MAGS_CHECK_INPUT="conflict-review", MAGS_CHECK_DRAW="1")
+
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=root, env=env, input=data, check=True,
+                              stdout=subprocess.PIPE, timeout=15).stdout
+
+    git("init", "--template=", "-b", "scene/lighting", "-q")
+    (root / ".mags-disposable").touch()
+    (root / ".git/mags-conflict-fixture").touch()
+    note = root / "Artist.txt"
+    note.write_bytes(b"before")
+    git("add", "--", "Artist.txt")
+    git("commit", "-qm", "Base")
+    note.write_bytes(b"unrelated staging")
+    git("add", "--", "Artist.txt")
+    note.write_bytes(b"unrelated working edit")
+    assets = root / "Assets"
+    assets.mkdir()
+    (assets / "A-Sky.txt").write_bytes(b"worktree decoy")
+    (assets / "B-Map.bin").write_bytes(b"unrelated replacement")
+
+    # These blobs and stage assignments exist only in the synthetic index.
+    # No Unity YAML, game checkout or import is needed.
+    base = [f"Sky layer {i}" for i in range(16)]
+    ours = base.copy()
+    ours[13] = "Heavy mist"
+    ours.insert(1, "Soft shadows")
+    theirs = base.copy()
+    del theirs[6]
+    stages = {
+        "Assets/A-Sky.txt": tuple("\n".join(v).encode() for v in [base, ours, theirs]),
+        "Assets/B-Map.bin": (b"\0wood", b"\0stone", b"\0copper"),
+        "Assets/B-Map.bin.meta": (b"Original import", b"A different import", b"Original import"),
+        "Assets/C-Archive.bin": (b"\0old", None, b"\0updated"),
+        "Assets/D-New.txt": (None, b"new entry", b"incoming entry"),
+    }
+    records = []
+    for path, versions in stages.items():
+        for i, blob in enumerate(versions, 1):
+            if blob is not None:
+                oid = git("hash-object", "-w", "--stdin", data=blob).strip().decode()
+                records.append(f"100644 {oid} {i}\t{path}\n")
+    git("update-index", "--index-info", data="".join(records).encode())
+    require(len(git("ls-files", "-u").splitlines()) == 13, "Expected five conflicts")
+
+    def snapshot():
+        return (git("rev-parse", "HEAD"), git("ls-files", "-s"), git("status", "--porcelain"),
+                {p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in [root / ".git/index", note, *assets.rglob("*")] if p.is_file()})
+
+    before = snapshot()
+    log = out / "input.log"
+    with log.open("xb") as stream:
+        subprocess.run([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                       check=True, timeout=70)
+    require(snapshot() == before, "Comparison changed index, HEAD, artist edits or working files")
+    trace = log.read_text()
+    require(not any(s in trace for s in ("MAGS_RECEIPT", "Sky layer", "Soft shadows", "worktree decoy",
+                                         "Original import", "Artist.txt", "A-Sky.txt")),
+            "Unexpected action or leaked index or working content")
+    rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in trace.splitlines()
+            if s.startswith("MAGS_CONFLICT ")]
+    require(len(rows) == 21, "Incomplete native input")
+    require([row["offset"] for row in rows[4:10]] == [0, 6, 13, 6, 1, 6],
+            "Next, previous or page navigation lost an aligned position")
+    require(rows[4]["groups"] == [1, 7, 14] and rows[4]["counts"] == [[1, 0, 1], [0, 1, 0]],
+            "Insertions shifted unchanged lines")
+    require(all(not rows[i]["receipt"] for i in (3, 10, 14, 15, 17)),
+            "Previous file's receipt survived navigation")
+    require([(r["index"], r["pair"]) for r in rows[11:14]] == [(1, 2), (2, 1), (1, 2)],
+            "Companion hop displayed the wrong asset or metadata")
+    require(rows[11]["stages"] == ["binary"] * 3 and rows[13]["stages"] == ["binary"] * 3,
+            "Binary evidence unavailable")
+    require(rows[12]["stages"] == ["text"] * 3
+            and rows[12]["status"] == ["Common base", "Changed", "Unchanged"],
+            "Metadata versions were misclassified")
+    require(rows[16]["stages"] == ["binary", "absent", "binary"]
+            and rows[16]["status"] == ["Common base", "Missing", "Changed"],
+            "Missing side was represented as data")
+    require(rows[18]["stages"] == ["absent", "text", "text"]
+            and rows[18]["status"] == ["Missing", "Added", "Added"],
+            "Add/add was treated as an empty base")
+    require(rows[19]["tab"] == rows[20]["tab"] == "Home" and trace.count("MAGS_GIT_COMPARE ") == 6,
+            "Wrong focus or double comparison")
+    print("PASS 21 GPUI observations, 5 conflicts, 13 index stages, unchanged index, HEAD and working files")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("desktop", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    run(args.desktop, args.out)

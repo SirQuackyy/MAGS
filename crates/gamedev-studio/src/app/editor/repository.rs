@@ -498,6 +498,16 @@ impl StudioApp {
         } else if view == 3 && e.repo_browser.from_project.is_some() {
             panel = panel.child(label("Selected from Project").text_color(rgb(0x9bc1ff)));
         }
+        if view == 2 {
+            if let Some(conflicts) = data.conflicts.as_deref() {
+                if let Some(target) = conflicts.get(index) {
+                    panel = panel.child(e.repo_browser.compare.panel(cx, target, conflicts));
+                    if !e.repo_browser.compare.visible() {
+                        panel = panel.children(details(data, view, index));
+                    }
+                }
+            }
+        }
         // Keep the exact path, digest, receipt and confirmation together.
         // A second page of results must not push consent below the viewport.
         if view == 3 && !lost {
@@ -621,15 +631,8 @@ impl StudioApp {
         if lost {
             return panel;
         }
-        if view != 3 && (view != 2 || !e.repo_browser.compare.visible()) {
+        if !matches!(view, 2 | 3) {
             panel = panel.children(details(data, view, index));
-        }
-        if view == 2 {
-            if let Some(conflicts) = data.conflicts.as_deref() {
-                if let Some(target) = conflicts.get(index) {
-                    panel = panel.child(e.repo_browser.compare.panel(cx, target, conflicts));
-                }
-            }
         }
         if view != 2 && repo.conflicts.is_some_and(|n| n > 0) {
             panel = panel.child(choice(

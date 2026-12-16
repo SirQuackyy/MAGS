@@ -1,12 +1,33 @@
 //! Workspace comparisons are opt-in. Only decode the selected index entry,
 //! never log its contents, and discard late results after navigation.
+mod align;
+#[cfg(debug_assertions)]
+mod input;
+mod text;
 use super::*;
+use align::Aligned;
 use gpui::ObjectFit;
 use studio_core::gitops::inspection::{
     compare_conflict, CompareError, Comparison, Conflict, StagePreview,
 };
 
 const LINES: usize = 5;
+const NAMES: [&str; 3] = ["Base", "Ours", "Theirs"];
+const COLORS: [u32; 3] = [0xaab8cd, 0x8fb8ff, 0xc4acfa];
+
+// Use the actual index IDs and modes. Equal excerpts do not prove equal
+// versions, especially for long, filtered or binary data.
+fn relation(target: &Conflict, side: usize) -> &'static str {
+    let versions = target.stages();
+    match (versions[0], versions[side]) {
+        (_, None) => "Missing",
+        (_, Some(_)) if side == 0 => "Common base",
+        (None, Some(_)) => "Added",
+        (Some(a), Some(b)) if a.id != b.id => "Changed",
+        (Some(a), Some(b)) if a.mode != b.mode => "Mode changed",
+        _ => "Unchanged",
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Compare {
@@ -17,6 +38,8 @@ pub(super) struct Compare {
 
 struct Cards {
     data: Comparison,
+    aligned: Option<Aligned>,
+    ticket: Arc<()>,
     pictures: [Option<Arc<RenderImage>>; 3],
 }
 
@@ -44,7 +67,24 @@ impl Cards {
                 None
             }
         });
-        Self { data, pictures }
+        let aligned = if data
+            .stages
+            .iter()
+            .all(|s| matches!(s, StagePreview::Text { .. } | StagePreview::Absent))
+        {
+            Aligned::new(data.stages.each_ref().map(|s| match s {
+                StagePreview::Text { lines, .. } => lines.as_slice(),
+                _ => &[],
+            }))
+        } else {
+            None
+        };
+        Self {
+            data,
+            pictures,
+            aligned,
+            ticket: Arc::new(()),
+        }
     }
 
     fn lines(&self, idx: usize) -> &[String] {
@@ -57,8 +97,8 @@ impl Cards {
     fn card(&self, target: &Conflict, idx: usize, offset: usize) -> Div {
         let mut card = col().flex_1().rounded_sm().p_2().gap_1().bg(rgb(0x191d25));
         let stage = target.stages()[idx];
-        let accent = [0xaab8cd, 0x8fb8ff, 0xc4acfa][idx];
-        let name = ["Base", "Local", "Incoming"][idx];
+        let accent = COLORS[idx];
+        let name = NAMES[idx];
         let heading = row()
             .child(
                 div()
@@ -68,7 +108,7 @@ impl Cards {
             )
             .child(div().flex_1())
             .child(label(stage.map_or("Absent", |v| short(&v.id)).to_owned()).truncate());
-        card = card.child(heading);
+        card = card.child(heading).child(label(relation(target, idx)));
         match &self.data.stages[idx] {
             StagePreview::Absent => card.child(label("No version in index")),
             StagePreview::Image {
@@ -93,14 +133,10 @@ impl Cards {
                     card = card.child(label("End of file"))
                 }
                 for (i, line) in lines.iter().enumerate().skip(offset).take(LINES) {
-                    let changed = idx != 0 && self.lines(0).get(i) != Some(line);
                     card = card.child(
                         row()
                             .rounded_sm()
                             .px_1()
-                            .when(changed, |d| {
-                                d.bg(rgb(if idx == 1 { 0x253e64 } else { 0x41305f }))
-                            })
                             .child(label(format!("{}", i + 1)).flex_none())
                             .child(
                                 div()
@@ -133,7 +169,8 @@ impl StudioApp {
     pub(in crate::app::editor) fn compare_git_versions(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
-        if b.view != 2
+        if self.tab != Tab::Workspace
+            || b.view != 2
             || b.compare.loading.is_some()
             || e.repo_pending
             || e.repo_checked.is_none()
@@ -182,7 +219,11 @@ impl StudioApp {
                 }
                 b.compare.loading = None;
                 if let Ok(cards) = &result {
-                    b.compare.offset = cards.data.first_difference.saturating_sub(1);
+                    b.compare.offset = cards
+                        .aligned
+                        .as_ref()
+                        .and_then(|a| a.starts().next())
+                        .unwrap_or_else(|| cards.data.first_difference.saturating_sub(1));
                     if trace {
                         let kind = cards.data.stages.each_ref().map(|p| match p {
                             StagePreview::Text { .. } => "text",
@@ -207,17 +248,41 @@ impl StudioApp {
     }
 }
 
-fn jump(cx: &mut Context<StudioApp>, name: &'static str, offset: usize) -> impl IntoElement {
-    div()
+fn jump(
+    cx: &mut Context<StudioApp>,
+    name: &'static str,
+    offset: usize,
+    cards: &Cards,
+) -> impl IntoElement {
+    let receipt = cards.ticket.clone();
+    let button = div()
         .id(name)
         .cursor_pointer()
         .px_1()
         .text_color(rgb(ACCENT))
         .child(name)
         .on_click(cx.listener(move |s, _, _, cx| {
-            s.editor.repo_browser.compare.offset = offset;
-            cx.notify();
-        }))
+            let compare = &mut s.editor.repo_browser.compare;
+            if s.tab == Tab::Workspace
+                && matches!(&compare.result,Some(Ok(live)) if Arc::ptr_eq(&receipt,&live.ticket))
+            {
+                compare.offset = offset;
+                cx.notify();
+            }
+        }));
+    measure(name, button, cx)
+}
+
+fn measure(
+    _name: &'static str,
+    button: gpui::Stateful<Div>,
+    _cx: &mut Context<StudioApp>,
+) -> gpui::Stateful<Div> {
+    #[cfg(debug_assertions)]
+    if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("conflict-review") {
+        return input::measure(_name, button, _cx);
+    }
+    button
 }
 
 impl Compare {
@@ -257,17 +322,67 @@ impl Compare {
             } else {
                 "Show paired .meta"
             };
-            bar = bar.child(div().flex_1()).child(choice(
-                cx,
-                "compare-pair",
-                2,
-                idx,
-                title,
-                None,
-                false,
-            ));
+            let pair = conflicts[idx].clone();
+            let source = target.clone();
+            let button = div()
+                .id("compare-pair")
+                .cursor_pointer()
+                .px_1()
+                .text_color(rgb(ACCENT))
+                .child(title)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    let e = &mut s.editor;
+                    if s.tab != Tab::Workspace
+                        || e.repo_pending
+                        || e.drag.is_some()
+                        || e.repo_browser.view != 2
+                    {
+                        return;
+                    }
+                    let Some(items) = e
+                        .repo
+                        .as_ref()
+                        .and_then(|r| r.details.as_ref())
+                        .and_then(|d| d.conflicts.as_ref())
+                    else {
+                        return;
+                    };
+                    if items.get(e.repo_browser.index) != Some(&source)
+                        || items.get(idx) != Some(&pair)
+                    {
+                        return;
+                    }
+                    e.repo_browser.select(2, idx);
+                    e.dock.scene_focus = false;
+                    w.focus(&s.pane_focus(w), cx);
+                    s.compare_git_versions(cx);
+                }));
+            bar = bar
+                .child(div().flex_1())
+                .child(measure("compare-pair", button, cx));
         }
         let mut panel = col().gap_1().flex_none().child(bar);
+        if let Some(path) = target.exact_path() {
+            panel = panel.child(
+                div()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(path.to_owned()),
+            );
+            if let Some(idx) = target.companion_index(conflicts) {
+                let pair = &conflicts[idx];
+                let kind = if path.ends_with(".meta") {
+                    "Asset"
+                } else {
+                    "Metadata"
+                };
+                panel = panel.child(label(format!(
+                    "{kind} in index    ·    Ours {}    ·    Theirs {}",
+                    relation(pair, 1).to_lowercase(),
+                    relation(pair, 2).to_lowercase()
+                )));
+            }
+        }
         match &self.result {
             None => panel,
             Some(Err(err)) => panel.child(label(match err {
@@ -276,6 +391,12 @@ impl Compare {
                 CompareError::Unavailable => "One or more local versions unavailable",
             })),
             Some(Ok(cards)) => {
+                let footer = "Git index snapshot   ·   No files changed";
+                if let Some(aligned) = &cards.aligned {
+                    return cards
+                        .text_panel(panel, target, aligned, self.offset, cx)
+                        .child(label(footer));
+                }
                 let total = (0..3)
                     .map(|i| cards.lines(i).len())
                     .max()
@@ -288,9 +409,14 @@ impl Compare {
                             .child(label(format!("Lines {}–{end} of {total}", start + 1)))
                             .child(div().flex_1())
                             .when(start > 0, |d| {
-                                d.child(jump(cx, "Previous lines", start.saturating_sub(LINES)))
+                                d.child(jump(
+                                    cx,
+                                    "Previous lines",
+                                    start.saturating_sub(LINES),
+                                    cards,
+                                ))
                             })
-                            .when(end < total, |d| d.child(jump(cx, "Next lines", end))),
+                            .when(end < total, |d| d.child(jump(cx, "Next lines", end, cards))),
                     );
                 }
                 panel
@@ -301,7 +427,7 @@ impl Compare {
                             .child(cards.card(target, 1, start))
                             .child(cards.card(target, 2, start)),
                     )
-                    .child(label("Git index snapshot   ·   No files changed"))
+                    .child(label(footer))
             }
         }
     }

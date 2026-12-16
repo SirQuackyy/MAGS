@@ -1,0 +1,105 @@
+//! Native input in an explicitly marked, disconnected Git fixture. Logs
+//! row numbers and change categories, never file text, names or full IDs.
+use super::*;
+use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+pub(super) fn measure(
+    name: &'static str,
+    button: gpui::Stateful<Div>,
+    cx: &mut Context<StudioApp>,
+) -> gpui::Stateful<Div> {
+    let owner = cx.entity().downgrade();
+    button.relative().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, _, cx| {
+                if let Some(entity) = owner.upgrade() {
+                    let s = entity.read(cx);
+                    if s.editor.lab.is_some() && s.backend.studio().is_none() {
+                        s.editor.lab_targets.borrow_mut().insert(name, bounds);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn check_conflict_review(&mut self, cx: &mut Context<Self>) {
+        self._tasks.push(cx.spawn(async move |this,cx|{
+            let handle=cx.update(|cx|cx.windows()[0]);
+            let steps=[
+                "ctrl-0","right","right","ctrl-alt-i","Next change","Next change",
+                "Previous change","Previous lines","Next lines","down","ctrl-alt-i",
+                "compare-pair","compare-pair","down","down","ctrl-alt-i",
+                "down","ctrl-alt-i","ctrl-1","ctrl-alt-i","finish",
+            ];
+            for (i,key) in steps.into_iter().enumerate() {
+                cx.background_executor().timer(Duration::from_millis(if i==0 {960} else {350})).await;
+                let mut click=None;
+                let mut ready=false;
+                for _ in 0..80 {
+                    ready=this.update(cx,|app,_|{
+                        let e=&app.editor;
+                        let lab=e.lab.as_ref()?;
+                        if app.backend.studio().is_some() || e.connected || !lab.join(".mags-disposable").is_file()
+                            || !lab.join(".git/mags-conflict-fixture").is_file() || lab.join("ProjectSettings").exists() {
+                            return None;
+                        }
+                        let b=&e.repo_browser;
+                        let c=&b.compare;
+                        let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
+                        if c.loading.is_some() || e.repo_pending || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=5)) {
+                            return None;
+                        }
+                        if key.contains(' ') || key=="compare-pair" {
+                            click=Some(e.lab_targets.borrow().get(key)?.center());
+                        }
+                        let target=entries.and_then(|entries|entries.get(b.index));
+                        let receipt=c.result.as_ref().and_then(|r|r.as_ref().ok());
+                        let aligned=receipt.and_then(|cards| cards.aligned.as_ref());
+                        let pair=entries.and_then(|v|target?.companion_index(v));
+                        let kinds=receipt.map(|cards|cards.data.stages.each_ref().map(|stage|match stage {
+                            StagePreview::Absent=>"absent",StagePreview::Binary{..}=>"binary",
+                            StagePreview::Image{..}=>"image",StagePreview::Lfs{..}=>"lfs",
+                            StagePreview::Text{..}=>"text",StagePreview::Oversize{..}=>"oversize",
+                        }));
+                        println!("MAGS_CONFLICT {}",json!({
+                            "step":key, "tab": format!("{:?}",app.tab),
+                            "view":b.view, "index":b.index, "offset":c.offset,
+                            "pair":pair, "stages":kinds, "receipt":receipt.is_some(),
+                            "status":target.map(|t|[relation(t,0),relation(t,1),relation(t,2)]),
+                            "counts":aligned.map(|a|a.counts), "groups":aligned.map(|a|&a.blocks),
+                        }));
+                        e.lab_targets.borrow_mut().clear();
+                        Some(())
+                    }).ok().flatten().is_some();
+                    if ready {break;}
+                    cx.background_executor().timer(Duration::from_millis(55)).await;
+                }
+                if !ready || key=="finish" {break;}
+                let _=cx.update_window(handle,|_,w,cx| {
+                    if let Some(position)=click {
+                        let button=MouseButton::Left;
+                        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                            position,pressed_button:None,modifiers:Default::default()
+                        }),cx);
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{
+                            position,button,click_count:1,first_mouse:false,modifiers:Default::default()
+                        }),cx);
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                            position,button,click_count:1,modifiers:Default::default()
+                        }),cx);
+                    } else {
+                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                    }
+                });
+            }
+            cx.update(|cx|cx.quit());
+        }));
+    }
+}
