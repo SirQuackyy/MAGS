@@ -448,6 +448,35 @@ pub fn apply_gain(pcm: &mut PcmBuffer, gain_db: f64) {
 // Encoding
 // ---------------------------------------------------------------------------
 
+fn wav_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.is_file() || meta.permissions().readonly() {
+        bail!("Expected a writable regular WAV destination");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            bail!("Cannot replace a reparse point");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.nlink() != 1 {
+            bail!("Cannot replace a multiply linked WAV");
+        }
+        // Preserve access bits without transferring special bits to new content.
+        Ok(Some(std::fs::Permissions::from_mode(meta.mode() & 0o777)))
+    }
+    #[cfg(not(unix))]
+    Ok(Some(meta.permissions()))
+}
+
 /// Write integer PCM WAV with `bits` = 16 or 24.
 pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
     let spec = hound::WavSpec {
@@ -456,9 +485,22 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
         bits_per_sample: bits,
         sample_format: hound::SampleFormat::Int,
     };
-    let tmp = path.with_extension("wav.tmp");
+    // Each encoder owns a new sibling. Never open an existing scratch pathname,
+    // even when several jobs are finishing the same clip at once.
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let existing = wav_permissions(path)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".mags-wav-");
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        // New WAVs retain File::create's usual creation mode, subject to umask.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut pending = builder.tempfile_in(parent)?;
     {
-        let mut w = hound::WavWriter::create(&tmp, spec).with_context(|| format!("create {}", tmp.display()))?;
+        let writer = std::io::BufWriter::new(pending.as_file_mut());
+        let mut w = hound::WavWriter::new(writer, spec)?;
         let max = ((1i64 << (bits - 1)) - 1) as f32;
         for &s in &pcm.samples {
             let v = (s.clamp(-1.0, 1.0) * max).round() as i32;
@@ -466,7 +508,15 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
         }
         w.finalize()?;
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+    if let Some(permissions) = existing {
+        if wav_permissions(path)?.as_ref() != Some(&permissions) {
+            bail!("WAV destination changed while encoding");
+        }
+        pending.as_file().set_permissions(permissions)?;
+        pending.persist(path)?;
+    } else {
+        pending.persist_noclobber(path)?;
+    }
     Ok(())
 }
 
@@ -621,6 +671,73 @@ mod tests {
             }
         }
         PcmBuffer { sample_rate: rate, channels, samples: s }
+    }
+
+    #[test]
+    fn wav_failure_preserves_the_previous_take_and_unrelated_scratch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("take.wav");
+        let old_scratch = target.with_extension("wav.tmp");
+        std::fs::write(&old_scratch, b"unrelated").unwrap();
+        let mut pcm = sine(24_000, 0.1, 240., 0.6, 2);
+        write_wav(&pcm, &target, 16).unwrap();
+        let original = std::fs::read(&target).unwrap();
+        pcm.samples.pop(); // hound rejects the unfinished stereo frame at finalize.
+        assert!(write_wav(&pcm, &target, 24).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        assert_eq!(std::fs::read(&old_scratch).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wav_replacement_preserves_access_and_rejects_aliases() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("take.wav");
+        let old_scratch = target.with_extension("wav.tmp");
+        let other = dir.path().join("unrelated");
+        std::fs::write(&other, b"keep").unwrap();
+        symlink(&other, &old_scratch).unwrap();
+        let pcm = sine(24_000, 0.1, 100., 0.2, 1);
+        write_wav(&pcm, &target, 16).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_wav(&pcm, &target, 24).unwrap();
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_link(&old_scratch).unwrap(), other);
+        assert!(write_wav(&pcm, &old_scratch, 16).is_err());
+        let alias = dir.path().join("alias.wav");
+        std::fs::hard_link(&other, &alias).unwrap();
+        assert!(write_wav(&pcm, &alias, 16).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(write_wav(&pcm, &target, 16).is_err());
+        assert_eq!(hound::WavReader::open(target).unwrap().spec().bits_per_sample, 24);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_wav_publications_never_mix_two_encoders_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.wav");
+        std::fs::write(&path, b"prior").unwrap();
+        let gate = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for level in [0.25, 0.5, 0.75] {
+                let (target, start) = (&path, &gate);
+                scope.spawn(move || {
+                    let pcm = PcmBuffer { sample_rate: 24_000, channels: 1, samples: vec![level; 24_000] };
+                    start.wait();
+                    write_wav(&pcm, target, 16).unwrap();
+                });
+            }
+        });
+        let mut reader = hound::WavReader::open(path).unwrap();
+        let samples: Vec<i16> = reader.samples().collect::<Result<_, _>>().unwrap();
+        assert_eq!(samples.len(), 24_000);
+        assert!([8192, 16384, 24575].contains(&samples[0]));
+        assert!(samples.iter().all(|v| *v == samples[0]));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     fn write_f32_wav(pcm: &PcmBuffer, path: &Path) {
