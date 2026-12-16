@@ -1,6 +1,6 @@
 //! Headless wgpu backend: offscreen RGBA8 + Depth32 targets, readback to an image.
 //!
-//! Opaque maps are sampled in linear space and converted to display bytes.
+//! Opaque and masked maps are sampled in linear space and converted to display bytes.
 //! Solid geometry and overlays retain the existing pass-through path.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -34,10 +34,13 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
 
 @group(0) @binding(0) var base_map: texture_2d<f32>;
 @group(0) @binding(1) var base_sampler: sampler;
+@group(0) @binding(2) var<uniform> alpha_cutoff: f32;
 
 @fragment
 fn fs_map(i: VOut) -> @location(0) vec4<f32> {
-    let rgb = clamp(textureSample(base_map, base_sampler, i.uv).rgb * i.color.rgb, vec3(0.0), vec3(1.0));
+    let texel = textureSample(base_map, base_sampler, i.uv);
+    if (texel.a * i.color.a < alpha_cutoff) { discard; }
+    let rgb = clamp(texel.rgb * i.color.rgb, vec3(0.0), vec3(1.0));
     let srgb = select(1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, 12.92 * rgb, rgb <= vec3(0.0031308));
     return vec4(srgb, 1.0);
 }
@@ -231,6 +234,7 @@ impl GpuRenderer {
         };
         let layout = self.map_pipeline.get_bind_group_layout(0);
         let mut views = std::collections::HashMap::new();
+        let mut cutoffs = std::collections::HashMap::new();
         let mut groups = Vec::new();
         for map in &scene.maps {
             let view = views.entry(std::sync::Arc::as_ptr(&map.pixels)).or_insert_with(|| {
@@ -251,11 +255,19 @@ impl GpuRenderer {
                 address_mode_u: wrap(map.wrap[0]), address_mode_v: wrap(map.wrap[1]),
                 mag_filter: filter, min_filter: filter, ..Default::default()
             });
+            let cutoff = cutoffs.entry(map.cutoff.to_bits()).or_insert_with(|| {
+                self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Base map alpha cutoff"),
+                    contents: &map.cutoff.to_le_bytes(),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+            });
             groups.push(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Base color map"), layout: &layout,
                 entries: &[
                     wgpu::BindGroupEntry {binding: 0, resource: wgpu::BindingResource::TextureView(view)},
                     wgpu::BindGroupEntry {binding: 1, resource: wgpu::BindingResource::Sampler(&sampler)},
+                    wgpu::BindGroupEntry {binding: 2, resource: cutoff.as_entire_binding()},
                 ],
             }));
         }

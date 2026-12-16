@@ -1,6 +1,6 @@
 //! Bounded embedded glTF color maps. A primitive owns its UV stream even when
 //! multiple materials share a name, image or vertex accessor.
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec4};
 use gltf::texture::{MagFilter, WrappingMode as Wrap};
 use image::{GenericImageView, RgbaImage};
 use std::{collections::HashMap, io::Cursor, ops::Range, sync::Arc};
@@ -13,6 +13,10 @@ pub(crate) struct Surface {
     pub nearest: bool,
     pub base: usize,
     pub coords: Vec<[f32; 2]>,
+    // An opaque material always passes, even for a fully transparent texel.
+    pub cutoff: f32,
+    pub factor: f32,
+    pub vertex_alpha: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -68,7 +72,7 @@ impl Decoder {
         };
         self.requested += 1;
         if range.is_empty()
-            || material.alpha_mode() != gltf::material::AlphaMode::Opaque
+            || material.alpha_mode() == gltf::material::AlphaMode::Blend
             || count > 2_000_000 - self.vertices
             || self.maps.len() >= 4096
         {
@@ -130,6 +134,24 @@ impl Decoder {
         {
             return;
         }
+        let (cutoff, factor, vertex_alpha) =
+            if material.alpha_mode() == gltf::material::AlphaMode::Mask {
+                let cutoff = material.alpha_cutoff().unwrap_or(0.5);
+                let factor = material.pbr_metallic_roughness().base_color_factor()[3];
+                if !cutoff.is_finite() || cutoff < 0.0 || !(0.0..=1.0).contains(&factor) {
+                    return;
+                }
+                let mut alpha = Vec::new();
+                if let Some(colors) = reader.read_colors(0) {
+                    alpha.extend(colors.into_rgba_f32().take(count + 1).map(|c| c[3]));
+                    if alpha.len() != count || !alpha.iter().all(|x| (0.0..=1.0).contains(x)) {
+                        return;
+                    }
+                }
+                (cutoff, factor, alpha)
+            } else {
+                (0., 1., Vec::new())
+            };
         self.vertices += count;
         let sampler = tex.sampler();
         self.maps.push(Surface {
@@ -137,6 +159,9 @@ impl Decoder {
             pixels,
             base,
             coords,
+            cutoff,
+            factor,
+            vertex_alpha,
             wrap: [sampler.wrap_s(), sampler.wrap_t()],
             nearest: sampler.mag_filter() == Some(MagFilter::Nearest),
         });
@@ -155,7 +180,7 @@ fn index(i: i32, n: i32, wrap: Wrap) -> u32 {
 }
 
 impl Surface {
-    pub fn sample(&self, uv: Vec2) -> Vec3 {
+    pub fn sample(&self, uv: Vec2) -> Vec4 {
         let (w, h) = self.pixels.dimensions();
         let at = |x, y| {
             let c = self.pixels.get_pixel(
@@ -172,7 +197,12 @@ impl Surface {
                     }
                 })
             });
-            Vec3::new(LUT[c[0] as usize], LUT[c[1] as usize], LUT[c[2] as usize])
+            Vec4::new(
+                LUT[c[0] as usize],
+                LUT[c[1] as usize],
+                LUT[c[2] as usize],
+                c[3] as f32 / 255.,
+            )
         };
         let pos = uv * Vec2::new(w as f32, h as f32);
         if self.nearest {
@@ -198,20 +228,38 @@ mod tests {
             range: 0..3,
             base: 0,
             coords: vec![],
+            cutoff: 0.,
+            factor: 1.,
+            vertex_alpha: vec![],
             pixels: Arc::new(
                 RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap(),
             ),
             wrap: [Wrap::Repeat, Wrap::Repeat],
             nearest: true,
         };
-        assert_eq!(surface.sample(Vec2::new(-0.25, 0.)), Vec3::Z);
-        assert_eq!(surface.sample(Vec2::new(1.25, 1.)), Vec3::X);
+        assert_eq!(
+            surface.sample(Vec2::new(-0.25, 0.)),
+            Vec4::new(0., 0., 1., 1.)
+        );
+        assert_eq!(
+            surface.sample(Vec2::new(1.25, 1.)),
+            Vec4::new(1., 0., 0., 1.)
+        );
         surface.wrap[0] = Wrap::MirroredRepeat;
-        assert_eq!(surface.sample(Vec2::new(1.25, 1.)), Vec3::Z);
+        assert_eq!(
+            surface.sample(Vec2::new(1.25, 1.)),
+            Vec4::new(0., 0., 1., 1.)
+        );
         surface.wrap[0] = Wrap::ClampToEdge;
-        assert_eq!(surface.sample(Vec2::new(-1., 1.)), Vec3::X);
+        assert_eq!(
+            surface.sample(Vec2::new(-1., 1.)),
+            Vec4::new(1., 0., 0., 1.)
+        );
         surface.nearest = false;
-        assert_eq!(surface.sample(Vec2::new(0.5, 0.5)), Vec3::new(0.5, 0., 0.5));
+        assert_eq!(
+            surface.sample(Vec2::new(0.5, 0.5)),
+            Vec4::new(0.5, 0., 0.5, 1.)
+        );
     }
     #[test]
     fn truncated_images_and_exhausted_preview_budget_are_inert() {

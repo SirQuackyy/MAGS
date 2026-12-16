@@ -285,14 +285,16 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
             for (&index, v) in t.iter().zip([a, b, c]) {
                 let i = index as usize;
                 let linear = mesh.preview_colors.get(i).copied().flatten();
-                let (rgb, uv) = if let Some(map) = map {
-                    let uv = i.checked_sub(map.base).and_then(|j|map.coords.get(j)).copied().unwrap_or_default();
-                    (Vec3::from(linear.unwrap_or([1.0; 3])) * light_level, uv)
+                let (rgb, uv, alpha) = if let Some(map) = map {
+                    let local = i.checked_sub(map.base);
+                    let uv = local.and_then(|j| map.coords.get(j)).copied().unwrap_or_default();
+                    let alpha = local.and_then(|j| map.vertex_alpha.get(j)).copied().unwrap_or(1.);
+                    (Vec3::from(linear.unwrap_or([1.0; 3])) * light_level, uv, alpha * map.factor)
                 } else {
                     (linear.map(|c| Vec3::from(c.map(|value| display_channel(value * light_level))))
-                        .unwrap_or(fallback), [0.; 2])
+                        .unwrap_or(fallback), [0.; 2], 1.)
                 };
-                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(1.0).to_array(), uv });
+                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(alpha).to_array(), uv });
             }
         }
     }

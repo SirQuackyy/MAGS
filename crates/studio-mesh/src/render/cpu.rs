@@ -101,19 +101,27 @@ impl Target {
                     let z = (w0 * a.z + w1 * b.z + w2 * c.z) * inv_area;
                     let i = row + x as usize;
                     if (0.0..=1.0).contains(&z) && z < self.depth[i] {
-                        self.depth[i] = z;
-                        self.color[i] = flat.unwrap_or_else(|| {
+                        let sample = flat.map(Some).unwrap_or_else(|| {
                             // Match the GPU's perspective-correct vertex interpolation.
                             let (u, v, w) = (w0 * inv_w[0], w1 * inv_w[1], w2 * inv_w[2]);
                             let color = (colors[0] * u + colors[1] * v + colors[2] * w) / (u + v + w);
                             if let Some(map) = map {
                                 let st = (uv[0] * u + uv[1] * v + uv[2] * w) / (u + v + w);
-                                let rgb = (color.truncate() * map.sample(st)).to_array().map(super::display_channel);
-                                to_u8([rgb[0], rgb[1], rgb[2], 1.0])
+                                let texel = map.sample(st);
+                                if texel.w * color.w < map.cutoff {
+                                    return None;
+                                }
+                                let rgb = (color.truncate() * texel.truncate()).to_array().map(super::display_channel);
+                                Some(to_u8([rgb[0], rgb[1], rgb[2], 1.0]))
                             } else {
-                                to_u8(color.to_array())
+                                Some(to_u8(color.to_array()))
                             }
                         });
+                        // A hole must leave both the color and the depth untouched.
+                        if let Some(rgba) = sample {
+                            self.depth[i] = z;
+                            self.color[i] = rgba;
+                        }
                     }
                 }
                 w0 += a0;

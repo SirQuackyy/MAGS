@@ -8,6 +8,15 @@ use studio_mesh::{
 };
 
 fn plane(opaque: bool, transformed: bool) -> Scene {
+    material_plane(opaque, transformed, None)
+}
+
+// factor, cutoff, vertex alpha, solid backing card
+fn material_plane(
+    opaque: bool,
+    transformed: bool,
+    mask: Option<(f32, Option<f32>, u8, bool)>,
+) -> Scene {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("card.glb");
     let mut payload = Vec::new();
@@ -25,7 +34,7 @@ fn plane(opaque: bool, transformed: bool) -> Scene {
         2,
         2,
         vec![
-            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            255, 0, 0, 0, 0, 255, 0, 127, 0, 0, 255, 128, 255, 255, 255, 255,
         ],
     )
     .unwrap();
@@ -46,6 +55,42 @@ fn plane(opaque: bool, transformed: bool) -> Scene {
         "samplers":[{"magFilter":9728,"wrapS":33071,"wrapT":33071}],
         "textures":[{"source":0,"sampler":0}],"images":[{"bufferView":3,"mimeType":"image/png"}]
     });
+    if let Some((factor, cutoff, alpha, backing)) = mask {
+        let m = &mut doc["materials"][0];
+        m["alphaMode"] = json!("MASK");
+        m["pbrMetallicRoughness"]["baseColorFactor"][3] = json!(factor);
+        if let Some(v) = cutoff {
+            m["alphaCutoff"] = json!(v);
+        }
+        while payload.len() % 4 != 0 {
+            payload.push(0);
+        }
+        doc["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"buffer":0,"byteOffset":payload.len(),"byteLength":24}));
+        payload.extend([255, 255, 255, alpha].repeat(6));
+        doc["buffers"][0]["byteLength"] = json!(payload.len());
+        doc["accessors"].as_array_mut().unwrap().push(
+            json!({"bufferView":4,"componentType":5121,"normalized":true,"type":"VEC4","count":6}),
+        );
+        doc["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = json!(3);
+        if backing {
+            doc["scenes"][0]["nodes"] = json!([0, 1]);
+            doc["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"mesh":1, "translation":[0,0,-0.1]}));
+            doc["meshes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"primitives":[{"attributes":{"POSITION":0},"material":1}]}));
+            doc["materials"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"pbrMetallicRoughness":{"baseColorFactor":[1,0.2,0,1]}}));
+        }
+    }
     if transformed {
         doc["extensionsUsed"] = json!(["KHR_texture_transform"]);
         doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index":0,"texCoord":0,
@@ -114,14 +159,51 @@ fn secondary_uv_orientation_tint_and_fallback() {
 }
 
 #[test]
+fn mask_keeps_boundary_and_rejects_before_depth_write() {
+    let mut cpu = Previewer::cpu();
+    let p = view();
+    for (factor, cutoff, vertex, expected) in [
+        (1., None, 255, [false, false, true, true]),
+        (0.5, None, 255, [false, false, false, true]),
+        (1., Some(0.8), 128, [false; 4]),
+        (0., Some(0.), 0, [true; 4]),
+    ] {
+        let scene = material_plane(true, false, Some((factor, cutoff, vertex, false)));
+        assert_eq!(scene.preview_maps(), (1, 1));
+        let img = cpu.render(&scene, &p).unwrap();
+        let visible = [(43, 43), (85, 43), (43, 85), (85, 85)]
+            .map(|(x, y)| img.get_pixel(x, y).0 != p.background);
+        assert_eq!(
+            visible, expected,
+            "factor {factor} cutoff {cutoff:?} vertex {vertex}"
+        );
+    }
+    let backing = material_plane(true, false, Some((1., None, 255, true)));
+    let layered = cpu.render(&backing, &p).unwrap();
+    let card = layered.get_pixel(43, 43);
+    assert!(
+        card[0] > card[1] && card[1] > 10 && card[2] == 0,
+        "Hole hid backing card {card:?}"
+    );
+    assert_eq!(layered.get_pixel(85, 43), card);
+    assert!(layered.get_pixel(43, 85)[2] > 100);
+}
+
+#[test]
 #[ignore = "requires a real GPU adapter"]
 fn real_gpu_matches_cpu_when_orbiting_and_replacing_maps() {
     let mut gpu = Previewer::new(true);
     let mut cpu = Previewer::cpu();
     assert!(gpu.is_gpu(), "no GPU available");
     println!("Adapter {}", gpu.backend_name());
-    let scenes = [plane(true, false), plane(true, true), plane(false, false)];
-    for i in [0, 1, 2, 0] {
+    let scenes = [
+        plane(true, false),
+        plane(true, true),
+        plane(false, false),
+        material_plane(true, false, Some((1., None, 255, true))),
+        material_plane(true, true, Some((0.8, Some(0.3), 192, false))),
+    ];
+    for i in [0, 1, 2, 3, 4, 0] {
         for (yaw, hidden) in [(0., false), (28., false), (28., true), (-35., false)] {
             let params = RenderParams {
                 yaw_deg: yaw,
