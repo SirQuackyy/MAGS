@@ -899,7 +899,10 @@ struct DesktopActivity: Decodable, Identifiable {
             }
             guard gate=="approved",manualPause != true,!failed,!allDone,!tasks.contains(where:{$0.status=="running"}) else {return nil}
             let rows=tasks.filter { ["ready","pending"].contains($0.status) && $0.manualPause != true }
-            return rows.first(where:{$0.waitReason?.hasPrefix("Ready ·")==true})?.waitReason ?? rows.compactMap(\.waitReason).first
+            let reasons = rows.compactMap(\.waitReason)
+            return reasons.first(where: { $0.hasPrefix("Ready ·") })
+                ?? reasons.first(where: { $0.hasPrefix("Waiting for #") })
+                ?? reasons.first
         }
         var manualPause:Bool? = nil
         var controlRevision:String? = nil
@@ -937,7 +940,11 @@ struct DesktopActivity: Decodable, Identifiable {
             if tasks.contains(where: { $0.status == "running" }) { return "Running" }
             if tasks.contains(where: { $0.status == "paused" }) { return "Paused" }
             if tasks.contains(where:{$0.status=="awaiting-review"}) {return "Review assets"}
-            if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {return capacityWait ? "Waiting for an agent" : "Queued"}
+            if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {
+                if capacityWait { return "Waiting for an agent" }
+                if queueExplanation?.hasPrefix("Waiting for #") == true { return "Waiting for dependencies" }
+                return "Queued"
+            }
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
         }
     }

@@ -44,3 +44,20 @@ Select the task in the workflow to see the reported error, a proposed fix, verif
 With Autopilot off or stop-on-failure enabled, inspect the proposal and choose **Retry failed tasks** after addressing any required decisions. Turning off automation also cancels automatic retries that are waiting for a resource. Pauses, permissions, review decisions and budget holds remain in force.
 
 With Autopilot enabled, a new fixable error can retry within the configured task limit. A repeated error or exhausted limit requests review. A busy Unity verification slot or known connection interruption uses a saved wait with increasing delays. MAGS checks availability again without spending an implementation retry. A real test or compiler error still needs a fix and a successful check.
+
+## Waiting for another workflow’s task
+
+A task can declare `contract.waitFor` in the reviewed blueprint. For example, `["#12/core-types", "#18/rig"]` means this task needs both verified outputs. Use `["#12"]` for a task that needs the project merge itself. Keep same-workflow prerequisites in `deps`. Leave `waitFor` empty on independent tasks.
+
+The desktop checks the original workflow identities, holds, saved checkpoints or sealed deliveries before reserving a worker. A waiting task keeps its checkpoint and leaves the agent slot free. The desktop and Companion show the blocking queue numbers. The scheduler wakes when workers finish and checks again after a restart. A completed turn alone cannot release a consumer. A changed input, missing evidence, approval hold or conflicting source edit requires a fresh check. Publishing still requires the upstream project merges and the normal QA gates.
+
+When the only blocker discovered during an approved task is a named producer, the final status can include a wait request.
+
+```text
+STATUS: BLOCKED
+NOTES: WAIT_FOR: #12/core-types, #18/rig
+```
+
+With automatic recovery enabled, MAGS checks the referenced workflow numbers against the approved task description and validates the task IDs and dependency graph. A new request saves the attempt and waits for a read-only handoff. It cannot silently add a merge parent, expand write access or approve an output. An unknown ID, repeated request with no new input, or a cycle requires review. Manual holds, cancellations and provider permissions remain in effect.
+
+For a failed task from an earlier desktop, the owner can stage a scoped recovery request in `task-input-recovery.json` in the desktop settings folder. MAGS matches the project, original workflow IDs and failure fingerprint, and requires a single matching failure. It restores that task and only its cancelled descendants in one transaction. A stale request cannot retry a later failure. The file is outside the game checkout.

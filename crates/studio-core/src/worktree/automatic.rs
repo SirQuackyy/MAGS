@@ -50,7 +50,7 @@ pub(super) fn test_exclusions(root: &Path) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-fn note(path: &str) -> bool {
+pub(super) fn note(path: &str) -> bool {
     crate::roles::ALL_ROLES
         .iter()
         .any(|role| path == format!(".gamedev-agent/{}/MEMORY.md", role.dir()))
@@ -104,7 +104,7 @@ pub(super) fn only_test_renames(root: &Path, branch: &str) -> Result<bool> {
 // memory_append can add a bullet at the end of any section, including
 // several sections in one branch. Require every original line, in order,
 // and accept only new, complete bullet lines. Never union edited prose.
-fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<String> {
+pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<String> {
     fn additions<'a>(base: &str, side: &'a str) -> Option<Vec<Vec<&'a str>>> {
         let mut lines = side.split_inclusive('\n').peekable();
         let mut groups = Vec::new();
@@ -192,7 +192,7 @@ fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str) -> Op
     result
 }
 
-fn append_both(base: &str, ours: &str, theirs: &str) -> Option<String> {
+pub(super) fn append_both(base: &str, ours: &str, theirs: &str) -> Option<String> {
     if !base.ends_with('\n') || !ours.ends_with('\n') || !theirs.ends_with('\n') {
         return None;
     }

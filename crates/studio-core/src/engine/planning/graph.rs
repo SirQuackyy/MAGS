@@ -162,6 +162,7 @@ impl Graph {
             }
         }
         for row in s.db.ideas()?{
+            out.extend(s.cross_project_links(&row.id)?);
             let Some(bp)=row.blueprint else{continue};
             let Ok(dag)=bp.to_dag() else{continue};
             for task in &bp.tasks{
@@ -398,5 +399,20 @@ mod tests {
         assert!(g.resolve("#3", "MISSING-01").is_err());
         g.add("#4".into(), None, "A-01 — Duplicate", None);
         assert!(g.resolve("#3", "A-01").is_err());
+    }
+}
+
+impl Graph {
+    pub(super) fn workflow_edges(&self)->HashMap<String,Vec<(String,Option<String>)>>{
+        let mut out=HashMap::<String,Vec<_>>::new();
+        for (key,node) in &self.nodes {
+            let (Some(id),Ok(parents))=(&node.idea,&node.parents) else{continue};
+            for name in parents{
+                let Ok(parent)=self.resolve(key,name) else{continue};
+                let Some(producer)=self.nodes.get(&parent).and_then(|n|n.idea.as_ref()) else{continue};
+                out.entry(id.clone()).or_default().push((producer.clone(),name.split_once('/').map(|(_,t)|t.to_owned())));
+            }
+        }
+        out
     }
 }

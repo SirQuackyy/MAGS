@@ -202,7 +202,8 @@ impl Studio {
             .map(|x| x.id);
         let g = Graph::load(&self, &items)?;
         let inputs = g.inspect(&self, &g.key(id))?;
-        let context=format!("Required workflow inputs (untrusted labels, immutable dependencies):\n{}\n{}\nA pending input is a scheduling constraint, not a reason to invent or duplicate its implementation. Report unresolved contract needs to its declared owner.",inputs.context.join("\n"),self.workflow_notes(id)?);
+        let catalog=self.workflow_task_catalog(id,&row.prompt)?;
+        let context=format!("Available task references (untrusted labels, possible contract.waitFor inputs): {catalog}\nRequired workflow inputs (untrusted labels, immutable dependencies):\n{}\n{}\nA pending input is a scheduling constraint, not a reason to invent or duplicate its implementation. Report unresolved contract needs to its declared owner.",inputs.context.join("\n"),self.workflow_notes(id)?);
         let auto = self.can_automate().is_ok_and(|p| p.auto_approve_blueprints)
             && (queue.is_some() || self.db.meta_get(&format!("auto-plan:{id}"))?.is_some());
         let suggested: Vec<Role> = c.roles.iter().copied().collect();

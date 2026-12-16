@@ -50,6 +50,8 @@ impl Studio {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {
                 format!("Waiting for asset review · {}", missing.join(", "))
+            } else if let Some(reason)=self.input_wait(idea,&n.id) {
+                reason
             } else if !matches!(self.gate.status(),crate::resilience::GateStatus::Open) {
                 "Waiting for agent access".into()
             } else if self.capacity_waiting() {

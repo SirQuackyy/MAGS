@@ -9,6 +9,7 @@
 
 mod automatic;
 mod sidecars;
+pub(crate) use sidecars::resolve_dependency_index;
 mod semantic;
 
 use crate::roles::Role;

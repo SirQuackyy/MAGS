@@ -115,6 +115,7 @@ impl Studio {
                 || self.db.meta_get(&format!("mags-deleted:{id}"))?.is_some()
                 || self.budget.blocks_idea(id)
                 || !self.resource_ready(id, task)?
+                || self.input_wait(id,task).is_some()
             {
                 return Ok(None);
             }

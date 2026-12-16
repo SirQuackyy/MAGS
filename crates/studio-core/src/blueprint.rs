@@ -119,6 +119,8 @@ pub struct TestSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct TaskContract {
+    /// Reviewed cross-workflow inputs, separate from local DAG edges.
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub wait_for:Vec<String>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub rules:Vec<conditions::Dependency>,
     #[serde(default,skip_serializing_if="no")] pub handoff_review:bool,
     #[serde(default,skip_serializing_if="no")] pub read_only:bool,
@@ -301,7 +303,7 @@ impl FeatureBlueprint {
             s += &format!("- **{}** · {} · {}\n",t.id,t.role.display_name(),t.title);
             if t.contract.read_only{s+="  - Read-only handoff review\n";}
             for rule in &t.contract.rules{s+=&format!("  - {:?} input · {} · requires {:?} · excludes {:?}\n",rule.kind,rule.task,rule.all,rule.none);}
-            for (key,values) in [("Depends on",&t.deps),("Consumes",&t.consumes_assets),("Produces",&t.produces_assets),("Writable paths",&t.contract.targets),("Required files",&t.contract.required_files),("Checks",&t.contract.checks)]{
+            for (key,values) in [("Workflow inputs",&t.contract.wait_for),("Depends on",&t.deps),("Consumes",&t.consumes_assets),("Produces",&t.produces_assets),("Writable paths",&t.contract.targets),("Required files",&t.contract.required_files),("Checks",&t.contract.checks)]{
                 if !values.is_empty(){s+=&format!("  - {key} · {}\n",values.join(", "));}
             }
         }
@@ -417,7 +419,7 @@ pub fn blueprint_schema() -> Value {
     let task = strict_object(json!({
         "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
         "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array(),
-        "contract":strict_object(json!({"handoffReview":{"type":"boolean"},
+        "contract":strict_object(json!({"waitFor":str_array(),"handoffReview":{"type":"boolean"},
             "rules":{"type":"array","items":strict_object(json!({"task":{"type":"string"},"kind":{"type":"string","enum":["conditional","optional","advisory"]},"all":str_array(),"none":str_array()}))},
             "targets":str_array(),"requiredFiles":str_array(),
             "checks":{"type":"array","items":{"type":"string","enum":["changed-files","compile","edit-mode","play-mode"]}}}))
@@ -526,7 +528,7 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          Assign producesAssets exactly once to the owning specialist task which actually calls submit_for_review, including when submission follows drafting and specialist review. Use consumesAssets only for accepted inputs. Earlier draft reviewers and the submit task depend on task IDs and check the same staged path and SHA-256, never consume or submit an unaccepted draft. Require a new review after any change. \
          Non-producing tasks use []. Split work by character, screen, cue family or independent file set. \
          Give each task distinct paths, input revisions and handoff evidence. Keep unrelated siblings independent. \
-         Use contract.rules only for conditional prerequisites or nonblocking optional and advisory hints. Use all and none arrays of task/ID, asset/ID or role/slug facts. Use [] by default. Set handoffReview true only when a separate read-only review of a risky producer is needed before consumers. Schedule shared contracts and foundations early. Use only true producer-consumer edges. \
+         Use contract.waitFor for prerequisites from a different workflow, e.g. [\"#12/core-types\",\"#8/rig\"] on the first task actually consuming them. Use #12 alone only for a required project merge. Use exact queue numbers and task IDs from the supplied context, never guess. Use [] if none. Run independent tasks first. Use contract.rules only for conditional prerequisites or nonblocking optional and advisory hints. Use all and none arrays of task/ID, asset/ID or role/slug facts. Use [] by default. Set handoffReview true only when a separate read-only review of a risky producer is needed before consumers. Schedule shared contracts and foundations early. Use only true producer-consumer edges. \
          Independent tasks run concurrently, so name ownership boundaries and shared interfaces. Respect all \
          external prerequisites, locks, budgets, acceptance criteria and previous decisions. \
          Rules: task ids are short kebab-case; asset-producing tasks come before the unity-systems wiring \

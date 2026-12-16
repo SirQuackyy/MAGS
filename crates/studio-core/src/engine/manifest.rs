@@ -273,6 +273,9 @@ impl Studio {
             let d = self
                 .delivery(id, &node.id)?
                 .context("Missing verified delivery")?;
+            for (label,sha) in self.source_pins(id,&node.id)? {
+                ensure!(d.input.predecessors.get(&label)==Some(&sha),"{} used a different workflow input {label}",node.id);
+            }
             for dep in &node.deps {
                 let current = self.delivery(id, dep)?.context("Missing predecessor")?;
                 ensure!(
@@ -430,7 +433,8 @@ impl Studio {
                 && original.consumes_assets == n.consumes_assets,
             "Task edges or capabilities changed since approval"
         );
-        let mut predecessors = BTreeMap::new();
+        let external=self.source_pins(id,&n.id)?;
+        let mut predecessors = external.clone();
         let mut assets = BTreeMap::new();
         for dep in &n.deps {
             ensure!(
@@ -501,7 +505,7 @@ impl Studio {
             // A conflicting final predecessor cannot leave a partial snapshot.
             let mut next = r.find_commit(start)?;
             let sig = git2::Signature::now("MAGS", "studio@localhost")?;
-            for dep in &n.deps {
+            for dep in n.deps.iter().chain(external.keys()) {
                 let predecessor = r.find_commit(predecessors[dep].parse()?)?;
                 if predecessor.id() == next.id()
                     || r.graph_descendant_of(next.id(), predecessor.id())?
@@ -509,6 +513,9 @@ impl Studio {
                     continue;
                 }
                 let mut index = r.merge_commits(&next, &predecessor, None)?;
+                if index.has_conflicts() && self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts){
+                    worktree::resolve_dependency_index(&wt,&r,&mut index,&next,&predecessor)?;
+                }
                 ensure!(
                     !index.has_conflicts(),
                     "Conflict preparing {} from {dep}. Both inputs retained.",

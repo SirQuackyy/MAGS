@@ -72,7 +72,7 @@ impl Studio {
         // or a manual hold owns no execution capacity. A worker winding down
         // still owns its agent permit, even after the last result is saved.
         let rows = self.db.with(|c| {
-            let mut st = c.prepare("SELECT t.idea_id,t.status,t.consumes
+            let mut st = c.prepare("SELECT t.idea_id,t.status,t.consumes,t.task_id
                 FROM tasks t JOIN ideas i ON i.id=t.idea_id
                 WHERE i.gate='approved' AND (t.status='running' OR (
                     t.status IN ('pending','ready')
@@ -80,15 +80,15 @@ impl Studio {
                     AND NOT EXISTS(SELECT 1 FROM resource_wait w WHERE w.idea_id=t.idea_id AND w.task_id=t.task_id AND w.ready_ms>?1)
                     AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) d LEFT JOIN tasks p ON p.idea_id=t.idea_id AND p.task_id=d.value WHERE p.status IS NOT 'done')))
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||i.id,'mags-cancelled:'||i.id,'discarded:'||i.id))")?;
-            let rows = st.query_map([crate::db::now_ms()], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?;
+            let rows = st.query_map([crate::db::now_ms()], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })?;
         let mut active = HashSet::new();
         let mut accepted = HashMap::new();
-        for (id,status,assets) in rows {
+        for (id,status,assets,task) in rows {
             if active.contains(&id) {continue;}
             if status != "running" {
-                if self.budget.blocks_idea(&id) {continue;}
+                if self.budget.blocks_idea(&id) || self.input_wait(&id,&task).is_some() {continue;}
                 let needs:Vec<String>=serde_json::from_str(&assets)?;
                 if !needs.is_empty() {
                     if !accepted.contains_key(&id) {accepted.insert(id.clone(),self.satisfied_assets(&id)?.0);}
@@ -404,5 +404,11 @@ impl Studio {
     pub(super) fn check_declared_dependencies(&self, id: &str) -> Result<()> {
         let g = Graph::load(self, &self.db.backlog_items()?)?;
         g.inspect(self, &g.key(id))?.require_ready()
+    }
+}
+
+impl Studio {
+    pub(super) fn declared_workflow_edges(&self)->Result<HashMap<String,Vec<(String,Option<String>)>>>{
+        Graph::load(self,&self.db.backlog_items()?).map(|g|g.workflow_edges())
     }
 }

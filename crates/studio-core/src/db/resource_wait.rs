@@ -69,6 +69,12 @@ impl Db {
         queue: i64,
         incident: &str,
     ) -> Result<bool> {
+        self.claim_recovered_with_inputs(idea,failures,queue,incident,None)
+    }
+    pub(crate) fn claim_recovered_with_inputs(
+        &self, idea:&str, failures:&[(String,String)], queue:i64, incident:&str,
+        inputs:Option<(&str,&str)>,
+    )->Result<bool>{
         if failures.is_empty() {
             return Ok(false);
         }
@@ -87,13 +93,19 @@ impl Db {
         if observed != failures {
             return Ok(false);
         }
+        if let Some((incident_key,links))=inputs {
+            if tx.execute("INSERT OR IGNORE INTO meta(key,value) SELECT 'task-links-v1:'||?1,?2
+                WHERE EXISTS(SELECT 1 FROM meta WHERE key=?3 AND value=?4)",
+                params![idea,links,incident_key,incident])?!=1 {return Ok(false)}
+        }
         tx.execute("WITH RECURSIVE retry(id) AS (
             SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'
             UNION SELECT t.task_id FROM tasks t,json_each(t.deps) d JOIN retry ON retry.id=d.value
             WHERE t.idea_id=?1 AND t.status='cancelled')
             UPDATE tasks SET status='pending',retries=0,updated_ms=?2 WHERE idea_id=?1 AND task_id IN (SELECT id FROM retry)",
             params![idea,now_ms()])?;
-        tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Recovered, resuming unfinished tasks' WHERE id=?",[queue])?;
+        let note=if inputs.is_some(){"Waiting for verified workflow inputs"}else{"Recovered, resuming unfinished tasks"};
+        tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note=? WHERE id=?",params![note,queue])?;
         tx.commit()?;
         Ok(true)
     }

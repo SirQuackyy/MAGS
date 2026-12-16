@@ -159,6 +159,7 @@ impl Studio {
     }
 
     pub(in crate::engine) fn require_upstream_merges(&self, idea: &str) -> Result<()> {
+        self.require_cross_merges(idea)?;
         let Some(raw) = self.db.meta_get(&format!("blueprint-inputs:{idea}"))? else {
             return Ok(());
         };

@@ -38,12 +38,27 @@ fn verify(root: &Path, paths: &[String]) -> Result<Vec<(String, git2::Oid)>> {
     );
     let a = repo.head()?.peel_to_commit()?;
     let b = repo.revparse_single("MERGE_HEAD")?.peel_to_commit()?;
+    verify_index(root, &repo, &repo.index()?, &a, &b, paths)
+}
+
+fn verify_index(
+    root: &Path,
+    repo: &Repository,
+    index: &git2::Index,
+    a: &git2::Commit,
+    b: &git2::Commit,
+    paths: &[String],
+) -> Result<Vec<(String, git2::Oid)>> {
+    ensure!(
+        !paths.is_empty() && paths.len() <= 32,
+        "unexpected conflict set"
+    );
     let bases = repo.merge_bases(a.id(), b.id())?;
     ensure!(bases.len() == 1, "ambiguous merge base");
     let base = repo.find_commit(bases[0])?.tree()?;
     let left = a.tree()?;
     let right = b.tree()?;
-    let index = repo.index()?;
+
     let mut ids = BTreeSet::new();
     let mut plan = vec![];
     let valid = regex::Regex::new(r"^Assets/(?:[a-zA-Z0-9_ -]+/)*[a-zA-Z0-9_. -]+\.cs\.meta$")?;
@@ -88,12 +103,13 @@ fn verify(root: &Path, paths: &[String]) -> Result<Vec<(String, git2::Oid)>> {
     for id in &ids {
         args.extend(["-e", id.as_str()]);
     }
-    args.extend(["HEAD", "MERGE_HEAD", "--"]);
+    let (left_ref, right_ref) = (a.id().to_string(), b.id().to_string());
+    args.extend([left_ref.as_str(), right_ref.as_str(), "--"]);
     let found = git(root, &args)?;
     let got: BTreeSet<_> = found.split_terminator('\0').map(str::to_owned).collect();
     let expected: BTreeSet<_> = paths
         .iter()
-        .flat_map(|p| [format!("HEAD:{p}"), format!("MERGE_HEAD:{p}")])
+        .flat_map(|p| [format!("{left_ref}:{p}"), format!("{right_ref}:{p}")])
         .collect();
     ensure!(got == expected, "a script ID is referenced elsewhere");
     Ok(plan)
@@ -200,4 +216,111 @@ fn replay_import_in_disposable_repository() {
     );
     assert!(!copy.index().unwrap().has_conflicts());
     println!("PASS two-parent script import merge {}", head.id());
+}
+
+// A prerequisite can contain both generated .cs.meta sidecars and additive
+// role notes. Verify the entire set against immutable trees before editing
+// the private merge index. No checkout, live branch or source file is touched.
+pub(crate) fn resolve_dependency_index(
+    root: &Path,
+    repo: &Repository,
+    index: &mut git2::Index,
+    a: &git2::Commit,
+    b: &git2::Commit,
+) -> Result<()> {
+    if !index.has_conflicts() {
+        return Ok(());
+    }
+    let bases = repo.merge_bases(a.id(), b.id())?;
+    ensure!(bases.len() == 1, "Ambiguous prerequisite ancestry");
+    let base = repo.find_commit(bases[0])?.tree()?;
+    let left = a.tree()?;
+    let right = b.tree()?;
+    let mut notes = Vec::new();
+    let mut sidecars = Vec::new();
+    for conflict in index.conflicts()? {
+        let c = conflict?;
+        let ours = c.our.context("deleted input")?;
+        let theirs = c.their.context("deleted input")?;
+        ensure!(
+            ours.path == theirs.path && ours.mode == 0o100644 && theirs.mode == ours.mode,
+            "renamed or non-regular input"
+        );
+        let path = std::str::from_utf8(&ours.path)?.to_owned();
+        if path.ends_with(".cs.meta") {
+            sidecars.push(path);
+            continue;
+        }
+        ensure!(
+            super::automatic::note(&path),
+            "Conflicting source file {path} requires review"
+        );
+        let ancestor = c.ancestor.context("Missing note base")?;
+        let p = Path::new(&path);
+        ensure!(
+            ancestor.path == ours.path
+                && ancestor.mode == ours.mode
+                && base.get_path(p)?.id() == ancestor.id
+                && left.get_path(p)?.id() == ours.id
+                && right.get_path(p)?.id() == theirs.id,
+            "Changed note inputs"
+        );
+        let load = |id| -> Result<String> {
+            Ok(std::str::from_utf8(repo.find_blob(id)?.content())?.to_string())
+        };
+        let (before, one, two) = (load(ancestor.id)?, load(ours.id)?, load(theirs.id)?);
+        let text = super::automatic::append_both(&before, &one, &two)
+            .or_else(|| super::automatic::join_sections(&before, &one, &two))
+            .context("Overlapping note edits")?;
+        notes.push((path, repo.blob(text.as_bytes())?));
+    }
+    if !sidecars.is_empty() {
+        notes.extend(verify_index(root, repo, index, a, b, &sidecars)?);
+    }
+    for (name, id) in notes {
+        let path = Path::new(&name);
+        let mut entry = index.get_path(path, 2).context("Missing original stage")?;
+        entry.id = id;
+        entry.flags &= !0x3000;
+        entry.file_size = repo.find_blob(id)?.size().try_into()?;
+        index.conflict_remove(path)?;
+        index.add(&entry)?;
+    }
+    ensure!(!index.has_conflicts(), "Unresolved inputs");
+    Ok(())
+}
+
+#[test]
+fn replay_cross_workflow_notes_and_sidecars_without_modifying_sources() -> Result<()> {
+    let Some(root) = std::env::var_os("MAGS_CROSS_REPO") else {
+        return Ok(());
+    };
+    let source = Repository::open(root)?;
+    let temp = tempfile::tempdir()?;
+    let r = Repository::init(temp.path())?;
+    let objects = source.commondir().join("objects").canonicalize()?;
+    std::fs::write(
+        r.path().join("objects/info/alternates"),
+        format!("{}\n", objects.display()),
+    )?;
+    let mut next = r.find_commit(std::env::var("MAGS_CROSS_BASE")?.parse()?)?;
+    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+    for rev in std::env::var("MAGS_CROSS_TIPS")?.split(',') {
+        let incoming = r.find_commit(rev.parse()?)?;
+        let mut index = r.merge_commits(&next, &incoming, None)?;
+        let count = index.conflicts()?.count();
+        resolve_dependency_index(temp.path(), &r, &mut index, &next, &incoming)?;
+        let tree = r.find_tree(index.write_tree_to(&r)?)?;
+        let oid = r.commit(
+            None,
+            &sig,
+            &sig,
+            "Disposable input rehearsal",
+            &tree,
+            &[&next, &incoming],
+        )?;
+        println!("Verified {count} cross-workflow conflicts for {rev} in scratch only");
+        next = r.find_commit(oid)?;
+    }
+    Ok(())
 }

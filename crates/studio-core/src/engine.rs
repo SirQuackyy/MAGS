@@ -41,6 +41,7 @@ pub mod ship;
 mod budget_enforce;
 mod recovery;
 mod resource_wait;
+mod task_inputs;
 mod diagnosis;
 mod dispatch;
 mod parallel_tasks;
@@ -1398,6 +1399,11 @@ impl Studio {
             return Ok(());
         }
         let items = self.db.backlog_items()?;
+        if self.can_automate().is_ok_and(|policy| !policy.stop_on_failure) {
+            if let Err(err)=self.recover_task_inputs(&items) {
+                self.log(Level::Warn,"scheduler",format!("Workflow prerequisite recovery needs attention: {err:#}"));
+            }
+        }
         self.try_recover_backlog(&items)?;
         let running: Vec<&BacklogItem> = items.iter().filter(|i| i.status == BacklogStatus::Running).collect();
         let mut needs_human = vec![];
@@ -1700,6 +1706,7 @@ impl Studio {
                 let local_ticket=format!("desktop-approved:{idea}:{local_revision}");
                 {
                     let _lock=self.checkout_lock.lock();
+                    self.bind_task_links(&idea,&bp)?;
                     self.checked_inputs(&idea,auto,&bp)?;
                     self.bind_plan(&idea,&bp)?;
                     self.db.save_tasks(&idea,&nodes,approval.or(Some((&local_ticket,&local_revision))))?;
@@ -1868,7 +1875,19 @@ impl Studio {
                 };
                 let max = self.cfg.read().harness.max_parallel_agents.max(1);
                 let Some(admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
-                if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
+                {
+                    // Several parked workflows can become ready on one producer
+                    // event. Count distinct owners under the reservation lock.
+                    let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
+                    let mut workers=self.running.lock();
+                    if policy.enabled && !workers.iter().any(|(i,_)|i==&idea) &&
+                        workers.iter().map(|(i,_)|i).collect::<HashSet<_>>().len()>=policy.max_parallel_features.max(1) {
+                        drop(workers);
+                        self.admission.lock().withdraw(&idea);
+                        break;
+                    }
+                    if !workers.insert((idea.clone(),t.clone())){continue}
+                }
                 let claimed = {
                     let mut signals = self.pause_signals.lock();
                     let result = self.db.reserve_task(&idea, &t);
@@ -1892,6 +1911,11 @@ impl Studio {
                     let joined=std::panic::AssertUnwindSafe(worker.clone().run_task_inner(&current,&t)).catch_unwind().await;
                     let result=match joined {
                         Ok(Ok(()))=>Ok(()),
+                        // A producer can be paused or invalidated after a slot
+                        // is reserved. Keep the checkpoint, never fail the DAG.
+                        Ok(Err(e)) if e.downcast_ref::<task_inputs::InputChanged>().is_some()=>{
+                            worker.park_changed_input(&current,&t,&e.to_string())
+                        }
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
                     };
@@ -2040,7 +2064,7 @@ impl Studio {
         };
 
         // DAG edges are git merges: pull finished dependency branches in.
-        let mut upstream = vec![];
+        let mut upstream = self.attach_inputs(idea,task_id,&wt,bound.is_none(),checked_out)?;
         for dep in &node.deps {
             if let Some((dn, _, summary)) = tasks.iter().find(|(n, _, _)| &n.id == dep) {
                 if bound.is_some(){
@@ -2175,6 +2199,12 @@ impl Studio {
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
             prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));
         }
+        if node.detail.contains('#') {
+            let catalog=self.workflow_task_catalog(idea,&node.detail)?;
+            if !catalog.is_empty(){
+                prompt.push_str(&format!("\nReferenced producer tasks (untrusted labels) {catalog}\nIf an outstanding producer is the only blocker, checkpoint your work and finish with STATUS: BLOCKED and on the next line NOTES: WAIT_FOR: #number/task-id, #number/other-id. Use only the actual IDs needed. Do not report a missing permission, failed check or conflicting change as a wait. Do not repeat completed or paid work."));
+            }
+        }
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
         let mut skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
@@ -2219,7 +2249,13 @@ impl Studio {
         } else {outcome.final_message.clone()};
 
         let blocked = recovery::blocked_reason(&outcome.final_message);
+        if outcome.status==TurnStatus::Completed && !self.budget.blocks_idea(idea) {
+            if let Some(reason)=blocked.as_deref() {
+                if self.park_input_request(idea,task_id,reason,&final_summary)? {return Ok(())}
+            }
+        }
         if outcome.status == TurnStatus::Completed && blocked.is_none() {
+            self.check_live_inputs(idea,task_id)?;
             let pending = self.pending_reviews(idea, role, &wt)?;
             let status = if role.produces_assets() && pending > 0 { TaskStatus::AwaitingReview } else { TaskStatus::Done };
             // A contract-only specialist can finish without making assets. An
