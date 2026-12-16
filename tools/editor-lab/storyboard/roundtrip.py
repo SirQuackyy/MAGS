@@ -14,6 +14,8 @@ import sys
 import time
 import wave
 
+from PIL import Image, ImageStat
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from probe import call
@@ -25,7 +27,7 @@ MEDIA = f"Assets/{NAME}"
 DEST = f"Assets/_Project/Cutscenes/{NAME}"
 TIMELINE = f"{DEST}/{NAME}.playable"
 STAMP = ".mags-timeline-issued"
-PLAN_DIGEST = "de9e5df1d0ca07447188e006efa53054ff15e727b852b6ecd38d003a5b5bcb84"
+PLAN_DIGEST = "8fb41ac13cd3deb62ba0f5674e7efe05e10761c28bf56c04a5386b3da6c423e4"
 
 
 def need(ok, message):
@@ -125,6 +127,25 @@ def snapshot(send, epoch, built):
     need(names.count(f"Cutscene_{NAME}") == int(built), "Unexpected director identity")
 
 
+def check_framing(body, shot):
+    # This deliberately targets the marked pier and its neutral capsule. Blue
+    # sky/water and orange boards are excluded. A wide shot cannot stand in
+    # for the close shot merely by receiving a different PNG or camera label.
+    need(shot in ("approach", "beacon"), "Unknown reference shot")
+    wide = shot == "approach"
+    box = (292, 172, 348, 255) if wide else (248, 118, 392, 250)
+    with Image.open(io.BytesIO(body)) as frame:
+        need(frame.size == (640, 360), "Unexpected preview dimensions")
+        crop = frame.convert("RGBA").crop(box)
+    hits = sum(alpha >= 245 and min(r, g, b) > 31 and -27 <= r - b <= 105
+               and max(r, g, b) - min(r, g, b) <= 105 for r, g, b, alpha in crop.getdata())
+    coverage = hits / (crop.width * crop.height)
+    contrast = ImageStat.Stat(crop.convert("L")).stddev[0]
+    need(coverage >= (.20 if wide else .32) and contrast >= 4,
+         f"{shot} is missing the expected central subject or contrast ({coverage:.1%}, {contrast:.1f})")
+    return round(coverage, 4)
+
+
 def check_preview(root, result, times):
     frames = result["frames"]
     need((result["width"], result["height"]) == (640, 360) and len(frames) == len(times),
@@ -140,7 +161,9 @@ def check_preview(root, result, times):
         need(body[:8] == b"\x89PNG\r\n\x1a\n" and body[12:16] == b"IHDR"
              and struct.unpack(">II", body[16:24]) == (640, 360), "Unexpected frame format")
         hashes.append(sha(body))
-        print(json.dumps(dict(t=f["t"], shot=f["shot"], frame=path.name, sha256=hashes[-1])))
+        coverage = check_framing(body, f["shot"])
+        print(json.dumps(dict(t=f["t"], shot=f["shot"], frame=path.name,
+                              sha256=hashes[-1], centralSubjectFraction=coverage)))
     need(hashes[0] != hashes[1], "Expected different wide and close camera frames")
 
 

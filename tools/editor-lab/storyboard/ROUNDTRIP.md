@@ -2,6 +2,8 @@
 
 Use a separate copy of the marked North Pier project with Unity 6000.5.10f1, the editor bridge and a local Timeline package of at least 1.5. The ordinary lab manifest does not include Timeline. This check expects the original Player and two Pier Lantern instances. Keep the original lab and every real project closed to this driver.
 
+Use Python 3 with Pillow for the fixture-specific framing check. The close shot aims at the ground-level Bell guide behind the Player because the capsule pivots at its centre. A close preset designed for a foot pivot otherwise aims above its head.
+
 Generate the pinned request with the repository's parser, validator, planner and sample-time helper. The example only prints JSON. The Python driver checks the canonical request digest before using it.
 
 ```sh
@@ -22,4 +24,4 @@ This sends one protocol 1 build request and explicitly saves the disposable scen
 python3 -B tools/editor-lab/storyboard/roundtrip.py check "$lab" "$plan" --pid "$pid"
 ```
 
-Both live routes request four camera frames, including the two audio start times, then run only Pier.Timeline.Tests in EditMode. The assertions inspect imported clips, timing, lanes, signal assets, receiver and scene bindings independently of the build receipt. Match the saved scene and Timeline digests across the two runs. Inspect the camera frames visually and check the Console again. A successful run does not verify audible playback, camera blending, gameplay input, or editing an existing Timeline. Keep the clean opening and the reopen results separate.
+Both live routes request four camera frames, including the two audio start times, then run only Pier.Timeline.Tests in EditMode. The assertions inspect imported clips, timing, lanes, signal assets, receiver and scene bindings independently of the build receipt. Match the saved scene and Timeline digests across the two runs. The framing check measures central neutral foreground coverage and contrast in the wide and close compositions. It rejects an empty sky/water shot and an unchanged wide composition. Inspect the camera frames visually and check the Console again. A successful run does not verify audible playback, camera blending, gameplay input, or editing an existing Timeline. Keep the clean opening and the reopen results separate.

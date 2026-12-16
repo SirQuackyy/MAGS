@@ -1,4 +1,5 @@
 """Offline guard tests for the opt-in Timeline lab. No Editor is started."""
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -21,6 +22,27 @@ class RoundtripGuards(unittest.TestCase):
             json.dumps({"dependencies": {"com.unity.timeline": "1.8.13"}}))
         self.plan = self.root / "request.json"
         self.plan.write_text("{}")
+
+    def test_an_empty_or_relabelled_close_frame_cannot_pass(self):
+        from PIL import Image
+
+        def png(image):
+            buf = io.BytesIO()
+            image.save(buf, format="PNG")
+            return buf.getvalue()
+
+        frame = Image.new("RGB", (640, 360), (107, 163, 214))
+        frame.paste((64, 160, 244), (0, 193, 640, 360))
+        with self.assertRaisesRegex(RuntimeError, "central subject"):
+            rt.check_framing(png(frame), "beacon")
+        frame.paste((122, 116, 102), (303, 180, 337, 245))
+        self.assertGreater(rt.check_framing(png(frame), "approach"), .20)
+        with self.assertRaisesRegex(RuntimeError, "central subject"):
+            rt.check_framing(png(frame), "beacon")
+        frame.paste((120, 112, 105), (262, 132, 378, 245))
+        self.assertGreater(rt.check_framing(png(frame), "beacon"), .32)
+        with self.assertRaisesRegex(RuntimeError, "contrast"):
+            rt.check_framing(png(Image.new("RGB", (640, 360), (100, 100, 100))), "beacon")
 
     def test_preparation_refuses_linked_and_existing_inputs(self):
         with self.assertRaisesRegex(RuntimeError, "exact fixture"):
