@@ -268,3 +268,19 @@ rustc --edition 2021 -O tools/editor-lab/index_limits.rs -o "$lab_tools/index_li
 ```
 
 For a hands-on sample, set `MAGS_EDITOR=1`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR_START=project` and `MAGS_EDITOR_LAB` to a disposable offline fixture with a saved capture, a GLB and no ProjectSettings directory. Use a separate preference home. The sample opens the first indexed GLB and a labeled saved capture. Ordinary projects require an explicit click on **Show saved still**. Closing the preview never stages or approves an asset.
+
+## Replay a reviewed Unity asset move on macOS
+
+Use a fresh Pier lab as above. After creating the lab and **before** starting the interactive Editor, opt in to the independent scene observer.
+
+```sh
+cp tools/editor-lab/asset-move/PierAssetChecks.cs "$P/Assets/Editor/"
+```
+
+Launch the interactive Editor with `-executeMethod PierLab.Create` from the setup instructions. Let import and any Input System restart finish. Keep the saved North Pier scene active with Play stopped. In another terminal from the same checkout with the same lab environment, run the following command with a new output directory.
+
+```sh
+python3 -B tools/editor-lab/project_move.py "$P" "$E/move-results" --binary target/debug/gamedev-studio
+```
+
+The observer belongs only in a disposable project. The runner checks its bytes, the marker, the active scene, both prefab links and bridge support. It moves the referenced prefab to Lighting and back through Unity. It then opens two GPUI windows in sequence with private preferences. The first pins Amber, cancels a move, then reviews and commits a rename. The observer puts a different asset at the old path. The second window must find the original material in Favorites and follow it back when Unity moves it externally. The observer leaves the replacement in Lighting. Check `first.log` and `reopen.log` alongside the process result. After any uncertain response, inspect the GUID, current path and scene in this lab before starting another run.

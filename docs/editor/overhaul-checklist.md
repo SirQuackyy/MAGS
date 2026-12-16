@@ -8,7 +8,7 @@ The reference is the graphite and cobalt design. Keep Studio as the default layo
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 49, including the earlier build 48 review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 50, including earlier build 48 and 49 review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -63,6 +63,8 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Opened the same model or movie sample in Project and Review while keeping the saved Scene visible. Replayed 50 native observations across two launches in both the integrated and packaged Mac builds.
 - [x] Reproduced two ways a project could stay locked after shutdown. Ran all four ownership tests 100 times after both changes. A live worker retains exclusive access.
 - [x] Integrated Companion 49 and its recovery recheck correction. Verified the iOS source match, simulator compilation, all eight role inventories and both locked Rust workspace runs. [Results and boundaries](ledger.md#project49)
+- [x] Integrated the build 50 guided merge review. Compared the iOS tree and ran the local contract and unsigned simulator checks.
+- [x] In an attached Unity lab, moved a referenced prefab and reviewed a material rename in Project. Verified two instance links, clean scene, thumbnail, replacement at the old path and GUID tracking after reopening. [Live and fixture results](ledger.md#project50)
 
 ## Stop conditions for rollout
 
@@ -290,7 +292,7 @@ Companion exposes blocked checks from the saved report. An offered merge include
 
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. The redesigned end-to-end review still needs verification.
 
-[Merge recovery](../merge-recovery.md) lets a person inspect blocked checks and review a proposed repair on a paired project. The owning checkout validates a current plan before changes. Rechecking and final merge approval are separate actions. Recovery remains human-only in the tool inventory. Build 49 passed local contract checks and unsigned simulator compilation. A paired device run remains open.
+[Merge recovery](../merge-recovery.md) lets a person inspect blocked checks and review a proposed repair on a paired project. The owning checkout validates a current plan before changes. Rechecking and final merge approval are separate actions. Recovery remains human-only in the tool inventory. Build 50 adds a guided merge review and request tracking. Local contracts and unsigned simulator compilation passed. A paired device run remains open.
 
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
 
@@ -325,12 +327,14 @@ Project indexes up to 32,000 files or 100,000 visited entries on a worker. The s
 
 Local tests reached both scan limits and restored an image from a Git LFS object while it was selected. The notice changed to the decoded image and the grid refreshed. The lab issued the checkout with Git transports disabled.
 
-- [ ] Exercise Workspace retrieval from an authorized LFS remote, follow missing or moved favorites using Unity GUIDs, and verify external edits and memory while browsing on all three platforms.
-- [ ] Move and rename through AssetDatabase. Test reference preservation, drag and drop, pivot, topology, textures, LOD, variant history, stage and approve.
+Project now shows the imported Unity thumbnail in the dock and on the selected tile. On a capable attached Editor, choose **Move…**, enter a destination, then check the thumbnail, original path, new path and Unity ID. Escape cancels. **Move in Unity** uses a single reviewed plan. Newly starred Unity assets follow the GUID across moves. A material rename and a referenced prefab move passed on Mac with the live Scene still visible.
+
+- [ ] Exercise Workspace retrieval from an authorized LFS remote. Test missing and externally moved favorites, legacy bookmarks, memory and external edits on all three platforms.
+- [ ] Stage a model, compare its variants and approve the verified selection. Cover drag and drop, pivot, topology, textures, LOD, variant history and move checks for the remaining supported asset types.
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -446,7 +450,7 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At ea1fad3 the locked workspace passed 1,547 tests with 16 ignored and zero failures. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+At df6cc19 both the parallel and serial locked workspace runs passed 1,550 tests with 16 ignored and zero failures each. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.

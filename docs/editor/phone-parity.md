@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**15 December 2026 · engine-redesign · Companion 0.4.0 build 49**
+**15 December 2026 · engine-redesign · Companion 0.4.0 build 50**
+
+Build 50 brings the guided merge review from `0739273b27f3c3960e409010fb70bc96d1511847`. Use the workflow’s merge review to see what is waiting, inspect the current checks and follow a submitted recovery request. A pending response stays pending. Inspection and rechecking cannot approve or merge the workflow. The owning Mac must validate the current proposal before a merge.
+
+The integrated iOS source matched build 50. Local Swift and JavaScript checks and unsigned simulator compilation passed. A physical iPhone, live routing and paired approval still need verification. The Project asset move tested on Mac requires an attached Editor. This run provides no phone evidence for that action.
+
+## Earlier build 49 coverage
 
 Build 49 brings [merge recovery](../merge-recovery.md) from `9f63a376fdd2b5f1d5d97eb966257dd793464e91` and the recheck correction at `44a9876a3745bde13deb3d0b744954cf16487c26`. Open **Review → Merge checks → Merge recovery** for a finished, approved workflow that is blocked on merge. Inspect the conflict, review any proposed changes and apply a current plan on the owning Mac. Rechecking cannot grant approval or start another task. Refresh after a stale comparison or an uncertain response.
 
