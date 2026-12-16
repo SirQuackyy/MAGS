@@ -157,12 +157,23 @@ fn signed_editor(exe: &Path) -> bool {
 
 // Independent worktrees have separate project locks but compete for the same
 // physical memory. Share a kernel lock across the Studio and its MCP processes.
-async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
+struct BatchSlot(std::fs::File);
+impl Drop for BatchSlot {
+    fn drop(&mut self) {
+        // A descriptor duplicated during a concurrent fork can outlive this
+        // scope. Release the lock when the owning verification finishes.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!("Could not release the Unity batch slot: {error}");
+        }
+    }
+}
+
+async fn batch_slot(path: &Path, wait: Duration) -> Result<BatchSlot> {
     let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
     let start = Instant::now();
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(BatchSlot(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -694,8 +705,15 @@ mod batch_recovery_tests {
         let temp = tempfile::tempdir().unwrap();
         let lock = temp.path().join("shared.lock");
         let owner = batch_slot(&lock, Duration::ZERO).await.unwrap();
+        #[cfg(unix)]
+        let sibling = owner.0.try_clone().unwrap();
         assert!(batch_slot(&lock, Duration::ZERO).await.is_err());
         drop(owner);
+        let next = batch_slot(&lock, Duration::ZERO).await.unwrap();
+        #[cfg(unix)]
+        drop(sibling);
+        assert!(batch_slot(&lock, Duration::ZERO).await.is_err());
+        drop(next);
         assert!(batch_slot(&lock, Duration::ZERO).await.is_ok());
     }
 
