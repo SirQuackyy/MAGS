@@ -36,6 +36,11 @@ pub(super) struct Check {
     state: Outcome,
     count: usize,
 }
+pub(super) fn complete(checks:&[Check])->bool {
+    [Gate::Tasks,Gate::Conflicts,Gate::Rules,Gate::CodeHealth,Gate::Coverage,Gate::Revisions]
+        .iter().all(|g|checks.iter().any(|c|c.gate==*g&&matches!(c.state,Outcome::Passed|Outcome::Warning)))
+        && !checks.iter().any(|c|c.state==Outcome::Blocked)
+}
 impl Check {
     pub(super) fn measured(gate: Gate, findings: Option<usize>, blocked: usize) -> Self {
         let count = blocked.max(findings.unwrap_or_default()).min(1_000_000);
@@ -209,6 +214,7 @@ impl Studio {
                     result["base"] = json!(base);
                     result["head"] = json!(head);
                 }
+                if state=="ready" && self.verified(&id).is_err(){state="stale";}
                 if state == "ready" {
                     if let Some(reason) = self.merge_restriction(&id) {
                         result["restriction"] = json!(reason);

@@ -1,0 +1,73 @@
+# Following work from approval to merge
+
+Expand a task in the desktop workflow or open its detail on a paired phone. **Output verified** means MAGS saved an output receipt for the approved task. Final integration is a separate decision. A legacy task with no receipt still shows its recorded status and summary.
+
+## What holds a slot
+
+Workers acquire shared agent capacity before claiming a task. A reviewer, a draft and a task use the same pool. A worker owns a separate claim for its checkout and overlapping writes. The scheduler uses the workflow graph, age, project impact and resource claims when selecting eligible tasks. Local project policy continues to control parallelism. Background cleanup releases sessions only after the last active borrower leaves.
+
+A task waiting for asset review, a dependency, a manual resume or a resource retry needs no worker. A saved result releases the worker after its final checkpoint. If the worker disappears before completion, MAGS parks unfinished work, keeps the checkpoint and leaves existing results intact. Pausing, cancelling and deleting a workflow remain distinct actions.
+
+**Waiting for Codex** means the provider returned a usage limit. The affected turn gives up its agent permit while keeping its thread and checkout so another writer cannot alter its work. The desktop saves the wait and the affected usage window. During a timed wait, it checks account availability about once a minute and also listens for rate-limit updates. A matching reset wakes the waiting turn and it must reacquire capacity. If there is no reliable numeric window, MAGS retries with increasing delays of up to 15 minutes. A date in an error message can shorten that delay. The phone displays the scheduled retry and updates from the desktop feed. No manual resume or new workflow is required just because a usage window reset.
+
+An owner pause or budget hold still applies. Other pools, missing windows and stale account reads cannot clear a hold. After a restart the project owner restores a saved timed wait, and the existing recovery path requeues interrupted work. Planning recovery follows the project's Autopilot and stop-on-failure settings. A sleeping or closed desktop cannot execute a turn. It checks again after waking or reopening. An account read does not launch an agent or purchase credits.
+
+## What goes into a task
+
+New approvals store a SHA-256 digest of the plan and the exact Git base. The task reads its approved predecessor commits in a private checkout when isolation is required. A sibling's current role branch cannot substitute for the declared predecessor. The handoff contains the task identity, selected artifacts, checks and output revision. A changed predecessor, unplanned history or a changed accepted asset stops the affected handoff for revalidation. MAGS keeps existing work for inspection.
+
+The optional blueprint field `contract` accepts these fields.
+
+```json
+{
+  "targets": ["Assets/Gameplay/Score.cs", "Assets/Gameplay/Tests/"],
+  "requiredFiles": ["Assets/Gameplay/Score.cs"],
+  "checks": ["changed-files", "compile", "edit-mode"]
+}
+```
+
+A directory ends with a slash. An exact file also covers its Unity metadata. A narrower target cannot override a role restriction. An empty target list inherits role permissions. A required file must be present and nonempty. Use `changed-files` to require a content change. `play-mode` is also supported. A writing task must provide a deliverable, an accepted output or applicable validation evidence. A missing required asset submission stops completion.
+
+Every input is required by default. To authorize a fallback, commit a policy to `.gamedev-agent/asset-fallbacks.json` before approval. The top level is the workflow ID, followed by the asset IDs. For example, this policy allows a skipped sound and requires the exact fallback rig and importer. Replace the example hashes with the full SHA-256 digests of the approved bytes.
+
+```json
+{
+  "idea-0042-example": {
+    "ambience": {"mode": "optional"},
+    "rig": {
+      "mode": "approved-placeholder",
+      "path": "Assets/Reviewed/Rig.fbx",
+      "sha256": "<64 hexadecimal characters>",
+      "importer_sha256": "<64 hexadecimal characters>"
+    }
+  }
+}
+```
+
+An agent response cannot create that permission. Accepted asset records bind the source, review revision, content hash, importer and companion files. Phone approval validates the worktree assignment before publishing the offer and again during the decision. The result, summary and task completion commit together in SQLite. Interrupted legacy workflows retain their existing checkouts. A missing or ambiguous predecessor checkpoint requires inspection.
+
+## What makes a merge eligible
+
+The queue builds a private candidate, checks the combined tree and records the branch, destination, candidate commit and tree, policy, tools, sources and run evidence. The green integration ref advances only after validation. A historical completion timestamp alone cannot authorize a merge. The project writer checks the expected destination and local changes before applying, and the remote PR path also checks the expected remote base and candidate. If the project advances, use **Recheck merge** to test a new candidate. The completed tasks stay saved.
+
+Scene replay verifies the reviewed base, both sides and file modes. A project-level check compares Unity metadata, GUID owners, serialized references, local object IDs and assembly GUID references even for clean text merges. This scan covers recognizable text formats. Native binary contents, every possible prefab override and the runtime behavior of a game still require appropriate native checks.
+
+Executable checks use a disposable export of the exact candidate. Compile runs for Unity projects. QA requires both EditMode and PlayMode. Named tests must appear in the result XML, with a nonempty, fully passing suite. Unknown required checks, missing LFS objects, missing logs and changed results block verification. Evidence stays under `.gamedev-studio/verification/<commit>/`. Preserve it until application or rerun checks. Phone summaries contain short revisions, counts and stage names. The engine rechecks the underlying evidence before application.
+
+## Requests with an uncertain outcome
+
+The Studio image and ElevenLabs audio integrations journal a request digest and quantity before dispatch. A confirmed response records the output hashes. A lost reply, interrupted write or uncertain response blocks duplicate submission of that request. The desktop and Companion report unconfirmed requests even if the workflow was cancelled. Check provider history and preserve the returned artifacts before any new request. The journal is project-local. It cannot establish a remote charge amount, recover a provider response by itself or enforce exactly-once delivery across machines.
+
+## Offline comparisons
+
+Use a saved SQLite snapshot. These commands read local data without starting workers.
+
+```sh
+python3 -B tools/execution_replay.py --db /path/to/snapshot.sqlite --workers 4
+python3 -B tools/execution_eval.py /path/to/snapshot.sqlite
+python3 -B -m unittest discover -s tools -p 'test_execution_*.py'
+```
+
+Replay compares stable plan order, FIFO and critical path with aging. It simulates each completed dependency prefix independently using observed thread spans, which can include waits and retries. Excluded rows and status counts are reported. These are scheduling simulations, not measured production speedups. To test contention use `--fixture` with a JSON object containing `capacity` and `tasks`. Each task specifies `id`, `ms` and optionally `deps`, `claims`, `download_ms`, `import_ms` and `startup_ms`. Claims are acquired as a bundle. For example, two tasks can each claim one unit of `gpu` while a capacity of one serializes them.
+
+The A/B report counts both arms, including incomplete and uncertain outcomes. It separates recorded token totals from unobserved costs. Its latency sample requires an identical pinned base and a recorded PlayMode check. Latency ends at recorded verification and excludes later human approval. It does not certify equivalent game scenarios, test quality or tool access. No private training traces are collected.

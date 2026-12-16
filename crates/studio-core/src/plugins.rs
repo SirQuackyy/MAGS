@@ -1417,7 +1417,7 @@ roles = ["unity-systems", "reviewer"]
 
         let mut bp = crate::blueprint::quick_edit_blueprint("Tune the jump");
         bp.tasks[0].persona = Some("lint-gate/reviewer".into());
-        bp.tasks.push(crate::blueprint::BlueprintTask { persona: Some("ghost/role".into()), ..bp.tasks[0].clone() });
+        bp.tasks.push(crate::blueprint::BlueprintTask { contract: Default::default(), persona: Some("ghost/role".into()), ..bp.tasks[0].clone() });
         bp.tasks[1].id = "other".into();
         bp.tasks[1].role = Role::UnitySystems;
         normalize_blueprint(&ps, &mut bp);

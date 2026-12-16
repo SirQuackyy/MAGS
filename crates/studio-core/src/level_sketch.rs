@@ -971,7 +971,7 @@ pub fn decorate_blueprint(name: &str, layout_rel: &str, summary: &str, role: cra
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: QUICK_EDIT_TASK.into(),
             role,
             title: format!("Decorate level {stem}"),

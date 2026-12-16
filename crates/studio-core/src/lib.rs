@@ -68,6 +68,7 @@ pub mod deps_update;
 pub mod devices;
 pub mod difficulty;
 pub mod doctor;
+pub mod effects;
 pub mod engine;
 pub mod environment;
 pub mod events;

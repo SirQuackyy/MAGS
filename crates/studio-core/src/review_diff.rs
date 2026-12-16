@@ -1363,7 +1363,8 @@ impl crate::engine::Studio {
     /// Review of an idea's integration branch against your current HEAD.
     pub fn review_diff(&self, idea: &str) -> Result<ReviewDiff> {
         let guids = GuidIndex::lazy(&self.paths.root);
-        review_diff(&self.paths.root, "HEAD", &worktree::integration_branch(idea), &guids)
+        let head = self.pending_revert_head(idea)?.unwrap_or_else(|| worktree::integration_branch(idea));
+        review_diff(&self.paths.root, "HEAD", &head, &guids)
     }
 
     /// Integration worktree folder of an idea (for "Open in editor").
@@ -1372,7 +1373,7 @@ impl crate::engine::Studio {
         Ok(wt.path.join(path))
     }
 
-    /// Revert one file (and its `.meta` partner) on the idea's integration branch so
+    /// Revert one file (and its `.meta` partner) on a private candidate so
     /// "Merge into my project" leaves it out. Returns the new commit and diff summary.
     pub fn review_revert_file(&self, idea: &str, path: &str) -> Result<(String, DiffSummary)> {
         let target = self.checked_merge_target(idea)?;
@@ -1397,15 +1398,7 @@ impl crate::engine::Studio {
         if set.is_empty() {
             bail!("{path} is not part of {idea}'s changes");
         }
-        let wt = self.worktrees.ensure_integration(idea)?;
-        if git(&wt.path, &["symbolic-ref", "--short", "HEAD"])?.trim() != worktree::integration_branch(idea)
-            || git(&wt.path, &["rev-parse", "HEAD"])?.trim() != shown.head
-            || &self.checked_merge_target(idea)? != shown {
-            bail!("The integration branch changed. Refresh before reverting.");
-        }
-        let names: Vec<&str> = set.iter().map(|f| f.path.as_str()).collect();
-        let commit = revert_paths(&wt.path, &review.base, &set, &format!("Review: revert {}", names.join(", ")))?;
-        Ok((commit, self.feature_diff(idea)?))
+        self.stage_review_revert(idea, shown, &set)
     }
 }
 

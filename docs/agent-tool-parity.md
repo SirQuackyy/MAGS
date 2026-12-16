@@ -235,6 +235,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | remote runners | `remote_build` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `remote_tests` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `runner_ops` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
+| task detail | `task_evidence` (engine/manifest.rs) | — | human-only | Read-only display of saved input and output receipts. Workers receive a scoped dependency handoff. |
 | remote runners | `set_task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `tests_runner` (engine/runners.rs) | — | human-only | remote machines need the user's trust |

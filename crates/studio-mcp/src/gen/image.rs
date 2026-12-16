@@ -93,9 +93,11 @@ pub async fn image_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         quality: s(&a, "quality").unwrap_or("medium").to_owned(),
         transparent,
     };
-    imagegen::request_body(&req)?; // validate before spending a request
+    let body=imagegen::request_body(&req)?; // validate before spending a request
     let key = studio_media::genapi::api_key(imagegen::KEY_ENV)?;
     let req2 = req.clone();
+    let intent=ctx.db.reserve_effect(ctx.idea.as_deref(),ctx.role.dir(),&ctx.worktree,"openai-images",&body,count as usize)?;
+    let mut raw_outputs=vec![];
     let images = blocking(move || imagegen::generate(&req2, &key)).await?;
     std::fs::create_dir_all(&dir)?;
     let date = utc_now();
@@ -106,6 +108,7 @@ pub async fn image_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         let file_rel = format!("{rel_dir}/{name}.png");
         let (abs, rel) = ctx.write_path(&file_rel)?;
         std::fs::write(&abs, png)?;
+        raw_outputs.push(abs.clone());
         let prov = json!({
             "generator": "openai-images",
             "endpoint": imagegen::ENDPOINT,
@@ -148,6 +151,7 @@ pub async fn image_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         }
         files.push(entry);
     }
+    ctx.db.confirm_effect(intent,&ctx.worktree,&raw_outputs,None)?;
     let mut next = vec!["Look at the image(s); regenerate with a sharper prompt rather than accepting off-style art.".to_string()];
     match purpose {
         Purpose::Concept => next.push("Concept art is reference, not a game asset: link it from the pitch/blueprint or use it to brief modeling/sprites.".into()),

@@ -348,3 +348,26 @@ async fn interrupted_review_cannot_reuse_an_unverified_approval() {
     assert!(s.db.meta_get(&key).unwrap().is_none());
     assert!(s.checked_inputs(&id, true, &bp).is_err());
 }
+
+#[tokio::test]
+async fn agent_bug_reports_keep_their_own_queue_identity_without_rebinding_features() {
+    let (_dir, s) = fixture().await;
+    let base = s.db.backlog_add("HJB-02 — Initial feature",&[],&[],1).unwrap();
+    let child = s.db.backlog_add("HJB-03 — Consumer\nDepends on HJB-02",&[],&[],1).unwrap();
+    let followup = s.db.backlog_add("HJB-02 — Supply the missing presentation contract\nDepends on HJB-02",
+        &["agent".into(),"from:orchestrator".into(),"bug".into(),"hjb-02".into()],&[],1).unwrap();
+    let explicit = s.db.backlog_add(&format!("HJB-12 — Presentation\nDepends on #{followup}"),&[],&[],1).unwrap();
+    let mut items = s.db.backlog_items().unwrap();
+    for _ in 0..2 {
+        let graph = Graph::load(&s, &items).unwrap();
+        let original = graph.inspect(&s,&format!("#{child}")).unwrap();
+        assert_eq!(original.owners["HJB-02"],format!("#{base}"));
+        assert!(!original.waits.is_empty());
+        assert_eq!(graph.inspect(&s,&format!("#{followup}")).unwrap().owners["HJB-02"],format!("#{base}"));
+        assert_eq!(graph.inspect(&s,&format!("#{explicit}")).unwrap().owners[&format!("#{followup}")],format!("#{followup}"));
+        items.reverse();
+    }
+    items.iter_mut().find(|it|it.id==followup).unwrap().labels.clear();
+    let ambiguous=Graph::load(&s,&items).unwrap();
+    assert!(ambiguous.inspect(&s,&format!("#{child}")).is_err());
+}

@@ -130,9 +130,10 @@ impl Studio {
     async fn run_unity_upgrade(self: Arc<Self>, report: &mut UpgradeReport, plan: UnityUpgradePlan) -> Result<()> {
         let idea = report.idea.clone();
         let (from, to) = (report.from.clone(), report.to.clone());
-        let integ = self.worktrees.ensure_integration(&idea)?;
+        let integ = self.worktrees.candidate(&idea)?;
         worktree::isolate_package_cache(&integ.path)?;
         let wt = integ.path.clone();
+        self.db.meta_set(&format!("upgrade-editor:{idea}"),&crate::review::sha256_file(&plan.editor_path)?)?;
 
         // 1. ProjectVersion.txt + package versions the target Editor ships
         let pv_path = wt.join(up::PROJECT_VERSION_FILE);
@@ -197,10 +198,10 @@ impl Studio {
 
         // 4. report
         report.agent = self.task_outcome(&idea, up::UPGRADE_TASK);
-        let merged = self.db.meta_get(&format!("merge-done:{idea}"))?.is_some();
+        let merged = self.verified(&idea).is_ok();
         report.stage = if merged { "ready" } else { "failed" }.into();
         if !merged {
-            report.error = Some(report.agent.blocked.clone().unwrap_or_else(|| "the upgrade task did not finish — see the feature card".into()));
+            report.error = self.db.meta_get(&format!("merge-blocked:{idea}"))?.or(report.agent.blocked.clone()).or_else(||Some("The upgrade task did not finish. See the feature card.".into()));
         }
         report.finished_ms = Some(crate::db::now_ms());
         self.save_upgrade_report(report);
@@ -214,7 +215,16 @@ impl Studio {
 
     /// Blueprint + tasks + approved gate for an idea whose worktree is already prepared.
     fn launch_single_task(&self, idea: &str, bp: FeatureBlueprint) -> Result<()> {
+        let candidate=self.worktrees.candidate(idea)?;
+        let role=self.worktrees.ensure(Role::UnitySystems,idea)?;
+        let start=worktree::git(&role.path,&["rev-parse","HEAD"])?;
+        let now=worktree::git(&candidate.path,&["rev-parse","HEAD"])?;
+        let original=worktree::git(&self.paths.root,&["rev-parse",&worktree::integration_branch(idea)])?;
+        anyhow::ensure!(original.trim()==start.trim()&&original.trim()!=now.trim(),"Unexpected upgrade base or no prepared changes");
+        super::evidence::advance(&role.path,&role.branch,start.trim(),now.trim())?;
+        self.db.meta_set(&format!("prepared-input:{idea}"),now.trim())?;
         self.db.set_blueprint(idea, &bp)?;
+        self.bind_plan(idea,&bp)?;
         let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
         self.db.upsert_tasks(idea, &nodes)?;
         self.set_gate(idea, GateState::Approved)?;
@@ -339,7 +349,7 @@ impl Studio {
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
         let mut run = DepsRun { idea: idea.clone(), bundle, started_ms: crate::db::now_ms(), stage: "agent".into(), updates: updates.clone(), ..Default::default() };
         let prepared = (|| -> Result<()> {
-            let integ = self.worktrees.ensure_integration(&idea)?;
+            let integ = self.worktrees.candidate(&idea)?;
             worktree::isolate_package_cache(&integ.path)?;
             du::apply_updates(&integ.path, &updates)?;
             let msg = format!("{}\n\n{}", bp.title, updates.iter().map(|u| format!("- {}", u.summary())).collect::<Vec<_>>().join("\n"));
@@ -362,10 +372,10 @@ impl Studio {
             let idea = id;
             this.clone().execute(idea.clone()).await;
             run.agent = this.task_outcome(&idea, du::UPDATE_TASK);
-            let merged = this.db.meta_get(&format!("merge-done:{idea}")).ok().flatten().is_some();
+            let merged = this.verified(&idea).is_ok();
             run.stage = if merged { "ready" } else { "failed" }.into();
             if !merged {
-                run.error = Some(run.agent.blocked.clone().unwrap_or_else(|| "the update task did not finish — see the feature card".into()));
+                run.error = this.db.meta_get(&format!("merge-blocked:{idea}")).ok().flatten().or(run.agent.blocked.clone()).or_else(||Some("The update task did not finish. See the feature card.".into()));
             }
             run.finished_ms = Some(crate::db::now_ms());
             this.save_deps_run(&run);
@@ -411,6 +421,7 @@ mod tests {
         crate::worktree::commit_all(&root, "bundle").unwrap();
         let mut cfg = StudioConfig::default();
         cfg.harness.notifications = false;
+        cfg.unity.version="fixture-runner".into();
         let (tx, rx) = crate::events::channel();
         let studio = Studio::open(&root, cfg, tx).await.unwrap();
         let (client, fake) = pair();
@@ -472,6 +483,8 @@ mod tests {
     async fn dependency_update_runs_in_an_isolated_worktree_and_produces_a_diff() {
         let (studio, root, _repo, mut fake, _rx) = fixture().await;
         std::fs::write(root.join("Packages/manifest.json"), "{\n  \"dependencies\": {\n    \"com.unity.inputsystem\": \"1.14.0\"\n  }\n}\n").unwrap();
+        std::fs::create_dir_all(root.join("ProjectSettings")).unwrap();
+        std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"),"m_EditorVersion: 6000.3.30f1\n").unwrap();
         crate::worktree::commit_all(&root, "manifest").unwrap();
 
         let bid = studio.queue_dependency_updates(vec![update("com.unity.inputsystem", "1.14.0", "1.19.0")]).unwrap();
@@ -481,7 +494,7 @@ mod tests {
         let bundle = crate::deps_update::backlog_marker(&item.prompt).unwrap().to_owned();
 
         let idea = studio.start_dependency_bundle(&bundle).unwrap();
-        let integ = studio.worktrees.path_for(&format!("integration-{idea}"));
+        let integ = studio.worktrees.path_for(&format!("candidate-{idea}"));
         let m = std::fs::read_to_string(integ.join("Packages/manifest.json")).unwrap();
         assert!(m.contains("\"com.unity.inputsystem\": \"1.19.0\""), "{m}");
         assert!(integ.join(crate::worktree::ISOLATED_PACKAGE_CACHE_MARKER).is_file());
@@ -588,7 +601,7 @@ exit 1
         assert_eq!(report.agent.compile_errors, Some(0));
         wait_until(|| !studio.upgrade_running(&idea), "upgrade finished").await;
 
-        let integ = studio.worktrees.path_for(&format!("integration-{idea}"));
+        let integ = studio.worktrees.path_for(&format!("candidate-{idea}"));
         let m = std::fs::read_to_string(integ.join("Packages/manifest.json")).unwrap();
         assert!(m.contains("\"com.unity.inputsystem\": \"1.20.2\"") && m.contains("\"com.unity.ugui\": \"2.0.0\""), "{m}");
         assert!(std::fs::read_to_string(integ.join("ProjectSettings/ProjectVersion.txt")).unwrap().contains("6000.7.0f1 (abc123def456)"));

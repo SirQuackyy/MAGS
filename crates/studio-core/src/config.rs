@@ -83,6 +83,10 @@ pub enum Forge {
 pub struct HarnessConfig {
     pub lease_secs: u64,
     pub max_parallel_agents: usize,
+    /// Optional simultaneous task limits per specialist pool. Absent or
+    /// zero means share the global slots. Never stops an active worker.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub worker_pool_limits: std::collections::BTreeMap<String, usize>,
     pub max_task_retries: u32,
     pub compaction: CompactionPolicy,
     /// Regexes for sandbox-escalation commands that may be auto-approved.
@@ -105,6 +109,7 @@ impl Default for HarnessConfig {
         Self {
             lease_secs: 180,
             max_parallel_agents: 4,
+            worker_pool_limits: Default::default(),
             max_task_retries: 2,
             compaction: CompactionPolicy::default(),
             auto_approve_commands: vec![],

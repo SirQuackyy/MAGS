@@ -13,9 +13,15 @@ pub fn toast(title: &str, body: &str) {
     #[cfg(target_os = "macos")]
     {
         let script = format!("display notification {} with title {}", applescript_str(body), applescript_str(title));
-        if let Err(e) = studio_proc::std_command("/usr/bin/osascript").args(["-e", &script]).spawn() {
-            tracing::warn!("notification failed: {e}");
-        }
+        // Own and wait for the child off the UI thread. Dropping a raw
+        // std::process::Child without waiting leaves an exited process behind.
+        if let Err(e)=std::thread::Builder::new().name("mags-notification".into()).spawn(move||{
+            match studio_proc::std_command("/usr/bin/osascript").args(["-e",&script]).status(){
+                Ok(status) if status.success()=>(),
+                Ok(status)=>tracing::warn!("notification exited: {status}"),
+                Err(e)=>tracing::warn!("notification failed: {e}"),
+            }
+        }) { tracing::warn!("notification worker failed: {e}"); }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {

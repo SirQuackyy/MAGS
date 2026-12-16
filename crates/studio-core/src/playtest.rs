@@ -458,7 +458,7 @@ pub fn regression_blueprint(p: &Playtest, shots: &[PathBuf]) -> FeatureBlueprint
         architecture: Architecture { modules: vec![], event_channels: vec![], save_data_impact: "none".into(), integration_points: vec![] },
         assets: vec![],
         test_plan: vec![],
-        tasks: vec![BlueprintTask {
+        tasks: vec![BlueprintTask { contract: Default::default(),
             id: QUICK_EDIT_TASK.into(),
             role: Role::QaTelemetry,
             title: format!("Regression test from playtest {}", p.name),

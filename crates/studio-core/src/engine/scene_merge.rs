@@ -6,13 +6,14 @@
 //! methods list sessions, describe their conflicts in plain words, preview a choice and apply
 //! it (redoing the merge with the user's picks and committing it).
 
-use super::{main_merge_key, Studio};
-use crate::events::{Level, StudioEvent};
+use super::Studio;
+use crate::worktree;
+use crate::events::Level;
 use crate::review_diff::{GuidIndex, YamlSummary};
 use crate::yaml_merge::{self as ym, ConflictView, Resolution, SceneSession};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use serde_json::json;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -120,30 +121,29 @@ impl Studio {
     pub fn scene_merge_apply(self: &Arc<Self>, id: &str, choices: &SceneChoices) -> Result<String> {
         let s = ym::load_session(&self.paths.root, id)?;
         let summary = self.summarize_session(&s);
-        let identity = crate::gitops::identity_args(&s.worktree);
-        let commit = ym::apply_session(&s, choices, &identity).with_context(|| format!("applying your choices for {}", s.branch))?;
-        let short = commit[..8.min(commit.len())].to_owned();
-        let (idea, _) = idea_of(&s.branch);
-        if summary.into_project {
-            if let Some(idea) = idea.as_deref() {
-                let title = self
-                    .db
-                    .idea(idea)
-                    .ok()
-                    .flatten()
-                    .map(|row| row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone()))
-                    .unwrap_or_else(|| idea.to_owned());
-                self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
-                self.github_progress(idea, crate::github_sync::Stage::Merged { commit: commit.clone() });
-                self.docs_on_merge(idea, &title, &commit);
-                let message = format!("merged into your branch ({short}) with your scene conflict choices");
-                self.toast("Merged into your project", &format!("{title} — scene conflicts resolved. Undo merge reverts it."));
-                self.emit(StudioEvent::MainMerge { idea: idea.into(), ok: true, message: message.clone(), commit: Some(commit.clone()), undone: false });
-            }
-        } else if let Some(idea) = idea.clone() {
-            self.log(Level::Info, "merge-queue", format!("{idea}: scene conflicts resolved in {} ({short}) — running the merge queue again", s.branch));
+        let repo=git2::Repository::open(&s.worktree)?;
+        let target=repo.head()?.shorthand()?.to_owned();
+        let idea=idea_of(&target).0.or_else(||idea_of(&s.branch).0).context("Recheck this workflow before resolving a legacy scene")?;
+        if summary.into_project || !repo.is_worktree() || !target.starts_with(&format!("studio/{idea}/")) ||
+            target==worktree::integration_branch(&idea) {
             self.clone().rerun_merge_queue(idea);
+            anyhow::bail!("Project-side scene decisions require fresh candidate checks. The project is unchanged. Inspect the refreshed candidate.");
         }
+        anyhow::ensure!(repo.commondir().canonicalize()?==git2::Repository::open(&self.paths.root)?.commondir().canonicalize()?,
+            "Scene belongs to another repository");
+        let queue=self.write_guard(&format!("queue-{idea}"))?;
+        let identity=crate::gitops::identity_args(&s.worktree);
+        let commit = {
+            let _guard=self.checkout_lock.lock();
+            ym::apply_session(&s, choices, &identity).with_context(|| format!("applying your choices for {}", s.branch))?
+        };
+        if target==format!("studio/{idea}/candidate"){
+            self.db.meta_set(&format!("private-head:{idea}"),&commit)?;
+        }
+        drop(queue);
+        let short = commit[..8.min(commit.len())].to_owned();
+        self.db.meta_delete(&format!("merge-done:{idea}"))?;
+        self.clone().rerun_merge_queue(idea);
         self.log(Level::Info, "scene-merge", format!("{}: applied ({short})", s.branch));
         Ok(commit)
     }

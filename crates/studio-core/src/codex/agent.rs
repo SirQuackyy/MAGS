@@ -350,6 +350,46 @@ pub struct TurnControl {
     pub max_transient_retries: u32,
 }
 
+// Each independent future (including a critic inside join_all) lends back
+// only its own slot. A sleeping turn keeps its thread and checkout exclusive.
+tokio::task_local! {
+    static CAPACITY: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
+}
+pub(crate) async fn with_capacity<T>(permit:tokio::sync::OwnedSemaphorePermit,f:impl std::future::Future<Output=T>)->T{
+    CAPACITY.scope(std::cell::RefCell::new(Some(permit)),f).await
+}
+async fn wait_with_capacity(gate:&RateLimitGate)->Result<()> {
+    if matches!(gate.status(),resilience::GateStatus::Open){return Ok(())}
+    let pool=CAPACITY.try_with(|cell|cell.borrow_mut().take().map(|p|p.semaphore().clone())).ok().flatten();
+    loop {
+        gate.wait_open().await;
+        let Some(pool)=&pool else{return Ok(())};
+        let permit=pool.clone().acquire_owned().await?;
+        if matches!(gate.status(),resilience::GateStatus::Open){
+            CAPACITY.with(|cell|*cell.borrow_mut()=Some(permit));
+            return Ok(());
+        }
+    }
+}
+#[cfg(test)]
+#[tokio::test]
+async fn subscription_wait_returns_the_only_slot_then_reacquires_it()->Result<()>{
+    let pool=Arc::new(tokio::sync::Semaphore::new(1));
+    let g=RateLimitGate::new();
+    g.pause_manual("pause");
+    let permit=pool.clone().acquire_owned().await?;
+    let gate=g.clone();
+    let wait=tokio::spawn(async move{with_capacity(permit,wait_with_capacity(&gate)).await});
+    let other=tokio::time::timeout(Duration::from_secs(2),pool.clone().acquire_owned()).await??;
+    g.resume_now();
+    tokio::task::yield_now().await;
+    assert!(!wait.is_finished());
+    drop(other);
+    tokio::time::timeout(Duration::from_secs(2),wait).await???;
+    assert_eq!(pool.available_permits(),1);
+    Ok(())
+}
+
 impl TurnControl {
     async fn paused(&self) {
         if let Some(mut rx) = self.manual_pause.clone() {
@@ -362,7 +402,7 @@ impl TurnControl {
         tokio::select! {
             biased;
             _ = self.paused() => bail!("Task paused before submission"),
-            _ = self.gate.wait_open() => Ok(()),
+            result = wait_with_capacity(&self.gate) => result,
         }
     }
 }
@@ -1283,6 +1323,9 @@ mod tests {
         let log = Arc::new(Mutex::new(vec![]));
         let (ctl, _cancel) = ctl(log.clone());
         let gate = ctl.gate.clone();
+        let snapshot=|pct|crate::codex::protocol::RateLimitSnapshot{limit_id:Some("codex".into()),
+            primary:Some(crate::codex::protocol::RateLimitWindow{used_percent:pct,window_duration_mins:Some(300),resets_at:Some(crate::db::now_ms()/1000+600)}),..Default::default()};
+        gate.on_snapshot(snapshot(100));
         let d = dir.path().to_path_buf();
         let agent = tokio::spawn(async move {
             let mut s = AgentSession::start(client, spec(&d)).await.unwrap();
@@ -1301,7 +1344,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(matches!(gate.status(), crate::resilience::GateStatus::Paused { .. }));
-        gate.resume_now();
+        gate.on_snapshot(snapshot(1));
         let t2 = fake.recv().await;
         assert_eq!(t2["method"], "turn/start");
         assert_eq!(t2["params"]["threadId"], "th", "resumes on the same thread");

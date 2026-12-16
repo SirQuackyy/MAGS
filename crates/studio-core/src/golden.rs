@@ -839,8 +839,7 @@ impl Studio {
     }
 
     /// Merge gate (called from the merge queue after the role branches are merged).
-    pub(crate) async fn golden_gate(&self, idea: &str, base: &str, report: &mut MergeReport) -> Option<usize> {
-        let Ok(integ) = self.worktrees.ensure_integration(idea) else { return None };
+    pub(crate) async fn golden_gate(&self, idea: &str, base: &str, report: &mut MergeReport, integ:&crate::worktree::WorktreeInfo) -> Option<usize> {
         let cfg = match GoldenConfig::load(&integ.path) {
             Ok(Some(c)) => c,
             Ok(None) => return None,
@@ -853,9 +852,9 @@ impl Studio {
         if cfg.gate.mode == GateMode::Off {
             return None;
         }
-        let changed: Vec<String> = crate::worktree::git(&integ.path, &["diff", "--name-only", &format!("{base}...HEAD")])
-            .map(|s| s.lines().map(str::to_owned).collect())
-            .unwrap_or_default();
+        let changed = match crate::worktree::changed_files(&integ.path,base) {
+            Ok(v)=>v, Err(e)=>{report.gate_violations.push(format!("golden: change audit unavailable: {e:#}")); return None;}
+        };
         if !affects_visuals(&changed, &cfg.gate.extra_paths) {
             return None;
         }
@@ -1245,7 +1244,7 @@ mode = "play"
         let report = || MergeReport { integration_branch: "x".into(), merged: vec![], conflicts: vec![], gate_violations: vec![] };
 
         let mut r = report();
-        s.golden_gate(&idea, "main", &mut r).await;
+        s.golden_gate(&idea, "main", &mut r, &s.worktrees.ensure_integration(&idea).unwrap()).await;
         assert_eq!(r.gate_violations.len(), 1, "{:?}", r.gate_violations);
         assert!(r.gate_violations[0].contains("Main/main@32x16"));
         let run = s.golden_gate_run(&idea).unwrap();
@@ -1257,14 +1256,14 @@ mode = "play"
         assert!(msg.contains("committed"), "{msg}");
         assert!(crate::worktree::git(&integ.path, &["log", "-1", "--format=%s"]).unwrap().contains("Golden: accept"));
         let mut r = report();
-        s.golden_gate(&idea, "main", &mut r).await;
+        s.golden_gate(&idea, "main", &mut r, &s.worktrees.ensure_integration(&idea).unwrap()).await;
         assert!(r.gate_violations.is_empty(), "{:?}", r.gate_violations);
         assert_eq!(s.golden_gate_run(&idea).unwrap().views[0].status, ViewStatus::Approved);
 
         // a later, different change fails again; reject files a bug with the images attached
         *colour.lock() = [20, 200, 20];
         let mut r = report();
-        s.golden_gate(&idea, "main", &mut r).await;
+        s.golden_gate(&idea, "main", &mut r, &s.worktrees.ensure_integration(&idea).unwrap()).await;
         assert_eq!(r.gate_violations.len(), 1);
         let run = s.golden_gate_run(&idea).unwrap();
         let bug = s.golden_reject(&run.id, &["Main/main@32x16".into()], "sky must stay grey").unwrap().unwrap();
@@ -1279,7 +1278,7 @@ mode = "play"
         std::fs::write(i2.path.join("NOTES.md"), "x").unwrap();
         crate::gitops::commit_paths(&i2.path, &["NOTES.md"], "notes").unwrap();
         let mut r = report();
-        s.golden_gate(&idea2, "main", &mut r).await;
+        s.golden_gate(&idea2, "main", &mut r, &s.worktrees.ensure_integration(&idea2).unwrap()).await;
         assert!(r.gate_violations.is_empty() && s.golden_gate_run(&idea2).is_none());
         ed.abort();
         s.shutdown().await;

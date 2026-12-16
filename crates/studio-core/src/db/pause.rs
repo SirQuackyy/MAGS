@@ -502,13 +502,15 @@ mod tests {
         let own = add(dir.path(), "a.glb");
         add(&other, "b.glb");
         let finish = || {
-            db.finish_reviewed_task(&id, "t0", role, Some(dir.path()))
+            db.finish_reviewed_delivery(&id, "t0", role, Some(dir.path()), Some("proof"))
                 .unwrap()
         };
         assert!(!finish());
+        assert_eq!(peer.meta_get(&format!("output-v1:{id}:t0")).unwrap(), None);
         peer.decide_review(own, ReviewStatus::SentBack, Some("change"), None)
             .unwrap();
         assert!(!finish());
+        assert_eq!(peer.meta_get(&format!("output-v1:{id}:t0")).unwrap(), None);
         peer.decide_review(own, ReviewStatus::Pending, None, None)
             .unwrap();
         peer.decide_review(own, ReviewStatus::Imported, None, Some("Assets/a.glb"))
@@ -517,8 +519,9 @@ mod tests {
         db.change_pause(&id, None, true, None).unwrap().unwrap();
         assert!(finish());
         assert!(!peer
-            .finish_reviewed_task(&id, "t0", role, Some(dir.path()))
+            .finish_reviewed_delivery(&id, "t0", role, Some(dir.path()), Some("late"))
             .unwrap());
+        assert_eq!(db.meta_get(&format!("output-v1:{id}:t0")).unwrap().as_deref(), Some("proof"));
         assert_eq!(status(&peer, &id, "t0"), TaskStatus::Done);
         assert!(!peer.reserve_task(&id, "t1").unwrap());
         db.change_pause(&id, None, false, None).unwrap().unwrap();

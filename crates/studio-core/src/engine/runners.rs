@@ -688,6 +688,13 @@ impl Studio {
         Ok(s)
     }
 
+    pub(super) fn sweep_remote_sessions(&self){
+        if let Ok(mut pool)=self.runners.sessions.try_lock(){
+            let running=self.running.lock();
+            pool.retain(|(key,_,_),s|Arc::strong_count(s)>1 || key.split_once('\u{1f}').is_some_and(|(id,task)|running.contains(&(id.to_owned(),task.to_owned()))));
+        }
+    }
+
     /// Agent session on the runner, working in `remote_wt`. The studio MCP server is attached only
     /// when the runner has `gamedev-studio-mcp`; project-local MCP servers are not.
     pub(crate) async fn remote_session_for(&self, runner: &str, idea: &str, role: Role, remote_wt: &str, task:&str) -> Result<SharedSession> {

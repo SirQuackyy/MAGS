@@ -117,3 +117,93 @@ fn docs_ownership_is_scoped_to_written_deliverables() {
     n.detail = "Inspect only Docs/Design/HJB-28/Interactions.md".into();
     assert!(!admission::needs_doc_checkout(&n));
 }
+
+#[test]
+fn restored_graph_recomputes_indexes_and_rejects_missing_nodes() {
+    let d = Dag::from_nodes(vec![task("z", &[]), task("a", &["z"])]).unwrap();
+    let mut doc = serde_json::to_value(&d).unwrap();
+    assert!(doc.get("children").is_none());
+    doc["children"] = serde_json::json!({"a":["absent"]});
+    let restored: Dag = serde_json::from_value(doc.clone()).unwrap();
+    assert_eq!(restored.dependents("z"), ["a"]);
+    assert_eq!(restored.topo_order(), ["z", "a"]);
+    doc["order"] = serde_json::json!(["a"]);
+    assert!(serde_json::from_value::<Dag>(doc).is_err());
+}
+
+#[test]
+fn incremental_frontier_tracks_retries_and_preserves_asset_and_reservation_checks() {
+    let mut last = task("last", &["x", "y", "x"]);
+    last.consumes_assets.push("voice".to_owned());
+    let mut dag = Dag::from_nodes(vec![
+        last,
+        task("x", &[]),
+        task("y", &[]),
+        task("other", &[]),
+    ])
+    .unwrap();
+    let accepted = BTreeSet::from(["voice".to_owned()]);
+    for (id, next) in [
+        ("x", TaskStatus::Done),
+        ("y", TaskStatus::Done),
+        ("y", TaskStatus::Done),
+        ("x", TaskStatus::Failed),
+        ("x", TaskStatus::Ready),
+        ("x", TaskStatus::Running),
+        ("x", TaskStatus::Done),
+        ("last", TaskStatus::Paused),
+        ("last", TaskStatus::Ready),
+    ] {
+        dag.set_status(id, next);
+        for assets in [&accepted, &BTreeSet::new()] {
+            let expected: Vec<_> = dag
+                .nodes()
+                .filter(|n| {
+                    matches!(n.status, TaskStatus::Ready | TaskStatus::Pending)
+                        && n.deps
+                            .iter()
+                            .all(|p| dag.get(p).unwrap().status == TaskStatus::Done)
+                        && n.consumes_assets.iter().all(|a| assets.contains(a))
+                })
+                .map(|n| n.id.clone())
+                .collect();
+            assert_eq!(dag.ready(assets), expected);
+            let restored: Dag = serde_json::from_slice(&serde_json::to_vec(&dag).unwrap()).unwrap();
+            assert_eq!(restored.ready(assets), expected);
+        }
+    }
+    assert_eq!(dag.ready(&accepted), ["last", "other"]);
+    assert_eq!(
+        dag.ready_workers(&accepted, &HashSet::from(["x".to_owned()])),
+        ["other"]
+    );
+}
+
+#[test]
+fn pool_limits_respect_in_flight_tasks_without_blocking_another_specialty() {
+    let q = Arc::new(parking_lot::Mutex::new(admission::Queue::default()));
+    let mut audio = task("sound", &[]);
+    audio.role = Role::AudioSound;
+    let dag = Dag::from_nodes(vec![task("a", &[]), task("b", &[]), audio]).unwrap();
+    let estimate = estimate(&dag, &Default::default());
+    let now = admission::age_ms();
+    q.lock()
+        .set_pool_limits(&BTreeMap::from([("implementation".into(), 1)]));
+    q.lock().offer(
+        "feature",
+        &dag,
+        &["a".into(), "b".into(), "sound".into()],
+        &estimate,
+        1,
+        now,
+    );
+    let (nominated, wait) = q.lock().order(now, 3);
+    assert_eq!(nominated.len(), 2);
+    assert!(wait.values().next().unwrap().contains("Implementation"));
+    let a = admission::Queue::reserve(&q, "feature", "a", 3).unwrap();
+    assert!(admission::Queue::reserve(&q, "feature", "b", 3).is_none());
+    let audio = admission::Queue::reserve(&q, "feature", "sound", 3).unwrap();
+    drop(a);
+    assert!(admission::Queue::reserve(&q, "feature", "b", 3).is_some());
+    drop(audio);
+}

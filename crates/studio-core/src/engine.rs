@@ -44,6 +44,11 @@ mod resource_wait;
 mod diagnosis;
 mod dispatch;
 mod parallel_tasks;
+mod evidence;
+mod slots;
+mod project_graph;
+mod verification;
+mod manifest;
 mod planning;
 mod pause;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
@@ -210,9 +215,9 @@ impl Studio {
             worktrees: WorktreeManager::new(&paths.root),
             paths,
             cfg: RwLock::new(cfg),
+            gate: RateLimitGate::for_project(&db)?,
             db,
             events,
-            gate: RateLimitGate::new(),
             server: Default::default(),
             sessions: Default::default(),
             ideation: Default::default(),
@@ -404,6 +409,36 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        // Publish the same gate to the UI and Companion. A wall-clock check
+        // survives suspend and also runs when the last waiting agent exited.
+        let owner = Arc::downgrade(self);
+        let mut changes = self.gate.subscribe();
+        bg.push(tokio::spawn(async move {
+            let mut previous = None;
+            loop {
+                {
+                    let Some(studio) = owner.upgrade() else { break };
+                    studio.gate.expire(crate::db::now_ms());
+                    let state = changes.borrow_and_update().clone();
+                    let (until, reason) = match &state {
+                        crate::resilience::GateStatus::Open => (Some(0), "Resumed".to_owned()),
+                        crate::resilience::GateStatus::Paused { until_ms, reason } =>
+                            ((*until_ms != i64::MAX).then_some(*until_ms), reason.clone()),
+                    };
+                    if previous.as_ref() != Some(&state) {
+                        if previous.is_some() && until == Some(0) { studio.wake.notify_waiters(); }
+                        if previous.is_some() || until != Some(0) {
+                            let event = StudioEvent::RateLimit { paused_until_ms: until, reason };
+                            if studio.events.try_send(event).is_ok() { previous = Some(state); }
+                        } else { previous = Some(state); }
+                    }
+                }
+                tokio::select! {
+                    update = changes.changed() => if update.is_err() { break },
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+        }));
         bg.push(tokio::spawn(self.clone().budget_enforcer()));
         bg.push(tokio::spawn(self.clone().editor_chat_poller()));
         bg.push(self.team_poller()); // team review mode (idle unless [team] enabled)
@@ -525,8 +560,39 @@ impl Studio {
             loop {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
+                s.sweep_sessions();
                 if s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
+                }
+            }
+        }));
+        // An account read costs no model turn. Observe early resets even
+        // while all workers are parked, including after sleep or restart.
+        let s=self.clone();
+        bg.push(tokio::spawn(async move{
+            use crate::resilience::GateStatus;
+            let mut gate=s.gate.subscribe();
+            loop {
+                let state=gate.borrow_and_update().clone();
+                match state{
+                    GateStatus::Paused{until_ms,..} if until_ms!=i64::MAX=>{
+                        if let GateStatus::Open=s.gate.status(){continue;}
+                        let poll=async{
+                            let client=s.server().await?;
+                            client.rate_limits().await
+                        };
+                        if let Ok(Ok(body))=tokio::time::timeout(Duration::from_secs(10),poll).await{
+                            s.gate.account_read(until_ms,&body);
+                        }
+                        let remaining=(until_ms-crate::db::now_ms()).clamp(1,60_000);
+                        tokio::select!{
+                            _=tokio::time::sleep(Duration::from_millis(remaining as u64))=>{},
+                            _=gate.changed()=>{}
+                        }
+                    }
+                    _=>{
+                        if gate.changed().await.is_err(){break;}
+                    }
                 }
             }
         }));
@@ -725,12 +791,14 @@ impl Studio {
                     role.dir(),
                     message,
                 )),
-                AgentEvent::RateLimited { until_ms, message } => {
-                    if toast_on {
+                AgentEvent::RateLimited { until_ms, .. } => {
+                    if let (Some(id),Some(task))=(&idea,&task) {
+                        let _=db.meta_set(&format!("codex-task-wait-v1:{id}:{task}"),&until_ms.to_string());
+                    }
+                    if toast_on && until_ms != i64::MAX {
                         crate::notify::toast("Codex usage limit reached", "Agents paused; they will resume automatically.");
                     }
-                    let _ = tx.try_send(lane(LaneState::Paused, "rate limited".into(), None, None));
-                    Some(StudioEvent::RateLimit { paused_until_ms: Some(until_ms), reason: message })
+                    Some(lane(LaneState::Paused, "rate limited".into(), None, None))
                 }
                 AgentEvent::Compacted => Some(StudioEvent::log(Level::Info, role.dir(), "context compacted")),
                 AgentEvent::Handoff { new_thread_id } => {
@@ -923,26 +991,26 @@ impl Studio {
     }
 
     fn start_quick_edit(self: &Arc<Self>, prompt: &str, source: Option<String>) -> Result<String> {
-        self.start_quick_edit_opts(prompt, source, None)
+        self.start_quick_edit_opts(prompt, source, None,None)
     }
 
     /// `model`: pin this Quick Edit to a model/effort (an A/B arm; never auto-merged).
-    pub(crate) fn start_quick_edit_opts(self: &Arc<Self>, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
+    pub(crate) fn start_quick_edit_opts(self: &Arc<Self>, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>,base:Option<git2::Oid>) -> Result<String> {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
-        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model)
+        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model,base)
     }
 
     /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
     /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
     /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
     pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
-        self.start_quick_task_opts(bp, prompt, source, None)
+        self.start_quick_task_opts(bp, prompt, source, None,None)
     }
 
     /// [`Self::start_quick_task`] with an optional pinned model/effort (an A/B arm).
-    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>) -> Result<String> {
+    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>,base:Option<git2::Oid>) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -960,7 +1028,11 @@ impl Studio {
         self.db.set_blueprint(&idea, &bp)?;
         let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
         self.db.upsert_tasks(&idea, &nodes)?;
-        self.worktrees.ensure_integration_branch(&idea)?;
+        if let Some(base)=base{
+            let repo=git2::Repository::open(&self.paths.root)?;
+            repo.branch(&worktree::integration_branch(&idea),&repo.find_commit(base)?,false)?;
+        }else{self.worktrees.ensure_integration_branch(&idea)?;}
+        self.bind_plan(&idea,&bp)?;
         self.set_gate(&idea, GateState::Approved)?;
         self.emit(StudioEvent::BlueprintReady { idea: idea.clone(), blueprint: Box::new(bp) });
         self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
@@ -1042,11 +1114,28 @@ impl Studio {
     pub fn merge_reviewed_target(&self, idea: &str, shown: &CheckedMerge) -> Result<String> {
         self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
+        let _write=self.write_guard("project")?;
         let target = self.checked_merge_target(idea)?;
         anyhow::ensure!(target == *shown, "The reviewed revision changed. Refresh and review it again.");
+        let proof=self.verified(idea)?;
+        anyhow::ensure!(proof.inputs.branch == shown.branch && proof.inputs.base == shown.base
+            && proof.head == shown.head && proof.checked == shown.checked_ms,
+            "The verified workflow differs from this review. Refresh before merging.");
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
-        let r = gitops::merge_candidate(&self.paths.root, &worktree::integration_branch(idea), &msg, Some(&target));
+        let root=&self.paths.root;
+        let r:Result<MainMerge>=(||{
+            if proof.head==proof.inputs.base {return Ok(MainMerge::UpToDate);}
+            let mut args=gitops::identity_args(root);
+            args.extend(["commit-tree",&proof.tree,"-p",&proof.inputs.base,"-p",&proof.head,"-m",&msg]);
+            let commit=worktree::git(root,&args)?.trim().to_owned();
+            let check=self.verified(idea)?;
+            anyhow::ensure!(check.head==proof.head && check.inputs==proof.inputs && check.checked==proof.checked,"Merge verification changed");
+            anyhow::ensure!(self.checked_merge_target(idea)? == *shown,
+                "The displayed merge is no longer current.");
+            evidence::advance(root,&proof.inputs.branch,&proof.inputs.base,&commit)?;
+            Ok(MainMerge::Merged{commit})
+        })();
         let (ok, message, commit) = match r {
             Ok(MainMerge::Merged { commit }) => {
                 self.db.meta_set(&main_merge_key(idea), &json!({"commit": commit, "at": crate::db::now_ms(), "title": title}).to_string())?;
@@ -1403,7 +1492,9 @@ impl Studio {
         self.log(Level::Info, "autopilot", format!("starting backlog #{}: {}", item.id, item.prompt.lines().next().unwrap_or_default()));
         self.autopilot_detail(true, &format!("starting #{}", item.id));
         let this = self.clone();
+        let planning_slot=self.planning_reservation(item.id);
         tokio::spawn(async move {
+            let _slot=planning_slot;
             let r = async{
                 this.can_automate()?;
                 let prompt=this.reference_prompt(item.prompt.clone(),item.refs.clone())?;
@@ -1425,9 +1516,7 @@ impl Studio {
                 }
             }
             // only after the row reflects the result, so a tick never sees "running, no idea, not submitting"
-            {let mut st=this.autopilot.lock();st.submitting.remove(&item.id);st.immediate.remove(&item.id);}
-            this.emit(StudioEvent::BacklogChanged);
-            this.wake.notify_waiters();
+            drop(_slot);
         });
         Ok(())
     }
@@ -1600,6 +1689,7 @@ impl Studio {
                 {
                     let _lock=self.checkout_lock.lock();
                     self.checked_inputs(&idea,auto,&bp)?;
+                    self.bind_plan(&idea,&bp)?;
                     self.db.save_tasks(&idea,&nodes,approval.or(Some((&local_ticket,&local_revision))))?;
                 }
                 self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
@@ -1655,29 +1745,16 @@ impl Studio {
         Ok(Dag::from_nodes(nodes)?)
     }
 
-    /// Accepted assets plus assets whose latest decision is a rejection (waived).
-    fn satisfied_assets(&self, idea: &str) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-        let mut accepted = BTreeSet::new();
-        let mut waived = BTreeSet::new();
-        for it in self.db.review_items(None)?.into_iter().filter(|i| i.idea_id == idea) {
-            let Some(a) = it.asset_id.clone() else { continue };
-            match it.status {
-                ReviewStatus::Accepted | ReviewStatus::Imported => {
-                    accepted.insert(a.clone());
-                    waived.remove(&a);
-                }
-                ReviewStatus::Rejected if !accepted.contains(&a) => {
-                    waived.insert(a);
-                }
-                ReviewStatus::Pending | ReviewStatus::SentBack => {
-                    waived.remove(&a);
-                }
-                _ => {}
+    /// A rejection can unblock only the explicit fallback in the approved base.
+    fn satisfied_assets(&self, idea:&str)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+        let (mut all,mut waived)=(BTreeSet::new(),BTreeSet::new());
+        for (a,r) in self.latest_assets(idea)?{
+            if matches!(r.status,ReviewStatus::Accepted|ReviewStatus::Imported){all.insert(a);}
+            else if r.status==ReviewStatus::Rejected && self.waived(idea,&a)?{
+                all.insert(a.clone());waived.insert(a);
             }
         }
-        let mut all = accepted;
-        all.extend(waived.iter().cloned());
-        Ok((all, waived))
+        Ok((all,waived))
     }
 
     /// Explicit recovery for an approved workflow after its retry budget ran out.
@@ -1707,10 +1784,10 @@ impl Studio {
         if !self.executing.lock().insert(idea.clone()) {
             return;
         }
+        let _execution=self.executing_reservation(&idea);
         let mut warned_deadlock = false;
         loop {
             if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
-                self.executing.lock().remove(&idea);
                 return;
             }
             let dag = match self.load_dag(&idea) {
@@ -1722,7 +1799,6 @@ impl Studio {
             };
             self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
             if self.db.meta_get(&format!("mags-cancelled:{idea}")).ok().flatten().is_some() {
-                self.executing.lock().remove(&idea);
                 self.wake.notify_waiters();
                 return;
             }
@@ -1750,7 +1826,7 @@ impl Studio {
             if !running.is_empty() { self.relay_team_notes(&idea, &dag, &running); }
             let ready = if budget_blocked { vec![] } else { dag.ready_workers(&satisfied, &running) };
             if ready.is_empty() && running.is_empty() && !budget_blocked {
-                match self.recover_wait(&idea) {
+                match self.recover_wait(&idea).await {
                     Ok(true) => { warned_deadlock = false; continue; }
                     Ok(false) => {}
                     Err(e) if !warned_deadlock => {
@@ -1774,9 +1850,12 @@ impl Studio {
                     break;
                 }
                 warned_deadlock = false;
+                let permit=match self.wait_worker(&idea,&t).await{
+                    Ok(Some(permit))=>permit,Ok(None)=>continue,
+                    Err(e)=>{self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
+                };
                 let max = self.cfg.read().harness.max_parallel_agents.max(1);
                 let Some(admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
-                let Ok(permit) = self.parallel.clone().try_acquire_owned() else { break };
                 if !self.running.lock().insert((idea.clone(), t.clone())) { continue; }
                 let claimed = {
                     let mut signals = self.pause_signals.lock();
@@ -1794,25 +1873,19 @@ impl Studio {
                 self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
                 let worker=self.clone();
                 let current=idea.clone();
+                let mut lease=slots::Worker::new(worker.clone(),current.clone(),t.clone(),permit);
                 tokio::spawn(async move {
-                    let runner=worker.clone();
-                    let (i,id)=(current.clone(),t.clone());
-                    let joined=tokio::spawn(async move { runner.run_task_inner(&i,&id).await }).await;
-                    let result=joined.unwrap_or_else(|err|Err(anyhow::anyhow!("Worker exited: {err}")));
-                    let result=match result {
-                        Ok(())=>Ok(()),
-                        Err(e)=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
+                    use futures::FutureExt;
+                    crate::codex::agent::with_capacity(lease.take_permit(),async move {
+                    let joined=std::panic::AssertUnwindSafe(worker.clone().run_task_inner(&current,&t)).catch_unwind().await;
+                    let result=match joined {
+                        Ok(Ok(()))=>Ok(()),
+                        Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
+                        Err(_)=>return, // the lease parks only unfinished work
                     };
-                    // Task-specific threads have no future work while parked,
-                    // failed or complete. Keep live borrowers and other lanes.
-                    worker.sessions.lock().await.retain(|(key,_), session| {
-                        let mut parts = key.split('\u{1f}');
-                        parts.next() != Some(current.as_str()) || parts.nth(1) != Some(t.as_str())
-                            || Arc::strong_count(session) != 1
-                    });
-                    drop(permit);
                     drop(admission);
-                    worker.finish_worker(current,t,result);
+                    lease.finish(result);
+                    }).await;
                 });
             }
             tokio::select! {
@@ -1837,7 +1910,6 @@ impl Studio {
                 self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
             }
         }
-        self.executing.lock().remove(&idea);
         self.wake.notify_waiters();
     }
 
@@ -1917,7 +1989,11 @@ impl Studio {
         // a scoped checkout, and goes through the same role audit as any code.
         let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
         // Lazy worktree only for the activated role.
-        let wt: PathBuf = if checked_out {
+        let bound=self.execution_plan(idea)?;
+        let wt: PathBuf = if let Some(plan)=bound.clone(){
+            let _guard=self.checkout_lock.lock();
+            self.snapshot(idea,&node,&bp,plan)?
+        }else if checked_out {
             // A pre-upgrade interrupted worker may still have uncommitted
             // files in its original role checkout. Only new siblings fork.
             let legacy = previous_thread.is_some() &&
@@ -1955,12 +2031,18 @@ impl Studio {
         let mut upstream = vec![];
         for dep in &node.deps {
             if let Some((dn, _, summary)) = tasks.iter().find(|(n, _, _)| &n.id == dep) {
-                if let Some(s) = summary {
+                if bound.is_some(){
+                    upstream.push(self.handoff(idea,dep)?);
+                }else if let Some(s) = summary {
                     upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
                 }
-                if (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
-                    let (source,branch)=self.task_checkout(idea,dn)?;
-                    if source!=wt {
+                if bound.is_none() && (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
+                    let (source,_)=self.task_checkout(idea,dn)?;
+                    let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
+                    if source==wt {
+                        anyhow::ensure!(worktree::git(&wt,&["rev-parse","HEAD"])?.trim()==branch,
+                            "Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.");
+                    }else{
                         let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
                         if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
                             bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
@@ -1979,6 +2061,7 @@ impl Studio {
                 .filter_map(|i| {
                     let dest = i.destination.clone()?;
                     let preset = crate::unity_meta::import_preset(i.kind, &dest, &i.auto_report).map(|(p, _)| p).unwrap_or_else(|| "none".into());
+                    if bound.is_some(){return Some(format!("{dest} (verified bytes and importer settings must be preserved)"))}
                     Some(format!("{dest} (import preset `{preset}` — apply with unity_import_settings if the Editor was offline at accept time)"))
                 })
                 .collect();
@@ -1990,7 +2073,7 @@ impl Studio {
         let waived_here: Vec<&String> = node.consumes_assets.iter().filter(|a| waived.contains(*a)).collect();
         if !waived_here.is_empty() {
             upstream.push(format!(
-                "The human reviewer REJECTED these assets; proceed without them (use placeholders or skip wiring): {}",
+                "Use only the pre-approved optional or placeholder inputs listed in the execution manifest: {}",
                 waived_here.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }
@@ -2066,7 +2149,14 @@ impl Studio {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
         }
         self.append_context(idea,&node,&mut upstream);
-        let prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
+        if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{
+            upstream.push(format!("Approved input snapshot, output and effect constraints. Do not widen scope or import other branches: {raw}"));
+        }
+        let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
+        if bound.is_some(){
+            let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
+            prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));
+        }
         // Capability skills this task needs are attached as explicit `skill` inputs (loaded on turn 1).
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
         let mut skills = crate::capabilities::required_skills(&self.paths.root, &self.skill_store(), &caps, role, &format!("{} {} {}", bp.title, node.title, node.detail));
@@ -2123,7 +2213,11 @@ impl Studio {
                     return self.handle_failure(idea, task_id, &why, &final_summary).await;
                 }
             }
-            self.db.finish_task(idea, task_id, status, &final_summary)?;
+            if status==TaskStatus::Done{
+                self.seal_delivery(idea,&node,&wt,&final_summary).await?;
+            } else {
+                self.db.finish_task(idea, task_id, status, &final_summary)?;
+            }
             self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
             self.emit(StudioEvent::Lane {
                 role,
@@ -2179,7 +2273,7 @@ impl Studio {
     }
 
     fn pending_reviews(&self, idea: &str, role: Role, wt: &Path) -> Result<usize> {
-        let isolated = self.load_dag(idea)?.parallel_role(role);
+        let isolated = self.execution_plan(idea)?.is_some() || self.load_dag(idea)?.parallel_role(role);
         Ok(self
             .db
             .review_items(None)?
@@ -2210,7 +2304,12 @@ impl Studio {
         if already_recorded.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
         match decision {
             ReviewDecision::Accept => {
-                let preserve_verified_bytes = already_recorded.is_some() || comparison.is_some();
+                let bound=self.execution_plan(&item.idea_id)?.is_some();
+                let preserve_verified_bytes = already_recorded.is_some() || comparison.is_some() || bound;
+                if bound && already_recorded.is_none() {
+                    anyhow::ensure!(self.db.with(|c|crate::phone_assets::assigned(c,&item))?, "This task no longer owns the submitted artifact. Refresh the review.");
+                    anyhow::ensure!(worktree::git(&item.worktree,&["status","--porcelain","--untracked-files=all"])?.is_empty(), "Save unrelated edits before importing a reviewed revision.");
+                }
                 let (item,dest)=if let Some(approved)=already_recorded {
                     let destination=approved.destination.clone().context("Missing import destination")?;
                     (approved,destination)
@@ -2231,7 +2330,7 @@ impl Studio {
                     }
                 }
                 let bridge = UnityBridge::new(&item.worktree, cfg.unity.editor_path.clone());
-                if bridge.is_online() {
+                if !bound && bridge.is_online() {
                     let opts = CallOptions { allow_batch: false, ..Default::default() };
                     if let Err(e) = bridge.call("asset_refresh", json!({ "paths": [dest] }), &opts).await {
                         self.log(Level::Warn, "unity", format!("asset_refresh failed: {e:#}"));
@@ -2254,17 +2353,12 @@ impl Studio {
                     }
                 }
                 self.log(Level::Info, "review", format!("accepted #{item_id} → {dest}"));
-                self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
+                self.settle_asset_task(&item.idea_id, item.role, &item.worktree).await?;
             }
             ReviewDecision::Reject { reason } => {
                 let item=if let Some(done)=already_recorded {done} else {review::reject(&self.db,item_id,&reason)?};
-                self.settle_asset_task(&item.idea_id, item.role, &item.worktree)?;
-                let this = self.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &review::rejection_prompt(&item, &reason)).await {
-                        this.log(Level::Warn, "review", format!("could not notify agent: {e:#}"));
-                    }
-                });
+                self.settle_asset_task(&item.idea_id, item.role, &item.worktree).await?;
+                self.log(Level::Warn,"review",format!("Rejected review #{item_id}. Only an approved fallback can satisfy the input."));
             }
             ReviewDecision::SendBack { feedback } => {
                 let item=if let Some(done)=already_recorded {done} else {review::send_back(&self.db,item_id,&feedback)?};
@@ -2284,7 +2378,7 @@ impl Studio {
                             this.emit(StudioEvent::ReviewQueueChanged);
                         }
                     }
-                    let _ = this.settle_asset_task(&item.idea_id, item.role, &item.worktree);
+                    let _ = this.settle_asset_task(&item.idea_id, item.role, &item.worktree).await;
                     this.wake.notify_waiters();
                 });
             }
@@ -2308,12 +2402,26 @@ impl Studio {
         Ok(())
     }
 
-    fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
-        let isolated = self.load_dag(idea)?.parallel_role(role);
-        for (n, _, _) in self.db.tasks(idea)? {
-            if n.role == role && n.status == TaskStatus::AwaitingReview
-                && (!isolated || self.task_checkout(idea, &n)?.0 == wt)
-                && self.db.finish_reviewed_task(idea, &n.id, role, isolated.then_some(wt))? {
+    async fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
+        if self.pending_reviews(idea, role, wt)? > 0 {
+            return Ok(());
+        }
+        let bound = self.execution_plan(idea)?.is_some();
+        let isolated = bound || self.load_dag(idea)?.parallel_role(role);
+        for (n, _, summary) in self.db.tasks(idea)? {
+            if n.role == role && n.status == TaskStatus::AwaitingReview && (!isolated || self.task_checkout(idea,&n)?.0==wt) {
+                if !bound {
+                    if !self.db.finish_reviewed_task(idea, &n.id, role, isolated.then_some(wt))? {
+                        continue;
+                    }
+                } else if let Err(err)=self.seal_delivery(idea,&n,wt,summary.as_deref().unwrap_or_default()).await{
+                    if !self.db.tasks(idea)?.iter().any(|(current,_,_)|current.id==n.id && current.status==TaskStatus::AwaitingReview) {continue;}
+                    if self.pending_reviews(idea, role, wt)? > 0 { continue; }
+                    let report=format!("Output verification failed: {err:#}. Inspect the submitted revision. Paid generation must not be repeated.");
+                    self.db.set_task_summary(idea,&n.id,&report)?;
+                    self.fail_task(idea,&n.id,&report);
+                    continue;
+                }
                 self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status: TaskStatus::Done });
             }
         }
@@ -2323,7 +2431,7 @@ impl Studio {
     fn reopen_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
         let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{idea}")]).map(|_| ()));
         for (n, _, _) in self.db.tasks(idea)? {
-            if n.role == role && (!self.load_dag(idea)?.parallel_role(role) || self.task_checkout(idea,&n)?.0==wt) && matches!(n.status, TaskStatus::AwaitingReview | TaskStatus::Done) {
+            if n.role == role && ((self.execution_plan(idea)?.is_none() && !self.load_dag(idea)?.parallel_role(role)) || self.task_checkout(idea,&n)?.0==wt) && matches!(n.status, TaskStatus::AwaitingReview | TaskStatus::Done) {
                 self.db.set_task_status(idea, &n.id, TaskStatus::AwaitingReview)?;
             }
         }
@@ -2398,6 +2506,7 @@ impl Studio {
     pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
         self.can_recheck_finished_merge(idea)?;
         if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
+        let _execution=self.executing_reservation(idea);
         let result = async {
             let marker=format!("merge-recheck:{idea}");
             self.db.meta_set(&marker,&self.phone_pin(idea)?)?;
@@ -2410,7 +2519,6 @@ impl Studio {
             }
             Ok(())
         }.await;
-        self.executing.lock().remove(idea);
         result
     }
 
@@ -2429,18 +2537,35 @@ impl Studio {
             }
             Err(_) => return,
         };
-        let base = forge::default_branch(&self.paths.root);
+        let _queue=match self.write_guard(&format!("queue-{idea}")){
+            Ok(g)=>g,Err(e)=>{self.log(Level::Warn,"merge",e.to_string());return;}
+        };
+        use merge_checks::{Check,Gate};
+        let prepared=(||->Result<_>{
+            let c=self.worktrees.candidate(idea)?;
+            self.prepare_private(idea,&c)?;
+            let repo=git2::Repository::open(&self.paths.root)?;
+            let base=repo.head()?.peel_to_commit()?.id().to_string();
+            let reviews=self.db.review_items(None)?;
+            anyhow::ensure!(self.db.tasks(idea)?.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
+            Ok((c,base,reviews))
+        })();
+        let (candidate,base,reviews)=match prepared {Ok(v)=>v,Err(e)=>{self.blocked_checks(idea,e.to_string(),vec![Check::blocked(Gate::Integration)],None);return;}};
         let done_key = format!("merge-done:{idea}");
         if self.db.meta_get(&done_key).ok().flatten().is_some() {
-            return; // already merged for this DAG state (re-opened by a late review / resume)
+            if self.verified(idea).is_ok(){return;}
+            if self.db.meta_delete(&done_key).is_err(){return;}
         }
         let mut accepted_dirs: std::collections::BTreeMap<Role, Vec<String>> = Default::default();
-        for it in self.db.review_items(None).unwrap_or_default() {
+        for it in reviews {
             if it.idea_id == idea && matches!(it.status, ReviewStatus::Imported | ReviewStatus::Accepted) {
-                if let Some(d) = it.destination.as_deref().and_then(|d| d.rsplit_once('/').map(|(dir, _)| dir.to_owned())) {
+                if let Some(d) = it.destination.clone() {
                     accepted_dirs.entry(it.role).or_default().push(d);
                 }
             }
+        }
+        if self.db.meta_get(&format!("prepared-input:{idea}")).ok().flatten().is_some(){
+            accepted_dirs.entry(Role::UnitySystems).or_default().push("Packages/manifest.json".into());
         }
         for r in crate::roles::ALL_ROLES {
             let extra = forge::bridge_paths(&self.db, idea, r);
@@ -2448,13 +2573,16 @@ impl Studio {
                 accepted_dirs.entry(r).or_default().extend(extra);
             }
         }
-        use merge_checks::{Check, Gate};
         if let Err(err)=self.collect_task_branches(idea,&base,&accepted_dirs) {
             let message=format!("Task integration paused. {err:#}");
             self.log(Level::Warn,"merge",message.clone());
             self.blocked_checks(idea, message, vec![Check::blocked(Gate::Tasks)], None);
             return;
         }
+        let inputs=match self.checked_inputs_at_head(idea){
+            Ok(v) if v.base==base=>v,
+            other=>{self.blocked_checks(idea,other.err().map(|e|format!("{e:#}")).unwrap_or_else(||"Destination changed during task audit".into()),vec![Check::blocked(Gate::Revisions)],None);return;}
+        };
         let mut checks = vec![Check::passed(Gate::Tasks)];
         match self.run_plugin_gates(idea, &order).await {
             Ok(results) if results.is_empty() => checks.push(Check::skipped(Gate::Plugins)),
@@ -2467,33 +2595,57 @@ impl Studio {
                 return;
             }
         }
-        match forge::run_reviewed_queue(&self.worktrees, idea, &order, &base, &accepted_dirs,
+        match forge::run_reviewed_queue(&self.worktrees, idea, &order, &base, &accepted_dirs, &candidate,
             |audited| self.integrate_patch(idea, audited, true)) {
             Ok(mut r) => {
-                let before_checks = self.phone_pin(idea).ok();
+                let before_checks=self.remember_private(idea,&candidate)
+                    .and_then(|_|self.inspect_candidate(idea,&candidate,&inputs));
                 let conflicts = r.conflicts.iter().map(|(_, files)| files.len().max(1)).sum();
                 checks.push(Check::measured(Gate::Conflicts, Some(0), conflicts));
                 checks.push(Check::measured(Gate::Rules, Some(0), r.gate_violations.len()));
                 let start = r.gate_violations.len();
-                let health = self.code_health_gate(idea, &base, &mut r);
+                let health = self.code_health_gate(idea, &base, &mut r, &candidate);
                 checks.push(Check::measured(Gate::CodeHealth, health, r.gate_violations.len() - start));
-                checks.push(Check::measured(Gate::Licenses, self.license_gate(idea, &base), 0));
+                checks.push(Check::measured(Gate::Licenses, self.license_gate(idea, &base, &candidate), 0));
                 let start = r.gate_violations.len();
-                let visuals = self.golden_gate(idea, &base, &mut r).await;
+                let visuals = self.golden_gate(idea, &base, &mut r, &candidate).await;
                 checks.push(Check::measured(Gate::Visuals, visuals, r.gate_violations.len() - start));
                 let start = r.gate_violations.len();
-                let (architecture, coverage) = self.guardrail_gates(idea, &base, &mut r);
+                let (architecture, coverage) = self.guardrail_gates(idea, &base, &mut r, &candidate);
                 let findings = &r.gate_violations[start..];
                 let missing = findings.iter().filter(|v| v.starts_with("coverage:")).count();
                 checks.push(Check::measured(Gate::Architecture, architecture, findings.len() - missing));
                 checks.push(Check::measured(Gate::Coverage, coverage, missing));
-                self.agent_review_record_merge(idea, &order, &r);
-                let pin = before_checks.filter(|pin| self.phone_pin(idea).as_ref().ok() == Some(pin));
-                if pin.is_none() {
-                    r.gate_violations.push("The target or integration revision changed during checks. Run the queue again.".into());
+                if r.conflicts.is_empty() {
+                    if let Ok(head)=&before_checks {
+                        if let Err(e)=project_graph::check(&self.paths.root,&base,head) {
+                            r.gate_violations.push(format!("Project integrity: {e:#}"));
+                            checks.push(Check::blocked(Gate::Rules));
+                        }
+                    }
                 }
-                checks.push(if pin.is_some() { Check::passed(Gate::Revisions) } else { Check::blocked(Gate::Revisions) });
-                let ok = r.conflicts.is_empty() && r.gate_violations.is_empty();
+                let mut runs=vec![];
+                if r.conflicts.is_empty() && r.gate_violations.is_empty(){
+                    if let Ok(head)=&before_checks{
+                        match self.verify_runs(idea,None,head).await{
+                            Ok(raw)=>runs=raw,
+                            Err(e)=>{
+                                r.gate_violations.push(format!("Required executable checks: {e:#}"));
+                                checks.push(Check::blocked(Gate::Integration));
+                            }
+                        }
+                    }
+                }
+                self.agent_review_record_merge(idea, &order, &r);
+                let matched=before_checks.and_then(|head|{
+                    anyhow::ensure!(self.inspect_candidate(idea,&candidate,&inputs)?==head,"Candidate changed while checking");
+                    Ok(head)
+                });
+                if let Err(e)=&matched {
+                    if r.conflicts.is_empty() {r.gate_violations.push(format!("Could not verify revisions: {e:#}"));}
+                }
+                checks.push(if matched.is_ok(){Check::passed(Gate::Revisions)}else{Check::blocked(Gate::Revisions)});
+                let ok = r.conflicts.is_empty() && r.gate_violations.is_empty() && merge_checks::complete(&checks);
                 let msg = format!(
                     "merged {} branch(es) into {}{}{}",
                     r.merged.len(),
@@ -2502,18 +2654,18 @@ impl Studio {
                     if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
                 );
                 if ok {
-                    let Some(pin) = pin else { return };
-                    let checked = crate::db::now_ms();
-                    if let Err(err) = self.db.record_merge_checks(idea, &checked.to_string(), &pin) {
-                        self.log(Level::Error, "git", format!("Could not save merge checks: {err}"));
-                        checks.push(Check::blocked(Gate::Recording));
-                        self.blocked_checks(idea, "Could not record the checked revisions. Merge unavailable.".into(), checks, Some(pin));
-                        return;
-                    }
+                    let (checked,pin)=match self.publish_candidate(idea,&candidate,&inputs,&matched.unwrap(),&checks,runs){
+                        Ok(record)=>record,
+                        Err(err)=>{
+                            checks.push(Check::blocked(Gate::Recording));
+                            self.blocked_checks(idea,format!("Could not publish the checked candidate. {err:#}"),checks,None);
+                            return;
+                        }
+                    };
                     self.remember_checks(idea, checked, Some(pin), None, checks);
                     self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: true });
                 } else {
-                    self.blocked_checks(idea, msg.clone(), checks, pin);
+                    self.blocked_checks(idea, msg.clone(), checks, self.phone_pin(idea).ok());
                 }
                 if ok {
                     let quick = self.is_quick_edit(idea);
@@ -2533,7 +2685,7 @@ impl Studio {
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
-                    if autopilot::should_auto_merge(&tasks, &ap, clean) && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
+                    if autopilot::should_auto_merge(&tasks, &ap, clean) && self.verified(idea).is_ok() && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
                         let _ = self.merge_to_main(idea);
                     }
@@ -2558,7 +2710,7 @@ impl Studio {
         self.require_upstream_merges(&idea)?;
         let row = self.db.idea(&idea)?.context("idea not found")?;
         let bp = row.blueprint.context("no blueprint")?;
-        let integ = self.worktrees.ensure_integration(&idea)?;
+        let proof=self.verified(&idea)?;
         let forge_kind = forge::detect_forge(&self.paths.root, self.cfg.read().harness.forge);
         let qa: Vec<String> = self
             .db
@@ -2569,8 +2721,10 @@ impl Studio {
             .collect();
         let mut body = bp.to_markdown();
         if !qa.is_empty() {
-            body += &format!("\n## QA verification\n{}\n", qa.join("\n\n"));
+            body += &format!("\n## Worker notes\n{}\n", qa.join("\n\n"));
         }
+        body+=&format!("\n## Verified integration\n\nCandidate `{}` on `{}` · tree `{}`\n",proof.head,proof.inputs.base,proof.tree);
+        for r in &proof.runs{body+=&format!("- {} · {}\n",r.stage,r.result);}
         let (s2, i2) = (self.clone(), idea.clone());
         if let Ok(Ok(review)) = tokio::task::spawn_blocking(move || s2.review_diff(&i2)).await {
             body += &review.markdown_overview(40);
@@ -2579,9 +2733,15 @@ impl Studio {
             body += &format!("\nCloses {src}\n");
         }
         body += "\n_Generated by MAGS._\n";
-        let pr = forge::PrRequest { title: bp.title.clone(), body, head: integ.branch.clone(), base: forge::default_branch(&self.paths.root) };
-        let root = integ.path.clone();
-        let url = tokio::task::spawn_blocking(move || forge::open_pr(&root, forge_kind, &pr)).await??;
+        body+=&format!("\nVerified tree `{}` against `{}`. QA summaries are informational.\n",proof.tree,proof.inputs.base);
+        let pr=forge::PrRequest{title:bp.title.clone(),body,head:format!("studio/{idea}/verified-{}",proof.head),base:proof.inputs.branch.clone()};
+        let worker=self.clone();
+        let id=idea.clone();
+        let url=tokio::task::spawn_blocking(move || ->Result<_>{
+            let now=worker.verified(&id)?;
+            anyhow::ensure!(now.inputs==proof.inputs && now.checked==proof.checked,"Recheck before creating a PR");
+            forge::open_pr(&worker.paths.root,forge_kind,&pr,&proof.head,&proof.inputs.base)
+        }).await??;
         self.github_progress(&idea, crate::github_sync::Stage::PrOpened { url: url.clone() });
         self.team_pr_opened(&idea, &url);
         self.emit(StudioEvent::PullRequest { idea, url: url.clone() });
@@ -2798,7 +2958,7 @@ mod tests {
         studio.db.insert_review_item(&idea, Some("barrel"), crate::blueprint::AssetKind::Model, Role::Modeling3d, wt, "_Staging/x/models/b.glb", &json!({}), true, "", &[], "h").unwrap();
         studio.db.decide_review(a, ReviewStatus::Rejected, Some("ugly"), None).unwrap();
         let (sat, waived) = studio.satisfied_assets(&idea).unwrap();
-        assert!(sat.contains("crate") && waived.contains("crate"));
+        assert!(!sat.contains("crate") && !waived.contains("crate"));
         assert!(!sat.contains("barrel"));
         // health poller emits within ~2 s
         let ev = tokio::time::timeout(Duration::from_secs(5), async {

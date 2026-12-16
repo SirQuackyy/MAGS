@@ -20,7 +20,14 @@ impl Studio {
         let mut verified=vec![];
         for id in dag.topo_order(){
             let node=dag.get(&id).context("Missing task")?;
+            if !node.role.needs_worktree() && !crate::coordination::admission::needs_doc_checkout(node){continue}
             let (path,branch)=self.task_checkout(idea,node)?;
+            if self.execution_plan(idea)?.is_some(){
+                let receipt=self.delivery(idea,&id)?.context("No immutable task output")?;
+                anyhow::ensure!(worktree::git(&path,&["rev-parse","HEAD"])?.trim()==receipt.commit &&
+                    worktree::git(&path,&["status","--porcelain","--untracked-files=all"])?.is_empty(),
+                    "Task {id} changed since verification. Review and revalidate its output.");
+            }
             if branch==worktree::role_branch(idea,node.role){continue}
             anyhow::ensure!(node.status==TaskStatus::Done,"{id} has not finished");
             anyhow::ensure!(worktree::git(&path,&["symbolic-ref","--short","HEAD"])?.trim()==branch,"{id} changed branches");
@@ -45,7 +52,7 @@ impl Studio {
                 bail!("Conflict integrating {id} into {role}: {}. Task commits retained. Resolve and retry merge checks.",files.join(", "))
             }
         }
-        Ok(())
+        self.check_rollups(idea)
     }
 
     pub(super) fn team_instructions(&self,idea:&str,task:&str,wt:&Path)->Result<String>{
