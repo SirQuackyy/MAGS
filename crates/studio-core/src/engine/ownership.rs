@@ -94,6 +94,25 @@ mod tests {
     use super::*;
     use crate::events;
     #[tokio::test]
+    async fn shutdown_joins_pollers_but_keeps_the_last_workers_lease() {
+        let dir = crate::worktree::tests::init_repo();
+        let (tx, _) = events::channel();
+        let studio = Studio::open(dir.path(), StudioConfig::default(), tx)
+            .await
+            .unwrap();
+        let outstanding_worker = Arc::clone(&studio);
+        let old = Arc::downgrade(&studio);
+        studio.shutdown().await;
+        drop(studio);
+        assert!(ProjectLease::try_acquire(dir.path()).unwrap().is_none());
+        drop(outstanding_worker);
+        // No yield or sleep. On this single-threaded runtime, a pending
+        // cancellation cannot run between shutdown returning and this check.
+        assert!(old.upgrade().is_none(), "a poller still owns the Studio");
+        assert!(ProjectLease::try_acquire(dir.path()).unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn second_engine_cannot_reset_live_work_and_other_projects_can_open() {
         let dir = crate::worktree::tests::init_repo();
         let other = tempfile::tempdir().unwrap();
@@ -130,7 +149,6 @@ mod tests {
             .unwrap();
         first.shutdown().await;
         drop(first);
-        tokio::task::yield_now().await;
         let next = Studio::open(dir.path(), StudioConfig::default(), tx)
             .await
             .unwrap();

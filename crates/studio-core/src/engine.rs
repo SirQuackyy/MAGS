@@ -2685,8 +2685,15 @@ impl Studio {
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::Release);
         self.wake.notify_waiters();
-        for h in self.background.lock().drain(..) {
-            h.abort();
+        // Aborting only requests cancellation. Join the pollers outside the
+        // mutex so their Studio handles are gone before an immediate reopen.
+        // Real workers keep their own handles and the project lease until done.
+        let pollers = std::mem::take(&mut *self.background.lock());
+        for poller in &pollers {
+            poller.abort();
+        }
+        for poller in pollers {
+            let _ = poller.await;
         }
         if let Some(s) = self.server.lock().await.take() {
             s.shutdown().await;
