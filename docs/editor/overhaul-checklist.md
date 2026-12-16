@@ -24,6 +24,8 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 
 ## Checks already supported by evidence
 
+- [x] On Mac, choose **Project → Variants**, compare GLB, PNG or WAV takes and stage a copy. Resume after restart and approve the selected bytes on the named local branch. Check the separate Unity import result in Edit Mode. [Forge evidence](ledger.md#forge53)
+
 - [x] Project on Mac now shows a responsive grid with three sizes, folder navigation, type filters and per-checkout favorites. The offline test reopened the app, found the pinned lantern and unpinned it. The grid and selection refreshed after an external image replacement.
 - [x] The dock showed a colored GLB alongside a saved Scene. Pointer input changed the orbit and zoom. Review kept that angle, showed wireframe and returned the new view to Project. The shared playback command controlled a silent WAV only in Project focus. The video test scrubbed a sampled clip, stepped and sought in Review, returned at the same sample and paused on switching to Console.
 - [x] The optional saved Scene shows the age of a local capture and identifies it as offline and read-only. A disconnected Mac fixture kept it visible during Review. This does not measure live Scene performance.
@@ -335,11 +337,16 @@ Local tests reached both scan limits and restored an image from a Git LFS object
 Project now shows the imported Unity thumbnail in the dock and on the selected tile. On a capable attached Editor, choose **Move…**, enter a destination, then check the thumbnail, original path, new path and Unity ID. Escape cancels. **Move in Unity** uses a single reviewed plan. Newly starred Unity assets follow the GUID across moves. A material rename and a referenced prefab move passed on Mac with the live Scene still visible.
 
 - [ ] Exercise Workspace retrieval from an authorized LFS remote. Test missing and externally moved favorites, legacy bookmarks, memory and external edits on all three platforms.
-- [ ] Stage a model, compare its variants and approve the verified selection. Cover drag and drop, pivot, topology, textures, LOD, variant history and move checks for the remaining supported asset types.
+- [x] Stage a static GLB, compare its variants with matched orbit, zoom, wireframe and grid, cancel, resume and commit the verified selection once. Preserve unrelated staged work and the original.
+- [x] Compare with the existing project copy before replacing it, including after a change to the source. Retain the Unity ID. Block stale branch, source, file and identity changes. Inspect or discard a verified pending copy if its source is unavailable.
+- [x] Preview local image tints and quieter audio, then verify the approved PNG and WAV in the disposable Editor. Detect a missing GLB importer and recheck after the lab gains support.
+- [ ] Add drag and drop, affected references, pivot editing, detailed topology and UV inspection, LOD, texture rendering, older history and further move checks across supported types.
+
+**Manual Forge**  The flagged editor keeps the Scene beside the tool. The local review queue is separate from agent approvals. A confirmation commits the exact asset and necessary metadata on the named project branch. The attached Editor can then reimport and report the actual object. A receipt alone cannot verify rendering. See [how to repeat the run](../../tools/editor-lab/README.md#stage-and-approve-a-local-variant).
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json
+**Evidence**  thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -348,12 +355,13 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
 - [ ] Preview lighting presets at matched camera and exposure. Verify linked instances, overrides, restore, application and separate baking.
-- [ ] Add continuous scrubbing, trim, blend visualization, animation, sound, signals and a round-trip with Unity. Keep unsupported clips intact and preserve Codex history.
+- [x] Drag the saved storyboard playhead across cuts, inspect the scheduled blend range and cue markers, stop at the final frame, step backwards and handle a missing board. Verify that switching to the palette releases the timeline controls.
+- [ ] Add trim, actual blended camera output, animation, sound, signals and a round-trip with Unity. Keep unsupported clips intact and preserve Codex history.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result
+**Evidence**  properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -566,10 +574,11 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Asset tree, thumbnail shelf, large orbit preview and variant controls.
 
-**Current evidence**  The grid and orbit preview use glTF vertex colors and base color factors. The full model viewer fits the panel and reports triangle, mesh and material counts, source texture metadata where available, a metre grid and GLB rest dimensions. Texture appearance, Unity import settings and final shader rendering still require validation in the target project.
+**Current evidence**  The Project dock and Asset Forge share source selection. A model retains its viewing angle while the artist switches versions. The inspector reports vertices, triangles, material names, UV coverage, texture limits and the base center relative to the model origin. Generated model takes use vertex colors and material factors. Texture appearance and the final shader require the target renderer.
 
-- [ ] Select a source once. Keep a variant strip, locked orbit, scale reference, triangle and texture budgets, pivot, materials and affected references visible. Stage from this view and return to the same source after a decision.
-- [ ] Move a referenced prefab through Unity, compare two variants under matched conditions, inspect a missing LFS object and stage the selected revision without touching the original.
+- [x] Keep the selected source, variant strip, orbit, scale reference and inspection visible through staging and a decision. Compare with Original or the imported copy.
+- [x] Move a referenced prefab through Unity, compare two variants under matched conditions, inspect a missing LFS object and stage the selected revision without touching the original. These local checks used separate fixtures.
+- [ ] Show affected references and matched Unity renders, including placement, materials, textures and LOD, before replacing an asset in a representative scene.
 
 ### 11 · Lighting · M08 · M16
 
@@ -584,7 +593,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Shot thumbnails, large monitor, Inspector, tracks, waveforms and playhead.
 
-**Current evidence**  Storyboard inspection and movie sampling work. A sampled clip is insufficient for frame-accurate authoring.
+**Current evidence**  In the saved storyboard, drag to pause and scrub at a 30 fps timebase. Amber marks overlap before the cut, green marks a voice cue and a counter identifies the incoming shot. The preview is silent. Movie sampling remains separate. The offline native test checked the cut, the missing board and release beyond the end of the ruler.
 
 - [ ] Use one playhead for shots, camera, animation, dialogue, audio and signals. Let users scrub a waveform to an exact event. Distinguish an editable source from rendered output and Codex history.
 - [ ] Round-trip a timed cue through Unity. Exercise frame stepping, keyboard trim, mixed-rate clips and unsupported tracks without changing them.
@@ -654,7 +663,8 @@ Open a diagnostic → jump to symbol or object → inspect diff → test candida
 
 Pick a source → create variant → compare geometry and appearance → inspect references → stage
 
-- [ ] Synchronized orbit, wireframe, scale, pivot, UV, LOD, normals, materials, textures and actual Unity render when available.
+- [x] Compare static GLB takes using the same orbit, wireframe, zoom and metre grid. Check base offset, UV coverage and material counts.
+- [ ] Add pivot controls, UV sets, LOD, normals, material textures and matched Unity renders.
 - [ ] Inspect the same camera angle on A and B. Flag missing dependencies and distinguish geometry from a final render.
 
 ### 2D art, UI and accessibility

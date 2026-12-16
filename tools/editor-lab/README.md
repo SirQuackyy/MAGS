@@ -294,3 +294,27 @@ python3 -B tools/editor-lab/patch_review.py "$PIER_CAPTURE" "$NEW_RUN" --binary 
 ```
 
 The 11 observations cover both pages, changed lines, restoring full context, opening file search, typing, showing all files and Escape. The four display changes under test must also clear a pending confirmation. The example can be explored manually in a marked disconnected sample by setting `MAGS_EDITOR_START=merge-preview`, `MAGS_DISABLE_STREAM=1`, `MAGS_EDITOR=1` and `MAGS_EDITOR_LAB` to the sample path. Leave `MAGS_CHECK_INPUT` unset for manual use. There is no Apply action in this sample. Use the separate engine tests for checked edits, rejection and the resulting Git history.
+
+## Stage and approve a local variant
+
+On macOS use the same disconnected pier media sample and camera PNG as the Project dock test. Use a development binary with debug assertions. Choose a new results directory outside the sample. The runner copies just the six media sources, creates a marked Git repository with no remotes, disables Git transports and hooks, and isolates preferences.
+
+```sh
+python3 -B tools/editor-lab/forge_variants.py "$media_sample" "$camera_png" "$new_run" --binary "$desktop"
+```
+
+The runner drives the native window through GPUI input. It checks orbit, grid, wireframe, switching versions, cancel, restart, stale branch, discard, approval, receipt recovery on reopen, comparison after a source change, replacement, image framing and audio playback. It checks the exact parent, changed paths, source and destination hashes, unchanged GLB binary payload, preserved metadata and unrelated staged work. Each input is sent once. A missing target or an unrendered selected take fails the run. The write-enabled offline fixture requires both the disposable marker and the local Git marker created by the runner.
+
+For interactive use, choose **Project → Variants**, select a take and use **Send to staging**. Compare the saved copy, then choose **Approve & import** and confirm the local commit. Open **Asset Forge → Staged** to resume. Agent review and the manual queue are separate. A local commit does not establish that Unity can load the file.
+
+The optional Unity checks in `forge/ForgeImportTests.cs` and `forge/ForgePlayTests.cs` are specific to the marked North Pier fixture. Put them only in its existing EditMode and PlayMode test assemblies. They expect approved lantern GLBs with 224 triangles, a 1280 × 720 sprite, a 3-second mono 44.1 kHz clip and an installed GLB importer. Use **Reimport & check** in attached Edit Mode. Record compiler output, retained Console entries, interactive tests and batch XML separately. Keep these tests out of game projects and the distributed bridge package.
+
+## Scrub a saved storyboard beside a saved Scene
+
+Use two local fixture PNGs and a fresh output path on macOS. The runner installs the three-shot pier script, adds a 0.4-second overlap and a silent cue, and leaves shot three without a board. It creates no Unity project and never contacts a provider.
+
+```sh
+python3 -B tools/editor-lab/story_scrub.py "$approach_png" "$beacon_png" "$new_run" --binary "$desktop"
+```
+
+The native window plays, pauses on press, drags across the blend and exact cut, enters the missing shot and releases outside the ruler. The next pointer move must be inert. The replay then steps with Left and Right, checks the command palette and compares every fixture file before and after. The timebase is 30 frames per second. The trace counts from zero and the user-facing frame number starts at one.
