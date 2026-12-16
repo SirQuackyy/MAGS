@@ -244,11 +244,10 @@ pub fn approved_sources(root: &Path) -> Result<Vec<(Origin, ImportReceipt)>> {
                 && item.path == stage_path(&src.source, item.kind)?,
             "Invalid approval source"
         );
-        if !seen.contains(&src.source) {
-            if let Some(receipt) = ImportReceipt::read(&q.db, &item)? {
-                seen.insert(src.source.clone());
-                result.push((src, receipt));
-            }
+        if seen.insert(src.source.clone()) {
+            let receipt =
+                ImportReceipt::read(&q.db, &item)?.context("Missing latest approval receipt")?;
+            result.push((src, receipt));
         }
     }
     Ok(result)
@@ -277,27 +276,67 @@ pub struct ApprovedFile {
     pub newer: Option<(Origin, ImportReceipt)>,
 }
 
-pub fn approved_preview(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalScope {
+    Catalog,
+    History,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("This approval changed. Refresh the list and inspect the updated revision.")]
+pub struct ApprovalChanged;
+
+fn checked_approval(
     root: &Path,
     recipe: &Origin,
     shown: &ImportReceipt,
-) -> Result<ApprovedFile> {
+    scope: ApprovalScope,
+) -> Result<Queue> {
     ensure!(
         git_dir(root)?.join("mags-forge-v1.sqlite").is_file(),
         "Approval history is unavailable"
     );
     let q = open(root)?;
-    let item =
-        q.db.review_item(shown.id)?
-            .context("Approval no longer exists")?;
+    let item = q.db.review_item(shown.id)?.ok_or(ApprovalChanged)?;
     ensure!(
         item.worktree == q.root
             && item.idea_id == SERIES
             && item.path == stage_path(&recipe.source, item.kind)?
             && origin(&item)? == *recipe
-            && ImportReceipt::read(&q.db, &item)?.as_ref() == Some(shown),
-        "Approval changed. Reload Forge."
+            && ImportReceipt::read(&q.db, &item)?.as_ref() == Some(shown)
+            && (scope == ApprovalScope::History
+                || q.db.latest_import_id(SERIES, &q.root, &item.path)? == Some(shown.id)),
+        ApprovalChanged
     );
+    Ok(q)
+}
+
+/// Decoding runs without the queue lock. Validate the original selection
+/// again before passing the result to the UI.
+pub fn recheck_approval(
+    root: &Path,
+    recipe: &Origin,
+    shown: &ImportReceipt,
+    scope: ApprovalScope,
+) -> Result<()> {
+    checked_approval(root, recipe, shown, scope).map(drop)
+}
+
+pub fn approved_preview(
+    root: &Path,
+    recipe: &Origin,
+    shown: &ImportReceipt,
+) -> Result<ApprovedFile> {
+    preview_revision(root, recipe, shown, ApprovalScope::History)
+}
+
+pub fn preview_revision(
+    root: &Path,
+    recipe: &Origin,
+    shown: &ImportReceipt,
+    scope: ApprovalScope,
+) -> Result<ApprovedFile> {
+    let q = checked_approval(root, recipe, shown, scope)?;
     let dest = Path::new(&shown.destination);
     ensure!(
         dest.starts_with("Assets")
@@ -782,6 +821,90 @@ mod tests {
         assert!(send(root, &o).is_err());
         fs::remove_file(&dest).unwrap();
         assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn catalog_rechecks_the_source_after_decoding_and_history_remains_pinned() {
+        use ApprovalScope::{Catalog, History};
+        let (tmp, mut original) = fixture();
+        let root = tmp.path();
+        let first = approve(root, &send(root, &original).unwrap()).unwrap();
+        let mut other = original.clone();
+        other.source = "Assets/House/Brass Lamp.glb".into();
+        fs::create_dir(root.join("Assets/House")).unwrap();
+        fs::write(root.join(&other.source), b"original").unwrap();
+        let sibling = approve(root, &send(root, &other).unwrap()).unwrap();
+        assert_ne!(first.destination, sibling.destination);
+        let stale = original.clone();
+        original.recipe = "Jade".into();
+        let pending = stage(root, &original, AssetKind::Model, b"jade", &digest(b"jade")).unwrap();
+        assert_eq!(
+            preview_revision(root, &stale, &first, Catalog)
+                .unwrap()
+                .bytes,
+            b"copper"
+        );
+        let fresh = approve(root, &pending).unwrap();
+        assert!(recheck_approval(root, &stale, &first, Catalog)
+            .unwrap_err()
+            .is::<ApprovalChanged>());
+        assert!(preview_revision(root, &stale, &first, Catalog)
+            .unwrap_err()
+            .is::<ApprovalChanged>());
+        assert!(recheck_approval(root, &other, &sibling, Catalog).is_ok());
+        assert_eq!(
+            preview_revision(root, &stale, &first, History)
+                .unwrap()
+                .newer
+                .unwrap()
+                .1,
+            fresh
+        );
+        let latest = approved_sources(root).unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].1, fresh);
+        let q = open(root).unwrap();
+        q.db.with(|c| {
+            c.execute(
+                "DELETE FROM meta WHERE key=?1",
+                [ImportReceipt::key(fresh.id)],
+            )
+        })
+        .unwrap();
+        drop(q);
+        assert!(approved_sources(root).is_err());
+        assert!(recheck_approval(root, &stale, &first, Catalog).is_err());
+    }
+
+    #[test]
+    fn two_editors_confirming_the_same_pending_file_create_one_commit() {
+        use std::sync::Barrier;
+        let (tmp, o) = fixture();
+        let root = tmp.path();
+        let first = send(root, &o).unwrap();
+        let second = history(root, &o.source).unwrap().pending.unwrap();
+        let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+        let start = Barrier::new(2);
+        let action = |p: &Pending| {
+            start.wait();
+            approve(root, p)
+        };
+        let results = std::thread::scope(|scope| {
+            let a = scope.spawn(|| action(&first));
+            let b = scope.spawn(|| action(&second));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(approve(root, &first).is_err());
+        assert!(discard(root, &second).is_err());
+        let rows = approved_sources(root).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1.parent, base.trim());
+        assert_eq!(
+            rows[0].1.commit,
+            git(root, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        assert!(pending_sources(root).unwrap().is_empty());
     }
 
     #[test]

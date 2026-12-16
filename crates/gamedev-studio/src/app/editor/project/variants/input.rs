@@ -73,7 +73,94 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             return;
         }
     }
+    let seed = match task.as_str() {
+        "catalog-west" | "catalog-replace" => Some("Assets/West/Lantern.glb"),
+        "catalog-east" => Some("Assets/East/Lantern.glb"),
+        "catalog-tower" => Some("Assets/Tower/Signal.glb"),
+        "catalog-port" => Some("Assets/Port/Beacon.glb"),
+        _ => None,
+    };
+    let catalog = task.starts_with("catalog-");
+    if catalog {
+        cx.background_executor()
+            .timer(Duration::from_millis(900))
+            .await;
+        if this
+            .update(cx, |app, cx| {
+                if !app.manual_writes()
+                    || app.editor.connected
+                    || app.backend.studio().is_some()
+                    || !app
+                        .editor
+                        .lab
+                        .as_ref()
+                        .is_some_and(|p| p.join(".git/mags-catalog-fixture").is_file())
+                {
+                    return false;
+                }
+                if let Some(path) = seed {
+                    app.open_variants(PathBuf::from(path), cx);
+                }
+                true
+            })
+            .ok()
+            != Some(true)
+        {
+            cx.update(|app| app.quit());
+            return;
+        }
+    }
     let steps: &[&str] = match task.as_str() {
+        "catalog-west" | "catalog-port" => &[
+            "first",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "catalog-tower" | "catalog-replace" => &[
+            "second",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "catalog-east" => &[
+            "third",
+            "variant-stage",
+            "variant-approve",
+            "variant-confirm",
+            "finish",
+        ],
+        "catalog-pages" => &[
+            "forge",
+            "approved-list",
+            "inspect-approval",
+            "all-approvals",
+            "approved-next",
+            "inspect-approval",
+            "all-approvals",
+            "refresh-list",
+            "approved-prev",
+            "inspect-middle",
+            "all-approvals",
+            "inspect-last",
+            "all-approvals",
+            "finish",
+        ],
+        "catalog-stale" => &[
+            "forge",
+            "approved-list",
+            "approved-next",
+            "inspect-approval",
+            "refresh-approval",
+            "inspect-approval",
+            "older-approval",
+            "newer-approval",
+            "all-approvals",
+            "finish",
+        ],
+
         "live" | "impact-import" => &[
             "open",
             "orbit",
@@ -145,21 +232,68 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
-        "retry-payload" => &["forge", "approved-list", "inspect-approval", "retry-approval", "all-approvals", "finish"],
-        "missing-payload" => &["forge", "approved-list", "inspect-approval", "all-approvals", "finish"],
+        "retry-payload" => &[
+            "forge",
+            "approved-list",
+            "inspect-approval",
+            "retry-approval",
+            "all-approvals",
+            "finish",
+        ],
+        "missing-payload" => &[
+            "forge",
+            "approved-list",
+            "inspect-approval",
+            "all-approvals",
+            "finish",
+        ],
         "missing-original" => &[
-            "forge", "approved-list", "inspect-approval", "orbit", "older-approval",
-            "newer-approval", "all-approvals", "finish",
+            "forge",
+            "approved-list",
+            "inspect-approval",
+            "orbit",
+            "older-approval",
+            "newer-approval",
+            "all-approvals",
+            "finish",
         ],
         "archive-pending" => &[
-            "open", "third", "variant-stage", "variant-approve", "open-history",
-            "back-to-take", "variant-discard", "variant-confirm", "finish",
+            "open",
+            "third",
+            "variant-stage",
+            "variant-approve",
+            "open-history",
+            "back-to-take",
+            "variant-discard",
+            "variant-confirm",
+            "finish",
         ],
-        "archive-image" => &["image", "open", "open-history", "fill", "back-to-take", "finish"],
-        "archive-audio" => &["audio", "open", "open-history", "play", "back-to-take", "finish"],
+        "archive-image" => &[
+            "image",
+            "open",
+            "open-history",
+            "fill",
+            "back-to-take",
+            "finish",
+        ],
+        "archive-audio" => &[
+            "audio",
+            "open",
+            "open-history",
+            "play",
+            "back-to-take",
+            "finish",
+        ],
         "archive" => &[
-            "open", "orbit", "open-history", "newer-approval", "older-approval",
-            "compare-import", "compare-import", "back-to-take", "finish",
+            "open",
+            "orbit",
+            "open-history",
+            "newer-approval",
+            "older-approval",
+            "compare-import",
+            "compare-import",
+            "back-to-take",
+            "finish",
         ],
         "receipt" => &["open", "finish"],
         "replace" => &[
@@ -226,6 +360,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.background_executor()
             .timer(Duration::from_millis(if live {
                 2300
+            } else if catalog && n > 0 {
+                550
             } else if n == 0 {
                 1900
             } else {
@@ -257,24 +393,56 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .timer(Duration::from_millis(50))
                 .await;
         }
+        if task == "catalog-stale" && step == "inspect-approval" && n == 3 {
+            println!("MAGS_WAIT_FOR_SECOND_EDITOR");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let signal = Path::new("second-editor-ready");
+            for _ in 0..700 {
+                if signal.is_file() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            if !signal.is_file() {
+                break;
+            }
+        }
         if step == "retry-approval" {
             // The fixture supplies the exact local object while this view stays
             // open. Wait for its acknowledgement and send one click only.
-            let waiting = this.update(cx, |app, _| {
-                let v = &app.editor.variants;
-                v.archive_only && v.busy.is_none() && v.set.is_none()
-                    && v.archive_error.is_some()
-                    && app.editor.lab_targets.borrow().contains_key("retry-approval")
-            }).unwrap_or(false);
-            if !waiting { break; }
+            let waiting = this
+                .update(cx, |app, _| {
+                    let v = &app.editor.variants;
+                    v.archive_only
+                        && v.busy.is_none()
+                        && v.set.is_none()
+                        && v.archive_error.is_some()
+                        && app
+                            .editor
+                            .lab_targets
+                            .borrow()
+                            .contains_key("retry-approval")
+                })
+                .unwrap_or(false);
+            if !waiting {
+                break;
+            }
             println!("MAGS_WAIT_FOR_LOCAL_OBJECT");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             let signal = Path::new("local-object-ready");
             for _ in 0..100 {
-                if signal.is_file() { break; }
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if signal.is_file() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
             }
-            if !signal.is_file() { break; }
+            if !signal.is_file() {
+                break;
+            }
         }
         let Ok(Some((handle, target))) = this.update(cx, |app, cx| {
             let e = &app.editor;
@@ -311,6 +479,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
             let trace = json!({
+                "catalog":v.shelf.as_ref().map(|s|s.sample()),"origin":v.source,
+                "previous_page":targets.contains_key("approved-prev"),"next_page":targets.contains_key("approved-next"),
                 "standalone":v.archive_only,"source":v.source.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()),
                 "archived":v.archived(),"archive_error":v.archive_error.as_ref().map(|e| &e.message),
                 "stage":targets.contains_key("variant-stage"),"verify":targets.contains_key("verify"),
@@ -327,7 +497,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             });
             println!("MAGS_FORGE {trace}");
             targets.clear();
-            if matches!(task.as_str(), "missing-original" | "missing-payload" | "retry-payload") {
+            if catalog {
+                if !e.lab.as_ref()?.join(".git/mags-catalog-fixture").is_file()
+                    || seed.is_some_and(|p|v.source.as_deref()!=Some(Path::new(p))) {return None;}
+            } else if matches!(task.as_str(), "missing-original" | "missing-payload" | "retry-payload") {
                 if v.source.as_deref().is_some_and(|p| p != Path::new("Assets/03  Lantern.glb"))
                     || step.starts_with("variant-") || e.lab.as_ref()?.join("Assets/03  Lantern.glb").exists()
                 { return None; }
@@ -337,7 +510,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             if live && e.project.selected()!=Some(Path::new(live_source())){return None;}
             if step.starts_with("variant-")
                 && (app.tab != Tab::Forge
-                    || v.source.as_deref() != e.project.selected()
+                    || v.source.as_deref() != seed.map(Path::new).or_else(||e.project.selected())
                     || v.busy.is_some()
                     || v.error
                     || t.is_none())

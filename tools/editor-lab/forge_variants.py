@@ -88,6 +88,14 @@ def run(args):
     for name in names:
         shutil.copyfile(sample_file(sample / "Assets", name), assets / name)
     originals = {name: sha((assets / name).read_bytes()) for name in names}
+    sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
+               "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
+    if args.catalog_only:
+        for name in sources.values():
+            path = assets / name
+            path.parent.mkdir()
+            shutil.copyfile(assets / names[2], path)
+            originals[name] = sha(path.read_bytes())
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(out), LANG="en_US.UTF-8",
                XDG_CONFIG_HOME=str(out / "prefs"), GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="1",
@@ -108,6 +116,8 @@ def run(args):
 
     git("init", "-q", "--template=", "-b", "art/forge")
     (root / ".git/mags-allow-forge").touch()
+    if args.catalog_only:
+        (root / ".git/mags-catalog-fixture").touch()
     (root / ".gitignore").write_text("/_Staging/\n/Library/\n/.mags-*\n")
     git("add", ".gitignore", "Assets")
     git("commit", "-qm", "Disposable pier media")
@@ -120,19 +130,24 @@ def run(args):
         with log.open("x") as stream:
             command = dict(cwd=out, env=dict(env, MAGS_FORGE_TEST=task),
                            stdout=stream, stderr=subprocess.STDOUT)
+            if task == "catalog-replace":
+                command["env"]["XDG_CONFIG_HOME"] = str(out / "prefs-second")
             if on_retry is None:
                 subprocess.run([binary], **command, timeout=35, check=True)
             else:
+                marker, signal = (("MAGS_WAIT_FOR_SECOND_EDITOR", "second-editor-ready")
+                                  if task == "catalog-stale" else
+                                  ("MAGS_WAIT_FOR_LOCAL_OBJECT", "local-object-ready"))
                 with subprocess.Popen([binary], **command) as app:
                     try:
                         deadline = time.monotonic() + 24
                         while app.poll() is None and time.monotonic() < deadline:
-                            if "MAGS_WAIT_FOR_LOCAL_OBJECT" in log.read_text(errors="replace"):
+                            if marker in log.read_text(errors="replace"):
                                 on_retry()
-                                (out / "local-object-ready").touch(exist_ok=False)
+                                (out / signal).touch(exist_ok=False)
                                 break
                             time.sleep(.05)
-                        need(app.wait(timeout=12) == 0, "Preview retry process failed")
+                        need(app.wait(timeout=24) == 0, "Preview retry process failed")
                     finally:
                         if app.poll() is None:
                             app.kill()
@@ -161,6 +176,71 @@ def run(args):
         need(sha(data) == item["sha"] and git("show", "HEAD:" + target) == data, "Changed bytes")
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
+
+    if args.catalog_only:
+        receipts = {}
+        destinations = {}
+
+        def approve(key, source):
+            parent = head()
+            rows = replay("catalog-" + key, 5)
+            need(rows[-1]["origin"] == "Assets/" + sources[source], "Wrong approval source")
+            destinations[key] = verify_commit(rows, parent, ".glb")
+            receipts[key] = (head(), rows[-1]["sha"])
+
+        def page(row, number, keys):
+            shelf = row["catalog"]
+            need(shelf and shelf["open"] and shelf["page"] == number and shelf["total"] == 4
+                 and shelf["paths"] == ["Assets/" + sources[k] for k in keys]
+                 and shelf["commits"] == [receipts[k][0] for k in keys]
+                 and row["previous_page"] == (number > 1) and row["next_page"] == (number == 1),
+                 "Incorrect approved page at " + row["step"])
+
+        def preview(row, key):
+            source = "west" if key == "replace" else key
+            need(row["archived"] and row["standalone"] and row["origin"] == "Assets/" + sources[source]
+                 and row["sha"] == receipts[key][1] and not row["archive_error"]
+                 and not any(row[k] for k in ("stage", "approve", "confirm", "verify")),
+                 "Unsafe or incorrect preview of " + key)
+
+        for key in sources:
+            approve(key, key)
+        need(len(set(destinations.values())) == 4, "Same-name sources collided")
+        before = head()
+        status = git("status", "--porcelain")
+        west = destinations["west"]
+        meta = Path(str(west) + ".meta").read_bytes()
+        pages = replay("catalog-pages", 14)
+        first = ["east", "port", "tower"]
+        for i in (2, 4, 9, 11, 13):
+            page(pages[i], 1, first)
+        for i in (5, 7, 8):
+            page(pages[i], 2, ["west"])
+        for i, key in ((3, "east"), (6, "west"), (10, "port"), (12, "tower")):
+            preview(pages[i], key)
+        need(head() == before and git("status", "--porcelain") == status, "Browsing wrote changes")
+
+        def replace():
+            need(head() == before, "Unexpected edit before replacement")
+            approve("replace", "west")
+            need(destinations["replace"] == west and receipts["replace"][1] != receipts["west"][1],
+                 "Expected a different revision of the same destination")
+
+        race = replay("catalog-stale", 10, on_retry=replace)
+        page(race[3], 2, ["west"])
+        need("approval changed" in (race[4]["archive_error"] or "").lower()
+             and not race[4]["take"] and not race[4]["approve"], "Stale click opened a preview")
+        preview(race[6], "replace")
+        preview(race[7], "west")
+        preview(race[8], "replace")
+        receipts["west"] = receipts["replace"]
+        for i in (5, 9):
+            page(race[i], 1, ["west", "east", "port"])
+        need(head() == receipts["replace"][0] and git("rev-list", "--count", base + "..HEAD") == b"5\n"
+             and Path(str(west) + ".meta").read_bytes() == meta and git("status", "--porcelain") == status,
+             "Duplicate write, changed Unity identity or unrelated changes")
+        print("PASS pagination, source identity, two-editor replacement, stale refusal and recovery")
+        return
 
     model = assets / names[2]
     audit = replay("mesh-audit", 9)
@@ -379,5 +459,7 @@ if __name__ == "__main__":
     parser.add_argument("capture", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/gamedev-studio"))
-    parser.add_argument("--geometry-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--geometry-only", action="store_true")
+    mode.add_argument("--catalog-only", action="store_true")
     run(parser.parse_args())

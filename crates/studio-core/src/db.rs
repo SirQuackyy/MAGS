@@ -751,6 +751,18 @@ impl Db {
         })
     }
 
+    /// A catalog entry is scoped to a checkout and the original staging path.
+    /// Rejected or pending replacements do not supersede an approval.
+    pub(crate) fn latest_import_id(&self, idea: &str, worktree: &Path, path: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT MAX(id) FROM review_items WHERE idea_id=?1 AND worktree=?2 AND path=?3 AND status=?4",
+                params![idea, worktree.to_string_lossy(), path, enum_str(&ReviewStatus::Imported)],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn review_item(&self, id: i64) -> Result<Option<ReviewItem>> {
         self.with(|c| {
             c.query_row(

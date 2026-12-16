@@ -3,14 +3,43 @@ use super::*;
 use studio_core::review::ImportReceipt;
 type Approvals = Vec<(forge::Origin, ImportReceipt)>;
 
+const PER_PAGE: usize = 3;
+
+fn page_for(entries: &Approvals, page: usize, anchor: Option<&Path>) -> usize {
+    anchor
+        .and_then(|path| entries.iter().position(|(src, _)| src.source == path))
+        .map(|index| index / PER_PAGE)
+        .unwrap_or_else(|| page.min(entries.len().saturating_sub(1) / PER_PAGE))
+}
+
 pub(super) struct Shelf {
     token: Arc<()>,
     root: PathBuf,
     approved: Option<Result<Approvals>>,
     show_approved: bool,
     approved_page: usize,
+    anchor: Option<PathBuf>,
     entries: Option<Result<Vec<(forge::Origin, i64)>>>,
     page: usize,
+}
+
+impl Shelf {
+    fn visible(&self) -> &[(forge::Origin, ImportReceipt)] {
+        let rows = self
+            .approved
+            .as_ref()
+            .and_then(|r| r.as_deref().ok())
+            .unwrap_or_default();
+        let start = (self.approved_page * PER_PAGE).min(rows.len());
+        &rows[start..(start + PER_PAGE).min(rows.len())]
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn sample(&self) -> serde_json::Value {
+        json!({"open":self.show_approved,"page":self.approved_page+1,
+            "total":self.approved.as_ref().and_then(|r|r.as_ref().ok()).map(Vec::len),
+            "paths":self.visible().iter().map(|(o,_)| &o.source).collect::<Vec<_>>(),
+            "commits":self.visible().iter().map(|(_,r)| &r.commit).collect::<Vec<_>>()})
+    }
 }
 
 impl StudioApp {
@@ -22,13 +51,42 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
+        self.load_forge_list(root, false, 0, None, cx);
+    }
+
+    pub(super) fn refresh_approvals(&mut self, anchor: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if self.tab != Tab::Forge || !self.manual_writes() {
+            return;
+        }
+        let v = &mut self.editor.variants;
+        let Some(shelf) = v.shelf.as_ref().filter(|s| s.root == root) else {
+            return;
+        };
+        let page = shelf.approved_page;
+        v.close(cx);
+        self.load_forge_list(root, true, page, anchor, cx);
+        cx.notify();
+    }
+
+    fn load_forge_list(
+        &mut self,
+        root: PathBuf,
+        show_approved: bool,
+        approved_page: usize,
+        anchor: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let token = Arc::new(());
         self.editor.variants.shelf = Some(Shelf {
             token: token.clone(),
             root: root.clone(),
             approved: None,
-            show_approved: false,
-            approved_page: 0,
+            show_approved,
+            approved_page,
+            anchor,
             entries: None,
             page: 0,
         });
@@ -50,6 +108,10 @@ impl StudioApp {
                     return;
                 };
                 if Arc::ptr_eq(&current.token, &token) {
+                    if let Ok(rows) = &approved {
+                        current.approved_page =
+                            page_for(rows, current.approved_page, current.anchor.as_deref());
+                    }
                     current.entries = Some(result);
                     current.approved = Some(approved);
                     cx.notify();
@@ -61,7 +123,11 @@ impl StudioApp {
 
     pub(super) fn approved_list(&self, cx: &mut Context<Self>) -> Option<Div> {
         let shelf = self.editor.variants.shelf.as_ref()?;
-        let result = shelf.approved.as_ref()?;
+        let Some(result) = shelf.approved.as_ref() else {
+            return shelf
+                .show_approved
+                .then(|| label("Reading local approvals…").text_xs());
+        };
         let Ok(entries) = result else {
             return Some(
                 row()
@@ -78,7 +144,9 @@ impl StudioApp {
             );
         };
         if entries.is_empty() {
-            return None;
+            return shelf
+                .show_approved
+                .then(|| label("No local approvals remain.").text_xs());
         }
         let mut header = row()
             .flex_wrap()
@@ -103,12 +171,42 @@ impl StudioApp {
                     }
                 })),
             )
-            .child(label("Local history").text_xs())
+            .child(
+                label(if shelf.show_approved {
+                    format!(
+                        "Page {} of {}  ·  {} files",
+                        shelf.approved_page + 1,
+                        entries.len().div_ceil(PER_PAGE),
+                        entries.len()
+                    )
+                } else {
+                    "Local history".into()
+                })
+                .text_xs(),
+            )
             .child(div().flex_1());
         if !shelf.show_approved {
             return Some(header);
         }
-        const PAGE: usize = 3;
+        let token = shelf.token.clone();
+        header = header.child(
+            measure(
+                self,
+                "refresh-list",
+                button("refresh-list", "Refresh", MUTED),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app
+                    .editor
+                    .variants
+                    .shelf
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(&s.token, &token))
+                {
+                    app.refresh_approvals(None, cx);
+                }
+            })),
+        );
         for (id, title, enabled, page) in [
             (
                 "approved-prev",
@@ -119,7 +217,7 @@ impl StudioApp {
             (
                 "approved-next",
                 "Next",
-                (shelf.approved_page + 1) * PAGE < entries.len(),
+                (shelf.approved_page + 1) * PER_PAGE < entries.len(),
                 shelf.approved_page + 1,
             ),
         ] {
@@ -127,7 +225,10 @@ impl StudioApp {
                 header = header.child(measure(self, id, button(id, title, ACCENT)).on_click(
                     cx.listener(move |app, _, _, cx| {
                         if let Some(shelf) = app.editor.variants.shelf.as_mut() {
-                            shelf.approved_page = page;
+                            if let Some(Ok(rows)) = &shelf.approved {
+                                shelf.approved_page = page_for(rows, page, None);
+                                shelf.anchor = None;
+                            }
                             cx.notify();
                         }
                     }),
@@ -143,36 +244,62 @@ impl StudioApp {
             .bg(rgb(0x191e28))
             .child(header)
             .child(label("Latest approval per source · Read only").text_xs());
-        for (i, (origin, receipt)) in entries
-            .iter()
-            .skip(shelf.approved_page * PAGE)
-            .take(PAGE)
-            .enumerate()
-        {
+        for (i, (origin, receipt)) in shelf.visible().iter().enumerate() {
             let entry = (origin.clone(), receipt.clone());
-            let mut open = button(("browse-approval", receipt.id as usize), "Inspect", ACCENT);
-            if i == 0 {
-                open = measure(self, "inspect-approval", open);
-            }
+            let id = receipt.id as usize;
+            let token = shelf.token.clone();
+            let folder = origin
+                .source
+                .parent()
+                .unwrap_or_else(|| Path::new("Assets"))
+                .to_string_lossy()
+                .into_owned();
+            let active = shelf.anchor.as_ref() == Some(&origin.source);
+            let open = measure(
+                self,
+                ["inspect-approval", "inspect-middle", "inspect-last"][i],
+                button(("browse-approval", id), "Inspect", ACCENT),
+            );
             panel = panel.child(
                 row()
+                    .py_1()
+                    .px_2()
+                    .rounded_md()
+                    .bg(rgb(if active { 0x203558 } else { 0x141922 }))
                     .child(
                         div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(name(&origin.source))
-                            .id(("approved-name", receipt.id as usize))
+                            .child(
+                                label(name(&origin.source))
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(label(folder).text_xs().text_color(rgb(MUTED)).truncate())
+                            .id(("approved-name", id))
                             .tooltip(crate::app::perf::tip(
                                 origin.source.to_string_lossy().into_owned(),
                             )),
                     )
-                    .child(label(format!("{} · r{}", origin.recipe, receipt.revision)).text_xs())
                     .child(
-                        label(receipt.branch.clone())
-                            .text_xs()
-                            .max_w(px(110.))
-                            .truncate(),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .max_w(px(150.))
+                            .child(
+                                label(format!("{} · r{}", origin.recipe, receipt.revision))
+                                    .text_xs()
+                                    .truncate(),
+                            )
+                            .child(
+                                label(format!("{} · {}", receipt.branch, short(&receipt.commit)))
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .truncate(),
+                            ),
                     )
                     .child(open.on_click(cx.listener(move |app, _, _, cx| {
                         let Some(root) = app.output_root() else {
@@ -187,10 +314,8 @@ impl StudioApp {
                             || !v.shelf.as_ref().is_some_and(|s| {
                                 s.root == root
                                     && s.show_approved
-                                    && s.approved
-                                        .as_ref()
-                                        .and_then(|r| r.as_ref().ok())
-                                        .is_some_and(|list| list.contains(&entry))
+                                    && Arc::ptr_eq(&s.token, &token)
+                                    && s.visible().get(i) == Some(&entry)
                             })
                         {
                             return;
@@ -198,7 +323,7 @@ impl StudioApp {
                         v.root = Some(root);
                         v.source = Some(entry.0.source.clone());
                         v.archive_only = true;
-                        app.open_approval(entry.clone(), cx);
+                        app.open_checked_approval(entry.clone(), forge::ApprovalScope::Catalog, cx);
                     }))),
             );
         }

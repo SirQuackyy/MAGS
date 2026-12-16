@@ -8,6 +8,8 @@ type Revision = (forge::Origin, ImportReceipt);
 pub(super) struct Failure {
     pub(super) message: String,
     target: Revision,
+    scope: forge::ApprovalScope,
+    stale: bool,
 }
 
 pub(super) struct Snapshot {
@@ -103,6 +105,14 @@ impl Variants {
 
 impl StudioApp {
     pub(super) fn open_approval(&mut self, displayed: Revision, cx: &mut Context<Self>) {
+        self.open_checked_approval(displayed, forge::ApprovalScope::History, cx);
+    }
+    pub(super) fn open_checked_approval(
+        &mut self,
+        displayed: Revision,
+        scope: forge::ApprovalScope,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root() else {
             return;
         };
@@ -127,9 +137,10 @@ impl StudioApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let file = forge::approved_preview(&root, &displayed.0, &displayed.1)?;
+                    let file = forge::preview_revision(&root, &displayed.0, &displayed.1, scope)?;
                     let decoded =
                         recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?;
+                    forge::recheck_approval(&root, &displayed.0, &displayed.1, scope)?;
                     anyhow::Ok((displayed, decoded, file.older, file.newer))
                 })
                 .await;
@@ -148,6 +159,8 @@ impl StudioApp {
                     v.archive_error = Some(Failure {
                         message: format!("History unavailable · {err}"),
                         target,
+                        scope,
+                        stale: err.is::<forge::ApprovalChanged>(),
                     });
                 }
                 cx.notify();
@@ -158,6 +171,15 @@ impl StudioApp {
 
     pub(super) fn approval_failure(&self, error: &Failure, cx: &mut Context<Self>) -> Div {
         let displayed = error.target.clone();
+        let stale = error.stale;
+        let scope = error.scope;
+        let (id, caption) = if stale && self.editor.variants.archive_only {
+            ("refresh-approval", "Refresh list")
+        } else if stale {
+            ("refresh-approval", "Reload variants")
+        } else {
+            ("retry-approval", "Retry preview")
+        };
         let label_text = format!(
             "{} · r{} · {}",
             displayed.0.recipe,
@@ -177,20 +199,23 @@ impl StudioApp {
                     .child(label(label_text).text_xs())
                     .child(div().flex_1())
                     .child(
-                        measure(
-                            self,
-                            "retry-approval",
-                            button("retry-approval", "Retry preview", ACCENT),
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let v = &app.editor.variants;
-                            if v.archive_error
-                                .as_ref()
-                                .is_some_and(|e| e.target == displayed)
-                            {
-                                app.open_approval(displayed.clone(), cx);
-                            }
-                        })),
+                        measure(self, id, button(id, caption, ACCENT)).on_click(cx.listener(
+                            move |app, _, _, cx| {
+                                let v = &app.editor.variants;
+                                if v.archive_error
+                                    .as_ref()
+                                    .is_some_and(|e| e.target == displayed)
+                                {
+                                    if stale && v.archive_only {
+                                        app.refresh_approvals(Some(displayed.0.source.clone()), cx);
+                                    } else if stale {
+                                        app.open_variants(displayed.0.source.clone(), cx);
+                                    } else {
+                                        app.open_checked_approval(displayed.clone(), scope, cx);
+                                    }
+                                }
+                            },
+                        )),
                     ),
             )
             .child(label(error.message.clone()).text_xs().text_color(rgb(WARN)))
