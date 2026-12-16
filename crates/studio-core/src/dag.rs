@@ -56,12 +56,18 @@ pub enum DagError {
 pub struct Dag {
     nodes: BTreeMap<String, TaskNode>,
     order: Vec<String>,
+    children: BTreeMap<String, Vec<String>>,
 }
 
 impl Dag {
     pub fn from_nodes(nodes: Vec<TaskNode>) -> Result<Self, DagError> {
         let mut dag = Dag::default();
-        for n in nodes {
+        for mut n in nodes {
+            let mut seen = BTreeSet::new();
+            n.deps.retain(|id| seen.insert(id.clone()));
+            for parent in &n.deps {
+                dag.children.entry(parent.clone()).or_default().push(n.id.clone());
+            }
             if dag.nodes.contains_key(&n.id) {
                 return Err(DagError::Duplicate(n.id));
             }
@@ -82,8 +88,7 @@ impl Dag {
         }
         let topo = self.topo_order();
         if topo.len() != self.nodes.len() {
-            let done: BTreeSet<_> = topo.into_iter().collect();
-            let cyc = self.order.iter().filter(|id| !done.contains(*id)).cloned().collect();
+            let cyc = crate::coordination::cycles(&self.nodes.iter().map(|(k,n)|(k.clone(),n.deps.clone())).collect()).into_iter().flatten().collect();
             return Err(DagError::Cycle(cyc));
         }
         Ok(())
@@ -98,15 +103,10 @@ impl Dag {
         let mut out = vec![];
         while let Some(id) = q.pop_front() {
             out.push(id.to_owned());
-            for other in &self.order {
-                let n = &self.nodes[other];
-                if n.deps.iter().any(|d| d == id) {
-                    let e = indeg.get_mut(other.as_str()).unwrap();
-                    *e -= 1;
-                    if *e == 0 {
-                        q.push_back(other);
-                    }
-                }
+            for other in self.dependents(id) {
+                let e = indeg.get_mut(other.as_str()).unwrap();
+                *e -= 1;
+                if *e == 0 { q.push_back(other); }
             }
         }
         out
@@ -121,6 +121,24 @@ impl Dag {
             layer.insert(id, l);
         }
         layer
+    }
+
+    pub fn dependents(&self, id: &str) -> &[String] {
+        self.children.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+    /// Only for drawing. Never use reduced edges for merge, input validation or QA.
+    pub fn display_edges(&self) -> BTreeMap<String,Vec<String>> {
+        let mut all: BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
+        let mut display=BTreeMap::new();
+        for id in self.topo_order(){
+            let parents=&self.nodes[&id].deps;
+            let mut indirect=BTreeSet::new();
+            for p in parents {indirect.extend(all[p].iter().cloned());}
+            display.insert(id.clone(),parents.iter().filter(|d|!indirect.contains(*d)).cloned().collect());
+            indirect.extend(parents.iter().cloned());
+            all.insert(id,indirect);
+        }
+        display
     }
 
     pub fn get(&self, id: &str) -> Option<&TaskNode> {
@@ -182,12 +200,8 @@ impl Dag {
         let mut cancelled = vec![];
         let mut frontier = vec![failed.to_owned()];
         while let Some(f) = frontier.pop() {
-            let deps: Vec<String> = self
-                .nodes
-                .values()
-                .filter(|n| n.deps.contains(&f) && !n.status.is_terminal())
-                .map(|n| n.id.clone())
-                .collect();
+            let deps: Vec<_> = self.dependents(&f).iter()
+                .filter(|d| !self.nodes[*d].status.is_terminal()).cloned().collect();
             for d in deps {
                 self.set_status(&d, TaskStatus::Cancelled);
                 cancelled.push(d.clone());

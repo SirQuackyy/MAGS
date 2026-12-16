@@ -242,6 +242,9 @@ impl Studio {
         items: &[BacklogItem],
     ) -> Result<Vec<String>> {
         let g = Graph::load(self, items)?;
+        if let Err(e)=g.project_links(self).and_then(|links|self.db.plan_links(&links)){
+            self.log(Level::Warn,"planning",format!("Cannot persist project dependency index: {e}"));
+        }
         let limit = if p.plan_ahead {
             self.cfg.read().harness.max_parallel_agents.clamp(1, 4)
         } else {
@@ -288,6 +291,13 @@ impl Studio {
                 }
             }
         }
+        // Within the same user priority give upstream contracts the first
+        // open planning slot. Recheck actual dependency evidence in try_card.
+        let priority=items.iter().map(|i|(i.id,i.priority)).collect::<HashMap<_,_>>();
+        cards.sort_by_cached_key(|(row,q)|{
+            let impact=self.db.project_impact(&row.id).unwrap_or_default();
+            (q.and_then(|k|priority.get(&k).copied()).unwrap_or(3),std::cmp::Reverse(impact.workflows.len()))
+        });
         for (row, queue) in cards {
             let result = self.try_card(&g, &row, queue, free()).await;
             let msg = result.unwrap_or_else(|e| e.to_string());

@@ -532,8 +532,8 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             if bullet.len() > 400 {
                 bail!("keep memory bullets concise (≤ 400 chars)");
             }
-            studio_core::context::memory_append(&ctx.worktree, ctx.role, bullet, s(&a, "heading"))?;
-            Ok(json!({ "appended": true, "file": format!(".gamedev-agent/{}/MEMORY.md", ctx.role.dir()) }))
+            ctx.db.record_memory(ctx.role, bullet, s(&a, "heading"))?;
+            Ok(json!({ "appended": true, "storage": "project-role-journal" }))
         }
         "report_progress" => {
             let msg = s(&a, "message").context("message is required")?;

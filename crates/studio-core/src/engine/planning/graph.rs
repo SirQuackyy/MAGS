@@ -124,6 +124,45 @@ impl Graph {
         }
         Ok(g)
     }
+    // Durable union of project dependencies, task graphs and artifact gates.
+    // Keep raw edges even if the display graph is transitively reduced.
+    pub(super) fn project_links(&self,s:&Studio)->Result<BTreeSet<crate::coordination::Link>>{
+        use crate::coordination::{Link,Requirement as K};
+        let mut out=BTreeSet::new();
+        for (key,node) in &self.nodes{
+            let name=node.idea.as_ref().unwrap_or(key);
+            if let Ok(parents)=&node.parents{
+                for r in parents{
+                    let resolved=self.resolve(key,r).ok();
+                    let producer=resolved.as_ref().and_then(|k|self.nodes.get(k)?.idea.as_ref()).unwrap_or_else(||resolved.as_ref().unwrap_or(r));
+                    let (source,kind)=if let Some((_,t))=r.split_once('/') {(format!("{producer}/{t}"),K::Contract)}
+                        else{(producer.clone(),K::Integration)};
+                    out.insert(Link{consumer:name.clone(),producer:source,kind});
+                }
+            }
+        }
+        for row in s.db.ideas()?{
+            let Some(bp)=row.blueprint else{continue};
+            let Ok(dag)=bp.to_dag() else{continue};
+            for task in &bp.tasks{
+                for id in &task.produces_assets{
+                    out.insert(Link{consumer:format!("{}/asset/{id}",row.id),producer:format!("{}/{}",row.id,task.id),kind:K::Artifact});
+                }
+            }
+            for n in dag.nodes(){
+                let id=format!("{}/{}",row.id,n.id);
+                out.insert(Link{consumer:id.clone(),producer:row.id.clone(),kind:K::Approval});
+                for d in &n.deps{
+                    out.insert(Link{consumer:id.clone(),producer:format!("{}/{d}",row.id),kind:if n.role==Role::QaTelemetry{K::Validation}else{K::Task}});
+                }
+                for asset in &n.consumes_assets{
+                    out.insert(Link{consumer:id.clone(),producer:format!("{}/asset/{asset}",row.id),kind:K::Artifact});
+                }
+                out.insert(Link{consumer:id,producer:format!("pool/{}",crate::coordination::admission::pool(n)),kind:K::Resource});
+            }
+        }
+        Ok(out)
+    }
     fn add(
         &mut self,
         key: String,

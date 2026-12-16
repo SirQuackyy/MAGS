@@ -34,7 +34,7 @@ impl Studio {
             let node = dag.get(&key).context("Missing role task")?;
             ensure!(node.status == TaskStatus::Done, "Unfinished task");
             let role = node.role;
-            if !role.needs_worktree() || roles.contains(&role) {
+            if (!role.needs_worktree() && !crate::coordination::admission::needs_doc_checkout(node)) || roles.contains(&role) {
                 continue;
             }
             let folder = self.worktrees.path_for(&format!("{}-{id}", role.dir()));

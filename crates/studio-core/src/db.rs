@@ -281,12 +281,14 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
+        crate::coordination::store::migrate(&conn)?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        crate::coordination::store::migrate(&conn)?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)), path: PathBuf::from(":memory:") })
     }
 
