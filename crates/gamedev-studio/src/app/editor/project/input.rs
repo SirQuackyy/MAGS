@@ -21,7 +21,29 @@ impl StudioApp {
 }
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let reopen = std::env::var_os("MAGS_CHECK_FAVORITES").is_some();
-    let steps: &[(&str, f32, f32)] = if reopen {
+    let check_bookmarks = std::env::var_os("MAGS_CHECK_BOOKMARKS");
+    let steps: &[(&str, f32, f32)] = if let Some(phase) = &check_bookmarks {
+        match phase.to_str() {
+            Some("retry") => &[
+                ("favorite", 648., 537.),
+                ("restore", 0., 0.),
+                ("recheck", 793., 562.),
+                ("choose", 283., 581.),
+                ("finish", 0., 0.),
+            ],
+            Some("forget") => &[
+                ("favorite", 648., 537.),
+                ("forget", 851., 562.),
+                ("finish", 0., 0.),
+            ],
+            Some("open") => &[
+                ("favorite", 648., 537.),
+                ("choose", 283., 581.),
+                ("finish", 0., 0.),
+            ],
+            _ => return,
+        }
+    } else if reopen {
         &[
             ("favorite", 648., 537.),
             ("choose", 283., 581.),
@@ -80,7 +102,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     };
     for &(step, x, y) in steps {
         let delay = match step {
-            "still" | "favorite" if reopen => 1350,
+            "still" | "favorite" if reopen || check_bookmarks.is_some() => 1350,
             "still" | "orbit" => 1500,
             "changed" => 3000,
             _ => 950,
@@ -99,6 +121,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             println!("MAGS_GRID before={step} tab={:?} panel={:?} files={} count={} favorites={} only={} size={:?} filter={} preview={kind} a={a:.2} b={b:.2} saved={} offline={} media_tiles={tiles} review_frame={frame} yaw={yaw:.2} zoom={zoom:.2} wire={wire}",
                 app.tab, e.panel, e.files.len(), e.lower_matches().len(), project.settings.count(),
                 project.favorites_only, project.settings.scale, project.kind, e.cached.is_some(), !e.connected);
+            if check_bookmarks.is_some() {
+                println!("MAGS_BOOKMARK {}",serde_json::json!({
+                    "step":step,"only":project.favorites_only,"selected":project.selected(),
+                    "shown":e.lower_matches().iter().map(|&i|&e.files[i]).collect::<Vec<_>>(),
+                    "count":project.settings.count(),"verified":project.settings.verified,
+                    "preview":kind, "scanning":project.refreshing.is_some(),"offline":!e.connected
+                }));
+            }
             e.windows.main
         }).unwrap();
         if step == "finish" || handle.is_none() {

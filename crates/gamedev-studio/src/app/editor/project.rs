@@ -436,6 +436,11 @@ impl Browser {
             );
         let (id, path) = missing.next()?;
         let name = path.to_string_lossy().into_owned();
+        let hint = if id.is_some() {
+            format!("{name} · Could not confirm this Unity ID. Refresh after import or reconnect Unity. Unpin removes only the bookmark.")
+        } else {
+            format!("{name} · Saved by path. Restore the file or unpin this bookmark.")
+        };
         let rest = missing.count();
         let prefix = if rest == 0 {
             "Unavailable".to_owned()
@@ -454,8 +459,19 @@ impl Browser {
                         .flex_1()
                         .truncate()
                         .text_color(rgb(WARN))
-                        .tooltip(crate::app::perf::tip(name.clone()))
+                        .tooltip(crate::app::perf::tip(hint))
                         .child(format!("{prefix}   ·   {name}")),
+                )
+                .child(
+                    div()
+                        .id("retry-bookmark")
+                        .flex_none()
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .px_1()
+                        .hover(|d| d.bg(rgb(0x374767)))
+                        .child("Recheck")
+                        .on_click(cx.listener(|s, _, _, cx| s.editor.refresh_project(cx))),
                 )
                 .child(
                     div()
@@ -469,6 +485,7 @@ impl Browser {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             let e = &mut s.editor;
                             if e.project.favorites_only
+                                && e.project.refreshing.is_none()
                                 && (e.files.binary_search(&path).is_err()
                                     || id.as_ref().is_some_and(|g| {
                                         e.project.settings.verified.get(&path) != Some(g)
@@ -859,6 +876,7 @@ impl Editor {
         let check = root.clone();
         let epoch = self.asset_epoch();
         let snapshot = self.project.settings.unity.clone();
+        let offline = !self.connected && epoch.is_none();
         let request = Arc::new(());
         let token = Arc::downgrade(&request);
         self.project.refreshing = Some(request);
@@ -883,22 +901,14 @@ impl Editor {
                 .spawn(async move {
                     let (files, partial) =
                         outputs::project_files(&root, || worker.strong_count() != 0)?;
-                    let mut resolved = std::collections::BTreeMap::new();
-                    for (id, last) in old {
-                        if worker.strong_count() == 0 {
-                            return None;
-                        }
-                        let candidate = match locations.as_ref() {
-                            Some(table) => table.get(&id).cloned(),
-                            None => Some(last),
-                        };
-                        if let Some(path) = candidate.filter(|p| {
-                            files.binary_search(p).is_ok()
-                                && settings::identity(&root, p).as_ref() == Some(&id)
-                        }) {
-                            resolved.insert(path, id);
-                        }
-                    }
+                    let resolved = settings::resolve(
+                        &old,
+                        locations.as_ref(),
+                        &files,
+                        offline && !partial,
+                        || worker.strong_count() != 0,
+                        |path| settings::identity(&root, path),
+                    )?;
                     Some((files, partial, resolved))
                 })
                 .await

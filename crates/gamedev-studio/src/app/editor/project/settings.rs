@@ -69,6 +69,67 @@ pub(super) fn identity(root: &Path, path: &Path) -> Option<String> {
     valid_guid(id).then(|| id.to_ascii_lowercase())
 }
 
+// Offline projects lack AssetDatabase.GUIDToAssetPath. Only relocate a missing
+// favorite when the entire bounded index contains one matching sidecar. Never
+// guess by basename or contents, or overrule a connected Editor.
+const OFFLINE_SCAN_LIMIT: usize = 4096;
+pub(super) fn resolve(
+    snapshot: &BTreeMap<String, PathBuf>,
+    locations: Option<&BTreeMap<String, PathBuf>>,
+    files: &[PathBuf],
+    complete_offline: bool,
+    active: impl Fn() -> bool,
+    read: impl Fn(&Path) -> Option<String>,
+) -> Option<BTreeMap<PathBuf, String>> {
+    let mut resolved = BTreeMap::new();
+    let mut missing = BTreeSet::new();
+    for (id, last) in snapshot {
+        if !active() {
+            return None;
+        }
+        let candidate = match locations {
+            Some(table) => table.get(id),
+            None => Some(last),
+        };
+        if let Some(path) =
+            candidate.filter(|p| files.binary_search(p).is_ok() && read(p).as_ref() == Some(id))
+        {
+            resolved.insert(path.clone(), id.clone());
+        } else {
+            missing.insert(id);
+        }
+    }
+    if locations.is_some()
+        || !complete_offline
+        || missing.is_empty()
+        || files.len() > OFFLINE_SCAN_LIMIT
+    {
+        return Some(resolved);
+    }
+    let mut matches = BTreeMap::new();
+    for path in files {
+        if !active() {
+            return None;
+        }
+        if let Some(id) = read(path).filter(|id| missing.contains(id)) {
+            matches
+                .entry(id)
+                .and_modify(|p| *p = None)
+                .or_insert(Some(path));
+        }
+    }
+    for (id, path) in matches {
+        if !active() {
+            return None;
+        }
+        // An external import could have completed during the scan.
+        if let Some(path) = path.filter(|p| read(p).as_ref() == Some(&id)) {
+            resolved.insert(path.clone(), id);
+        }
+    }
+    Some(resolved)
+}
+
 impl Settings {
     pub(super) fn count(&self) -> usize {
         self.unity.len() + self.favorites.len()
@@ -278,5 +339,82 @@ mod identity_tests {
         assert!(s.pin(old, Some(OTHER)));
         assert!(s.forget(old, Some(GUID)));
         assert_eq!(s.verified.get(old).unwrap(), OTHER);
+    }
+    #[test]
+    fn offline_recovery_requires_one_current_match_and_a_complete_index() {
+        let old = PathBuf::from("Assets/A.mat");
+        let new = PathBuf::from("Assets/B.mat");
+        let files = [old.clone(), new.clone(), PathBuf::from("Assets/C.mat")];
+        let snapshot = BTreeMap::from([(GUID.into(), old.clone())]);
+        let lookup = |p: &Path| Some(if p == old { OTHER } else { GUID }.to_owned());
+        let moved = resolve(&snapshot, None, &files[..2], true, || true, lookup).unwrap();
+        assert_eq!(moved, BTreeMap::from([(new.clone(), GUID.into())]));
+        assert!(resolve(&snapshot, None, &files, true, || true, lookup)
+            .unwrap()
+            .is_empty());
+        assert!(
+            resolve(&snapshot, None, &files[..2], false, || true, lookup)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(resolve(
+            &snapshot,
+            Some(&BTreeMap::new()),
+            &files[..2],
+            true,
+            || true,
+            lookup
+        )
+        .unwrap()
+        .is_empty());
+        let live = BTreeMap::from([(GUID.into(), new.clone())]);
+        assert_eq!(
+            resolve(&snapshot, Some(&live), &files, false, || true, lookup).unwrap(),
+            moved
+        );
+        assert!(resolve(&snapshot, None, &files[..2], true, || false, lookup).is_none());
+        let count = std::cell::Cell::new(0);
+        let replaced = resolve(
+            &snapshot,
+            None,
+            &files[..2],
+            true,
+            || true,
+            |p| {
+                if p == new {
+                    count.set(count.get() + 1);
+                    if count.get() > 1 {
+                        return None;
+                    }
+                }
+                lookup(p)
+            },
+        )
+        .unwrap();
+        assert!(replaced.is_empty());
+    }
+
+    #[test]
+    fn very_large_offline_projects_only_read_the_recorded_path() {
+        let files: Vec<_> = (0..=OFFLINE_SCAN_LIMIT)
+            .map(|i| PathBuf::from(format!("Assets/{i:05}.png")))
+            .collect();
+        let snapshot = BTreeMap::from([(GUID.into(), files[0].clone())]);
+        let reads = std::cell::Cell::new(0);
+        let result = resolve(
+            &snapshot,
+            None,
+            &files,
+            true,
+            || true,
+            |p| {
+                reads.set(reads.get() + 1);
+                assert_eq!(p, files[0]);
+                None
+            },
+        )
+        .unwrap();
+        assert!(result.is_empty());
+        assert_eq!(reads.get(), 1);
     }
 }
