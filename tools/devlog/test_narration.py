@@ -84,3 +84,13 @@ class Narration(unittest.TestCase):
         beats=[dict(voice=v,kind=k) for v,k in [('What now?','cold'),('I tried it.','notes'),('The check failed.','chapter'),('One more try.','notes'),('It worked!','motion'),('Done.','end')]]
         film.delivery({'beats':beats},'laura')
         self.assertEqual([beats[i]['delivery'] for i in (0,2,4)],['curious','concerned','relieved'])
+
+    def test_setup_and_callback_are_intact_and_stage_directions_are_private(self):
+        for label in ['Save item','Camera','Jump','Dependency graph','Game inputs','Piano','Network']:
+            p=film.director(dict(title=label,tasks=[dict(title=label,status='done')],length='short'))
+            self.assertTrue(p['beats'][0]['voice'].endswith('One sentence. Easy.'))
+            self.assertIn('one sentence',p['beats'][-1]['voice'])
+        p=film.director(dict(title='Sound',tasks=[],dialogue=['[shouting] Where did the music go?']))
+        film.delivery(p)
+        self.assertEqual(film.performance(p['beats'][0]),'[curious] Where did the music go?')
+        self.assertNotIn('one sentence',p['beats'][-1]['voice'])

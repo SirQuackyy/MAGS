@@ -13,6 +13,7 @@ def sha(b): return hashlib.sha256(b).hexdigest()
 def word(s): return re.fullmatch(r'[a-zA-Z0-9_-]{1,128}',s or '')
 def plain(t,limit=72):
     if not isinstance(t,str) or re.search(r'(?i)https?:|\bbearer\s+|\b(?:ghp_|gho_|AKIA|ASIA)[a-z0-9_-]{10,}|[/\\@]|\b(secret|private|password|auth|key|token|credential|api|sk)[- _:=]|[A-Za-z0-9_-]{32,}',t):return ''
+    t=re.sub(r'\[[^\[\]]{1,100}\]',' ',t)
     clean=' '.join(re.sub(r"[^a-zA-Z0-9 ,.?()’'!–—-]",' ',t).split())
     return clean if len(clean)<=limit else clean[:limit-1].rsplit(' ',1)[0]+'…'
 def story(work):
@@ -211,7 +212,7 @@ def director(doc):
         groups.append(beats)
     first=rows[0];hook=plain(first.get('title'),68) or p['subject']
     opening=next((r[2] for r in LESSONS if re.search(r'\b(?:'+r[0]+')',(hook+' '+plain(first.get('summary'),160)).lower())), 'Where do I start?')
-    say('cold',opening+' I thought I could explain this in one sentence.',p['subject'],0)
+    say('cold',opening+' One sentence. Easy.',p['subject'],0)
     # Allocate shots across the entire selection. Dense cuts retain every selection in the chapter index.
     slots=n-2;last=len(rows)-1
     order=range(len(rows)) if len(rows)<=slots else [round(j*last/(slots-1)) for j in range(slots)]
@@ -249,8 +250,17 @@ def director(doc):
     if isinstance(draft,list):
         for b,v in zip(clips[:-1],draft):
             if isinstance(v,str) and 3<=len(v)<=146 and plain(v,146):b['voice']=plain(v,146)
-    maxlen=min(88,(cap//len(clips))-20)
-    for b in clips:b['voice']=plain(b['voice'],maxlen) or b['label']
+    # Keep complete thoughts and the setup for the callback. If a writer
+    # supplied its own opening, don't assume it made the same joke.
+    if 'one sentence' not in clips[0]['voice'].lower():
+        clips[-1]['voice']=outro+' Now, what would break it?'
+    for i,b in enumerate(clips):
+        budget=min(98 if i==0 else 88,(cap//len(clips))-15)
+        line=b['voice']
+        if len(line)>budget:
+            stop=max((m.end() for m in re.finditer(r'[.?!](?=\s)',line[:budget+1]) if 28<=m.end()<=budget),default=0)
+            if stop:line=line[:stop]
+        b['voice']=plain(line,budget) or b['label']
     p['index']=[dict(workflow=plain(t.get('workflow'),80),title=plain(t.get('title'),96),status=plain(t.get('status'),22)) for t in tasks]
     return p
 
@@ -295,7 +305,7 @@ def choose_media(plan,base):
                 # JPEG noise should not make those useful gameplay evidence.
                 if kind in ('camera','play','replay') and j==len(keys)//2:
                     sample=frame_image.resize((80,45))
-                    if len({tuple(n//24 for n in c) for c in sample.getdata()})<14:raise ValueError('empty view')
+                    if len({tuple(n//24 for n in c) for c in sample.get_flattened_data()})<14:raise ValueError('empty view')
             seen.add(keys[0])
             accepted.append(dict(kind=kind,task=task,frames=keys,title=plain(m.get('title'),56),seconds=seconds))
         except (OSError,ValueError,KeyError,AttributeError,TypeError,Image.DecompressionBombError):continue
@@ -457,8 +467,9 @@ def delivery(plan,choice='auto'):
         elif i-last>=2:
             if re.search(r'\b(failed|blocked|interrupted|went wrong|broke)\b',line,re.I):cue='concerned'
             elif kind=='gag':cue='deadpan' if style!='playful' else 'mischievously'
-            elif '?' in line:cue='curious'
+            elif '?' in line:cue='curious' if prev!='curious' else 'thoughtfully'
             elif re.search(r'\b(finally|it worked|nailed it|we did it)\b',line,re.I):cue='relieved'
+            elif line.endswith('!'):cue='surprised'
             elif kind=='code' and i-last>=3:cue='thoughtfully'
             elif i-last>=4 and kind in ('motion','unity','play','replay'):cue='excited'
             elif i-last>=6:cue='conversationally'
