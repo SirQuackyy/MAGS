@@ -1,5 +1,7 @@
 """Exercise continuous scrubbing inside a disconnected native storyboard panel."""
 import argparse
+import array
+import math
 import hashlib
 import json
 import os
@@ -16,13 +18,29 @@ def verify(log):
     trace = [json.loads(line[11:]) for line in log.read_text().splitlines()
              if line.startswith("MAGS_SCRUB ")]
     expected = ["space", "press", "blend", "cut", "missing", "release-out", "stray",
-                "left", "rewind", "release", "right", "palette", "escape", "finish"]
+                "left", "rewind", "release", "right", "audio", "release-audio", "down",
+                "down-animation", "up", "up-audio", "up-dialogue", "right-cue", "left-cue",
+                "missing-cue", "release-missing", "palette", "palette-row", "escape", "finish"]
     need([t["before"] for t in trace] == expected, "Incomplete ruler trace")
-    frames = [0, None, 24, 66, 72, 240, 281, 281, 280, 0, 0, 1, 1, 1]
+    frames = [0, None, 24, 66, 72, 240, 281, 281, 280, 0, 0, 1,
+              75, 75, 75, 99, 75, 75, 75, 76, 75, 162, 162, 162, 162, 162]
+    cues = {
+        "release-audio": ("Audio", 2.517), "down": ("Audio", 2.517),
+        "down-animation": ("Signals", 2.517), "up": ("Animation", 3.3),
+        "up-audio": ("Signals", 2.517), "up-dialogue": ("Audio", 2.517),
+        "right-cue": ("Dialogue", 2.517),
+        **{step: ("Audio", 5.4) for step in expected[-5:]},
+    }
+    need(len(frames) == len(trace), "Incomplete timing expectations")
     for i, (t, frame) in enumerate(zip(trace, frames)):
         need(t["scene"] and t["playing"] == (i == 1), "Unexpected playback or lost Scene")
-        need(t["palette"] == (i == 12), "Palette focus")
-        need(t["dragging"] == (i in (2, 3, 4, 5, 9)), f"Unexpected drag before {expected[i]}")
+        step = t["before"]
+        need(t["palette"] == (step in ("palette-row", "escape")), "Palette focus")
+        need(t["waveforms"] == 1, "Expected one local waveform and one missing clip")
+        need(t["lane"] == cues.get(step, (None,))[0], f"Wrong lane before {step}")
+        if step in cues:
+            need(abs(t["seconds"] - cues[step][1]) < 1e-8, f"Lost exact timestamp before {step}")
+        need(t["dragging"] == (i in (2, 3, 4, 5, 9, 12, 21)), f"Unexpected drag before {expected[i]}")
         if frame is None:
             need(t["frame"] > 0, "Clock did not advance")
             continue
@@ -53,8 +71,17 @@ def run(args):
     script = root / "Design/cutscenes/pier-lights.toml"
     with wave.open(str(root / "Assets/Cue.wav"), "wb") as clip:
         clip.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
-        clip.writeframes(bytes(8820))
-    cue = 'dialogue = [{ line = "beacon_lit", at = 0.0, audio = "Assets/Cue.wav" }]'
+        # Deterministic amplitude-modulated PCM. The preview must stay silent.
+        samples = array.array("h", (int(20000 * math.sin(i * .072) * math.sin(i * .00032))
+                                    for i in range(88200)))
+        clip.writeframes(samples.tobytes())
+    cue = """dialogue = [
+    { line = "beacon_lit", at = 0.117, audio = "Assets/Cue.wav" },
+    { line = "second_bell", at = 3.0, audio = "Assets/Missing.wav" },
+]
+animations = [{ target = "Lamp", at = 0.9, clip = "Assets/Pulse.anim", duration = 1.3 }]
+signals = [{ name = "Light", at = 0.117 }]
+triggers = [{ target = "Lamp", trigger = "Dim", at = 2.4 }]"""
     script.write_text(script.read_text().replace('id = "beacon"', 'id = "beacon"\nblend = 0.4\n' + cue))
     before = snapshot(root)
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(out), LANG="en_US.UTF-8",
@@ -64,10 +91,10 @@ def run(args):
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], env=env, cwd=out, check=True, stdout=stream,
-                       stderr=subprocess.STDOUT, timeout=35)
+                       stderr=subprocess.STDOUT, timeout=50)
     need(snapshot(root) == before, "Storyboard preview wrote to the fixture")
     verify(log)
-    print("Passed 14 GPUI playback, drag, blend, cut, missing board, release and keyboard observations")
+    print("Passed 26 GPUI storyboard, subframe cue, waveform, marker navigation and focus observations")
 
 
 if __name__ == "__main__":

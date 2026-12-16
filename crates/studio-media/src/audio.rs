@@ -10,6 +10,8 @@
 //!   `studio_proc`). If ffmpeg is unavailable the output falls back to WAV with
 //!   a warning.
 
+pub mod peaks;
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 

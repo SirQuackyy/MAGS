@@ -486,6 +486,7 @@ impl StudioApp {
             && !self.editor.dock.scene_focus
             && !(repository && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && !(preview && matches!(cmd, Command::Branch(_)))
+            && !(preview && self.tab == Tab::Cutscenes && matches!(cmd, Command::Row(_)))
             && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && matches!(
                 cmd,
@@ -733,7 +734,7 @@ impl StudioApp {
             {
                 self.music_preview_command(cmd, cx)
             }
-            Command::PreviewPlayback | Command::Branch(_)
+            Command::PreviewPlayback | Command::Branch(_) | Command::Row(_)
                 if self.tab == Tab::Cutscenes && !e.legacy && !e.dock.scene_focus =>
             {
                 self.storyboard_command(cmd);

@@ -1,25 +1,32 @@
-//! Timing preview of saved shot plans. No bridge, generation or audio calls.
+//! Silent timing preview of saved shot plans. No Unity, generation or audio device calls.
+mod tracks;
+mod waves;
 use super::*;
 use crate::app::editor::shortcuts::{key, Command};
 use gpui::{
     fill, point, relative, size, Bounds, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels,
 };
+use std::sync::Arc;
 use std::time::Instant;
 use std::{cell::Cell, rc::Rc};
 use studio_core::cutscene::CutscenePlan;
+use tracks::Tracks;
 
 const RATE: f64 = 30.0;
 
 #[derive(Default)]
 pub(super) struct Transport {
-    source: Option<(PathBuf, String, CutscenePlan)>,
+    source: Option<(PathBuf, String, Arc<CutscenePlan>)>,
     boards: Vec<Option<PathBuf>>,
     frame: u64,
+    selected: Option<usize>,
+    tracks: Arc<Tracks>,
+    waves: waves::Waves,
     dragging: bool,
     activation: Option<gpui::Subscription>,
     ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
-    started: Option<(Instant, u64)>,
+    started: Option<(Instant, f64)>,
 }
 
 fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
@@ -41,7 +48,7 @@ impl Transport {
                 .iter()
                 .map(|shot| local_board(&root, storyboard_path(&root, &e.name, shot)))
                 .collect();
-            Some(((root, e.path.clone(), plan), boards))
+            Some(((root, e.path.clone(), Arc::new(plan)), boards))
         });
         let Some((id, boards)) = source else {
             *self = Self::default();
@@ -52,8 +59,12 @@ impl Transport {
             self.dragging = false;
             self.ruler.set(None);
             self.started = None;
+            self.tracks = Arc::new(Tracks::from_plan(&id.2));
+            self.selected = None;
+            self.waves = waves::Waves::default();
             self.source = Some(id);
         }
+        self.waves.refresh = true;
         self.boards = boards;
     }
 
@@ -64,7 +75,8 @@ impl Transport {
     }
 
     fn position(&self) -> f64 {
-        self.frame as f64 / RATE
+        self.selected_event()
+            .map_or(self.frame as f64 / RATE, |m| m.time)
     }
 
     fn shot(&self) -> usize {
@@ -78,10 +90,11 @@ impl Transport {
     fn seek(&mut self, frame: u64) {
         self.started = None;
         self.dragging = false;
+        self.selected = None;
         self.frame = frame.min(self.last());
     }
 
-    fn scrub(&mut self, x: f32) {
+    fn scrub(&mut self, x: f32, y: f32) {
         let Some(bounds) = self.ruler.get() else {
             return;
         };
@@ -97,7 +110,15 @@ impl Transport {
         // boundary without snapping the rest of a frame to the next shot.
         let frame = ratio * plan.duration * RATE;
         let tolerance = (4. * f64::from(f32::EPSILON) * plan.duration * RATE).min(0.001);
-        self.seek((frame + tolerance).floor() as u64);
+        if let Some(index) = self.tracks.near(
+            y - f32::from(bounds.origin.y),
+            ratio * plan.duration,
+            5. * plan.duration / f64::from(width),
+        ) {
+            self.select(index);
+        } else {
+            self.seek((frame + tolerance).floor() as u64);
+        }
         self.dragging = true;
     }
 
@@ -121,15 +142,19 @@ impl Transport {
             .skip(1)
             .map(|s| (ratio(s.clip_start), ratio(s.start)))
             .collect();
-        let cues: Vec<_> = plan.audio.iter().map(|a| ratio(a.time)).collect();
+        let tracks = self.tracks.clone();
+        let waves = self.waves.snapshot();
+        let selected = self.selected;
+        let height = tracks.height();
+        let plan = plan.clone();
         let pos = ratio(self.position());
         let seconds = end.ceil() as u32;
         div()
             .id("storyboard-ruler")
             .relative()
-            .w_full()
-            .h(px(26.))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h(px(height))
             .cursor_pointer()
             .child(
                 gpui::canvas(
@@ -150,7 +175,7 @@ impl Transport {
                                 rgb(color),
                             )
                         };
-                        w.paint_quad(bar(0., 0., width, 26., 0x131922));
+                        w.paint_quad(bar(0., 0., width, height, 0x131922));
                         w.paint_quad(bar(0., 9., width, 11., 0x35435b));
                         w.paint_quad(bar(0., 9., width * pos, 11., 0x3464cc));
                         let step = (end * 9.0 / f64::from(width)).ceil().max(1.) as usize;
@@ -171,11 +196,13 @@ impl Transport {
                             }
                             w.paint_quad(bar(cut * width, 6., 1., 16., 0xaabdda));
                         }
-                        for &at in &cues {
-                            w.paint_quad(bar(at * width, 21., 3., 4., 0x57dfaf));
-                        }
+                        tracks.paint(&plan, &waves, selected, width, |x, y, dx, dy, color| {
+                            if dx > 0. {
+                                w.paint_quad(bar(x, y, dx, dy, color));
+                            }
+                        });
                         let x = (width * pos).min(width - 2.);
-                        w.paint_quad(bar(x, 1., 2., 24., 0xe5efff));
+                        w.paint_quad(bar(x, 1., 2., height - 1., 0xe5efff));
                         w.paint_quad(bar((x - 3.).max(0.), 0., 8., 5., 0xe5efff));
                     },
                 )
@@ -195,7 +222,9 @@ impl Transport {
                                 s.cancel_storyboard_drag();
                             }
                         }));
-                    s.cutscene_ui.transport.scrub(ev.position.x.into());
+                    s.cutscene_ui
+                        .transport
+                        .scrub(ev.position.x.into(), ev.position.y.into());
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -209,19 +238,19 @@ impl Transport {
                     t.dragging = false;
                     return;
                 }
-                t.scrub(ev.position.x.into());
+                t.scrub(ev.position.x.into(), ev.position.y.into());
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseUpEvent, _, cx| {
-                    s.finish_scrub(ev.position.x.into(), cx);
+                    s.finish_scrub(ev.position.x.into(), ev.position.y.into(), cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseUpEvent, _, cx| {
-                    s.finish_scrub(ev.position.x.into(), cx);
+                    s.finish_scrub(ev.position.x.into(), ev.position.y.into(), cx);
                 }),
             )
     }
@@ -235,42 +264,45 @@ impl Transport {
             Command::PreviewPlayback => {
                 if self.started.take().is_none() {
                     if self.frame >= self.last() {
-                        self.frame = 0;
+                        self.seek(0);
                     }
-                    self.started = Some((now, self.frame));
+                    self.started = Some((now, self.position()));
                 }
             }
             Command::Branch(next) => self.seek(if next {
                 self.frame.saturating_add(1)
             } else {
-                self.frame.saturating_sub(1)
+                ((self.position() * RATE - 1e-8).ceil() as u64).saturating_sub(1)
             }),
+            Command::Row(previous) => self.step_event(previous),
             _ => {}
         }
     }
 
     fn tick(&mut self, now: Instant) -> bool {
-        let Some((start, frame)) = self.started else {
+        let Some((start, start_seconds)) = self.started else {
             return false;
         };
-        let next = frame.saturating_add(
-            (now.saturating_duration_since(start).as_secs_f64() * RATE).floor() as u64,
-        );
+        let elapsed = now.saturating_duration_since(start).as_secs_f64();
+        let next = ((start_seconds + elapsed) * RATE + 1e-8).floor() as u64;
         if next > self.last() {
             self.started = None;
         }
         let before = self.frame;
         self.frame = next.min(self.last());
+        if before != self.frame {
+            self.selected = None;
+        }
         self.started.is_none() || before != self.frame
     }
 }
 
 impl StudioApp {
-    fn finish_scrub(&mut self, x: f32, cx: &mut Context<Self>) {
+    fn finish_scrub(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         let t = &mut self.cutscene_ui.transport;
         if t.dragging {
             if !self.palette_open && self.tab == crate::app::Tab::Cutscenes {
-                t.scrub(x);
+                t.scrub(x, y);
             }
             t.dragging = false;
             cx.notify();
@@ -282,7 +314,38 @@ impl StudioApp {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn storyboard_ruler(&self) -> (Option<Bounds<Pixels>>, bool, bool) {
         let t = &self.cutscene_ui.transport;
-        (t.ruler.get(), t.dragging, t.overlap().is_some())
+        (
+            t.ruler.get().map(|mut b| {
+                b.size.height = px(tracks::RULER);
+                b
+            }),
+            t.dragging,
+            t.overlap().is_some(),
+        )
+    }
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn storyboard_event(
+        &self,
+    ) -> (Option<&'static str>, f64, usize, Option<Pixels>) {
+        let t = &self.cutscene_ui.transport;
+        let ready = t.source.as_ref().map_or(0, |(_, _, p)| {
+            p.audio
+                .iter()
+                .filter(|a| t.waves.status(&a.path).is_ok())
+                .count()
+        });
+        let voice = t
+            .tracks
+            .events
+            .iter()
+            .find(|m| m.lane == tracks::Lane::Voice)
+            .and_then(|m| Some(t.ruler.get()?.origin.y + px(t.tracks.row(m.lane) + 8.)));
+        (
+            t.selected_event().map(|m| m.style().0),
+            t.position(),
+            ready,
+            voice,
+        )
     }
     pub(in crate::app) fn storyboard_command(&mut self, command: Command) {
         self.cutscene_ui.transport.drive(command, Instant::now());
@@ -309,11 +372,12 @@ impl StudioApp {
         )
     }
 
-    pub(super) fn storyboard_transport(&self, cx: &mut Context<Self>) -> Div {
-        let t = &self.cutscene_ui.transport;
-        let Some((_, _, plan)) = &t.source else {
+    pub(super) fn storyboard_transport(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = &mut self.cutscene_ui.transport;
+        let Some((root, _, plan)) = &t.source else {
             return div();
         };
+        t.waves.update(root, plan, cx);
         let index = t.shot();
         let shot = &plan.shots[index];
         let running = t.started.is_some();
@@ -341,15 +405,15 @@ impl StudioApp {
                 shot.start, shot.end, shot.camera.fov
             )))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT))
-                    .child(shot.description.clone()),
+                div().text_xs().text_color(rgb(TEXT)).child(
+                    t.selected_event()
+                        .map_or_else(|| shot.description.clone(), |m| m.details(plan, &t.waves)),
+                ),
             );
         if let Some(line) = plan
             .audio
             .iter()
-            .filter(|a| a.shot == shot.id && a.time <= t.position())
+            .filter(|a| t.selected.is_none() && a.shot == shot.id && a.time <= t.position())
             .max_by(|a, b| a.time.total_cmp(&b.time))
         {
             details = details.child(chip(format!("Voice cue   {}", line.line), OK));
@@ -357,7 +421,7 @@ impl StudioApp {
         let board = div()
             .w(relative(0.52))
             .min_w_0()
-            .h(px(168.))
+            .h(px(142.))
             .rounded_md()
             .overflow_hidden()
             .bg(rgb(0x101318))
@@ -378,6 +442,8 @@ impl StudioApp {
             .flex()
             .gap_1()
             .id("storyboard-shots")
+            .flex_1()
+            .min_w_0()
             .overflow_x_scroll();
         for (i, shot) in plan.shots.iter().enumerate() {
             let start = (shot.start * RATE - 1e-8).ceil() as u64;
@@ -435,11 +501,74 @@ impl StudioApp {
             controls
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                    "{:.2} / {:.2} s    ·    Frame {}",
+                    "{:.3} / {:.3} s    ·    Frame {}",
                     t.position(),
                     plan.duration,
                     t.frame + 1
                 )));
+        let mut event_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .text_color(rgb(MUTED));
+        for (id, previous) in [("prev-cue", true), ("next-cue", false)] {
+            let cmd = Command::Row(previous);
+            let enabled = t
+                .tracks
+                .adjacent(t.selected, t.position(), previous)
+                .is_some();
+            let name = if previous { "Prev cue" } else { "Next cue" };
+            event_bar = event_bar.child(
+                button(
+                    id,
+                    format!("{name}  {}", key(cmd)),
+                    if enabled { ACCENT } else { MUTED },
+                )
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.editor_command(cmd, cx);
+                        cx.notify();
+                    }))
+                })
+                .when(!enabled, |d| d.opacity(0.55).cursor_default()),
+            );
+        }
+        if let Some(m) = t.selected_event() {
+            let (label, color) = m.style();
+            event_bar = event_bar
+                .child(
+                    div()
+                        .text_color(rgb(color))
+                        .child(format!("{label}  {:.3} s", m.time)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .child(m.title(plan)),
+                );
+        } else if let Some((next, remaining)) = t.overlap() {
+            event_bar = event_bar.child(div().text_color(rgb(0xf0b869)).child(format!(
+                "Blend into shot {:02} · {:.2} s to cut",
+                next + 1,
+                remaining
+            )));
+        } else {
+            let missing = plan
+                .audio
+                .iter()
+                .filter(|a| t.waves.status(&a.path).is_err())
+                .count();
+            event_bar = event_bar.child(if missing > 0 {
+                format!("{missing} unavailable · Select an audio cue for details")
+            } else {
+                "Drag to scrub · Select a marker for details".to_owned()
+            });
+        }
         div()
             .flex()
             .flex_col()
@@ -464,31 +593,30 @@ impl StudioApp {
                     .child(board)
                     .child(details),
             )
-            .child(strip)
-            .child(t.seek_bar(cx))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("Drag to scrub")
-                    .when(plan.shots.iter().any(|s| s.blend_in > 0.), |d| {
-                        d.child(div().text_color(rgb(0xf0b869)).child("Blend"))
-                    })
-                    .when(!plan.audio.is_empty(), |d| {
-                        d.child(div().text_color(rgb(0x57dfaf)).child("Voice cue"))
-                    })
-                    .child(div().flex_1())
-                    .when_some(t.overlap(), |d, (next, remaining)| {
-                        d.child(div().text_color(rgb(0xf0b869)).child(format!(
-                            "Into shot {:02} · {:.2} s to cut",
-                            next + 1,
-                            remaining
-                        )))
-                    }),
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(px(tracks::GUTTER))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(TEXT))
+                            .child("Shots"),
+                    )
+                    .child(strip),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(t.tracks.labels())
+                    .child(t.seek_bar(cx)),
+            )
+            .child(event_bar)
             .child(controls)
     }
 }
@@ -501,7 +629,7 @@ mod tests {
         let sc = cutscene::parse(&TEMPLATE.replace("NAME", "test")).unwrap();
         let plan = cutscene::plan(&sc, "test").unwrap();
         Transport {
-            source: Some((".".into(), "test.toml".into(), plan)),
+            source: Some((".".into(), "test.toml".into(), Arc::new(plan))),
             boards: vec![None, None],
             ..Default::default()
         }
@@ -514,20 +642,20 @@ mod tests {
             size(px(700.), px(26.)),
         )));
         t.drive(Command::PreviewPlayback, Instant::now());
-        t.scrub(370.);
+        t.scrub(370., 10.);
         assert_eq!((t.frame, t.shot(), t.overlap()), (105, 0, Some((1, 0.5))));
         assert!(t.started.is_none() && t.dragging);
-        t.scrub(419.99);
+        t.scrub(419.99, 10.);
         assert_eq!((t.frame, t.shot()), (119, 0));
-        t.scrub(420.);
+        t.scrub(420., 10.);
         assert_eq!((t.frame, t.shot(), t.overlap()), (120, 1, None));
-        t.scrub(920.);
+        t.scrub(920., 10.);
         assert_eq!(t.frame, 209);
-        t.scrub(-40.);
+        t.scrub(-40., 10.);
         assert_eq!(t.frame, 0);
-        t.scrub(f32::NAN);
+        t.scrub(f32::NAN, 10.);
         t.ruler.set(None);
-        t.scrub(500.);
+        t.scrub(500., 10.);
         assert_eq!(t.frame, 0);
         t.drive(Command::Branch(true), Instant::now());
         assert_eq!((t.frame, t.dragging), (1, false));

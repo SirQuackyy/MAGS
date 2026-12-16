@@ -16,7 +16,19 @@ impl StudioApp {
                 ("rewind", 0.),
                 ("release", 0.),
                 ("right", 0.),
+                ("audio", 2.530),
+                ("release-audio", 2.530),
+                ("down", 0.),
+                ("down-animation", 0.),
+                ("up", 0.),
+                ("up-audio", 0.),
+                ("up-dialogue", 0.),
+                ("right-cue", 0.),
+                ("left-cue", 0.),
+                ("missing-cue", 5.412),
+                ("release-missing", 5.412),
                 ("palette", 0.),
+                ("palette-row", 0.),
                 ("escape", 0.),
                 ("finish", 0.),
             ] {
@@ -27,7 +39,7 @@ impl StudioApp {
                         790
                     }))
                     .await;
-                let Ok(Some((handle, b))) = this.update(cx, |app, _| {
+                let Ok(Some((handle, b, voice))) = this.update(cx, |app, _| {
                     let lab = app.editor.lab.as_ref()?;
                     if app.backend.studio().is_some()
                         || app.editor.connected
@@ -40,13 +52,14 @@ impl StudioApp {
                     }
                     let (bounds, dragging, blend) = app.storyboard_ruler();
                     let (frame, shot, playing, board) = app.storyboard_position();
+                    let (lane, seconds, waveforms, voice) = app.storyboard_event();
                     println!(
                         "MAGS_SCRUB {}",
                         json!({"before":step,"frame":frame,"shot":shot,
                         "playing":playing,"board":board,"dragging":dragging,"blend":blend,
-                        "palette":app.palette_open,"scene":app.editor.cached.is_some()})
+                        "lane":lane,"seconds":seconds,"waveforms":waveforms,"palette":app.palette_open,"scene":app.editor.cached.is_some()})
                     );
-                    Some((app.editor.windows.main?, bounds?))
+                    Some((app.editor.windows.main?, bounds?, voice?))
                 }) else {
                     break;
                 };
@@ -54,12 +67,25 @@ impl StudioApp {
                     break;
                 }
                 let _ = cx.update_window(handle, |_, w, cx| {
-                    if matches!(step, "space" | "left" | "right" | "palette" | "escape") {
-                        let key = if step == "palette" { "ctrl-k" } else { step };
+                    let key = match step {
+                        "palette" => Some("ctrl-k"),
+                        "space" | "left" | "right" | "down" | "up" | "escape" => Some(step),
+                        "palette-row" | "down-animation" => Some("down"),
+                        "up-audio" | "up-dialogue" => Some("up"),
+                        "right-cue" => Some("right"),
+                        "left-cue" => Some("left"),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
                         w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                         return;
                     }
-                    let position = point(b.origin.x + b.size.width * (at / 9.4f32), b.center().y);
+                    let y = if matches!(step, "audio" | "release-audio" | "missing-cue" | "release-missing") {
+                        voice
+                    } else {
+                        b.center().y
+                    };
+                    let position = point(b.origin.x + b.size.width * (at / 9.4f32), y);
                     let button = MouseButton::Left;
                     let move_to = |pressed_button| {
                         PlatformInput::MouseMove(MouseMoveEvent {
@@ -69,7 +95,7 @@ impl StudioApp {
                         })
                     };
                     match step {
-                        "press" | "rewind" => {
+                        "press" | "rewind" | "audio" | "missing-cue" => {
                             w.dispatch_event(move_to(None), cx);
                             w.dispatch_event(
                                 PlatformInput::MouseDown(MouseDownEvent {
@@ -82,7 +108,7 @@ impl StudioApp {
                                 cx,
                             );
                         }
-                        "release" | "release-out" => {
+                        "release" | "release-out" | "release-audio" | "release-missing" => {
                             w.dispatch_event(
                                 PlatformInput::MouseUp(MouseUpEvent {
                                     button,
