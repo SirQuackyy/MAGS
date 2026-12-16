@@ -723,6 +723,11 @@ impl StudioApp {
             self.open_object_rename(cx);
             return;
         }
+        // Check the resolved command so remaps and menu actions cannot switch
+        // tools or cancel an active fly gesture. Physical movement owns Q/W/E.
+        if e.camera_drag.as_ref().is_some_and(|drag| drag.blocks_tool_switch(cmd)) {
+            return;
+        }
         if e.camera_drag.is_some()
             || matches!(
                 cmd,

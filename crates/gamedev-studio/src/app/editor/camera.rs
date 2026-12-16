@@ -46,6 +46,12 @@ pub(super) struct Drag {
     speed: u8,
     boost: bool,
 }
+impl Drag {
+    pub(super) fn blocks_tool_switch(&self, command: Command) -> bool {
+        self.gesture == CameraGesture::Look && matches!(command, Command::Tool(_))
+    }
+}
+
 impl Editor {
     pub(super) fn fly_key(&mut self, key: &str, pressed: bool, boost: bool) -> bool {
         let Some(d) = self
@@ -268,6 +274,29 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
         }
         cx.stop_propagation();
     }))
+}
+
+#[test]
+fn fly_mode_blocks_all_tool_commands_but_keeps_escape_and_transport() {
+    let mut drag = Drag {
+        button: MouseButton::Right,
+        gesture: CameraGesture::Look,
+        stream: 1,
+        last: (0., 0.),
+        keys: 1,
+        speed: 100,
+        boost: false,
+    };
+    for tool in 0..6 {
+        assert!(drag.blocks_tool_switch(Command::Tool(tool)));
+    }
+    for cmd in [Command::Cancel, Command::Play, Command::Pause, Command::Step] {
+        assert!(!drag.blocks_tool_switch(cmd));
+    }
+    for gesture in [CameraGesture::Orbit, CameraGesture::Pan, CameraGesture::Zoom] {
+        drag.gesture = gesture;
+        assert!(!drag.blocks_tool_switch(Command::Tool(3)));
+    }
 }
 
 #[test]

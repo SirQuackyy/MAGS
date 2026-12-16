@@ -181,7 +181,7 @@ impl StudioApp {
                     "target-linux64","target-macos","ctrl-1","cmd-b","cmd-1","ctrl-shift-u","cmd-shift-u","f5",
                     "prompt","cmd-b","ctrl-b","cmd-shift-u","f5","finish"]
             }else if fly {
-                &["ctrl-1","alt-pan-view","dolly-view","fly-down","w","shift-d","up","release-d",
+                &["ctrl-1","alt-pan-view","dolly-view","fly-down","w","r","t","y","shift-d","up","release-d",
                   "a","release-a","s","release-s","q","release-q","e","release-e","zoom-view",
                   "w","fly-up","wait","up","fly-down","w","escape","fly-up","up",
                   "fly-down","w","prompt","fly-up","up","ctrl-1","finish"]
