@@ -145,6 +145,16 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "archive-pending" => &[
+            "open", "third", "variant-stage", "variant-approve", "open-history",
+            "back-to-take", "variant-discard", "variant-confirm", "finish",
+        ],
+        "archive-image" => &["image", "open", "open-history", "fill", "back-to-take", "finish"],
+        "archive-audio" => &["audio", "open", "open-history", "play", "back-to-take", "finish"],
+        "archive" => &[
+            "open", "orbit", "open-history", "newer-approval", "older-approval",
+            "compare-import", "compare-import", "back-to-take", "finish",
+        ],
         "receipt" => &["open", "finish"],
         "replace" => &[
             "open",
@@ -264,8 +274,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .and_then(|s| s.to_str());
             let expected = match task.as_str() {
                 "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace" => Path::new(live_source()).file_name()?.to_str()?,
-                "audio" => "04  Pier chime.wav",
-                "approve-image" | "image" => "01  Pier before.png",
+                "audio" | "archive-audio" => "04  Pier chime.wav",
+                "archive-image" | "approve-image" | "image" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
             let geometry=t.and_then(|t| t.report.as_ref()).map(|r|{
@@ -276,6 +286,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
             let trace = json!({
+                "archived":v.archived(),"archive_error":v.archive_error,
+                "stage":targets.contains_key("variant-stage"),"verify":targets.contains_key("verify"),
                 "audit":v.audit.as_ref().map(|a|json!({"tier":format!("{:?}",a.tier),"sha":a.sha,"findings":a.result.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.issues.iter().map(|i|&i.code).collect::<Vec<_>>())})),
                 "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),

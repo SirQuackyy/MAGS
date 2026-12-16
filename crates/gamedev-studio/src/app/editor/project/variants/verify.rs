@@ -124,6 +124,7 @@ impl StudioApp {
         }
         let v = &mut self.editor.variants;
         if v.busy.is_some()
+            || v.archived()
             || v.error
             || v.root.as_ref() != Some(&root)
             || v.history.pending.is_some()

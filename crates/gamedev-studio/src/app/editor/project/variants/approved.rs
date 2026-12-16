@@ -1,0 +1,258 @@
+//! Compare a single verified historical copy. Going further back replaces
+//! that copy and leaves the four editable choices and the project copy alone.
+use super::*;
+use studio_core::review::ImportReceipt;
+
+type Revision = (forge::Origin, ImportReceipt);
+
+pub(super) struct Snapshot {
+    index: usize,
+    back: usize,
+    displayed: Revision,
+    older: Option<Revision>,
+    newer: Option<Revision>,
+    _temp: tempfile::TempDir,
+}
+
+impl Variants {
+    pub(super) fn archived(&self) -> bool {
+        self.archive
+            .as_ref()
+            .is_some_and(|a| a.index == self.selected)
+    }
+
+    fn show_snapshot(
+        &mut self,
+        displayed: Revision,
+        mut decoded: Set,
+        older: Option<Revision>,
+        newer: Option<Revision>,
+        cx: &mut Context<StudioApp>,
+    ) -> Result<()> {
+        let back = self
+            .archive
+            .as_ref()
+            .filter(|a| self.selected == a.index)
+            .map_or(self.selected, |a| a.back);
+        let Some(set) = self.set.as_mut().and_then(Arc::get_mut) else {
+            anyhow::bail!("A preview is still loading. Try again.")
+        };
+        ensure!(
+            decoded.takes.len() == 1
+                && decoded.source == set.source
+                && decoded.kind == set.kind
+                && decoded.takes[0].sha == displayed.1.sha256,
+            "Approval preview changed. Reload Forge."
+        );
+        let mut take = decoded.takes.remove(0);
+        take.title = "History";
+        take.detail = format!(
+            "{} · r{} · {} · {}",
+            displayed.0.recipe,
+            displayed.1.revision,
+            displayed.1.branch,
+            short(&displayed.1.commit)
+        );
+        if set.kind == AssetKind::Audio {
+            take.info = "Approved recording · Independent waveform scale".into();
+        }
+        if let Some(old) = &self.archive {
+            ensure!(old.index + 1 == set.takes.len(), "Reload history.");
+            let retired = set.takes.pop().unwrap();
+            if let Some(report) = &retired.report {
+                report.geometry.release(cx);
+            }
+            cx.drop_image(retired.image, None);
+        }
+        let index = set.takes.len();
+        set.takes.push(take);
+        let old = self.archive.replace(Snapshot {
+            index,
+            back,
+            displayed,
+            older,
+            newer,
+            _temp: decoded._temp,
+        });
+        self.choose(index, cx);
+        drop(old);
+        Ok(())
+    }
+}
+
+impl StudioApp {
+    fn open_approval(&mut self, displayed: Revision, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        let v = &mut self.editor.variants;
+        if self.tab != Tab::Forge
+            || v.busy.is_some()
+            || v.error
+            || v.root.as_ref() != Some(&root)
+            || v.source.as_ref() != Some(&displayed.0.source)
+            || v.set.as_ref().is_none_or(|s| s.detached)
+        {
+            return;
+        }
+        let token = Arc::new(());
+        v.busy = Some(token.clone());
+        v.confirm = None;
+        v.archive_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let current = root.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let file = forge::approved_preview(&root, &displayed.0, &displayed.1)?;
+                    let decoded =
+                        recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?;
+                    anyhow::Ok((displayed, decoded, file.older, file.newer))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.output_root().as_ref() != Some(&current) {
+                    return;
+                }
+                let v = &mut app.editor.variants;
+                if !v.is_current(&token) {
+                    return;
+                }
+                v.busy = None;
+                if let Err(err) = result.and_then(|(r, decoded, older, newer)| {
+                    v.show_snapshot(r, decoded, older, newer, cx)
+                }) {
+                    v.archive_error = Some(format!("History unavailable · {err}"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn history_button(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let v = &self.editor.variants;
+        if v.archived() || v.error || v.set.as_ref()?.detached {
+            return None;
+        }
+        let recent = &v.history.receipts;
+        let shown = v
+            .archive
+            .as_ref()
+            .map(|a| &a.displayed)
+            .or_else(|| {
+                recent
+                    .iter()
+                    .find(|(_, r)| Some(r) != v.history.current_receipt.as_ref())
+            })
+            .or_else(|| recent.first())?
+            .clone();
+        Some(
+            measure(
+                self,
+                "open-history",
+                button("open-history", "History", ACCENT),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| app.open_approval(shown.clone(), cx))),
+        )
+    }
+
+    pub(super) fn approval_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let v = &self.editor.variants;
+        let (source, receipt) = &v.archive.as_ref().filter(|_| v.archived())?.displayed;
+        let changed = v.set.as_ref()?.takes[0].sha != source.sha256;
+        let commit = receipt.commit.clone();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .p_2()
+                .bg(rgb(0x191e28))
+                .rounded_md()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(chip("Verified approval", OK))
+                        .child(div().flex_1())
+                        .child(
+                            button("copy-approval-commit", "Copy commit", ACCENT).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        commit.clone(),
+                                    ));
+                                }),
+                            ),
+                        ),
+                )
+                .child(inspect::check(
+                    "Recipe",
+                    format!("{} · r{}", source.recipe, receipt.revision),
+                    false,
+                ))
+                .child(inspect::check("Branch", receipt.branch.clone(), false))
+                .child(inspect::check("Commit", short(&receipt.commit), false))
+                .child(inspect::check(
+                    "File SHA-256",
+                    short(&receipt.sha256),
+                    false,
+                ))
+                .child(inspect::check(
+                    "Source at approval",
+                    short(&source.sha256),
+                    changed,
+                ))
+                .when(changed, |d| {
+                    d.child(
+                        label("The open source differs from this revision.")
+                            .text_xs()
+                            .text_color(rgb(WARN)),
+                    )
+                })
+                .child(label(receipt.destination.clone()).text_xs()),
+        )
+    }
+
+    pub(super) fn history_controls(&self, cx: &mut Context<Self>) -> Div {
+        let v = &self.editor.variants;
+        let Some(a) = v.archive.as_ref().filter(|_| v.archived()) else {
+            return div();
+        };
+        let mut controls = row().flex_wrap().child(chip("History · Read only", ACCENT));
+        for (id, title, dest) in [
+            ("older-approval", "Older", &a.older),
+            ("newer-approval", "Newer", &a.newer),
+        ] {
+            if let Some(target) = dest.clone() {
+                controls = controls.child(measure(self, id, button(id, title, ACCENT)).on_click(
+                    cx.listener(move |app, _, _, cx| app.open_approval(target.clone(), cx)),
+                ));
+            }
+        }
+        let back = a.back;
+        controls.child(div().flex_1()).child(
+            measure(
+                self,
+                "back-to-take",
+                button("back-to-take", "Back to variants", MUTED),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                let v = &mut app.editor.variants;
+                if v.busy.is_none() && v.archived() {
+                    v.choose(back, cx);
+                }
+            })),
+        )
+    }
+
+    pub(super) fn approval_link(
+        &self,
+        revision: Revision,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        button(("revisit", revision.1.id as usize), "Inspect", ACCENT)
+            .on_click(cx.listener(move |app, _, _, cx| app.open_approval(revision.clone(), cx)))
+    }
+}

@@ -8,6 +8,7 @@ use studio_core::{
     blueprint::AssetKind,
     review::{forge, Recovery},
 };
+mod approved;
 mod audit;
 mod geometry;
 #[cfg(debug_assertions)]
@@ -42,6 +43,8 @@ pub(in crate::app::editor) struct Variants {
     usage: usage::Usage,
     geometry: geometry::View,
     audit: Option<audit::Audit>,
+    archive: Option<approved::Snapshot>,
+    archive_error: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -91,6 +94,7 @@ impl Variants {
         let Some(take) = set.takes.get(index) else {
             return;
         };
+        self.archive_error = None;
         self.unity = None;
         self.audit = None;
         if let Some(r) = &take.report {
@@ -251,7 +255,12 @@ impl StudioApp {
         }
         let v = &mut self.editor.variants;
         let Some(set) = v.set.clone() else { return };
-        if !v.history.writable || v.busy.is_some() || v.root.as_ref() != Some(&root) || v.error {
+        if v.archived()
+            || !v.history.writable
+            || v.busy.is_some()
+            || v.root.as_ref() != Some(&root)
+            || v.error
+        {
             return;
         }
         if action != Act::Discard && (set.detached || !v.ready(cx)) {
@@ -411,20 +420,19 @@ impl StudioApp {
             )
             .child(chip("Local", OK));
         if v.busy.is_none() {
-            head = head
-                .child(
-                    button("variants-refresh", "Reload", MUTED).on_click(
+            head =
+                head.children(self.history_button(cx))
+                    .child(button("variants-refresh", "Reload", MUTED).on_click(
                         cx.listener(move |s, _, _, cx| s.open_variants(path.clone(), cx)),
-                    ),
-                )
-                .child(
-                    button("variants-brief", "Asset brief", ACCENT).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.editor.variants.close(cx);
-                            cx.notify();
-                        },
-                    )),
-                );
+                    ))
+                    .child(
+                        button("variants-brief", "Asset brief", ACCENT).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.editor.variants.close(cx);
+                                cx.notify();
+                            },
+                        )),
+                    );
         }
         let mut panel = div()
             .flex()
@@ -435,6 +443,9 @@ impl StudioApp {
             .child(head);
         if v.busy.is_some() {
             panel = panel.child(label("Verifying files…"));
+        }
+        if let Some(error) = &v.archive_error {
+            panel = panel.child(label(error.clone()).text_xs().text_color(rgb(WARN)));
         }
         if let Some(msg) = v
             .notice
@@ -723,6 +734,9 @@ impl StudioApp {
         if v.busy.is_some() || v.error {
             return Some(panel);
         }
+        if v.archived() {
+            return Some(panel.child(self.history_controls(cx)));
+        }
         let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
             let btn = if act == Act::Discard {
                 button(tag, text, WARN)
@@ -868,23 +882,13 @@ impl StudioApp {
             panel = panel.child(status);
         }
         for (origin, receipt) in &v.history.receipts {
-            let matched = set
-                .takes
-                .iter()
-                .take(4)
-                .position(|t| t.sha == receipt.sha256 && origin.sha256 == set.takes[0].sha);
             panel = panel
                 .child(
                     row()
                         .flex_wrap()
                         .child(chip(format!("Approved · {}", origin.recipe), OK))
-                        .when_some(matched.filter(|i| *i != v.selected), |r, i| {
-                            r.child(
-                                button(("revisit", receipt.id as usize), "Compare", ACCENT)
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.editor.variants.choose(i, cx)
-                                    })),
-                            )
+                        .when(!set.detached, |r| {
+                            r.child(self.approval_link((origin.clone(), receipt.clone()), cx))
                         })
                         .child(
                             label(format!(

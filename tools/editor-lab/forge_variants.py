@@ -218,6 +218,22 @@ def run(args):
     need(changed != original and changed != target.read_bytes(), "Need three distinct versions")
     prev = head()
     try:
+        source.write_bytes(mapped_lantern(original))
+        originals[names[2]] = sha(source.read_bytes())
+        review = replay("archive", 9)
+        need(all(not r["archive_error"] and not r["pending"] for r in review), "History changed the queue")
+        need([r["archived"] for r in review[3:]] == [True, True, True, False, True, False]
+             and all(not r["approve"] and not r["stage"] and not r["verify"] for r in review if r["archived"]),
+             "Historical bytes were actionable")
+        need([r["sha"] for r in review[3:8]] ==
+             [sha(changed), c[-1]["sha"], sha(changed), c[-1]["sha"], sha(changed)]
+             and all(r["geometry"]["mapped"] == 0 for r in review[3:8])
+             and review[2]["sha"] == review[-1]["sha"]
+             and review[-1]["geometry"]["mapped"] == 224
+             and all(r["view"] == review[2]["view"] for r in review[3:])
+             and sha(target.read_bytes()) == c[-1]["sha"] and head() == prev
+             and target.with_suffix(".glb.meta").read_bytes() == meta,
+             "Approval or project bytes, geometry, camera or return target changed")
         source.write_bytes(changed)
         originals[names[2]] = sha(changed)
         edited = replay("new-source", 8)
@@ -229,14 +245,31 @@ def run(args):
     finally:
         source.write_bytes(original)
         originals[names[2]] = sha(original)
+    pending_review = replay("archive-pending", 9)
+    active, old, returned = pending_review[4:7]
+    need(active["confirm"] and old["archived"] and not old["confirm"] and not old["approve"]
+         and not old["stage"] and not old["verify"] and old["pending"] == old["sha"] == sha(changed)
+         and returned["approve"] and not returned["confirm"] and returned["sha"] == old["sha"]
+         and not pending_review[-1]["pending"] and head() == prev and sha(target.read_bytes()) == c[-1]["sha"],
+         "Archived copy gained authority over matching staged bytes")
     image = replay("image", 9)
     need(image[3]["fill"] and image[4]["fill"] and not image[5]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")
     verify_commit(replay("approve-image", 7), prev, ".png")
     prev = head()
+    archived_image = replay("archive-image", 6)
+    need(archived_image[3]["archived"] and not archived_image[3]["fill"] and archived_image[4]["fill"]
+         and archived_image[3]["sha"] == archived_image[5]["sha"] == archived_image[5]["current"]
+         and not archived_image[5]["archived"] and head() == prev, "Archived image or zoom changed")
     audio = replay("audio", 8)
     need(audio[3]["view"][2] == 1 and audio[4]["view"][2] == 0, "Audio switch did not stop")
     verify_commit(audio, prev, ".wav")
+    prev = head()
+    archived_audio = replay("archive-audio", 6)
+    need(archived_audio[3]["archived"] and archived_audio[4]["view"][2] == 1
+         and archived_audio[5]["view"][2] == 0 and not archived_audio[5]["archived"]
+         and archived_audio[3]["sha"] == archived_audio[5]["sha"] == archived_audio[5]["current"]
+         and head() == prev, "Historical recording did not stop on return")
     print("PASS native previews, branch switch, staging, cancellation, restart, A/B, approval and replacement")
 
 

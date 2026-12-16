@@ -229,6 +229,83 @@ pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// An approved file comes from its recorded commit, even after another
+/// approval replaces the destination or the artist edits the source.
+#[derive(Debug)]
+pub struct ApprovedFile {
+    pub bytes: Vec<u8>,
+    pub older: Option<(Origin, ImportReceipt)>,
+    pub newer: Option<(Origin, ImportReceipt)>,
+}
+
+pub fn approved_preview(
+    root: &Path,
+    recipe: &Origin,
+    shown: &ImportReceipt,
+) -> Result<ApprovedFile> {
+    ensure!(
+        git_dir(root)?.join("mags-forge-v1.sqlite").is_file(),
+        "Approval history is unavailable"
+    );
+    let q = open(root)?;
+    let item =
+        q.db.review_item(shown.id)?
+            .context("Approval no longer exists")?;
+    ensure!(
+        item.worktree == q.root
+            && item.idea_id == SERIES
+            && item.path == stage_path(&recipe.source, item.kind)?
+            && origin(&item)? == *recipe
+            && ImportReceipt::read(&q.db, &item)?.as_ref() == Some(shown),
+        "Approval changed. Reload Forge."
+    );
+    let dest = Path::new(&shown.destination);
+    ensure!(
+        dest.starts_with("Assets")
+            && dest
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid approval destination"
+    );
+    let repo = git2::Repository::open(&q.root)?;
+    let commit = repo.find_commit(git2::Oid::from_str(&shown.commit)?)?;
+    ensure!(
+        commit.parent_count() == 1 && commit.parent_id(0)?.to_string() == shown.parent,
+        "The approval parent does not match its commit"
+    );
+    let mut older = None;
+    let mut newer = None;
+    for other in q.db.review_items(Some(ReviewStatus::Imported))? {
+        if other.worktree != q.root || other.id == shown.id {
+            continue;
+        }
+        let source = origin(&other)?;
+        if source.source != recipe.source {
+            continue;
+        }
+        let Some(record) = ImportReceipt::read(&q.db, &other)? else {
+            continue;
+        };
+        if other.id < shown.id {
+            older = Some((source, record));
+        } else {
+            newer = Some((source, record));
+            break;
+        }
+    }
+    drop(q);
+    let bytes = crate::review_diff::revision_media(root, &shown.commit, dest, None, None, LIMIT)?;
+    ensure!(
+        !bytes.is_empty() && digest(&bytes) == shown.sha256,
+        "The approved file failed SHA-256 verification"
+    );
+    Ok(ApprovedFile {
+        bytes,
+        older,
+        newer,
+    })
+}
+
 // Unity may normalize importer settings after the first import. Compare the
 // GUID against the approved commit, while allowing unrelated settings to differ.
 fn unity_id(data: &[u8]) -> Option<&str> {
@@ -666,6 +743,65 @@ mod tests {
         assert!(send(root, &o).is_err());
         fs::remove_file(&dest).unwrap();
         assert!(send(root, &o).is_err());
+    }
+
+    #[test]
+    fn approved_preview_walks_past_recent_receipts_without_using_the_working_file() {
+        let (tmp, mut o) = fixture();
+        let root = tmp.path();
+        let mut versions = vec![];
+        for n in 0..10 {
+            let bytes = format!("version {n}");
+            o.recipe = format!("Tint {n}");
+            let p = stage(
+                root,
+                &o,
+                AssetKind::Model,
+                bytes.as_bytes(),
+                &digest(bytes.as_bytes()),
+            )
+            .unwrap();
+            versions.push((o.clone(), approve(root, &p).unwrap()));
+        }
+        let h = history(root, &o.source).unwrap();
+        assert_eq!(h.receipts.len(), 8);
+        fs::write(root.join(&o.source), b"updated source").unwrap();
+        let dest = root.join(&versions[9].1.destination);
+        fs::write(&dest, b"local update").unwrap();
+        let dirty = git(root, &["status", "--porcelain"]).unwrap();
+        let mut picked = Some(h.receipts[0].clone());
+        for n in (0..10).rev() {
+            let (origin, receipt) = picked.unwrap();
+            let file = approved_preview(root, &origin, &receipt).unwrap();
+            assert_eq!(file.bytes, format!("version {n}").as_bytes());
+            assert_eq!(file.newer.as_ref(), versions.get(n + 1));
+            picked = file.older;
+        }
+        assert!(picked.is_none());
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), dirty);
+        assert_eq!(fs::read(dest).unwrap(), b"local update");
+        assert_eq!(
+            git(root, &["rev-parse", "HEAD"]).unwrap().trim(),
+            versions[9].1.commit
+        );
+        assert!(approved_preview(root, &versions[2].0, &versions[3].1).is_err());
+        let mut false_receipt = versions[0].1.clone();
+        false_receipt.commit.clone_from(&versions[1].1.commit);
+        assert!(approved_preview(root, &versions[0].0, &false_receipt).is_err());
+        let q = open(root).unwrap();
+        let mut corrupt = versions[1].1.clone();
+        corrupt.commit.clone_from(&versions[2].1.commit);
+        corrupt.parent.clone_from(&versions[2].1.parent);
+        q.db.meta_set(
+            &ImportReceipt::key(corrupt.id),
+            &serde_json::to_string(&corrupt).unwrap(),
+        )
+        .unwrap();
+        drop(q);
+        assert!(approved_preview(root, &versions[1].0, &corrupt)
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256"));
     }
 
     #[test]

@@ -152,13 +152,18 @@ impl StudioApp {
                 .child(label(take.info.clone()).text_xs())
                 .child(label(take.detail.clone()).text_xs());
         }
-        Some(if let Some(usage) = self.usage_panel(cx) {
+        let context = if v.archived() {
+            self.approval_card(cx)
+        } else {
+            self.usage_panel(cx)
+        };
+        Some(if let Some(context) = context {
             div()
                 .flex()
                 .flex_col()
                 .flex_none()
                 .gap_2()
-                .child(usage)
+                .child(context)
                 .child(card)
         } else {
             card

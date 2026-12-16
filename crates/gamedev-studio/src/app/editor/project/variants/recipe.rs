@@ -279,7 +279,12 @@ pub(super) fn build(root: &Path, source: PathBuf, history: &forge::History) -> R
     }
     decode(source, &original?, false, previous.as_deref())
 }
-fn decode(source: PathBuf, bytes: &[u8], detached: bool, previous: Option<&[u8]>) -> Result<Set> {
+pub(super) fn decode(
+    source: PathBuf,
+    bytes: &[u8],
+    detached: bool,
+    previous: Option<&[u8]>,
+) -> Result<Set> {
     let ext = source
         .extension()
         .and_then(|s| s.to_str())
