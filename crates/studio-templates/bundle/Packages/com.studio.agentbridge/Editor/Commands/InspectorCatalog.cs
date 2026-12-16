@@ -81,7 +81,7 @@ namespace Studio.AgentBridge
             var stamp = new System.Text.StringBuilder();
             foreach (var c in go.GetComponents<Component>())
             {
-                if (c) stamp.Append(c.GetInstanceID()).Append('.').Append(EditorUtility.GetDirtyCount(c));
+                if (c) stamp.Append(EditorInspector.Key(c)).Append('.').Append(EditorUtility.GetDirtyCount(c));
                 stamp.Append('/');
             }
             return Hash128.Compute(stamp.ToString()).ToString();
