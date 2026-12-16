@@ -116,7 +116,7 @@ namespace Studio.AgentBridge
             return new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
                 ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
-                ["assetThumbnails"]=true, ["propertyEditing"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
+                ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
@@ -267,6 +267,34 @@ namespace Studio.AgentBridge
             if (!selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
+            if (op=="rename")
+            {
+                // A dialog can remain open across selection changes, project reloads
+                // and hierarchy rebuilds. Never retarget a rename to a newer selection.
+                if ((string)args["expectedEpoch"]!=Bridge.Epoch ||
+                    (long?)args["treeRevision"]!=treeRevision ||
+                    (string)args["original"]!=selected.name ||
+                    (string)args["scene"]!=selected.scene.path ||
+                    !objects.TryGetValue(Id(selected),out var shown) || shown!=selected)
+                    throw new CliException("Hierarchy changed. Reopen Rename.");
+                if (EditorUtility.IsPersistent(selected) || PrefabUtility.IsPartOfImmutablePrefab(selected) ||
+                    (selected.hideFlags & (HideFlags.DontSaveInEditor|HideFlags.HideInHierarchy))!=0)
+                    throw new CliException("Select an editable scene object.");
+                var proposed=args["name"]?.Type==JTokenType.String ? (string)args["name"] : null;
+                if (String.IsNullOrWhiteSpace(proposed) || proposed.Length>255 || proposed.Any(Char.IsControl) ||
+                    proposed!=proposed.Trim() || proposed==selected.name)
+                    throw new CliException("Enter a different single-line name of 1–255 characters.");
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(selected,"MAGS Rename GameObject");
+                selected.name=proposed;
+                if (PrefabUtility.IsPartOfPrefabInstance(selected))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(selected);
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                EditorSceneManager.MarkSceneDirty(selected.scene);
+                revision++; treeRevision++;
+                return State();
+            }
 #if UNITY_6000_5_OR_NEWER
             if (op=="createChild")
             {

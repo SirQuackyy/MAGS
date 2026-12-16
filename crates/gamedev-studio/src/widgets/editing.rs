@@ -53,6 +53,15 @@ fn units(text: &str, r: Range<usize>) -> Range<usize> {
 }
 
 impl TextInput {
+    pub(crate) fn edit_selected_text(&mut self, text:String) {
+        self.text=text;
+        self.edit=Editing::default();
+        self.sync();
+        self.edit.caret.anchor=0;
+    }
+
+    pub(crate) fn composition_pending(&self) -> bool {self.edit.marked.is_some()}
+
     fn sync(&mut self) {
         let hash = fingerprint(&self.text);
         if self.edit.fingerprint != Some(hash) {

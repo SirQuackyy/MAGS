@@ -154,6 +154,7 @@ impl StudioApp {
         self.editor.windows.main = Some(w.window_handle());
         let body = self.editor_content(w, cx, None);
         body.relative().when_some(self.layout_overlay(w, cx), |d, overlay| d.child(overlay))
+            .when_some(self.rename_overlay(w, cx), |d, overlay| d.child(overlay))
     }
     pub(super) fn editor_content(
         &mut self,

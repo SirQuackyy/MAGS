@@ -14,6 +14,7 @@ mod cached_still;
 mod floating;
 mod gizmo;
 mod hierarchy;
+mod rename;
 #[cfg(debug_assertions)]
 mod input_check;
 #[cfg(debug_assertions)]
@@ -447,6 +448,7 @@ pub(super) struct Editor {
     rows: Vec<Value>,
     keyboard: Option<Box<profile::Panel>>,
     tree: hierarchy::Hierarchy,
+    rename: Option<Box<rename::Draft>>,
     tree_revision: Value,
     reference: Option<Value>,
     state: Value,
@@ -791,6 +793,7 @@ impl Editor {
                             Some(
                                 "save"
                                     | "saveAs"
+                                    | "rename"
                                     | "duplicate"
                                     | "paste"
                                     | "createChild"

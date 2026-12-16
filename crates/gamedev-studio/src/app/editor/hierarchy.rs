@@ -679,6 +679,19 @@ fn tree_toolbar(e: &Editor, count: usize, cx: &mut Context<StudioApp>) -> Div {
             bar = bar.child(measured(e, id, button));
         }
     }
+    if e.state["objectRename"]==true && tree.index(active).is_some() && e.state["playing"]==false {
+        let current=active.to_owned();
+        bar=bar.child(row().id("rename-selection").justify_center().w(px(22.)).h(px(23.)).rounded_sm()
+            .flex_none().cursor_pointer().hover(|d|d.bg(rgb(0x404858)))
+            .tooltip(crate::app::perf::tip(format!("Rename GameObject · {}",shortcuts::key(Command::Rename))))
+            .child("✎")
+            .on_click(cx.listener(move |s,_,w,cx|{
+                if key(&s.editor.state["selection"])!=current{return}
+                s.editor.focus_hierarchy();
+                w.focus(&s.pane_focus(w),cx);
+                s.editor_action(&shortcuts::EditorAction(Command::Rename),w,cx);
+            })));
+    }
     let find = row()
         .id("find-object")
         .justify_center()

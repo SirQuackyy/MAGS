@@ -25,6 +25,7 @@ pub enum Command {
     Refresh,
     Frame,
     Duplicate,
+    Rename,
     Copy,
     Paste,
     CreateChild,
@@ -116,6 +117,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Copy, "Copy object reference", "ctrl-c"),
     (Command::Paste, "Paste beside original", "ctrl-v"),
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
+    (Command::Rename, "Rename selected GameObject", "f2"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
@@ -201,6 +203,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::Copy
             | Command::Paste
             | Command::CreateChild
+            | Command::Rename
             | Command::Duplicate => 1,
             Command::Play
             | Command::Pause
@@ -344,6 +347,7 @@ impl StudioApp {
     pub(super) fn editor_unobstructed(&self) -> bool {
         self.editor.enabled
             && !self.keyboard_open()
+            && !self.rename_open()
             && !self.layout_picker_open()
             && !self.palette_open
             && !self.onboarding.open
@@ -374,15 +378,16 @@ impl StudioApp {
         {
             return;
         }
-        if action.0 == Command::Keyboard {
+        if matches!(action.0,Command::Keyboard | Command::Rename) {
             if let Some(main) = self.editor.windows.main.filter(|h| *h != w.window_handle()) {
+                let command = action.0;
                 let owner = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = main.update(cx, |_, w, cx| {
                         w.activate_window();
                         let _ = owner.update(cx, |s, cx| {
                             w.focus(&s.focus, cx);
-                            s.editor_command(Command::Keyboard, cx);
+                            s.editor_command(command, cx);
                         });
                     });
                 });
@@ -531,6 +536,12 @@ impl StudioApp {
             } else {
                 self.editor.windows.main==Some(w.window_handle())
             };
+        // Return is the Mac Hierarchy alias only while the Project binding
+        // still uses its default. A custom binding keeps its own context.
+        let cmd=if cfg!(target_os="macos") && cmd==Command::OpenAsset && ev.keystroke.key=="enter"
+            && self.editor.panel==Panel::Hierarchy && (self.tab==Tab::Home || self.editor.dock.scene_focus)
+            && profile::current("f2")=="f2" { Command::Rename } else { cmd };
+        if cmd==Command::Rename && self.editor.panel!=Panel::Hierarchy {return;}
         if (cmd==Command::OpenAsset || (self.editor.panel==Panel::Project && self.tab==Tab::Home
             && matches!(cmd,Command::Row(_)|Command::Branch(_)))) && !project{return;}
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
@@ -573,6 +584,7 @@ impl StudioApp {
                     | Command::Paste
                     | Command::CreateChild
                     | Command::Duplicate
+                    | Command::Rename
                     | Command::Find
                     | Command::Branch(_)
                     | Command::Row(_)
@@ -589,7 +601,7 @@ impl StudioApp {
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         let e = &mut self.editor;
-        if !e.enabled || e.keyboard.is_some() || e.library.open() {
+        if !e.enabled || e.keyboard.is_some() || e.library.open() || e.rename.is_some() {
             return;
         }
         #[cfg(debug_assertions)]
@@ -601,6 +613,10 @@ impl StudioApp {
             && matches!(cmd, Command::OpenUnity | Command::RunBuild | Command::BuildPreview)
         {
             println!("MAGS_BUILD_KEY_DISPATCH {cmd:?}");
+        }
+        if cmd==Command::Rename {
+            self.open_object_rename(cx);
+            return;
         }
         if e.camera_drag.is_some()
             || matches!(

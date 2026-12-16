@@ -1851,7 +1851,7 @@ impl Render for StudioApp {
                     cx.stop_propagation();
                     return;
                 }
-                if this.layout_picker_open() { return; }
+                if this.layout_picker_open() || this.rename_open() { return; }
                 if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_some()
                     && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
                     && this.focus.is_focused(_window) {
@@ -1876,7 +1876,7 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
             // push-to-talk works whichever input has focus
             .capture_key_down(cx.listener(|this, ev, w, cx| {
-                if !this.keyboard_open() && !this.layout_picker_open() { this.voice_key_down(ev, w, cx); }
+                if !this.keyboard_open() && !this.layout_picker_open() && !this.rename_open() { this.voice_key_down(ev, w, cx); }
             }))
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
