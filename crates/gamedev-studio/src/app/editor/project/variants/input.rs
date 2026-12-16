@@ -496,7 +496,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     "mapped":stats.mapped,"faces":stats.faces,"tiled":stats.tiled,"collapsed":stats.collapsed,
                     "normals":stats.missing_normals,"partial":stats.partial})
             });
-            let trace = json!({
+            let mut trace = json!({
                 "catalog":v.shelf.as_ref().map(|s|s.sample()),"origin":v.source,
                 "previous_page":targets.contains_key("approved-prev"),"next_page":targets.contains_key("approved-next"),
                 "standalone":v.archive_only,"source":v.source.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()),
@@ -507,8 +507,6 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
                 "enlarged":v.enlarged, "pixels":view.and_then(|v|v.variant_pixels()),
-                "window_height":app.nav.window_height,
-                "stage_bottom":targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)),
                 "height":targets.get("preview").map(|b|f32::from(b.size.height)),
                 "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),
                 "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),
@@ -518,6 +516,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "maps":view.is_some_and(|v|v.variant_maps()),"grid":view.is_some_and(|v|v.variant_grid()),"live":e.connected,"seq":e.picture.as_ref().map(|p|p.seq),"unity":v.unity.as_ref().map(|u|&u.note),
                 "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });
+            trace["window_height"] = json!(app.nav.window_height);
+            trace["stage_bottom"] = json!(targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)));
             println!("MAGS_FORGE {trace}");
             targets.clear();
             if catalog {
