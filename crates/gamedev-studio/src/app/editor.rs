@@ -36,6 +36,7 @@ mod profile;
 mod project;
 mod repository;
 pub(in crate::app) mod routes;
+mod scene_dispatch;
 mod shell;
 pub mod shortcuts;
 mod tool_dock;
@@ -187,6 +188,7 @@ async fn work(
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
     preview_size: PreviewSize,
+    scene_focus: scene_dispatch::SceneFocus,
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
     let editor = EditorSession::attach(&root).await?;
@@ -356,10 +358,10 @@ async fn work(
             op=rx.recv()=>{
                 let Ok((op,start))=op else {break};
                 if rx.is_closed(){break}
+                if scene_dispatch::scoped(&op) {
+                    ensure!(save_origin(&root), "Project changed. Reconnect before selecting or framing.");
+                }
                 if let Operation::Objects(args) = &op {
-                    if args["action"] == "frame" && args.get("follow").is_some() {
-                        ensure!(save_origin(&root), "Project changed. Reconnect before following.");
-                    }
                     if EditorSession::save_dialog(args) {
                         ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
@@ -398,7 +400,8 @@ async fn work(
                     Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
-                        if let Err(error)=validate_camera_target(&mut payload,generation){Err(error)}
+                        if let Err(error)=validate_camera_target(&mut payload,generation)
+                            .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
                     }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
@@ -412,6 +415,9 @@ async fn work(
                         Ok(json!({"path":path}))
                     }.await,
                 };
+                if scene_dispatch::scoped(&op) {
+                    ensure!(save_origin(&root), "Project changed. Reconnect to refresh the selection.");
+                }
                 let transition=matches!(op,Operation::Play("enter"|"exit")|Operation::Tests) && result.is_ok();
                 tx.send(Reply::Result(op,result,start)).await?;
                 if transition { break; }
@@ -443,10 +449,13 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
             "Preview reconnected. Follow again on a fresh image."
         );
     }
-    if args["action"] == "pick" || (args["action"] == "begin" && args.get("stream").is_some()) {
+    if args["action"] == "pick"
+        || (args["action"] == "begin" && args.get("stream").is_some())
+        || (args["action"] == "frame" && args.get("follow").is_none() && args.get("stream").is_some())
+    {
         ensure!(
             args["stream"] == stream,
-            "Preview reconnected. Pick again on a fresh image."
+            "Preview reconnected. Try again on a fresh image."
         );
         if let Some(fields) = args.as_object_mut() {
             fields.remove("stream");
@@ -521,6 +530,8 @@ pub(super) struct Editor {
     rename: Option<Box<rename::Draft>>,
     tree_revision: Value,
     follow_motion: Option<(u64, u64)>,
+    scene_focus: scene_dispatch::SceneFocus,
+    scene_watch: Option<[gpui::Subscription; 2]>,
     reference: Option<Value>,
     state: Value,
     version: String,
@@ -733,6 +744,11 @@ impl Editor {
             return;
         }
         args["action"] = json!(action);
+        if action == "frame" && args.get("follow").is_none() {
+            if let Some(picture) = &self.picture {
+                args["stream"] = json!(picture.stream);
+            }
+        }
         if action == "save" && Self::untitled_scene(&self.state) {
             args["expectedEpoch"] = self.state["epoch"].clone();
         }
@@ -1334,17 +1350,18 @@ impl StudioApp {
             let backend = Arc::downgrade(&self.backend);
             let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
             let lab = e.lab.clone();
+            let scene_focus = e.scene_focus.clone();
             let save_origin = move |path: &std::path::Path| {
                 let Some(backend) = backend.upgrade() else {
                     return false;
                 };
-                match (lab.as_deref(), &owner, backend.studio()) {
-                    (Some(root), None, None) => root == path,
-                    (None, Some(owner), Some(s)) => {
-                        s.paths.root == path && owner.ptr_eq(&Arc::downgrade(&s))
-                    }
-                    _ => false,
-                }
+                let active = backend.studio();
+                scene_dispatch::same_project(
+                    path,
+                    lab.as_deref(),
+                    owner.as_ref(),
+                    active.as_ref().map(|s| (s.paths.root.as_path(), s)),
+                )
             };
             self.backend.rt.spawn(async move {
                 if let Err(error) = work(
@@ -1357,6 +1374,7 @@ impl StudioApp {
                     keys,
                     activity,
                     preview_size,
+                    scene_focus,
                     save_origin,
                 )
                 .await

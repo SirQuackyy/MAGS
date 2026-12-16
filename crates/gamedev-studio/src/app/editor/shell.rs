@@ -151,6 +151,7 @@ impl StudioApp {
             && (self.editor.lab.is_some() || self.backend.studio().is_some())
     }
     pub(in crate::app) fn editor_shell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.watch_scene_focus(w, cx);
         self.editor.windows.main = Some(w.window_handle());
         if !self.build_picker_open() {
             self.editor.leave_build_picker();

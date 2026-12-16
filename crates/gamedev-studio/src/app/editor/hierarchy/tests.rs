@@ -143,3 +143,65 @@ fn legacy_rows_stay_distinct_and_empty_snapshots_clear_all_folds() {
     assert!(t.closed.is_empty() && t.folded.is_empty() && t.scene_cursor.is_none());
     assert_eq!(t.navigate(Command::Row(false), "root"), None);
 }
+
+#[test]
+fn queued_hierarchy_frame_stays_on_the_selected_tree_pane_and_stream() {
+    for change in ["none", "pane", "tree", "camera", "selection"] {
+        let (send, ops) = async_channel::bounded(1);
+        let mut editor = Editor {
+            modern: true,
+            connected: true,
+            panel: Panel::Hierarchy,
+            tree_revision: json!(6),
+            state: json!({"revision":2,"playing":false,"treeRevision":6}),
+            picture: Some(Picture {
+                size: PreviewSize::Compact,
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(1, 1),
+                )])),
+                input: false,
+                camera_ack: Some(1),
+                transform_preview: false,
+                axes: None,
+                stream: 3,
+                seq: 42,
+                capture: now(),
+                drops: 0,
+            }),
+            link: Some(Connection {
+                root: PathBuf::new(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            ..Default::default()
+        };
+        editor.tree.rebuild(&groups(), false);
+        editor.choose_row("first", false);
+        editor.choose_row("first", true);
+        let (select, start) = ops.try_recv().unwrap();
+        let mut state = json!({
+            "selection":{"id":"first"}, "revision":3, "playing":false, "treeRevision":6
+        });
+        match change {
+            "pane" => editor.panel = Panel::Inspector,
+            "tree" => state["treeRevision"] = json!(7),
+            "camera" => editor.picture.as_mut().unwrap().stream += 1,
+            "selection" => state["selection"]["id"] = json!("second"),
+            _ => {}
+        }
+        editor.received(Reply::Result(select, Ok(state), start));
+        assert!(editor.tree.pending_select.is_none() && editor.tree.frame_after_select.is_none());
+        if change != "none" {
+            assert!(ops.is_empty(), "{change}");
+            continue;
+        }
+        let (Operation::Objects(mut frame), _) = ops.try_recv().unwrap() else {
+            panic!("missing frame after double-click")
+        };
+        assert!(validate_camera_target(&mut frame, 4).is_err());
+        assert!(validate_camera_target(&mut frame, 3).is_ok());
+        assert_eq!(frame, json!({"action":"frame","id":"first","revision":3}));
+    }
+}

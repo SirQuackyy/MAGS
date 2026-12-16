@@ -1,0 +1,143 @@
+//! Desktop-only provenance for queued selection and camera requests. Never
+//! put a project handle or an activation token on the Unity wire.
+use super::*;
+use std::path::Path;
+use std::sync::{Mutex, Weak};
+
+pub(super) fn same_project<T>(
+    root: &Path,
+    lab: Option<&Path>,
+    original: Option<&Weak<T>>,
+    current: Option<(&Path, &Arc<T>)>,
+) -> bool {
+    match (lab, original, current) {
+        (Some(disposable), None, None) => disposable == root,
+        (None, Some(owner), Some((active_root, active))) => {
+            active_root == root && owner.ptr_eq(&Arc::downgrade(active))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn scoped(op: &Operation) -> bool {
+    matches!(op, Operation::Objects(args)
+        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame")))
+}
+
+#[derive(Clone, Default)]
+pub(super) struct SceneFocus(Arc<Mutex<Option<Instant>>>);
+
+impl SceneFocus {
+    // Re-activating a window permits a new command, never one queued before
+    // a blur. The queue's existing monotonic timestamp is the dispatch ticket.
+    fn changed(&self, active: bool, at: Instant) {
+        if let Ok(mut since) = self.0.lock() {
+            *since = active.then_some(at);
+        }
+    }
+
+    pub(super) fn validate(&self, args: &Value, queued: Instant) -> Result<()> {
+        // Ordinary Frame can also originate in a detached Hierarchy.
+        if args["action"] == "frame" && args.get("follow").is_some() {
+            ensure!(
+                self.0
+                    .lock()
+                    .is_ok_and(|since| since.is_some_and(|at| at <= queued)),
+                "Scene focus changed. Use Follow again in the active window."
+            );
+        }
+        Ok(())
+    }
+}
+
+impl StudioApp {
+    pub(super) fn watch_scene_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.scene_watch.is_some() && self.editor.windows.main == Some(w.window_handle())
+        {
+            return;
+        }
+        let active = self.editor.scene_focus.clone();
+        active.changed(w.is_window_active(), Instant::now());
+        let blur = active.clone();
+        self.editor.scene_watch = Some([
+            cx.observe_window_activation(w, move |_, w, _| {
+                active.changed(w.is_window_active(), Instant::now());
+            }),
+            cx.on_blur(&self.focus, w, move |_, w, _| {
+                blur.changed(w.is_window_active(), Instant::now());
+            }),
+        ]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_follow_and_selection_reject_a_same_path_replacement() {
+        let root = Path::new("fixture");
+        let other = Path::new("another");
+        let original = Arc::new(());
+        let replaced = Arc::new(());
+        let owner = Arc::downgrade(&original);
+        for args in [
+            json!({"action":"frame","follow":true}),
+            json!({"action":"frame","follow":false}),
+            json!({"action":"frame"}),
+            json!({"action":"select"}),
+            json!({"action":"pick"}),
+        ] {
+            assert!(scoped(&Operation::Objects(args)));
+        }
+        assert!(same_project(
+            root,
+            None,
+            Some(&owner),
+            Some((root, &original))
+        ));
+        assert!(!same_project(
+            root,
+            None,
+            Some(&owner),
+            Some((root, &replaced))
+        ));
+        assert!(!same_project(
+            root,
+            None,
+            Some(&owner),
+            Some((other, &original))
+        ));
+        assert!(!same_project(root, None, Some(&owner), None));
+        assert!(same_project::<()>(root, Some(root), None, None));
+        assert!(!same_project(
+            root,
+            Some(root),
+            None,
+            Some((root, &replaced))
+        ));
+    }
+
+    #[test]
+    fn queued_follow_cannot_cross_blur_deactivation_or_reactivation() {
+        let focus = SceneFocus::default();
+        let worker = focus.clone();
+        let t = Instant::now();
+        let at = |tick| t + Duration::from_millis(tick);
+        let lock = json!({"action":"frame", "follow":true});
+        let unlock = json!({"action":"frame", "follow":false});
+        assert!(worker.validate(&lock, t).is_err());
+        focus.changed(true, at(1));
+        assert!(worker.validate(&lock, at(2)).is_ok());
+        focus.changed(false, at(3));
+        assert!(worker.validate(&lock, at(2)).is_err());
+        assert!(worker.validate(&unlock, at(4)).is_err());
+        assert!(worker.validate(&json!({"action":"frame"}), at(4)).is_ok());
+        focus.changed(true, at(5));
+        assert!(worker.validate(&lock, at(2)).is_err());
+        assert!(worker.validate(&unlock, at(6)).is_ok());
+        focus.changed(true, at(7)); // The main pane blurred into a text field.
+        assert!(worker.validate(&unlock, at(6)).is_err());
+        assert!(worker.validate(&lock, at(8)).is_ok());
+    }
+}

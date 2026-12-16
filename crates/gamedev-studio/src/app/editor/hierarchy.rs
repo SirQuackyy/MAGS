@@ -64,7 +64,7 @@ pub(super) struct Hierarchy {
     cursor: Option<usize>,
     last_query: String,
     focus_search: Option<bool>,
-    frame_after_select: Option<String>,
+    frame_after_select: Option<u64>,
     pending_select: Option<String>,
     limited: bool,
 }
@@ -360,7 +360,7 @@ impl Editor {
         }
         if self.busy {
             if frame && self.tree.pending_select.as_deref() == Some(id) {
-                self.tree.frame_after_select = Some(id.to_owned());
+                self.tree.frame_after_select = self.picture.as_ref().map(|p| p.stream);
             }
             return;
         }
@@ -374,14 +374,21 @@ impl Editor {
         self.object("select", json!({"id":id}));
         if self.busy {
             self.tree.pending_select = Some(id.to_owned());
-            self.tree.frame_after_select = frame.then(|| id.to_owned());
+            self.tree.frame_after_select = self.picture.as_ref().filter(|_| frame).map(|p| p.stream);
         }
     }
     pub(super) fn selection_receipt(&mut self, args: &Value) {
         let id = key(args);
-        let frame = self.tree.frame_after_select.as_deref() == Some(id)
-            && self.tree.pending_select.as_deref() == Some(id)
-            && key(&self.state["selection"]) == id;
+        // A double-click can span a hierarchy rebuild or camera reconnect.
+        // Selection still belongs to Unity. Never promote a late reply into
+        // an unsolicited frame of a new camera or an unrelated pane.
+        let frame = self.tree.pending_select.as_deref() == Some(id)
+            && key(&self.state["selection"]) == id
+            && self.panel == Panel::Hierarchy
+            && self.tree_revision == self.state["treeRevision"]
+            && self.tree.frame_after_select.is_some_and(|stream| {
+                self.picture.as_ref().is_some_and(|p| p.stream == stream)
+            });
         self.tree.clear_requests();
         if frame && self.state["playing"] == false {
             self.still = None;
