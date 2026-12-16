@@ -507,6 +507,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),
                 "enlarged":v.enlarged, "pixels":view.and_then(|v|v.variant_pixels()),
+                "window_height":app.nav.window_height,
+                "stage_bottom":targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)),
                 "height":targets.get("preview").map(|b|f32::from(b.size.height)),
                 "view":sample, "wire":view.is_some_and(|v|v.wireframe()), "busy":v.busy.is_some(),
                 "pending":v.history.pending.as_ref().map(|p|&p.item.sha256),

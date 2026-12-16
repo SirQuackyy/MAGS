@@ -219,10 +219,17 @@ def run(args):
         need(not any(p.is_file() for p in (root / "_Staging").rglob("*")), "Stale staging file")
         return root / target
 
+    def expanded(row):
+        height = min(304, max(206, row["window_height"] - 494))
+        return row["enlarged"] and abs(row["height"] - height) < 1
+
     if args.texture_only or args.cutout_only:
         enlarged = replay("mesh-texture", 14)
-        need(all(r["enlarged"] and r["pixels"] == [672, 436] and r["height"] == 304
+        need(all(expanded(r) and r["pixels"] == [672, 436]
                  for r in enlarged[2:10]), "Enlarged model target or dock did not follow the variant")
+        need(enlarged[9]["stage_bottom"] is not None
+             and enlarged[9]["stage_bottom"] <= enlarged[9]["window_height"] - 24,
+             "Expanded preview clipped the staging action")
         for before, after in [(1, 2), (9, 10)]:
             need(enlarged[before]["view"] == enlarged[after]["view"]
                  and enlarged[before]["sha"] == enlarged[after]["sha"], "Resize changed model or camera")
@@ -499,7 +506,7 @@ def run(args):
             moved.rename(source)
         originals[names[2]] = original_sha
     image = replay("image", 11)
-    need(all(r["enlarged"] and r["height"] == 304 for r in image[3:7])
+    need(all(expanded(r) for r in image[3:7])
          and not image[7]["enlarged"] and image[7]["height"] == 174, "Image frame size lost")
     need(image[4]["fill"] and image[5]["fill"] and not image[6]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")

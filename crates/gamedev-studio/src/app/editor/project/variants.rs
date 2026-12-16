@@ -514,7 +514,9 @@ impl StudioApp {
         };
         let selected = &set.takes[v.selected];
         let height = if v.enlarged {
-            304.
+            // Keep the variant rail and staging action in the window on a laptop.
+            // Taller displays can use the full 304-point inspection area.
+            (self.nav.window_height - 494.).clamp(206., 304.)
         } else if v.geometry.open || v.audit.is_some() {
             136.
         } else {
