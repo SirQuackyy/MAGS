@@ -314,6 +314,38 @@ fn singleton_of(class: Node<'_>, name: &str, src: &str) -> bool {
     })
 }
 
+/// Is the declaration confined to its enclosing type or file? The global
+/// short-name index cannot use those names to infer cross-layer references.
+fn local_type(n: Node<'_>, src: &str) -> bool {
+    let modifiers: Vec<_> = children(n).into_iter()
+        .filter(|c| c.kind() == "modifier").map(|c| text(c, src)).collect();
+    if modifiers.contains(&"file") {
+        return true;
+    }
+    // Keep private protected visible to derived classes. An omitted access
+    // modifier on a partial type may be supplied by another declaration.
+    if modifiers.iter().any(|m| matches!(*m, "public" | "protected" | "internal")) {
+        return false;
+    }
+    if modifiers.contains(&"private") {
+        return true;
+    }
+    if modifiers.contains(&"partial") {
+        return false;
+    }
+    // C# specification §7.4.2. Skip declaration lists and #if wrappers. Interface members
+    // and namespace-level types have different defaults.
+    let mut parent = n.parent();
+    while let Some(p) = parent {
+        match p.kind() {
+            "class_declaration" | "struct_declaration" | "record_declaration" => return true,
+            "interface_declaration" | "namespace_declaration" | "file_scoped_namespace_declaration" => return false,
+            _ => parent = p.parent(),
+        }
+    }
+    false
+}
+
 fn collect_facts(src: &str) -> FileFacts {
     let mut f = FileFacts { lines: src.lines().count(), ..Default::default() };
     let mut p = parser();
@@ -336,13 +368,8 @@ fn collect_facts(src: &str) -> FileFacts {
                     let nm = text(name, src).to_owned();
                     let class_like = matches!(n.kind(), "class_declaration" | "struct_declaration" | "record_declaration");
                     let singleton = n.kind() == "class_declaration" && singleton_of(n, &nm, src);
-                    // A nested private helper cannot be a type dependency of another
-                    // layer. Its descendants share the restriction. Keep the declarations
-                    // for local checks and statistics, and retain private protected types.
-                    let modifiers: Vec<_> = children(n).into_iter()
-                        .filter(|c| c.kind() == "modifier").map(|c| text(c, src)).collect();
-                    private_scope |= modifiers.contains(&"file")
-                        || (modifiers.contains(&"private") && !modifiers.contains(&"protected"));
+                    // Descendants inherit an enclosing type's restricted scope.
+                    private_scope |= local_type(n, src);
                     f.types.push(TypeFact { private_scope, name: nm, namespace: ns.clone(), line: line(n), lines: n.end_position().row - n.start_position().row + 1, class_like, singleton });
                 }
             }
@@ -793,6 +820,54 @@ pub(crate) mod tests {
         let blocked = |symbol: &str| r.violations.iter().any(|v| v.rule == "layer-dependency" && v.symbol == symbol);
         assert!(!blocked("Window") && !blocked("Sample"));
         assert!(blocked("Visible") && blocked("DerivedOnly"));
+    }
+
+    #[test]
+    fn implicit_nested_access_respects_the_nearest_container() {
+        let facts = collect_facts(r#"
+            namespace Example {
+                class Weather {
+                    #if UNITY_EDITOR
+                    sealed class Instance { public class Child {} }
+                    #endif
+                    struct State {}
+                    enum Stage { Ready }
+                    delegate void Callback();
+                    partial class Unknown {}
+                    internal class Shared {}
+                    public interface Contract { class Exposed {} }
+                }
+                struct Container { class Handle {} }
+                record Owner { class Hidden {} }
+                interface Api { class Visible {} }
+                file class FileOnly { public class Nested {} }
+            }"#);
+        for name in ["Instance", "Child", "State", "Stage", "Callback", "Handle", "Hidden", "FileOnly", "Nested"] {
+            assert!(facts.types.iter().any(|t| t.name == name && t.private_scope), "expected local {name}");
+        }
+        for name in ["Weather", "Container", "Owner", "Shared", "Unknown", "Exposed", "Visible"] {
+            assert!(facts.types.iter().any(|t| t.name == name && !t.private_scope), "expected visible {name}");
+        }
+    }
+
+    #[test]
+    fn private_names_neither_create_false_edges_nor_mask_real_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let cfg = preset("clean-layers").unwrap();
+        write(root, "Assets/_Project/Scripts/UI/Weather.cs",
+            "class Weather { sealed class Instance {} class SharedName {} }");
+        write(root, "Assets/_Project/Scripts/Gameplay/Audio.cs", r#"
+            class Audio {
+                public static Audio Instance { get; private set; }
+                bool Ready() => Instance != null;
+            }"#);
+        write(root, "Assets/_Project/Scripts/Gameplay/SharedName.cs", "public class SharedName {}");
+        write(root, "Assets/_Project/Scripts/Core/Consumer.cs", "class Consumer { SharedName item; }");
+        let r = analyze(root, &cfg, &CheckOptions::default()).unwrap();
+        let blocked = |s: &str| r.violations.iter().any(|v| v.rule == "layer-dependency" && v.symbol == s);
+        assert!(!blocked("Instance"), "{:?}", r.violations);
+        assert!(blocked("SharedName"), "{:?}", r.violations);
     }
 
     #[test]
