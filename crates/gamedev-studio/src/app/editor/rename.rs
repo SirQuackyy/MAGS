@@ -1,6 +1,8 @@
 //! One name draft belongs to one object in one snapshot. Retain the original
 //! selection and revision even if a later Unity poll selects a similar object.
 use super::*;
+#[cfg(debug_assertions)]
+mod check;
 use crate::widgets::{
     button,
     theme::{ACCENT, MUTED, WARN},
