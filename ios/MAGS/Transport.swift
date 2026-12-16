@@ -724,3 +724,38 @@ extension Transport {
         return page
     }
 }
+
+extension Transport {
+    func history(_ desktop:DesktopActivity,space:Workspace,journal:Journal) async throws -> [String:[DesktopActivity.Transition]] {
+        guard let hashes=desktop.pages,let cursor=desktop.cursor,cursor>0,cursor<=512*8192,
+              hashes.count==Int((cursor-1)/512)+1 else {throw Issue.invalid}
+        let key=Data((journal.file.lastPathComponent+"|"+space.scope+"|"+desktop.feed).utf8).digest
+        let dir=journal.file.deletingLastPathComponent().appendingPathComponent(key+".activity",isDirectory:true)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        var files=[String:Entry]()
+        for entry in space.visible where entry.path.hasPrefix("Docs/Studio/Events/") { files[entry.path]=entry }
+        var result=[String:[DesktopActivity.Transition]]()
+        for (i,hash) in hashes.enumerated() {
+            try Task.checkCancellation()
+            let through=min(cursor,Int64(i+1)*512)
+            let file=dir.appendingPathComponent(String(i)+".json")
+            let path="Docs/Studio/Events/"+desktop.feed+"/"+String(i)+".json"
+            guard let entry=files[path],entry.blob?.h==hash,(entry.blob?.size ?? Int.max)<=524288 else {throw Issue.stale}
+            let page:ActivityPage
+            if let data=try? Data(contentsOf:file),let cached=try? ActivityPage.verified(data,digest:hash,feed:desktop.feed,page:i,through:through){
+                page=cached
+            }else{
+                let data=try await contents(entry,in:space)
+                page=try ActivityPage.verified(data,digest:hash,feed:desktop.feed,page:i,through:through)
+                try Task.checkCancellation()
+                #if os(iOS)
+                try data.write(to:file,options:[.atomic,.completeFileProtection])
+                #else
+                try data.write(to:file,options:.atomic)
+                #endif
+            }
+            for event in page.events {if let id=event.idea {result[id,default:[]].append(event)}}
+        }
+        return result.mapValues {Array($0.reversed())}
+    }
+}

@@ -190,6 +190,7 @@ pub(crate) fn batch_available() -> Result<bool> {
 
 mod verification;
 mod workers;
+pub(crate) mod prewarm;
 
 struct PendingRequest(PathBuf);
 impl Drop for PendingRequest {
@@ -292,6 +293,9 @@ impl UnityBridge {
             if self.is_busy() || self.project.join("Temp/UnityLockfile").exists() {
                 bail!("Unity Editor is busy or the worktree is locked. Wait for this Editor to finish importing.");
             }
+        }
+        if prewarm::starting(&self.project){
+            bail!("The licensed Unity worker is starting for this checkout. Wait for AgentBridge to connect.");
         }
         if opts.allow_batch {
             return self.call_batch(command, args, opts).await;

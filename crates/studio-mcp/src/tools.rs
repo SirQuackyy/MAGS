@@ -266,7 +266,9 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 let scope = s(&a, "scope").unwrap_or("all");
                 let mut out = json!({ "stats": stats });
                 if matches!(scope, "symbols" | "all") {
-                    out["symbols"] = json!(idx.search_symbols(q, s(&a, "kind"), limit)?);
+                    let hits=idx.search_symbols(q, s(&a, "kind"), limit)?;
+                    out["serializedComponents"]=json!(idx.bindings(&hits,limit)?);
+                    out["symbols"]=json!(hits);
                 }
                 if matches!(scope, "gdd" | "all") {
                     out["gdd"] = json!(idx.search_gdd(q, limit)?);

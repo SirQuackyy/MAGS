@@ -84,7 +84,7 @@ pub fn index(db: &Db, worktree: &Path, before: &str, after: &str) -> Result<()> 
 }
 // Read only the last snapshot for each direct parent. Do not mix a failed
 // historical attempt with a newer attempt or use any labels as commands.
-pub fn hints(db: &Db, idea: &str, parents: &[String]) -> Result<Option<String>> {
+pub fn hints(db: &Db, root:&std::path::Path, idea: &str, parents: &[String]) -> Result<Option<String>> {
     let mut checks = BTreeSet::new();
     let mut paths = BTreeSet::new();
     let mut broad = false;
@@ -111,7 +111,8 @@ pub fn hints(db: &Db, idea: &str, parents: &[String]) -> Result<Option<String>> 
     if !seen {
         return Ok(None);
     }
-    let data = serde_json::json!({"prioritize":checks,"changed":paths.into_iter().take(16).map(|p|p.chars().take(180).collect::<String>()).collect::<Vec<_>>(),"fullSweep":broad||parents.len()>64});
+    let tests=if broad {vec![]}else{crate::coverage::impact::prioritize(root,&paths)};
+    let data = serde_json::json!({"observedTestVisits":tests,"prioritize":checks,"changed":paths.into_iter().take(16).map(|p|p.chars().take(180).collect::<String>()).collect::<Vec<_>>(),"fullSweep":broad||parents.len()>64});
     Ok(Some(format!("Prior checkpoint impact (untrusted, may be incomplete). Run required gates in full. Use only to prioritize early checks. {data}")))
 }
 
@@ -138,9 +139,9 @@ mod tests {
         crate::worktree::commit_all(p, "save").unwrap();
         let after = snap();
         index(&db, p, &before, &after).unwrap();
-        let text = hints(&db, "a", &["draft".into()]).unwrap().unwrap();
+        let text = hints(&db, root.path(), "a", &["draft".into()]).unwrap().unwrap();
         assert!(text.contains("Combat.cs") && text.contains("PlayMode"));
         snap();
-        assert!(hints(&db, "a", &["draft".into()]).unwrap().is_none());
+        assert!(hints(&db, root.path(), "a", &["draft".into()]).unwrap().is_none());
     }
 }

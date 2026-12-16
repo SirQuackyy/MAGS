@@ -6,6 +6,8 @@ pub mod admission;
 pub mod artifacts;
 pub mod knowledge;
 pub mod project;
+mod similarity;
+pub(crate) mod load;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -105,6 +107,7 @@ pub fn estimate(dag: &Dag, history: &BTreeMap<String, Vec<u64>>) -> Estimate {
     let mut desc: HashMap<String, HashSet<String>> = HashMap::new();
     let mut next = HashMap::new();
     let mut previous = HashMap::new();
+    let mut related=similarity::Similar::default();
     let mut seed = 0x4547767828u64;
     let mut draws = [0u64; 128];
     let mut sampled = true;
@@ -143,6 +146,10 @@ pub fn estimate(dag: &Dag, history: &BTreeMap<String, Vec<u64>>) -> Estimate {
             if let Some(prior) = previous.insert(key, id.clone()) {
                 result.duplicate_pairs.push((prior, id.clone()));
             }
+        }
+        for peer in related.add(id,&format!("{} {}",n.title,n.detail)) {
+            let pair=(peer,id.clone());
+            if !result.duplicate_pairs.contains(&pair){result.duplicate_pairs.push(pair)}
         }
         result.edges += n.deps.len();
         let mut values = [0u64; 128];

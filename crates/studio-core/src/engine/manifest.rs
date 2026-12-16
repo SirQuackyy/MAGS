@@ -1,5 +1,6 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
+mod rehearsal;
 use super::*;
 use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
@@ -665,6 +666,7 @@ impl Studio {
                 (!file.id().is_zero()).then(|| file.id().to_string()),
             );
         }
+        ensure!(!input.scope.read_only || (changes.is_empty() && assets.is_empty()), "Read-only handoff review changed its inputs");
         for path in &input.scope.required_files {
             blob(&r, head.id(), path)?;
         }
@@ -731,7 +733,11 @@ impl Studio {
             n.status,
             summary,
             Some(&serde_json::to_string(&d)?),
-        )
+        )?;
+        if let Err(e)=self.rehearse(id){
+            self.log(Level::Warn,"preflight",format!("Preview unavailable for {id}. Full checks remain required. {e}"));
+        }
+        Ok(())
     }
 }
 
@@ -758,6 +764,7 @@ mod tests {
             targets: vec![FILE.into()],
             required_files: vec![FILE.into()],
             checks: vec!["changed-files".into()],
+            ..Default::default()
         };
         let mut later = bp.tasks[0].clone();
         later.id = "later".into();

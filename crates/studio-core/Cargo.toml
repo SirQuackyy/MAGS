@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk"] }
 tempfile.workspace = true
 studio-proc.workspace = true
 studio-templates.workspace = true

@@ -11,6 +11,8 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS agent_assignments(seq INTEGER PRIMARY KEY,identity TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS by_agent ON agent_assignments(identity,seq)")?;
     if !current {
         c.execute_batch(include_str!("store.sql"))?;
     }
@@ -54,6 +56,29 @@ impl Db {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows.join("\n").chars().take(6000).collect())
+        })
+    }
+    // Bind the configured agent to an actual running transition. A replayed
+    // start cannot teach the estimator twice or reattribute a failed attempt.
+    pub(crate) fn agent_history(&self,idea:&str,task:&str,identity:&str)->Result<Option<(u64,u64)>>{
+        self.with(|c|{
+            c.execute("INSERT OR IGNORE INTO agent_assignments(seq,identity)
+              SELECT seq,?3 FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='running' ORDER BY seq DESC LIMIT 1",params![idea,task,identity])?;
+            let mut stmt=c.prepare("SELECT e.state,e.at_ms-s.at_ms FROM agent_assignments a
+              JOIN workflow_events s ON a.seq=s.seq JOIN workflow_events e ON e.seq=(
+              SELECT t.seq FROM workflow_events t WHERE t.idea=s.idea AND t.task=s.task AND t.kind='task'
+              AND t.seq>s.seq AND t.state<>'awaiting-review' ORDER BY t.seq LIMIT 1)
+              WHERE a.identity=? AND e.state IN ('done','failed') AND e.at_ms>=s.at_ms ORDER BY s.seq DESC LIMIT 128")?;
+            let rows=stmt.query_map([identity],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?;
+            let mut total=0u64;let mut times=Vec::new();
+            for row in rows{
+                let (state,elapsed)=row?;
+                total+=1;
+                if state=="done"{times.push(elapsed as u64)}
+            }
+            if total<3||times.is_empty(){return Ok(None)}
+            times.sort_unstable();
+            Ok(Some(((times.len() as u64+1)*100/(total+2),times[times.len()/2])))
         })
     }
     pub fn timing_history(&self) -> Result<BTreeMap<String, Vec<u64>>> {

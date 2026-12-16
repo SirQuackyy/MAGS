@@ -27,6 +27,7 @@ impl FeatureBlueprint {
             ));
         }
         self.resolve_staged_reviews()?;
+        self.expand_reviews()?;
         let mut owners = BTreeSet::new();
         let mut outputs = BTreeSet::new();
         for t in &self.tasks {

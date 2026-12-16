@@ -798,7 +798,7 @@ struct ReviewIndex {
         desktop.reduce(0) { $0 + $1.items.filter { $0.gate=="awaiting-approval" || ($0.mergeBlocked && $0.gate=="approved") }.count }
     }
     static func sources(_ space:Workspace) -> [Entry] {
-        space.visible.filter { $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
+        space.visible.filter { $0.path.hasPrefix("Docs/Studio/Events/") || $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
     func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
@@ -868,7 +868,9 @@ struct DesktopActivity: Decodable, Identifiable {
     let items: [Run]
     var removed:[String]? = nil
     var cursor:Int64? = nil
+    var pages:[String]? = nil
     struct Transition:Decodable {
+        var idea:String? = nil
         let seq,at:Int64
         let kind,state:String
         let task:String?
@@ -2042,5 +2044,26 @@ struct PreferenceCache:Codable {
     }
     mutating func receive(_ page:PreferencePage,feed:String) {
         if page.revision >= (pages[feed]?.revision ?? 0) {pages[feed]=page}
+    }
+}
+
+// Each phone commits a verified page before considering its cursor delivered.
+// A crash before the atomic write replays the same page on the next sync.
+struct ActivityPage:Decodable {
+    let feed:String
+    let page:Int
+    let through:Int64
+    let events:[DesktopActivity.Transition]
+    static func verified(_ data:Data, digest:String, feed:String, page:Int, through:Int64) throws -> ActivityPage {
+        guard data.count<=524288,data.digest==digest,page>=0,page<8192 else { throw Issue.invalid }
+        let value=try JSONDecoder().decode(Self.self,from:data)
+        var last=Int64(page)*512
+        guard value.feed==feed,value.page==page,value.through==through,through>last,through<=last+512,value.events.count<=512 else {throw Issue.invalid}
+        for event in value.events {
+            guard event.at>=0,event.seq>last,event.seq<=through,let id=event.idea,!id.isEmpty,id.count<=128,
+                  event.state.count<=48,event.kind.count<=24,(event.task?.count ?? 0)<=128 else {throw Issue.invalid}
+            last=event.seq
+        }
+        return value
     }
 }

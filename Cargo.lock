@@ -6283,6 +6283,7 @@ dependencies = [
  "studio-media",
  "studio-proc",
  "studio-templates",
+ "sysinfo",
  "tauri-winrt-notification",
  "tempfile",
  "thiserror 2.0.21",

@@ -66,8 +66,10 @@ pub fn related(db: &Db, idea: &str, n: &TaskNode) -> Result<String> {
             }
         }
     }
+    let documents=docs.iter().map(|(_,_,t,d,_,_)|terms(&format!("{t} {d}"))).collect::<Vec<_>>();
+    let vector=similarity::semantic(&q,&documents);
     let mut scores = BTreeMap::new();
-    for mut channel in channels {
+    for mut channel in channels.into_iter().chain([vector]) {
         channel.sort_by_key(|v| std::cmp::Reverse(v.0));
         for (i, (_, k)) in channel.into_iter().enumerate() {
             *scores.entry(k).or_insert(0usize) += 100000 / (61 + i);
