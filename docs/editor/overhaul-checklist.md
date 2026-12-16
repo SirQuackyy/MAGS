@@ -8,7 +8,7 @@ The reference is the graphite and cobalt design. Keep Studio as the default layo
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 61 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 62 and the earlier review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -88,7 +88,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
-Of 74 bindings, 61 have partial Mac input evidence. The other 13 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
+Of 74 bindings, 63 have partial Mac input evidence. The other 11 have exclusion, wrong-focus or disabled-state checks only. Coordinated Workspace writes, full conflict recovery and independent service receipts still require the redesigned flows. Live cloud, a signed phone, native Windows and native Linux remain open.
 
 ## All 28 work items
 
@@ -182,12 +182,13 @@ The opt-in GPUI editor reuses StudioApp, project routing, Tokio and the existing
 
 Menus, command search, tooltips and editor input use a shared registry. Text history, simulated composition, profile overrides and compatible read-only Unity bindings have local evidence.
 
+- [x] Search by command or current shortcut, use mouse and keyboard filters, keep a marked input separate and discard a pending swap.
 - [x] Edit shortcut drafts, swap conflicting bindings, protect Undo, discard, save, restart and reset. Import supported Unity rows and list individual skipped rows without changing the source profile.
 - [ ] Exercise actual IMEs, non-US layouts, reserved chords, modal precedence and a second focused window on each OS.
 
 **Acceptance**  One invocation per key, correct field history, role and OS restrictions, discoverable shortcuts and profile persistence.
 
-**Evidence**  combined64/keyboard/second-replay.log · text1.log · profile-schema.log · test-float.log
+**Evidence**  combined64/studio68/shortcut_find.log · combined64/keyboard/second-replay.log · text1.log · profile-schema.log · test-float.log
 
 ### M06 · Docking and layouts
 
@@ -242,13 +243,14 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 
 Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session copy/paste and duplicate each have scoped evidence. Rect remains a fallback. All six fly directions and boost, alternate pan and dolly, focus loss, Esc and mouse-up were tested in the Mac window.
 
+- [x] Use F2 in Hierarchy and Project. Exercise draft cancellation and Unity Undo for a prefab, then use Return and Escape during a Project asset move review.
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
 - [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
 - [ ] Test a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus. Repeat menu history with an active native drag.
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -321,6 +323,7 @@ Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and que
 
 Use **Find file** to filter a proposed repair by path. The desktop keeps the original file indices, separates local edits bound for backup and shows old and new line numbers. Changes only and Full patch never change the proposed bytes. Returning to the full file list is required before confirmation. Changing display mode, page or file search clears any pending confirmation.
 
+- [x] Check stale phone proof and pin inside the write transaction. Verify private file revert, recheck and reviewed merge. Protect the private Quick Edit checkout and respect repository hooks in disposable Git tests.
 - [x] In a disconnected GPUI fixture, compare code in the Workflows dock. Move between pages, filter by file, change comparison layout and return with Escape. Confirm that earlier approval intent was cleared.
 
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
@@ -337,7 +340,7 @@ Architecture checks use separate Git snapshots, including the named integration 
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
+**Evidence**  impact54/core62c.log · scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
 
 ### M14 · Tool discovery and direct use
 
@@ -367,6 +370,7 @@ Local tests reached both scan limits and restored an image from a Git LFS object
 
 Project now shows the imported Unity thumbnail in the dock and on the selected tile. On a capable attached Editor, choose **Move…**, enter a destination, then check the thumbnail, original path, new path and Unity ID. Escape cancels. **Move in Unity** uses a single reviewed plan. Newly starred Unity assets follow the GUID across moves. A material rename and a referenced prefab move passed on Mac with the live Scene still visible.
 
+- [x] Extend and toggle a Project selection in filtered order while keeping one primary preview. Refuse a grouped move. Compare red, green, blue and alpha in Forge, preserve the selected channel across A/B and keep the approved output in color.
 - [x] On a Mac with Unity offline, follow a uniquely identified moved model and ignore the replacement at its old path. Leave ambiguous IDs unresolved. Recheck after restoring the original, unpin a missing model and reopen older path-only bookmarks. The offline lookup requires a complete index of at most 4,096 files. It only reads identity headers.
 - [x] Download one reviewed object from a disposable local bare Git LFS origin to cache and verify the result while preserving local edits.
 - [x] Compare opaque, masked and translucent embedded GLB base maps in Forge. Verify the material alpha, double-sided flag, binary chunk and approved bytes. Intersecting translucent surfaces use approximate ordering.
@@ -387,7 +391,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  combined64/dev69a/project_selection.log · combined64/dev69a/forge.log · combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -395,6 +399,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
+- [x] Inspect the loudest sample, first overloaded frame and overlapping voice cues. Jump to a selected region, invalidate a changed recording and reopen the mix through a silent output.
 - [x] Compare built-in and saved lighting presets on the same local material study. Pin one side, lock exposure, adjust the sun and reset. The cached Scene and project files stayed unchanged.
 - [ ] Preview applied lighting presets through the same Unity camera at matched exposure. Verify linked instances, overrides, restore, application and separate baking.
 - [x] Drag the saved storyboard playhead across cuts, inspect the scheduled blend range and cue markers, stop at the final frame, step backwards and handle a missing board. Verify that switching to the palette releases the timeline controls.
@@ -407,7 +412,7 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -430,6 +435,7 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 
 Transfer compares incoming and outgoing committed files against a shared Git base. It distinguishes divergence, missing upstream, dirty files and unknown Unity state. No fetch, pull, push, sync or restore was executed by this preview.
 
+- [x] Check isolated Git and LFS previews, external helper refusal, replaced locks, lost save acknowledgements and an already staged index in disposable Git tests.
 - [x] Review a missing LFS object by its branch, commit, full digest, size and origin. Refuse changed targets, unsupported configuration, damaged download and cache replacement. Independently recheck the saved object.
 - [x] Open Git save point from Workspace or the palette. Inspect text and binary changes, cancel, refuse a changed file and confirm the new candidate. Check the actual parent, tree and committed LFS pointer with a private preview cache.
 - [ ] Preview each Fetch, Pull, Push, Sync and Restore operation with project, branch, changed files and data loss risk.
@@ -438,7 +444,7 @@ Transfer compares incoming and outgoing committed files against a shared Git bas
 
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
-**Evidence**  combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
@@ -446,13 +452,14 @@ Transfer compares incoming and outgoing committed files against a shared Git bas
 
 Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. Recovery copies, a merged draft, conditional writes and crash recovery remain open.
 
+- [x] Compare the three Git stages and metadata. Export six verified versions privately, leave the index and HEAD unchanged and refuse stale metadata without creating a backup.
 - [ ] Keep conflicts inside Workspace. Compare base, local and incoming hashes with text, binary and asset/meta previews.
 - [ ] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement.
 - [ ] Make conditional writes. Reopen a stale conflict, simulate crashes and reconcile a lost acknowledgement without replay.
 
 **Acceptance**  Resolve text and binary races without data loss. Recover after a lost reply and crash. Stale base reopens the conflict.
 
-**Evidence**  scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
+**Evidence**  combined64/studio68/recovery_save.log · combined64/studio68/recovery_stale.log · scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
 
 ### M20 · Service controls and cloud jobs
 
@@ -472,14 +479,15 @@ A local SQLite record reserves each desktop request before dispatch. Tests cover
 
 **Partial** · Depends on M12 M19 M20 · Reference pages 04,05,07,08,09
 
-Companion 60 passed an unsigned simulator build, 42 Swift checks and six JavaScript checks. The compiled desktop tool map matched the app bundle. Companion 59 adds specialist assignments and failed-work diagnostics. It refreshes reviews after save points and retains project-base checks and reasons for restricted reviews. It includes earlier review routes, grouped conflict handling, code comparison and scoped preference sync. The integrated simulator build and local contract tests passed. Local verification covers the merge report, digest-bound approval, lost responses, cloud and desktop devlog request shapes, protected media selection and the 66-panel browser. The cloud transport was injected. Live service and signed-device behavior remain open.
+Companion 62 passed an unsigned simulator build, 42 Swift checks and six JavaScript checks. The compiled desktop tool map matched the app bundle. Companion 59 adds specialist assignments and failed-work diagnostics. It refreshes reviews after save points and retains project-base checks and reasons for restricted reviews. It includes earlier review routes, grouped conflict handling, code comparison and scoped preference sync. The integrated simulator build and local contract tests passed. Local verification covers the merge report, digest-bound approval, lost responses, cloud and desktop devlog request shapes, protected media selection and the 66-panel browser. The cloud transport was injected. Live service and signed-device behavior remain open.
 
+- [x] Build Companion 62 for an unsigned arm64 simulator and compare the packaged tool map with desktop. Run the local Swift and JavaScript contract suites.
 - [ ] Pair a signed device in a disposable workspace. Exercise the [phone matrix](phone-parity.md) including a blocked merge, revised diff, approval, lost acknowledgement and one local commit after reconnect.
 - [ ] Test independent jobs with the desktop offline and confirm one receipt per action.
 
 **Acceptance**  Signed device and desktop agree on hashes, selected workspace and retries. If services unavailable, record partial evidence explicitly.
 
-**Evidence**  combined64/swift61.log · combined64/phone61/verified.exit · combined64/swift.log · pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
+**Evidence**  combined64/swift62.log · combined64/phone62/verified.exit · combined64/swift61.log · combined64/phone61/verified.exit · combined64/swift.log · pages62/swift.log · pages62/phone/simulator.log · impact54/swift57.log · impact54/phone57/simulator.log · scene30/companion20/contracts.log · scene30/companion20/build.log · scene30/companion28/contracts.log · scene30/companion28/build.log · review36/companion43/contracts.log · review36/companion43/build.log · phone48/contracts.log · phone48/adapter2.log · phone48/ios4.log · phone48/device.log
 
 ### M22 · Build Profiles, permissions and parity
 
@@ -499,7 +507,7 @@ The dock keeps Scene visible while selecting a build destination. The six-target
 
 **Partial** · Depends on M08K M09 M16 M22 · Reference pages 01–16
 
-60 Mac rows have partial input evidence. The other 14 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
+63 Mac rows have positive but partial input evidence. The other 11 cover guards only. A refused event is not evidence that the intended operation runs. New checks cover creation and Undo, Project and Console search, silent shot timing, movie samples and Music controls. The evidence table distinguishes native input from physical device verification. Navigation tests cover K32 through K40 on macOS.
 
 Space controls the native audio decoder in focused Review. Left and Right switch versions. A silent WAV held its position while paused, resumed and stopped on switching. Space after returning to Scene did not restart it.
 
@@ -517,13 +525,14 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 At `0b8df5c` the locked offline workspace run passed 1,645 tests with 19 ignored and zero failures. The real GPU comparison and local Git LFS client checks passed separately. Unity passed 10 EditMode and four PlayMode cases both in batch and through the attached Editor. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file, scene and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#pages62) separates these checks from Unity, device and service acceptance.
 
+- [x] Run the locked Mac workspace at ec219da. Record 1,719 passed, zero failed and 19 ignored. Repeat interrupted Lighting and Timeline drag checks in isolated windows and retain both results.
 - [x] Run the locked Mac workspace suite on 12b012f. Record 1,685 passed, zero failures and 19 ignored. Run four Metal and CPU material tests and 20 Git tests separately, including a local bare LFS origin.
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  impact54/studio67-tests.log · combined64/studio67-replay.log · combined64/rename-unity/retest.log · impact54/studio66-tests.log · combined64/studio66-lfs.log · impact54/studio66-paint.log · combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  impact54/studio68b-tests.log · combined64/studio68-alone.log · impact54/studio67-tests.log · combined64/studio67-replay.log · combined64/rename-unity/retest.log · impact54/studio66-tests.log · combined64/studio66-lfs.log · impact54/studio66-paint.log · combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 
@@ -600,7 +609,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Before and after values, text diff, candidate checks and branch destination.
 
-**Current evidence**  Companion 60 retains review refresh after save points, project-base checks, grouped repairs and code comparison. The earlier Companion 48 fixture displays the reviewed revisions, blocked checks and changed files. Disposable engine tests verify exact parents and refuse stale offers. The desktop review stays beside Scene and can expand for larger changes. The combined run with a paired phone remains open.
+**Current evidence**  Companion 62 retains review refresh after save points, project-base checks, grouped repairs and code comparison. The earlier Companion 48 fixture displays the reviewed revisions, blocked checks and changed files. Disposable engine tests verify exact parents and refuse stale offers. The desktop review stays beside Scene and can expand for larger changes. The combined run with a paired phone remains open.
 
 - [ ] Show base, candidate and target. Pair each check with a tested revision and provide a failure jump. Keep local merge, revert and remote publication separate.
 - [ ] Advance the branch during review. Expire previous checks, block the stale merge and test merge and revert in a disposable checkout.
@@ -902,11 +911,11 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial · combined64/keyboard/acceptance/input.log · Disabled and wrong-focus Save As with no chooser |
 | K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | partial · combined64/rename-unity/native1/input.log · Attached Hierarchy F2, cancel, rename, Ctrl+Z and Ctrl+Shift+Z on one of two same-name prefabs. ID and pose survived reopen. |
+| K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | partial · combined64/rename-unity/native1/input.log · Attached prefab rename, cancellation, native Undo and Redo. combined64/assetkey/dev69a.log · Project F2, Mac Return, draft and review Escape, extension and GUID preserved after path reuse. |
 | K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · final9-child.log · Both modifiers created a child of the selected lantern. One Unity Undo per child. Project focus rejected creation. |
-| K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | guard only · combined64/studio67/keyboard_guards/input.log · Shift+click on a non-selectable control does not extend Hierarchy or Project selection. |
-| K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | guard only · combined64/studio67/keyboard_guards/input.log · Ctrl/Cmd+click on a non-selectable control does not toggle item selection. |
+| K17 | Hierarchy / Project · Select or extend range | Shift+Click | Shift+Click | Limit range to current list or tree. | partial · combined64/dev69a/project_selection/input.log · Project Shift-click range, filtered order, additive range and primary preview. Hierarchy group selection remains open. |
+| K18 | Hierarchy / Project · Toggle selection | Ctrl+Click | Cmd+Click | Preserve active object and validate mixed values. | partial · combined64/dev69a/project_selection/input.log · Project Ctrl/Cmd-click toggle, empty selection and multiple-file move guard. Hierarchy group selection remains open. |
 | K19 | Hierarchy / Project · Navigate rows / branches | Arrow keys | Arrow keys | Up and down select rows. Left and right collapse or expand. Respect text caret. | partial · hierarchy1.log and lower4.log · Collapsed children, four directions in Hierarchy and Up/Down wrapping on a single Project result. Multi-page navigation needs input evidence. Right moved from the model to audio in project49/integrated/first.log. |
 | K20 | Hierarchy / Project · Reveal / open selection | Double-click | Double-click | Frame scene objects or open the correct asset editor. | partial · hierarchy1.log · first lantern double-click Frame in 135 ms. Asset editor routing open. |
 | K21 | Scene · View tool | Q | Q | Switch tools only while not flying, typing or playing. | partial · input-c.log tool state |

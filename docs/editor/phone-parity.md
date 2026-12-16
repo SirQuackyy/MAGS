@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**16 December 2026 · engine-redesign · Companion 0.4.0 build 61**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 62**
+
+Local integration `0446d8f1f31c225bf9e8308a3b084a3592acad08` incorporates the mobile workflow branch through `a7de837365d8ed80b93bc98136037638bbf4af31`. The iOS sources matched that commit. The local run covered 42 Swift groups and six JavaScript tests, followed by an unsigned arm64 simulator build and a byte comparison of the desktop and app tool maps. See `combined64/swift62.log` and `combined64/phone62/verified.exit`.
+
+The desktop core tests at `b40a8fe` reject replaced verification records, branch and policy changes, outstanding reviews, local merge hooks and stale tickets. A private file revert invalidates both approval paths until it passes the queue again. This is local evidence. Independent phone installation, live paired review and service delivery remain open.
+
+## Previous build 61 coverage
 
 Integration `8cd13d2e88f105bb935d345cf5802e7bee7bd970` includes `c76f581a353a05efc2959f03e11cdc5cb364b20b`. The iOS sources matched that pinned revision. The local Swift checks passed 42 cases and JavaScript passed six. The unsigned arm64 simulator build carried version 61 and the same tool map as the desktop. The checks do not establish paired phone approval, installation or cloud delivery. See `combined64/swift61.log` and `combined64/phone61/verified.exit`.
 
