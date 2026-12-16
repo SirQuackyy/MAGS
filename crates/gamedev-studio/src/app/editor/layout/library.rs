@@ -141,6 +141,8 @@ struct Form {
     shelf: Option<Shelf>,
     selected: usize,
     rename: Option<usize>,
+    remove: Option<usize>,
+    scroll: gpui::ScrollHandle,
     error: Option<String>,
     focus: bool,
 }
@@ -156,6 +158,8 @@ impl Library {
 enum Action {
     Save,
     Rename(usize),
+    ReviewRemoval(usize),
+    ConfirmRemoval(usize),
     Apply(usize),
     Preset(Mode),
     Revert,
@@ -186,13 +190,22 @@ impl StudioApp {
             else {
                 return;
             };
+            // Confirmation is pointer-explicit. A repeated Enter from the name
+            // field must never commit a removal or load another snapshot.
+            if form.remove.is_some() && !matches!(ev, InputEvent::Cancel) {
+                return;
+            }
             let action = match ev {
                 InputEvent::Cancel => Action::Cancel,
                 InputEvent::Nav(delta) => {
                     let n = form.shelf.as_ref().map_or(0, |s| s.rows.len());
+                    if form.rename.is_some() {
+                        return;
+                    }
                     if n > 0 {
                         form.selected =
                             (form.selected as i32 + delta).rem_euclid(n as i32) as usize;
+                        form.scroll.scroll_to_item(form.selected);
                     }
                     cx.notify();
                     return;
@@ -217,6 +230,8 @@ impl StudioApp {
             shelf,
             selected: 0,
             rename: None,
+            remove: None,
+            scroll: gpui::ScrollHandle::new(),
             error,
             focus: true,
         });
@@ -229,8 +244,35 @@ impl StudioApp {
             return;
         };
         cx.notify();
+        if form.remove.is_some() && !matches!(action, Action::Cancel | Action::ConfirmRemoval(_)) {
+            return;
+        }
         match action {
             Action::Cancel => (),
+            Action::ReviewRemoval(i) => {
+                if form.rename.is_none()
+                    && form.shelf.as_ref().is_some_and(|s| s.rows.get(i).is_some())
+                {
+                    form.remove = Some(i);
+                    form.error = None;
+                }
+                return;
+            }
+            Action::ConfirmRemoval(i) => {
+                let Some(shelf) = form.shelf.as_ref() else {
+                    return;
+                };
+                if form.remove != Some(i) || shelf.rows.get(i).is_none() {
+                    return;
+                }
+                let mut next = shelf.clone();
+                next.rows.remove(i);
+                if !Library::path().is_some_and(|p| shelf.commit(&p, &next).is_ok()) {
+                    form.error = Some("Cannot remove. Reopen Layouts to check for changes.".into());
+                    return;
+                }
+                e.message = "Saved copy removed. Current layout retained.".into();
+            }
             Action::Save => {
                 let Some(shelf) = &form.shelf else { return };
                 let mut next = shelf.clone();
@@ -364,6 +406,8 @@ impl StudioApp {
         }
         let selected = form.selected;
         let rename = form.rename;
+        let remove = form.remove;
+        let scroll = form.scroll.clone();
         let input = form.input.clone();
         let error = form.error.clone();
         let entries = form
@@ -381,6 +425,7 @@ impl StudioApp {
         };
         let mut items = div()
             .id("named-layout-list")
+            .track_scroll(&scroll)
             .flex()
             .flex_col()
             .gap_1()
@@ -490,47 +535,88 @@ impl StudioApp {
                     .child(label(format!("{} / {MAX_SAVES}", entries.len())).text_xs()),
             )
             .child(items)
-            .child(
-                row()
-                    .child(div().flex_1().min_w_0().child(input))
-                    .child(action_button(
-                        "save-layout",
-                        if rename.is_some() {
-                            "Rename"
-                        } else {
-                            "Save as"
-                        },
-                        ACCENT,
-                        Action::Save,
-                        cx,
-                    )),
+            .when_some(
+                remove.and_then(|i| entries.get(i).map(|row| (i, row))),
+                |d, (i, row)| {
+                    d.child(div().text_sm().text_color(rgb(WARN)).child(format!(
+                        "Remove “{}” from this device? Your current layout will stay open.",
+                        row.name
+                    )))
+                    .child(
+                        shell::row()
+                            .child(action_button(
+                                "cancel-removal",
+                                "Keep layout",
+                                MUTED,
+                                Action::Cancel,
+                                cx,
+                            ))
+                            .child(action_button(
+                                "confirm-removal",
+                                "Remove saved copy",
+                                WARN,
+                                Action::ConfirmRemoval(i),
+                                cx,
+                            )),
+                    )
+                },
             )
+            .when(remove.is_none(), |d| {
+                d.child(
+                    row()
+                        .child(div().flex_1().min_w_0().child(input))
+                        .child(action_button(
+                            "save-layout",
+                            if rename.is_some() {
+                                "Rename"
+                            } else {
+                                "Save as"
+                            },
+                            ACCENT,
+                            Action::Save,
+                            cx,
+                        )),
+                )
+            })
             .when_some(error, |d, text| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(text))
             })
-            .child(
-                label("↑ ↓ select · Enter opens a saved layout or saves a new name · Esc closes")
+            .when(remove.is_none(), |d| {
+                d.child(
+                    label(
+                        "↑ ↓ select · Enter opens a saved layout or saves a new name · Esc closes",
+                    )
                     .text_xs(),
-            )
-            .child(
-                row()
-                    .child(action_button(
-                        "reset-layout",
-                        "Reset current",
-                        MUTED,
-                        Action::Reset,
-                        cx,
-                    ))
-                    .when(self.editor.library.previous.is_some(), |d| {
-                        d.child(action_button(
-                            "undo-layout",
-                            "Undo layout change",
-                            ACCENT,
-                            Action::Revert,
+                )
+                .child(
+                    row()
+                        .child(action_button(
+                            "reset-layout",
+                            "Reset current",
+                            MUTED,
+                            Action::Reset,
                             cx,
                         ))
-                    }),
-            );
+                        .when(self.editor.library.previous.is_some(), |d| {
+                            d.child(action_button(
+                                "undo-layout",
+                                "Undo layout change",
+                                ACCENT,
+                                Action::Revert,
+                                cx,
+                            ))
+                        })
+                        .when(!entries.is_empty() && rename.is_none(), |d| {
+                            d.child(div().flex_1()).child(action_button(
+                                "remove-layout",
+                                "Remove…",
+                                WARN,
+                                Action::ReviewRemoval(selected),
+                                cx,
+                            ))
+                        }),
+                )
+            });
         Some(
             div()
                 .absolute()

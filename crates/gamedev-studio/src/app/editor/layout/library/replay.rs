@@ -73,6 +73,25 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "reset-layout",
             "finish",
         ],
+        Ok("remove") => &[
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "remove-layout",
+            "enter",
+            "cancel-removal",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "down",
+            "remove-layout",
+            "confirm-removal",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "escape",
+            "finish",
+        ],
         _ => return,
     };
     for (i, &step) in steps.iter().enumerate() {
@@ -92,6 +111,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "error":form.and_then(|f|f.error.as_deref()),"palette":app.palette_open,
                 "selected":form.map(|f|f.selected),"renaming":form.and_then(|f|f.rename),
                 "name":input.read(cx).text, "previous":e.library.previous.is_some(),
+                "remove":form.and_then(|f|f.remove),
                 "n":form.and_then(|f|f.shelf.as_ref()).map(|s|s.rows.len())});
             println!("MAGS_LAYOUT {state}");
             let hit = e.lab_targets.borrow_mut().remove(step);
@@ -104,7 +124,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
         if matches!(
             step,
-            "layout-playtest" | "save-layout" | "rename-first" | "undo-layout" | "reset-layout"
+            "remove-layout"
+                | "cancel-removal"
+                | "confirm-removal"
+                | "layout-playtest"
+                | "save-layout"
+                | "rename-first"
+                | "undo-layout"
+                | "reset-layout"
         ) && hit.is_none()
         {
             break;

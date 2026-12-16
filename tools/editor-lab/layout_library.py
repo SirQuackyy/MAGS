@@ -52,7 +52,13 @@ def run(args):
             or restore[17]["mode"] != "Playtest" or restore[17]["previous"]
             or not restore[-1]["previous"]):
         raise ValueError("Rename, reopen, row focus, layout Undo or reset failed")
-    print("PASS named layouts, private restart, duplicate denial, rename, focus, Undo and reset")
+    remove, names = replay("remove")
+    if (len(remove) != 17 or names != [("Daylight", "Studio")]
+            or remove[4]["remove"] != 0 or remove[5]["remove"] != 0
+            or remove[9]["n"] != 2 or remove[11]["remove"] != 1
+            or remove[15]["n"] != 1 or remove[-1]["mode"] != "Playtest"):
+        raise ValueError("Remove confirmation, cancellation or active mode changed")
+    print("PASS named layouts, private restart, duplicate denial, rename, focus, Undo, reset and removal")
 
 
 if __name__ == "__main__":
