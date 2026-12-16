@@ -195,6 +195,7 @@ Menus, command search, tooltips and editor input use a shared registry. Text his
 
 Studio, Playtest and Review support resizing and restore. Three groups detach, reattach and restore. Four-window recovery passed at 2× with a simulated missing display. Lighting, Materials, Review and other tools can occupy a resizable side or lower dock while the Scene and current selection stay available. Expand and return without closing the tool.
 
+- [x] Remove a saved layout through an explicit confirmation. Check keyboard selection, cancellation, restart and layout-only Undo in the Mac fixture.
 - [ ] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
 - [x] Save named copies of Studio, Playtest or Review geometry, tool placement and floating bounds. Reopen by keyboard, rename, reject duplicate names, reset and undo a picker change independently of Unity Undo.
 - [ ] Complete layout migration and keyboard moves across arbitrary pane groups. Check layout changes made outside the picker and recovery from interrupted writes.
@@ -202,7 +203,7 @@ Studio, Playtest and Review support resizing and restore. Three groups detach, r
 
 **Acceptance**  Round-trip layouts. Reset corrupt data. Restore offscreen panels. Verify keyboard flow, 1x and 2x DPI and click targets.
 
-**Evidence**  combined64/layouts64a-replay.log · dock2.log · recover3.log · scene30/input2/input.log
+**Evidence**  combined64/studio66/layout_library.log · combined64/layouts64a-replay.log · dock2.log · recover3.log · scene30/input2/input.log
 
 ### M07 · Session recovery
 
@@ -347,12 +348,13 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 
 - [x] Use Ctrl+K and Cmd+K to find and pin a tool. Restart, open its assigned panel, unpin and restart again. Confirm the recent item opens the same tool and that only tool IDs are persisted.
 - [x] Run the local mesh auditor without Codex from Forge. Match findings to the displayed GLB, switch between four tiers and clear the prior findings on selection change.
+- [x] Run a local texture seam check and compare narrow blend, wide blend and mirror in a repeating grid. Stage a single texture, restart, approve and verify its original dimensions without Codex.
 - [ ] Complete validated forms and disabled reasons. Keep every tool individually callable under its original grants.
 - [ ] Attach a preview or a clear read-only report to every result and run every eligible direct action with Codex offline.
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
+**Evidence**  impact54/studio66-tile.log · pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
 
 ### M15 · Project browser and Asset Forge
 
@@ -366,6 +368,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 - [x] On a Mac with Unity offline, follow a uniquely identified moved model and ignore the replacement at its old path. Leave ambiguous IDs unresolved. Recheck after restoring the original, unpin a missing model and reopen older path-only bookmarks. The offline lookup requires a complete index of at most 4,096 files. It only reads identity headers.
 - [x] Download one reviewed object from a disposable local bare Git LFS origin to cache and verify the result while preserving local edits.
+- [x] Compare opaque, masked and translucent embedded GLB base maps in Forge. Verify the material alpha, double-sided flag, binary chunk and approved bytes. Intersecting translucent surfaces use approximate ordering.
 - [ ] Verify network Git LFS retrieval and authenticated access separately. Repeat favorite recovery on Windows and Linux and verify memory and external edits across platforms.
 - [x] Stage a static GLB, compare its variants with matched orbit, zoom, wireframe and grid, cancel, resume and commit the verified selection once. Preserve unrelated staged work and the original.
 - [x] Compare with the existing project copy before replacing it, including after a change to the source. Retain the Unity ID. Block stale branch, source, file and identity changes. Inspect or discard a verified pending copy if its source is unavailable.
@@ -377,13 +380,13 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 - [x] Page four approvals by source. Inspect every row, navigate back and refresh without losing the page. Detect a newer revision committed by another editor, then follow the same source to its new page and inspect both revisions.
 - [x] Render supported embedded opaque GLB base colors with the selected UV set, wrapping and texture transform. Switch between the texture, solid tint and wireframe at the same orbit. Approve one variant and compare its SHA-256, imported mesh, texture and two UV sets in Unity. Capture a real URP PlayMode frame twice.
 - [x] Enlarge image and model previews beside Scene. Maintain camera, texture and wireframe settings through variant switches. Test a masked GLB with the second surface visible through the cutout on CPU and Metal.
-- [ ] Add drag and drop, pivot editing, LOD, wider dependency coverage and move checks across supported types. Extend material support to blended transparency, normal maps and metallic and roughness channels. Check texture filtering at different distances.
+- [ ] Add drag and drop, pivot editing, LOD, wider dependency coverage and move checks across supported types. Extend material support to normal maps, metallic and roughness channels and verify intersecting translucent objects with the Unity render. Check texture filtering at different distances.
 
 **Manual Forge**  The flagged editor keeps the Scene beside the tool. The local review queue is separate from agent approvals. A confirmation commits the exact asset and necessary metadata on the named project branch. The attached Editor can then reimport and report the actual object. A receipt alone cannot verify rendering. See [how to repeat the run](../../tools/editor-lab/README.md#stage-and-approve-a-local-variant).
 
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -391,7 +394,8 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
-- [ ] Preview lighting presets at matched camera and exposure. Verify linked instances, overrides, restore, application and separate baking.
+- [x] Compare built-in and saved lighting presets on the same local material study. Pin one side, lock exposure, adjust the sun and reset. The cached Scene and project files stayed unchanged.
+- [ ] Preview applied lighting presets through the same Unity camera at matched exposure. Verify linked instances, overrides, restore, application and separate baking.
 - [x] Drag the saved storyboard playhead across cuts, inspect the scheduled blend range and cue markers, stop at the final frame, step backwards and handle a missing board. Verify that switching to the palette releases the timeline controls.
 - [x] Use a shared storyboard playhead for five lanes with a silent local waveform. Navigate simultaneous cues, missing media, animation and exact subframe times in GPUI.
 - [x] In a disposable Unity project, import a planned Timeline with two overlapping audio cues, mixed sample rates and three signals. Inspect four frames and three independent assertions before and after a restart. Save once. The regular cameras use hard cuts.
@@ -401,7 +405,7 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -410,12 +414,13 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 The docked Workspace shows first-parent commits, staged and working changes, conflict stages and local pointer receipts. A matched cache digest establishes only local file integrity. Service and device evidence must be verified separately.
 
 - [x] Display a separate LFS cache receipt after a verified one-object transfer. Preserve the selected pointer across review and confirmation. Invalidate the action on row change.
+- [x] Open the exact Project pointer on a later Workspace page. Reject a wrong digest, size, missing index entry and conflicting stages before a separately confirmed local transfer.
 - [ ] Combine branch history, verified LFS objects, archive, checkpoint digest, devices, service health and jobs in one tab.
 - [ ] Show source and freshness of each fact. Verify local-only, unpaired, stale, behind and disconnected combinations across projects.
 
 **Acceptance**  One panel shows local-only, behind, unpaired and disconnected states without implying missing acknowledgements.
 
-**Evidence**  pages62/workspace-final/input.log · pages62/download.png · pick1-workspace-small.png · set-workspace.log · scene30/workspace15/input.log
+**Evidence**  combined64/studio66/project_lfs.log · pages62/workspace-final/input.log · pages62/download.png · pick1-workspace-small.png · set-workspace.log · scene30/workspace15/input.log
 
 ### M18 · Workspace operations
 
@@ -424,13 +429,14 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 Transfer compares incoming and outgoing committed files against a shared Git base. It distinguishes divergence, missing upstream, dirty files and unknown Unity state. No fetch, pull, push, sync or restore was executed by this preview.
 
 - [x] Review a missing LFS object by its branch, commit, full digest, size and origin. Refuse changed targets, unsupported configuration, damaged download and cache replacement. Independently recheck the saved object.
+- [x] Open Git save point from Workspace or the palette. Inspect text and binary changes, cancel, refuse a changed file and confirm the new candidate. Check the actual parent, tree and committed LFS pointer with a private preview cache.
 - [ ] Preview each Fetch, Pull, Push, Sync and Restore operation with project, branch, changed files and data loss risk.
 - [ ] Guard dirty Unity state, branch head, binding and accepted digest. Keep ordinary Git and LFS history separate from the snapshot archive.
 - [ ] Prove independent outcomes and safe retry after a partial result.
 
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
-**Evidence**  pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
@@ -509,12 +515,13 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 At `0b8df5c` the locked offline workspace run passed 1,645 tests with 19 ignored and zero failures. The real GPU comparison and local Git LFS client checks passed separately. Unity passed 10 EditMode and four PlayMode cases both in batch and through the attached Editor. The integrated Mac build painted 140 states per shell. Native input separately exercised Forge, file, scene and image review, Quick Edit, merge, palette, playback and return to Scene. The [evidence ledger](ledger.md#pages62) separates these checks from Unity, device and service acceptance.
 
+- [x] Run the locked Mac workspace suite on 12b012f. Record 1,685 passed, zero failures and 19 ignored. Run four Metal and CPU material tests and 20 Git tests separately, including a local bare LFS origin.
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
+**Evidence**  impact54/studio66-tests.log · combined64/studio66-lfs.log · impact54/studio66-paint.log · combined64/RESULTS.md · impact54/maps63-tests.log · impact54/maps63-paint.log · pages62/mesh/python.log · pages62/mesh/unity/resume.log · impact54/retry61-tests.log · impact54/retry61-paint.log · retry61/replays.log · retry61/python.log · retry61/gallery36.log · impact54/forge59-tests.log · impact54/forge59-paint.log · forge59/replays.log · forge59/python.log · scene58/RESULTS.md · impact54/plan-workspace2.log · impact54/planned-paint.log · impact54/planned-lens.log · impact54/combined-image-tests.log · impact54/combined-image-paint/paint.log · impact54/combined-image-paint.log · set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression6/paint.log
 
 ### M24 · Reversible rollout
 
@@ -591,7 +598,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Before and after values, text diff, candidate checks and branch destination.
 
-**Current evidence**  Companion 59 includes review refresh after save points, project-base checks, grouped repairs and code comparison. The earlier Companion 48 fixture displays the reviewed revisions, blocked checks and changed files. Disposable engine tests verify exact parents and refuse stale offers. The desktop review stays beside Scene and can expand for larger changes. The combined run with a paired phone remains open.
+**Current evidence**  Companion 60 retains review refresh after save points, project-base checks, grouped repairs and code comparison. The earlier Companion 48 fixture displays the reviewed revisions, blocked checks and changed files. Disposable engine tests verify exact parents and refuse stale offers. The desktop review stays beside Scene and can expand for larger changes. The combined run with a paired phone remains open.
 
 - [ ] Show base, candidate and target. Pair each check with a tested revision and provide a failure jump. Keep local merge, revert and remote publication separate.
 - [ ] Advance the branch during review. Expire previous checks, block the stale merge and test merge and revert in a disposable checkout.
@@ -952,7 +959,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K70 | Codex composer · Send prompt | Enter | Enter | Only inside the composer when not composing IME text. Never approve an unrelated action. | partial combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft |
 | K71 | Codex composer · Insert line break | Shift+Enter | Shift+Enter | Keep draft, selection and local history. | partial text1.log |
 | K72 | Codex composer · Quick Edit | Ctrl+Shift+Enter | Cmd+Shift+Enter | Preserve existing attachment, module and active-project validation. | partial combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each |
-| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | partial combined64/keyboard/acceptance/input.log · Verified an unbound explicit palette route with no Git action |
+| K73 | MAGS · Commit save point | Unbound | Unbound | Explicit palette or Workspace action with preview. Never map to Save As. | partial · [Explicit local save review](shortcut-evidence.csv) |
 | K74 | MAGS · Toggle autopilot | Unbound | Unbound | Explicit settings or palette action. Preserve old choice only in an opt-in legacy profile. | partial combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy |
 
 ## Supporting records

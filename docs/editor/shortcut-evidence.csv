@@ -71,5 +71,5 @@ K69,MAGS,Run last build,F5,F5,partial,scene30/key-test28/input.log · Disabled i
 K70,Codex composer,Send prompt,Enter,Enter,partial,combined64/keyboard/acceptance/input.log · One Send reached the offline guard and retained the draft
 K71,Codex composer,Insert line break,Shift+Enter,Shift+Enter,partial,text1.log · combined64/keyboard/acceptance/input.log
 K72,Codex composer,Quick Edit,Ctrl+Shift+Enter,Cmd+Shift+Enter,partial,combined64/keyboard/acceptance/input.log · Ctrl and Cmd variants reached the Quick Edit guard once each
-K73,MAGS,Commit save point,Unbound,Unbound,partial,combined64/keyboard/acceptance/input.log · Verified an unbound explicit palette route with no Git action
+K73,MAGS,Commit save point,Unbound,Unbound,partial,"combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · Unbound. Native palette and Workspace review, Escape, stale refusal and one explicit local commit."
 K74,MAGS,Toggle autopilot,Unbound,Unbound,partial,combined64/keyboard/acceptance/input.log · Verified an unbound palette route and unchanged policy
