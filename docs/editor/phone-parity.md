@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**15 December 2026 · engine-redesign · Companion 0.4.0 build 48**
+**15 December 2026 · engine-redesign · Companion 0.4.0 build 49**
+
+Build 49 brings [merge recovery](../merge-recovery.md) from `9f63a376fdd2b5f1d5d97eb966257dd793464e91` and the recheck correction at `44a9876a3745bde13deb3d0b744954cf16487c26`. Open **Review → Merge checks → Merge recovery** for a finished, approved workflow that is blocked on merge. Inspect the conflict, review any proposed changes and apply a current plan on the owning Mac. Rechecking cannot grant approval or start another task. Refresh after a stale comparison or an uncertain response.
+
+The integrated iOS tree matched the build 49 source. Swift and JavaScript contract tests and an unsigned arm64 simulator build passed. Physical delivery, push, live service routing and approval across a paired device and Mac remain open.
+
+## Earlier build 48 coverage
 
 Build 48 includes Companion 47 at `ac275d72372258175db85a6377cf62134e03dd5b` and the narration correction at `25ba850883d82ba9e53f594cd35c8273c6cfe276`. The merge retained the multi-workflow video composer, audio settings, task selection, Unity sources and local or cloud render options. These routes still require their configured capabilities and approvals.
 

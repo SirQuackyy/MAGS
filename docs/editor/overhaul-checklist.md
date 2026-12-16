@@ -8,7 +8,7 @@ The reference is the graphite and cobalt design. Keep Studio as the default layo
 
 ## Phone and desktop
 
-[Phone workflows, limits and acceptance by feature](phone-parity.md) track build 48 over Companion 47. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
+[Phone workflows, limits and acceptance by feature](phone-parity.md) track Companion build 49, including the earlier build 48 review routes. Each desktop task needs a usable phone route. Compare the selected project, role, inputs, cost, preview, result and recovery on both devices. A catalog entry or a plan draft does not establish execution parity.
 
 ## What to do first
 
@@ -59,6 +59,10 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 - [x] Integrated the build 47 line and narration correction without changing the other checkout. Verified unsigned arm64 iPhone and simulator build 48 from the local source archive, including the panel map.
 - [x] Verified blocked and ready review handling, stale decisions and uncertain delivery with a local transport. Both workspace and role requirements still apply.
 - [x] Tested 33 Swift contract groups, the separate Agent request suite, three artifact groups, six JavaScript tests and 22 offline devlog tests on the combined sources.
+
+- [x] Opened the same model or movie sample in Project and Review while keeping the saved Scene visible. Replayed 50 native observations across two launches in both the integrated and packaged Mac builds.
+- [x] Reproduced the intermittent project lock after shutdown. Verified the fix across 50 repetitions of two ownership tests. Live workers retain their lease.
+- [x] Integrated Companion 49 and its recovery recheck correction. Verified the iOS source match, simulator compilation, all eight role inventories and both locked Rust workspace runs. [Results and boundaries](ledger.md#project49)
 
 ## Stop conditions for rollout
 
@@ -284,6 +288,8 @@ Companion exposes blocked checks from the saved report. An offered merge include
 
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. The redesigned end-to-end review still needs verification.
 
+[Merge recovery](../merge-recovery.md) lets a person inspect blocked checks and review a proposed repair on a paired project. The owning checkout validates a current plan before changes. Rechecking and final merge approval are separate actions. Recovery remains human-only in the tool inventory. Build 49 passed local contract checks and unsigned simulator compilation. A paired device run remains open.
+
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
 
 - [ ] Prove the on-screen diff and resulting commit match for text, assets and scene properties. Add explicit rechecking of superseded or missing review receipts.
@@ -292,7 +298,7 @@ Architecture checks use separate Git snapshots, including the named integration 
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
-**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log
+**Evidence**  checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log
 
 ### M14 · Tool discovery and direct use
 
@@ -436,14 +442,14 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 
 **Partial** · Depends on M13 M16 M21 M22 M09K · Reference pages 01–16
 
-At 46a5c99 the locked workspace passed 1,527 tests with 16 ignored. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
+At 638b023 with the recovery inventory updated, parallel and serial locked workspace tests each passed 1,543 tests with 16 ignored and zero failures. The integrated Mac build painted 140 states in each shell. Run results distinguish native GPUI painting, actual input, interactive Unity, local fixtures and real services. Successful motion runs coexist with missed rolling seconds. Live cloud, real phone, Windows and Linux acceptance remain open.
 
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
 **Acceptance**  Evidence ledger lists commands, hashes, metrics, screenshots, failures, unsupported combinations and owners. Mock-only evidence is marked.
 
-**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log
+**Evidence**  set-workspace.log · matrix5.log · soak.log · recheck.log · integration17-workspace.log · overnight/final9-matrix.result · scene30/native15.log · scene30/test-f.log · scene30/python-all16.log · components34-workspace.log · scene30/matrix34.log · review36/integrated6.log · review36/paint37.log · review36/python1.log · project49/RESULTS.md · project49/regression5/paint.log
 
 ### M24 · Reversible rollout
 

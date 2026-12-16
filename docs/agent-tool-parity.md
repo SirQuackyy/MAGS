@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 286, including 37 added, 93 covered, 103 human-only and 53 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 290, including 37 added, 93 covered, 107 human-only and 53 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -109,6 +109,9 @@ Engine action rows total 286, including 37 added, 93 covered, 103 human-only and
 | Paired requests and decisions | `companion_request` (engine.rs) | — | human-only | A signed-in owner targets a paired desktop. Each request uses a durable ticket and decisions require the reviewed revision. |
 | Recheck finished merge | `check_finished_merge` (engine.rs), `rerun_merge_queue` (plugins.rs) | — | human-only | Rerun integration checks on an approved, completed, unmerged workflow. Preserve task attempts, skip automations and pin both revisions before reporting success. |
 | Paired merge preview | `phone_merges` (phone_merge.rs) | — | human-only | Check the target, reviewed commit and current gate before offering a local merge. |
+| Companion recovery offers | `phone_repairs` (merge_repair.rs) | — | human-only | Send bounded recovery summaries to the paired client. An offer cannot approve a change. |
+| Inspect a recovery plan | `repair_view` (merge_repair.rs) | — | human-only | Show the current workflow revision, comparison and backup status in the review UI. |
+| Request or apply a reviewed repair | `repair_command` (merge_repair.rs) | — | human-only | Validate the revision and active request. Agents may advise. Applying a plan needs an explicit user decision and keeps final merge approval separate. |
 | engine plumbing (startup, config, sessions, reports) | `config` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |

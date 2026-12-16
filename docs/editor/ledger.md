@@ -616,3 +616,36 @@ python3 tools/editor-lab/phone_layout.py "$e/bin/gamedev-studio-mcp" "$e/phone48
 The updated package was checked before cleaning the isolated Cargo target. Cargo reported 4.4 GiB of logical build output. Free space at that step rose from 16,555 to 17,948 MiB. APFS shared blocks and concurrent disk use make logical size a poor measure of reclaimed storage. No unrelated caches or user projects were selected for deletion.
 
 **Next**  Use an authorized signed test device and disposable project for the exact stale-offer and lost-receipt sequence in the phone matrix. Keep unsupported actions visible and test direct tool runs separately from drafting. Full action parity, live cloud, physical device and broader desktop acceptance remain open. Final integrated motion measurement remains deferred.
+
+<a id="project49"></a>
+## 15 December 2026 · Project, Review and Companion 49 · M07, M12–M15, M23
+
+Started clean at `eab78fe7017c5589fe63768a759430d9f96b1ae2` on `engine-redesign`. The separate mobile checkout started at `25ba850883d82ba9e53f594cd35c8273c6cfe276`. Its committed build 49 and recheck correction were integrated through `96c06846e2c8e8e6286ff1c77933d1ff8e8b1973` and `28d4597d6a41d20728e2503b3e659b52dd03886e`. The iOS tree matches `44a9876a3745bde13deb3d0b744954cf16487c26`. The tested desktop code is `638b023a078c2539b7842e8efc50ccfa2d21da78` with the updated human-only inventory. Evidence below is relative to the private local `project49/` directory. `RESULTS.md` records the documentation commit and replay instructions.
+
+### Changes and failures resolved
+
+- `ca5fa4d` and `ceb8d23` corrected GLB material and vertex colors and added the responsive Project grid, paged indexing, favorites and local file previews. `88e1ac4` added bounded animation and silent movie samples. `5f782bc` through `9590f66` kept Scene visible, followed a clip or model into Review and back only for the same path and digest, and hid unsupported model controls. The saved Scene is explicitly read-only.
+- The first integrated runs caught missing recovery help, intermittent ownership on immediate reopen and an incomplete action inventory. The recheck correction retains a single help entry. `lease-red.log` reproduced the poller retaining the Studio. Shutdown now awaits stopped pollers without holding their lock. Active workers still hold their lease. `lease-green.log` and `lease-loop.log` cover the fix and 50 consecutive passes of both ownership cases. All three recovery methods are human-only. No MCP role gained a repair or approval capability.
+- Recovery plans, exact integration SHA checks, reviewed imports, the legacy shell and the opt-in editor remain separate. No configured budget, account setting, deployed service, installed desktop or real project was changed.
+
+### Verified locally on Apple Silicon
+
+| Evidence | Result |
+| --- | --- |
+| `combined-parallel.log` and `combined-serial.log` | Locked offline Cargo workspace runs, one default and one with `RUST_TEST_THREADS=1`. Each passed 1,543 tests with 0 failures and 16 ignored. Both include the same 165 desktop tests. |
+| `inventory.log` and `python.log` | Eight role inventories, 66 destinations and 191 distinct tools matched checked-in data. All 28 editor-lab helper tests passed. |
+| `integrated-check.log`, `integrated/` and `official4.log` | The compiled app and packaged development copy each passed 50 GPUI observations over two launches. Native events exercised resizing the grid, filtering, pinning, restarting, external file replacement, focused playback, seeking and switching panels. Only the deliberate image replacement changed a fixture. |
+| `regression5/paint.log` | In each shell, 8 base, 66 solo and 66 workflow paints completed. Paint coverage does not establish working actions. |
+| `regression5/review.log` and `regression5/compare/input.log` | Verified pause, hold, resume, stop, orbit, both waveforms, source dimensions, variants, comparison, unresolved LFS state and return to Scene. Disposable Git and SQLite verified a saved import, included file, receipt, parents and hashes. |
+| `combined-swift/test.log` and `combined-swift/simulator.log` | 37 Swift pass reports and 6 JavaScript tests. Unsigned arm64 simulator compilation succeeded. Checked build number 49 and bundled panel map. |
+| `check-gallery.log` and `index.html` | Six native captures, next and previous wraparound, keyboard navigation and wireframe wipe at 1,400 and 390 pixels. |
+
+The 224-triangle lantern retained its orbit and zoom through Review. The clip entered at sample 25 of 32, advanced to 26 and returned to Project at sample 15 after seeking. The movie is a silent sampled preview on macOS. The WAV fixture tests decoder timing with silence. This pass used a disconnected saved Scene. It adds no live Unity, sustained motion, audible playback, device, hosted, Windows or Linux acceptance.
+
+**Next local replay**  Use a new output directory and the marked media fixture as described in [the lab guide](../../tools/editor-lab/README.md).
+
+```sh
+python3 -B tools/editor-lab/project_dock.py "$media_sample" "$camera_png" "$new_run" --binary "$desktop"
+```
+
+Next exercise deep folders at the index bounds, missing or moved favorites and a restored LFS object. Continue the end-to-end disposable feature through reviewed import, exact merge and revert. Repeat integrated motion after the component pass.
