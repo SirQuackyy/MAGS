@@ -2,6 +2,14 @@
 
 This branch opens with cloud pairing. Start with the [desktop and iPhone walkthrough](../docs/cloud-sync.md). The phone submits work through the cloud, plays verified layouts and keeps drafts and saved results on the device. The Rust engine remains available to the simulator checks.
 
+## Companion 45 on engine-redesign
+
+Open **Review → iPhone → Review merge** for proposals from a paired desktop. Use **Review changed files** for the diff, **Checks and revisions** for the checked commits and **QA summaries** for the review record. Read the changed files and select **Approve and merge…** to confirm the Mac and target. This creates a local merge on the paired Mac. It does not push. **Review → Waiting** lists blocked checks and work waiting for the desktop. Reopen a changed offer and check **Recent requests** after an uncertain response.
+
+Use **Tools → Studio panels** to find the desktop workflow, browse related files at the current checkpoint, open an offered tool for a specific role, or draft a plan. Drafting does not submit work. Verify the worker, attachments, scope and cost in the composer. The shared map lists 66 destinations and 191 tool IDs. A mapping by itself cannot grant tool access. See the [coverage and verification matrix](../docs/editor/phone-parity.md).
+
+The Xcode project needs the shared level generators and panel map outside this directory. From a committed checkout use `bash ios/export-source.sh /path/to/new-package.zip` to export those inputs with the iOS sources at HEAD. Extract the entire package before opening the project. This local exporter does not run a build, sign or publish anything.
+
 ## Mobile editor in build 39
 
 Install over your existing MAGS app. Leave it installed to keep local drafts and pairing. Check the workspace name at the top before submitting work. Tap the name to switch workspaces, the branch to open Git, the cloud for sync and account settings, or the bell for notifications.
