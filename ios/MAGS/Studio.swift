@@ -10,6 +10,7 @@ import SwiftUI
             if oldValue?.scope != space?.scope {
                 activatePreferences()
                 suspendDesktops()
+                historyLoad?.cancel(); historyLoad=nil; histories=[:]; delayedHistory=[]
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
         }
@@ -19,6 +20,28 @@ import SwiftUI
     @Published private(set) var reviewIndex:ReviewIndex?
     @Published private(set) var reviewError:String?
     private var indexGeneration=UUID()
+    private var historyLoad:Task<Void,Never>?
+    @Published private(set) var histories=[String:[String:[DesktopActivity.Transition]]]()
+    @Published private(set) var delayedHistory=Set<String>()
+    private func refreshHistory(_ index:ReviewIndex,_ base:Workspace,_ stamp:UUID) {
+        historyLoad?.cancel()
+        histories=[:];delayedHistory=[]
+        guard let journal,index.desktop.contains(where:{$0.pages != nil}) else {return}
+        historyLoad=Task { [weak self] in
+            guard let self else{return}
+            for desktop in index.desktop where desktop.pages != nil {
+                do {
+                    let api=try await self.client()
+                    let rows=try await api.history(desktop,space:base,journal:journal)
+                    guard !Task.isCancelled,self.indexGeneration==stamp,self.space?.scope==base.scope else{return}
+                    self.histories[desktop.feed]=rows
+                } catch {
+                    guard !Task.isCancelled,self.indexGeneration==stamp else{return}
+                    self.delayedHistory.insert(desktop.feed)
+                }
+            }
+        }
+    }
     private var indexLoad:Task<ReviewIndex,Error>?
     private var loadingEntries:[Entry]=[]
     var verifiedReviews:ReviewIndex? {
@@ -80,7 +103,7 @@ import SwiftUI
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
-        if let prior=reviewIndex,prior.matches(base) { return prior }
+        if let prior=reviewIndex,prior.matches(base) { if !delayedHistory.isEmpty { refreshHistory(prior,base,indexGeneration) }; return prior }
         let entries=ReviewIndex.sources(base)
         if let task=indexLoad,loadingEntries==entries { return try await task.value }
         indexLoad?.cancel()
@@ -101,6 +124,7 @@ import SwiftUI
             let result=try await task.value
             guard indexGeneration==stamp,let current=self.space,result.matches(current) else { throw Issue.stale }
             reviewIndex=result;reviewError=nil
+            refreshHistory(result,current,stamp)
             return result
         } catch {
             if indexGeneration==stamp { reviewError="Some workflow decisions couldn’t be loaded. Pull down to retry." }

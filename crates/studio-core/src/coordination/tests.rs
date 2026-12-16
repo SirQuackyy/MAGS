@@ -207,3 +207,18 @@ fn pool_limits_respect_in_flight_tasks_without_blocking_another_specialty() {
     assert!(admission::Queue::reserve(&q, "feature", "b", 3).is_some());
     drop(audio);
 }
+
+#[test]
+fn distinct_agent_outcomes_do_not_cross_identities() {
+    let d = Db::open_in_memory().unwrap();
+    let id = d.create_idea("sample","sample","Full-Feature",None).unwrap();
+    d.upsert_tasks(&id,&[task("a",&[]),task("b",&[]),task("c",&[])]).unwrap();
+    for k in ["a","b","c"] {
+        d.set_task_status(&id,k,TaskStatus::Running).unwrap();
+        d.agent_history(&id,k,"first").unwrap();
+        d.agent_history(&id,k,"second").unwrap();
+        d.set_task_status(&id,k,if k=="c"{TaskStatus::Failed}else{TaskStatus::Done}).unwrap();
+    }
+    assert_eq!(d.agent_history(&id,"c","first").unwrap().unwrap().0,60);
+    assert!(d.agent_history(&id,"c","second").unwrap().is_none());
+}

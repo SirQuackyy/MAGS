@@ -9,6 +9,7 @@
 
 mod automatic;
 mod sidecars;
+mod semantic;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -370,6 +371,17 @@ pub(crate) fn merge_task_branch(worktree:&Path,branch:&str,message:&str,allow_ge
         .lines()
         .map(str::to_owned)
         .collect();
+    if allow_generated && !conflicts.is_empty() && conflicts.iter().all(|p|p.ends_with(".asmdef") || p.ends_with(".strings.json")) {
+        match semantic::adopt(worktree,&conflicts,message){
+            Ok(())=>return Ok(MergeOutcome::Merged),
+            Err(e)=>{
+                tracing::info!("Structured merge needs review: {e}");
+                #[cfg(test)] eprintln!("Structured merge needs review: {e}");
+            }
+        }
+        git(worktree,&["merge","--abort"])?;
+        return Ok(MergeOutcome::Conflict(conflicts))
+    }
     if allow_generated && conflicts.iter().all(|p|p.ends_with(".cs.meta")) && !conflicts.is_empty() {
         match sidecars::adopt(worktree,&conflicts,message){
             Ok(true)=>return Ok(MergeOutcome::Merged),

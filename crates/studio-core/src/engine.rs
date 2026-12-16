@@ -243,6 +243,10 @@ impl Studio {
         studio.db.reconcile_retries()?;
         studio.refresh_integrations().await;
         studio.start_pollers();
+        let owner=studio.paths.root.clone();
+        tokio::task::spawn_blocking(move ||{
+            if let Err(e)=crate::unity::prewarm::start(&owner){tracing::warn!("Unity prewarm disabled: {e}");}
+        });
         Ok(studio)
     }
 
@@ -406,6 +410,28 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        #[cfg(not(test))]
+        {
+            let owner=Arc::downgrade(self);
+            let root=self.paths.root.clone();
+            bg.push(tokio::spawn(async move{
+                let Ok(mut meter)=tokio::task::spawn_blocking(crate::coordination::load::Meter::new).await else{return};
+                loop{
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if owner.strong_count()==0{break}
+                    let path=root.clone();
+                    let Ok((sample,high))=tokio::task::spawn_blocking(move ||{
+                        let high=meter.overloaded(&path);(meter,high)
+                    }).await else{break};
+                    meter=sample;
+                    let Some(studio)=owner.upgrade() else{break};
+                    if high{
+                        let max=studio.cfg.read().harness.max_parallel_agents.max(1);
+                        studio.admission.lock().pressure(crate::db::now_ms(),max);
+                    }
+                }
+            }));
+        }
         // Publish the same gate to the UI and Companion. A wall-clock check
         // survives suspend and also runs when the last waiting agent exited.
         let owner = Arc::downgrade(self);
@@ -2132,6 +2158,12 @@ impl Studio {
         if let Ok(notes)=self.workflow_notes(idea){if !notes.is_empty(){upstream.push(notes);}}
         if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
+        }
+        if let Ok(key)=planning::digest(&(role.dir(),&s.spec.model,&s.spec.effort,
+            persona.as_ref().map(|p|&p.id),remote.as_deref(),s.spec.local.is_some())) {
+            if let Ok(Some((rate,typical)))=self.db.agent_history(idea,task_id,&key) {
+                upstream.push(format!("Previous attempts for this agent configuration had an estimated {rate}% completion rate and a median successful duration of {} seconds. This is historical context only. Verify the current inputs and report actual blockers.",typical/1000));
+            }
         }
         self.append_context(idea,&node,&mut upstream);
         if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{

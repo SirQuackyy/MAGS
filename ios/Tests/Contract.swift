@@ -8,6 +8,11 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        let page=Data(#"{"feed":"f","page":0,"through":2,"events":[{"idea":"a","seq":1,"kind":"task","state":"running","at":1},{"idea":"a","seq":2,"kind":"task","state":"failed","at":2}]}"#.utf8)
+        try check(ActivityPage.verified(page,digest:page.digest,feed:"f",page:0,through:2).events.count==2)
+        rejects {_ = try ActivityPage.verified(page,digest:page.digest,feed:"another",page:0,through:2)}
+        rejects {_ = try ActivityPage.verified(page,digest:page.digest,feed:"f",page:0,through:3)}
+        rejects {_ = try ActivityPage.verified(page,digest:"corrupt",feed:"f",page:0,through:2)}
         var waitingRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":1,"usageRetryAt":1797455478427,"tasks":[]}"#.utf8))
         check(waitingRun.stateLabel=="Waiting for Codex" && waitingRun.queueExplanation?.contains("automatically")==true)
         waitingRun.manualPause=true
@@ -49,6 +54,29 @@ func rejects(_ block:() throws -> Void) {
         }
         let commit=String(repeating:"c",count:40)
         let profile=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:commit).checked()
+        do {
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {try? FileManager.default.removeItem(at:folder)}
+            let a=Journal(file:folder.appendingPathComponent("a/profile.json"))
+            let b=Journal(file:folder.appendingPathComponent("b/profile.json"))
+            var feed=try JSONDecoder().decode(DesktopActivity.self,from:Data(#"{"v":1,"feed":"f","items":[],"cursor":2}"#.utf8))
+            feed.pages=[page.digest]
+            let entry=Entry(path:"Docs/Studio/Events/f/0.json",blob:Entry.Blob(h:page.digest,size:page.count,parts:[page.digest]))
+            let space=Workspace(scope:commit,head:Pointer(revision:1,digest:page.digest),manifest:Manifest(v:1,revision:1,parent:"",files:[entry]))
+            let online=Transport(profile:profile,token:"fixture"){req in
+                (page,HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            let offline=Transport(profile:profile,token:"fixture"){_ in throw Issue.stale}
+            let first=try await online.history(feed,space:space,journal:a)
+            check(first["a"]?.map{$0.seq}==[2,1])
+            do { _=try await offline.history(feed,space:space,journal:b);fatalError("Cross-device history") }catch Issue.stale{}
+            _=try await online.history(feed,space:space,journal:b)
+            for phone in [a,b]{
+                let replay=try await offline.history(feed,space:space,journal:phone)
+                check(replay["a"]?.map{$0.state}==["failed","running"])
+            }
+            print("PASS • independent phone journals preserve verified desktop transitions across offline restart")
+        }
         do {
             let limited=try Profile(api:"https://mags-limited.example.workers.dev",origin:profile.origin,clientId:profile.clientId,commit:commit).checked()
             let busy=Transport(profile:limited,token:"fixture",send:{ req in

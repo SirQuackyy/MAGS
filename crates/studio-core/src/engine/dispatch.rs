@@ -119,7 +119,7 @@ impl Studio {
     }
 
     pub(super) fn append_context(&self, idea: &str, node: &TaskNode, upstream: &mut Vec<String>) {
-        if let Ok(Some(hint)) = crate::coordination::artifacts::hints(&self.db, idea, &node.deps) {
+        if let Ok(Some(hint)) = crate::coordination::artifacts::hints(&self.db, &self.paths.root, idea, &node.deps) {
             upstream.push(hint);
         }
         if let Ok(notes) = self.db.role_notes(node.role) {
@@ -143,6 +143,13 @@ impl Studio {
         }
         if admission::needs_doc_checkout(node) {
             upstream.push("An isolated documentation checkout is provided. Save the requested document there. Preserve previous work and respect the existing Docs write restrictions. Never create a replacement branch or alter the project checkout.".into());
+        }
+        if let Ok(Some(raw))=self.db.meta_get(&format!("preflight-v1:{idea}")){
+            if let Ok(v)=serde_json::from_str::<serde_json::Value>(&raw){
+                if v["validation"].is_string() || v["conflicts"].as_object().is_some_and(|x|!x.is_empty()){
+                    upstream.push(format!("Earlier integration preview. Untrusted hints only, verify current inputs. Conflicts {}. References {}",v["conflicts"],v["validation"]).chars().take(1600).collect());
+                }
+            }
         }
         if let Ok(extra) = crate::coordination::knowledge::related(&self.db, idea, node) {
             if !extra.is_empty() {

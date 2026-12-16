@@ -228,6 +228,27 @@ impl Studio {
         let editor = review::sha256_file(&exe)?;
         let mut runs = vec![];
         let _lease = crate::unity::verification_slot().await?;
+        ensure!(!self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+            && !self.db.manually_paused(id, task)? && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
+            "Verification paused or cancelled");
+        // Cache only completed final validation for the exact candidate, plan,
+        // engine, editor and host configuration. Executable proofs are checked
+        // again under the batch lock. A partial task run can never fill it.
+        let key=if task.is_none() {
+            let scope=planning::digest(&("verified-v2",id,head,&editor,&cfg,
+                &self.db.idea(id)?.context("Missing workflow")?.blueprint,
+                &required.stages,&required.names,std::env::consts::OS,std::env::consts::ARCH,
+                review::sha256_file(&std::env::current_exe()?)?))?;
+            let key=format!("verified-final:{scope}");
+            if let Some(prior)=self.db.meta_get(&key)?.and_then(|s|serde_json::from_str::<Vec<Run>>(&s).ok()){
+                if self.verify_tool(id,&prior,head).is_ok(){
+                    self.log(Level::Info,"verification",format!("Rechecked archived Unity evidence for {id} at {head}."));
+                    return Ok(prior)
+                }
+            }
+            self.db.meta_set(&key,"")?;
+            Some(key)
+        }else{None};
         let root = self.paths.root.clone();
         let sha = head.to_string();
         let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
@@ -334,6 +355,10 @@ impl Studio {
                 xml,
             });
         }
+        if let Some(key)=key {
+            self.verify_tool(id,&runs,head)?;
+            self.db.meta_set(&key,&serde_json::to_string(&runs)?)?;
+        }
         Ok(runs)
     }
     pub(super) fn verify_tool(&self, id: &str, runs: &[Run], head: &str) -> Result<()> {
@@ -430,6 +455,8 @@ mod tests {
         assert!(s.verify_tool(&id, &[], &head).is_err());
         let runs = s.verify_runs(&id, None, &head).await?;
         s.verify_tool(&id, &runs, &head)?;
+        let cached=s.verify_runs(&id,None,&head).await?;
+        assert_eq!(cached[0].archive,runs[0].archive);
         let log = s
             .paths
             .studio_dir()
@@ -439,6 +466,8 @@ mod tests {
             .join("Compile.log");
         fs::write(&log, "other log")?;
         assert!(s.verify_tool(&id, &runs, &head).is_err());
+        let refreshed=s.verify_runs(&id,None,&head).await?;
+        assert_ne!(refreshed[0].archive,runs[0].archive);
         fs::remove_file(log)?;
         assert!(s.verify_tool(&id, &runs, &head).is_err());
         s.shutdown().await;

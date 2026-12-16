@@ -2,6 +2,8 @@
 //! `.meta` files and GDD sections, searchable through SQLite FTS5.
 //! Stored in `.gamedev-studio/index.db`, rebuilt incrementally by mtime.
 
+mod bindings;
+pub use bindings::Binding;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -15,7 +17,10 @@ CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL)
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols USING fts5(
     name, kind, namespace, base, signature, doc, file UNINDEXED, line UNINDEXED, tokenize='unicode61'
 );
+CREATE TABLE IF NOT EXISTS bindings(asset TEXT,component TEXT,owner TEXT,guid TEXT,PRIMARY KEY(asset,component));
+CREATE INDEX IF NOT EXISTS binding_guid ON bindings(guid);
 CREATE TABLE IF NOT EXISTS assets (guid TEXT PRIMARY KEY, path TEXT NOT NULL, ext TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS asset_path ON assets(path);
 CREATE VIRTUAL TABLE IF NOT EXISTS gdd USING fts5(heading, body, file UNINDEXED, line UNINDEXED);
 "#;
 
@@ -115,7 +120,7 @@ impl SymbolIndex {
                 }
                 let p = e.path();
                 let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-                if !matches!(ext.as_str(), "cs" | "meta" | "md") {
+                if !matches!(ext.as_str(), "cs" | "meta" | "md" | "unity" | "asset" | "prefab") {
                     continue;
                 }
                 stats.files_scanned += 1;
@@ -129,7 +134,9 @@ impl SymbolIndex {
                 stats.files_reindexed += 1;
                 tx.execute("DELETE FROM symbols WHERE file=?1", [&r])?;
                 tx.execute("DELETE FROM gdd WHERE file=?1", [&r])?;
+                tx.execute("DELETE FROM bindings WHERE asset=?1", [&r])?;
                 match ext.as_str() {
+                    "unity"|"asset"|"prefab"=>bindings::record(&tx,&r,p)?,
                     "cs" => {
                         let src = std::fs::read_to_string(p).unwrap_or_default();
                         for s in parse_csharp(&mut parser, &src, &r) {
@@ -140,6 +147,7 @@ impl SymbolIndex {
                         }
                     }
                     "meta" => {
+                        tx.execute("DELETE FROM assets WHERE path=?1",[r.trim_end_matches(".meta")])?;
                         if let Some(guid) = parse_meta_guid(&std::fs::read_to_string(p).unwrap_or_default()) {
                             let asset = r.trim_end_matches(".meta").to_owned();
                             let aext = Path::new(&asset).extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -170,6 +178,7 @@ impl SymbolIndex {
             rows.flatten().filter(|p| !seen.contains(p)).collect()
         };
         for p in stale {
+            tx.execute("DELETE FROM bindings WHERE asset=?1",[&p])?;
             tx.execute("DELETE FROM files WHERE path=?1", [&p])?;
             tx.execute("DELETE FROM symbols WHERE file=?1", [&p])?;
             tx.execute("DELETE FROM gdd WHERE file=?1", [&p])?;

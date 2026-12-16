@@ -216,7 +216,7 @@ pub fn measure_args(project: &Path, platform: Platform, results_dir: &Path, test
         "-coverageResultsPath".into(),
         results_dir.display().to_string(),
         "-coverageOptions".into(),
-        format!("generateAdditionalMetrics;assemblyFilters:{filters};pathFilters:-**/Tests/**"),
+        format!("generateAdditionalMetrics;generateTestReferences;assemblyFilters:{filters};pathFilters:-**/Tests/**"),
         "-logFile".into(),
         log.display().to_string(),
     ]

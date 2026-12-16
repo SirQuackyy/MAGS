@@ -13,6 +13,7 @@
 pub mod discover;
 pub mod gate;
 pub mod opencover;
+pub mod impact;
 pub mod tasks;
 
 use crate::code_health::lints::collect_cs;

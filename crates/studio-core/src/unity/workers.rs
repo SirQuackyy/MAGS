@@ -12,7 +12,7 @@ pub(super) struct WarmLease {
     version: String,
     bridge_version: Option<String>,
 }
-fn version_at(project: &Path) -> Result<String> {
+pub(super) fn version_at(project: &Path) -> Result<String> {
     let settings = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt"))?;
     settings
         .lines()

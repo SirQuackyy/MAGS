@@ -265,9 +265,12 @@ struct WorkflowBoard: View {
             if let reason=run.queueExplanation {
                 Label(reason,systemImage:"clock.arrow.circlepath").font(.callout)
             }
-            if let rows=run.transitions,!rows.isEmpty {
-                DisclosureGroup("Recent activity") {
-                    ForEach(Array(rows.prefix(8).enumerated()),id:\.offset) { _,entry in
+            if studio.delayedHistory.contains(feed.id) {
+                Label("Recent activity is available. Earlier events are still syncing.",systemImage:"clock.arrow.circlepath").font(.caption)
+            }
+            if let rows=studio.histories[feed.id]?[run.id] ?? run.transitions,!rows.isEmpty {
+                DisclosureGroup("Activity (\(rows.count))") {
+                    ForEach(rows,id:\.seq) { entry in
                         HStack(alignment:.firstTextBaseline) {
                             VStack(alignment:.leading,spacing:3) {
                                 Text(entry.state.replacingOccurrences(of:"-",with:" ").capitalized).font(.callout.weight(.medium))
