@@ -139,11 +139,16 @@ impl AssetPreview {
 
     fn model_content(&self, scene: Arc<Scene>, rest_size_m: Option<[f32; 3]>) -> Content {
         let mut params = if self.compact {
-            RenderParams { width: 336, height: 218, show_grid: false, ..Default::default() }
+            let (width, height) = Self::variant_size(false);
+            RenderParams { width, height, show_grid: false, ..Default::default() }
         } else {
             RenderParams { width: 512, height: 400, ..Default::default() }
         };
         if let Some(view) = &self.review_view {
+            if self.compact {
+                params.width = view.width;
+                params.height = view.height;
+            }
             params.yaw_deg = view.yaw_deg;
             params.pitch_deg = view.pitch_deg;
             params.zoom = view.zoom;
@@ -246,6 +251,29 @@ impl AssetPreview {
             m.params.wireframe = !m.params.wireframe;
             m.dirty = true;
             cx.notify();
+        }
+    }
+
+    /// Increase the render target as well as the dock area. Keep the aspect
+    /// ratio, camera and display options fixed across every compared take.
+    pub(crate) fn enlarge_variant(&mut self, enlarged: bool, cx: &mut Context<Self>) {
+        if !self.compact { return; }
+        if let Content::Mesh(m) = &mut self.content {
+            (m.params.width, m.params.height) = Self::variant_size(enlarged);
+            m.dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn variant_size(enlarged: bool) -> (u32, u32) {
+        if enlarged { (672, 436) } else { (336, 218) }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn variant_pixels(&self) -> Option<(u32, u32)> {
+        match &self.content {
+            Content::Mesh(m) if m.image.is_some() && !m.dirty => Some((m.params.width, m.params.height)),
+            _ => None,
         }
     }
 

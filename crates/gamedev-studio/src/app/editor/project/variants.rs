@@ -35,6 +35,7 @@ pub(in crate::app::editor) struct Variants {
     compare: usize,
     return_to: Option<usize>,
     fill: bool,
+    enlarged: bool,
     busy: Option<Arc<()>>,
     confirm: Option<Act>,
     notice: Option<String>,
@@ -453,6 +454,36 @@ impl StudioApp {
                         )),
                     );
         }
+        if v.busy.is_none()
+            && v.ready(cx)
+            && v.set
+                .as_ref()
+                .is_some_and(|s| matches!(s.kind, AssetKind::Model | AssetKind::Sprite))
+        {
+            let enlarged = v.enlarged;
+            head = head.child(
+                measure(
+                    self,
+                    "resize-preview",
+                    button(
+                        "resize-preview",
+                        if enlarged { "Compact" } else { "Enlarge" },
+                        ACCENT,
+                    ),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let v = &mut s.editor.variants;
+                    if v.busy.is_some() || v.enlarged != enlarged || !v.ready(cx) {
+                        return;
+                    }
+                    v.enlarged = !enlarged;
+                    if let Some(viewer) = &v.viewer {
+                        viewer.update(cx, |preview, cx| preview.enlarge_variant(!enlarged, cx));
+                    }
+                    cx.notify();
+                })),
+            );
+        }
         let mut panel = div()
             .flex()
             .flex_col()
@@ -482,14 +513,17 @@ impl StudioApp {
             return Some(panel);
         };
         let selected = &set.takes[v.selected];
+        let height = if v.enlarged {
+            304.
+        } else if v.geometry.open || v.audit.is_some() {
+            136.
+        } else {
+            174.
+        };
         let mut picture = div()
             .relative()
             .w_full()
-            .h(px(if v.geometry.open || v.audit.is_some() {
-                136.
-            } else {
-                174.
-            }))
+            .h(px(height))
             .flex_none()
             .rounded_md()
             .overflow_hidden()
@@ -503,7 +537,7 @@ impl StudioApp {
                     .top_0()
                     .left_0()
                     .w_full()
-                    .h(px(174.))
+                    .h(px(height))
                     .object_fit(if v.fill {
                         gpui::ObjectFit::Cover
                     } else {

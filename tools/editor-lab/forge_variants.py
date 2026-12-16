@@ -220,8 +220,16 @@ def run(args):
         return root / target
 
     if args.texture_only or args.cutout_only:
-        rows = replay("mesh-texture", 12)
-        need(all((r["cutouts"] > 0) == args.cutout_only for r in rows[1:]),
+        enlarged = replay("mesh-texture", 14)
+        need(all(r["enlarged"] and r["pixels"] == [672, 436] and r["height"] == 304
+                 for r in enlarged[2:10]), "Enlarged model target or dock did not follow the variant")
+        for before, after in [(1, 2), (9, 10)]:
+            need(enlarged[before]["view"] == enlarged[after]["view"]
+                 and enlarged[before]["sha"] == enlarged[after]["sha"], "Resize changed model or camera")
+        need(all(not r["enlarged"] and r["pixels"] == [336, 218] and r["height"] == 174
+                 for r in (enlarged[1], enlarged[10])), "Compact model did not recover")
+        rows = [r for r in enlarged if r["step"] != "resize-preview"]
+        need(all((r["cutouts"] > 0) == args.cutout_only for r in enlarged[1:]),
              "Cutout state did not follow the selected variant")
         need([r["maps"] for r in rows[1:]] == [True, False, False, False, True, False, True,
                                                True, True, True, True], "Map state across orbit and wireframe")
@@ -490,8 +498,10 @@ def run(args):
         if not source.exists():
             moved.rename(source)
         originals[names[2]] = original_sha
-    image = replay("image", 9)
-    need(image[3]["fill"] and image[4]["fill"] and not image[5]["fill"]
+    image = replay("image", 11)
+    need(all(r["enlarged"] and r["height"] == 304 for r in image[3:7])
+         and not image[7]["enlarged"] and image[7]["height"] == 174, "Image frame size lost")
+    need(image[4]["fill"] and image[5]["fill"] and not image[6]["fill"]
          and not image[-1]["pending"] and not image[-1]["receipt"] and head() == prev, "Image discard")
     verify_commit(replay("approve-image", 7), prev, ".png")
     prev = head()
