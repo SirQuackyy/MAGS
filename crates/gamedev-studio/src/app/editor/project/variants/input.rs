@@ -503,6 +503,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "archived":v.archived(),"archive_error":v.archive_error.as_ref().map(|e| &e.message),
                 "stage":targets.contains_key("variant-stage"),"verify":targets.contains_key("verify"),
                 "audit":v.audit.as_ref().map(|a|json!({"tier":format!("{:?}",a.tier),"sha":a.sha,"findings":a.result.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.issues.iter().map(|i|&i.code).collect::<Vec<_>>())})),
+                "blends":t.and_then(|t| t.report.as_ref()).map(|r| r.blends),
                 "cutouts":t.and_then(|t| t.report.as_ref()).map(|r| r.cutouts),
                 "geometry":geometry,
                 "usage":v.usage.sample(), "step":step, "file":selected, "take":t.map(|t|t.title), "sha":t.map(|t|&t.sha),

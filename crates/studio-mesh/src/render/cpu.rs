@@ -68,6 +68,10 @@ impl Target {
         if area.abs() < 1e-8 {
             return;
         }
+        let blend = map.is_some_and(|m| m.blend);
+        if blend && area > 0. && map.is_some_and(|m| !m.double_sided) {
+            return;
+        }
         // Orient so the edge functions are positive inside.
         let (b, c, vertices) = if area < 0.0 { (c, b, [verts[0], verts[2], verts[1]]) } else { (b, c, verts) };
         let flat = (map.is_none() && verts[0].color == verts[1].color && verts[0].color == verts[2].color)
@@ -93,11 +97,16 @@ impl Target {
         let (a0, b0) = (-(c.y - b.y), c.x - b.x);
         let (a1, b1) = (-(a.y - c.y), a.x - c.x);
         let (a2, b2) = (-(b.y - a.y), b.x - a.x);
+        // Assign a shared edge to exactly one face. Transparent fragments do
+        // not write depth, so drawing both triangles here would darken seams.
+        let inclusive = |a: Sv, b: Sv| !blend || a.y > b.y || (a.y == b.y && a.x < b.x);
+        let edge = [inclusive(b,c), inclusive(c,a), inclusive(a,b)];
+        let inside = |v: f32, include| v > 0. || (v == 0. && include);
         for y in miny..=maxy {
             let (mut w0, mut w1, mut w2) = (w0_row, w1_row, w2_row);
             let row = y as usize * self.w;
             for x in minx..=maxx {
-                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                if inside(w0,edge[0]) && inside(w1,edge[1]) && inside(w2,edge[2]) {
                     let z = (w0 * a.z + w1 * b.z + w2 * c.z) * inv_area;
                     let i = row + x as usize;
                     if (0.0..=1.0).contains(&z) && z < self.depth[i] {
@@ -111,15 +120,26 @@ impl Target {
                                 if texel.w * color.w < map.cutoff {
                                     return None;
                                 }
-                                let rgb = (color.truncate() * texel.truncate()).to_array().map(super::display_channel);
-                                Some(to_u8([rgb[0], rgb[1], rgb[2], 1.0]))
+                                let mut rgb = (color.truncate() * texel.truncate()).to_array();
+                                let mut alpha = 1.;
+                                if blend {
+                                    let a = (texel.w * color.w).clamp(0., 1.);
+                                    if a == 0. { return None; }
+                                    let dst = self.color[i];
+                                    for k in 0..3 {
+                                        rgb[k] = rgb[k].clamp(0., 1.) * a + crate::base_maps::linear(dst[k]) * (1. - a);
+                                    }
+                                    alpha = a + dst[3] as f32 / 255. * (1. - a);
+                                }
+                                let rgb = rgb.map(super::display_channel);
+                                Some(to_u8([rgb[0], rgb[1], rgb[2], alpha]))
                             } else {
                                 Some(to_u8(color.to_array()))
                             }
                         });
                         // A hole must leave both the color and the depth untouched.
                         if let Some(rgba) = sample {
-                            self.depth[i] = z;
+                            if !blend { self.depth[i] = z; }
                             self.color[i] = rgba;
                         }
                     }
@@ -153,6 +173,7 @@ impl Target {
                 if z > self.depth[i] + 1e-5 || !(0.0..=1.0).contains(&z) {
                     continue;
                 }
+                self.depth[i] = z;
             }
             self.color[i] = color;
         }
@@ -165,10 +186,7 @@ pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams, maps: &[Surface]) -
     let mut t = Target { w, h, color: vec![p.background; w * h], depth: vec![1.0; w * h] };
     let (wf, hf) = (w as f32, h as f32);
     let mut poly = Vec::with_capacity(4);
-    let mut maps = maps.iter().peekable();
-    for (i, tri) in geom.triangles.as_chunks::<3>().0.iter().enumerate() {
-        while maps.peek().is_some_and(|m|m.range.end <= i * 3) { maps.next(); }
-        let map = maps.peek().copied().filter(|m|m.range.contains(&(i * 3)));
+    let mut draw = |t: &mut Target, tri: &[ClipVertex; 3], map: Option<&Surface>| {
         if tri.iter().all(|c| c.pos[2] >= 0.0) {
             t.tri(*tri, map);
         } else {
@@ -177,8 +195,14 @@ pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams, maps: &[Surface]) -
                 t.tri([poly[0], poly[k], poly[k + 1]], map);
             }
         }
+    };
+    let mut surfaces = maps.iter().peekable();
+    for (i, tri) in geom.triangles.as_chunks::<3>().0.iter().enumerate() {
+        while surfaces.peek().is_some_and(|m| m.range.end <= i * 3) { surfaces.next(); }
+        let map = surfaces.peek().copied().filter(|m| m.range.contains(&(i * 3)));
+        if !map.is_some_and(|m| m.blend) { draw(&mut t, tri, map); }
     }
-    let mut draw_lines = |lines: &[ClipVertex], depth_test: bool| {
+    let draw_lines = |t: &mut Target, lines: &[ClipVertex], depth_test: bool| {
         for seg in lines.as_chunks::<2>().0 {
             if let Some((a, b)) = clip_segment_near(Vec4::from(seg[0].pos), Vec4::from(seg[1].pos)) {
                 if a.w <= 0.0 || b.w <= 0.0 {
@@ -188,8 +212,14 @@ pub(crate) fn render(geom: &FrameGeometry, p: &RenderParams, maps: &[Surface]) -
             }
         }
     };
-    draw_lines(&geom.depth_lines, true);
-    draw_lines(&geom.top_lines, false);
+    draw_lines(&mut t, &geom.depth_lines, true);
+    for &index in &geom.translucent {
+        let map = &maps[index];
+        for tri in geom.triangles[map.range.clone()].as_chunks::<3>().0 {
+            draw(&mut t, tri, Some(map));
+        }
+    }
+    draw_lines(&mut t, &geom.top_lines, false);
     let mut img = RgbaImage::new(p.width, p.height);
     for (dst, src) in img.pixels_mut().zip(t.color.iter()) {
         *dst = Rgba(*src);

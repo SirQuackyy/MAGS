@@ -57,7 +57,9 @@ fn material_plane(
     });
     if let Some((factor, cutoff, alpha, backing)) = mask {
         let m = &mut doc["materials"][0];
-        m["alphaMode"] = json!("MASK");
+        if opaque {
+            m["alphaMode"] = json!("MASK");
+        }
         m["pbrMetallicRoughness"]["baseColorFactor"][3] = json!(factor);
         if let Some(v) = cutoff {
             m["alphaCutoff"] = json!(v);
@@ -155,7 +157,7 @@ fn secondary_uv_orientation_tint_and_fallback() {
     let flipped = cpu.render(&plane(true, true), &view()).unwrap();
     assert_eq!(flipped.get_pixel(43, 43), green);
     assert_eq!(flipped.get_pixel(85, 43), red);
-    assert_eq!(plane(false, false).preview_maps(), (0, 1));
+    assert_eq!(plane(false, false).preview_maps(), (1, 1));
 }
 
 #[test]
@@ -190,6 +192,33 @@ fn mask_keeps_boundary_and_rejects_before_depth_write() {
 }
 
 #[test]
+fn transparency_preserves_backing_and_multiplies_texture_tint_and_vertex_alpha() {
+    let mut cpu = Previewer::cpu();
+    let p = view();
+    let draw = |cpu: &mut Previewer, factor, vertex| {
+        let scene = material_plane(false, false, Some((factor, None, vertex, true)));
+        assert_eq!(scene.preview_blends(), 1);
+        assert_eq!(scene.preview_cutouts(), 0);
+        cpu.render(&scene, &p).unwrap()
+    };
+    let clear = draw(&mut cpu, 0., 255);
+    let full = draw(&mut cpu, 1., 255);
+    let half = draw(&mut cpu, 0.5, 255);
+    let quarter = draw(&mut cpu, 0.5, 128);
+    // The red quadrant is fully transparent. The blue quadrant is 50% blue over orange.
+    assert_eq!(clear.get_pixel(43, 43), full.get_pixel(43, 43));
+    let over = full.get_pixel(43, 85);
+    assert!(over[0] > 50 && over[2] > 50 && over[0] < clear.get_pixel(43, 85)[0]);
+    assert!(half.get_pixel(43, 85)[2] < over[2]);
+    assert!(quarter.get_pixel(43, 85)[2] < half.get_pixel(43, 85)[2]);
+    assert_eq!(quarter.get_pixel(85, 85)[3], 255);
+    // No diagonal double blend on the two triangles of the white quadrant.
+    for x in 74..87 {
+        assert_eq!(half.get_pixel(x, x), half.get_pixel(x, x + 1));
+    }
+}
+
+#[test]
 #[ignore = "requires a real GPU adapter"]
 fn real_gpu_matches_cpu_when_orbiting_and_replacing_maps() {
     let mut gpu = Previewer::new(true);
@@ -202,8 +231,9 @@ fn real_gpu_matches_cpu_when_orbiting_and_replacing_maps() {
         plane(false, false),
         material_plane(true, false, Some((1., None, 255, true))),
         material_plane(true, true, Some((0.8, Some(0.3), 192, false))),
+        material_plane(false, false, Some((0.8, None, 192, true))),
     ];
-    for i in [0, 1, 2, 3, 4, 0] {
+    for i in [0, 1, 2, 3, 4, 5, 0] {
         for (yaw, hidden) in [(0., false), (28., false), (28., true), (-35., false)] {
             let params = RenderParams {
                 yaw_deg: yaw,
@@ -218,7 +248,7 @@ fn real_gpu_matches_cpu_when_orbiting_and_replacing_maps() {
                 .zip(b.pixels())
                 .filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 3))
                 .count();
-            assert!(diff < 100, "{diff} mismatched pixels at {yaw}");
+            assert!(diff < 100, "{diff} mismatched pixels at {yaw}, surface {i}");
         }
     }
 }

@@ -221,10 +221,16 @@ impl Scene {
         self.maps.iter().filter(|m| m.cutoff > 0.).count()
     }
 
+    /// Embedded base maps composited after opaque geometry, in approximate depth order.
+    pub fn preview_blends(&self) -> usize {
+        self.maps.iter().filter(|m| m.blend).count()
+    }
+
     pub fn preview_materials(&self) -> &'static str {
         match self.preview_maps() {
             (0, 0) => "Solid colors",
             (0, _) => "Base maps unavailable · Solid colors",
+            (n, m) if n == m && self.preview_blends() > 0 => "Base color · Approximate transparency",
             (n, m) if n == m && self.preview_cutouts() > 0 => "Base color and cutout textures",
             (n, m) if n == m => "Base color textures",
             _ => "Some base maps unavailable",

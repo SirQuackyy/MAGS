@@ -15,6 +15,8 @@ pub(crate) struct Surface {
     pub coords: Vec<[f32; 2]>,
     // An opaque material always passes, even for a fully transparent texel.
     pub cutoff: f32,
+    pub blend: bool,
+    pub double_sided: bool,
     pub factor: f32,
     pub vertex_alpha: Vec<f32>,
 }
@@ -71,11 +73,7 @@ impl Decoder {
             return;
         };
         self.requested += 1;
-        if range.is_empty()
-            || material.alpha_mode() == gltf::material::AlphaMode::Blend
-            || count > 2_000_000 - self.vertices
-            || self.maps.len() >= 4096
-        {
+        if range.is_empty() || count > 2_000_000 - self.vertices || self.maps.len() >= 4096 {
             return;
         }
         let tex = info.texture();
@@ -134,9 +132,14 @@ impl Decoder {
         {
             return;
         }
+        let blend = material.alpha_mode() == gltf::material::AlphaMode::Blend;
         let (cutoff, factor, vertex_alpha) =
-            if material.alpha_mode() == gltf::material::AlphaMode::Mask {
-                let cutoff = material.alpha_cutoff().unwrap_or(0.5);
+            if blend || material.alpha_mode() == gltf::material::AlphaMode::Mask {
+                let cutoff = if blend {
+                    0.
+                } else {
+                    material.alpha_cutoff().unwrap_or(0.5)
+                };
                 let factor = material.pbr_metallic_roughness().base_color_factor()[3];
                 if !cutoff.is_finite() || cutoff < 0.0 || !(0.0..=1.0).contains(&factor) {
                     return;
@@ -162,6 +165,8 @@ impl Decoder {
             cutoff,
             factor,
             vertex_alpha,
+            blend,
+            double_sided: material.double_sided(),
             wrap: [sampler.wrap_s(), sampler.wrap_t()],
             nearest: sampler.mag_filter() == Some(MagFilter::Nearest),
         });
@@ -179,6 +184,20 @@ fn index(i: i32, n: i32, wrap: Wrap) -> u32 {
     }) as u32
 }
 
+pub(crate) fn linear(channel: u8) -> f32 {
+    static LUT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let x = i as f32 / 255.;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    LUT[channel as usize]
+}
+
 impl Surface {
     pub fn sample(&self, uv: Vec2) -> Vec4 {
         let (w, h) = self.pixels.dimensions();
@@ -187,22 +206,7 @@ impl Surface {
                 index(x, w as i32, self.wrap[0]),
                 index(y, h as i32, self.wrap[1]),
             );
-            static LUT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
-                std::array::from_fn(|i| {
-                    let x = i as f32 / 255.;
-                    if x <= 0.04045 {
-                        x / 12.92
-                    } else {
-                        ((x + 0.055) / 1.055).powf(2.4)
-                    }
-                })
-            });
-            Vec4::new(
-                LUT[c[0] as usize],
-                LUT[c[1] as usize],
-                LUT[c[2] as usize],
-                c[3] as f32 / 255.,
-            )
+            Vec4::new(linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.)
         };
         let pos = uv * Vec2::new(w as f32, h as f32);
         if self.nearest {
@@ -225,6 +229,8 @@ mod tests {
     #[test]
     fn sampler_wraps_edges_and_filters_in_linear_space() {
         let mut surface = Surface {
+            blend: false,
+            double_sided: false,
             range: 0..3,
             base: 0,
             coords: vec![],

@@ -78,9 +78,11 @@ pub(crate) struct ClipVertex {
 /// Everything a backend has to rasterize for one frame.
 #[derive(Debug, Default)]
 pub(crate) struct FrameGeometry {
-    /// Filled triangles, 3 vertices each, depth-tested + depth-written.
+    /// Filled triangles, 3 vertices each, opaque and masked geometry write depth.
     pub triangles: Vec<ClipVertex>,
-    /// Depth-tested lines (grid, ruler), 2 vertices each, no depth write.
+    /// Back-to-front primitive indices. Avoid one GPU draw per triangle.
+    pub translucent: Vec<usize>,
+    /// Depth-tested lines (grid, ruler), 2 vertices each, occlude transparent geometry.
     pub depth_lines: Vec<ClipVertex>,
     /// Always-on-top lines (wireframe edges), 2 vertices each.
     pub top_lines: Vec<ClipVertex>,
@@ -297,6 +299,24 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
                 geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(alpha).to_array(), uv });
             }
         }
+    }
+
+    // Clip w is positive eye-space distance for our perspective camera.
+    // Sort only the transparent slices, leaving opaque/masked depth and UV ranges
+    // intact. Intersecting primitives still need inspection in the target engine.
+    if !p.wireframe && !p.hide_maps {
+        let mut order = Vec::new();
+        for (index, map) in scene.maps.iter().enumerate().filter(|(_, m)| m.blend) {
+            let Some(vertices) = geom.triangles.get_mut(map.range.clone()) else { continue };
+            let triangles = vertices.as_chunks_mut::<3>().0;
+            let depth = |tri: &[ClipVertex; 3]| tri[0].pos[3] + tri[1].pos[3] + tri[2].pos[3];
+            triangles.sort_unstable_by(|a, b| depth(b).total_cmp(&depth(a)));
+            if let (Some(first), Some(last)) = (triangles.first(), triangles.last()) {
+                order.push((index, depth(first) + depth(last)));
+            }
+        }
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        geom.translucent = order.into_iter().map(|(index, _)| index).collect();
     }
 
     let mut overlay = Overlay::default();

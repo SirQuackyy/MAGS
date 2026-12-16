@@ -68,8 +68,8 @@ def mapped_lantern(original):
             + doc + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
 
 
-def textured_lantern(original, cutout=False):
-    """An embedded opaque or cutout weave on the disposable lantern's second UV set."""
+def textured_lantern(original, cutout=False, blend=False):
+    """An opaque, cutout or translucent weave on the disposable lantern's second UV set."""
     data = mapped_lantern(original)
     body = glb_payload(data)
     header = json.loads(data[20:len(data) - len(body)])
@@ -77,7 +77,10 @@ def textured_lantern(original, cutout=False):
     primitive["material"] = 0
     header["materials"] = [{"name": "Ceramic", "pbrMetallicRoughness":
                            {"baseColorTexture": {"index": 0, "texCoord": 1}}}]
-    if cutout:
+    if blend:
+        header["materials"][0].update(alphaMode="BLEND", doubleSided=True)
+        header["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = [1, 1, 1, 0.8]
+    elif cutout:
         header["materials"][0].update(alphaMode="MASK", alphaCutoff=0.5)
     header["textures"] = [{"source": 0, "sampler": 0}]
     header["samplers"] = [{"magFilter": 9728}]
@@ -91,9 +94,11 @@ def textured_lantern(original, cutout=False):
         raw.append(0)
         for x in range(256):
             raw.extend((255, 231, 174) if ((x // 4) ^ (y // 4)) & 1 else (46, 127, 201))
-            if cutout:
+            if blend:
+                raw.append(60 + 160 * (x % 64) // 63)
+            elif cutout:
                 raw.append(0 if 2 <= x % 16 <= 8 and 2 <= y % 16 <= 8 else 255)
-    png = (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 224, 8, 6 if cutout else 2, 0, 0, 0))
+    png = (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 224, 8, 6 if cutout or blend else 2, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
     header["images"] = [{"mimeType": "image/png", "bufferView": len(header["bufferViews"])}]
     header["bufferViews"].append(dict(buffer=0, byteLength=len(png), byteOffset=len(body) - 8))
@@ -126,9 +131,9 @@ def run(args):
              "04  Pier chime.wav", "05  Lantern notes.md", "06  Pier playtest.mp4")
     for name in names:
         shutil.copyfile(sample_file(sample / "Assets", name), assets / name)
-    if args.texture_only or args.cutout_only:
+    if args.texture_only or args.cutout_only or args.blend_only:
         model = assets / names[2]
-        model.write_bytes(textured_lantern(model.read_bytes(), args.cutout_only))
+        model.write_bytes(textured_lantern(model.read_bytes(), args.cutout_only, args.blend_only))
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
@@ -223,7 +228,7 @@ def run(args):
         height = min(304, max(206, row["window_height"] - 494))
         return row["enlarged"] and abs(row["height"] - height) < 1
 
-    if args.texture_only or args.cutout_only:
+    if args.texture_only or args.cutout_only or args.blend_only:
         enlarged = replay("mesh-texture", 14)
         need(all(expanded(r) and r["pixels"] == [672, 436]
                  for r in enlarged[2:10]), "Enlarged model target or dock did not follow the variant")
@@ -236,6 +241,8 @@ def run(args):
         need(all(not r["enlarged"] and r["pixels"] == [336, 218] and r["height"] == 174
                  for r in (enlarged[1], enlarged[10])), "Compact model did not recover")
         rows = [r for r in enlarged if r["step"] != "resize-preview"]
+        need(all((r["blends"] > 0) == args.blend_only for r in enlarged[1:]),
+             "Transparency did not follow the selected variant")
         need(all((r["cutouts"] > 0) == args.cutout_only for r in enlarged[1:]),
              "Cutout state did not follow the selected variant")
         need([r["maps"] for r in rows[1:]] == [True, False, False, False, True, False, True,
@@ -247,6 +254,12 @@ def run(args):
         target = verify_commit(rows, base, ".glb")
         need(glb_payload(target.read_bytes()) == glb_payload((assets / names[2]).read_bytes()),
              "Applying the tint rewrote geometry or embedded image bytes")
+        if args.blend_only:
+            data = target.read_bytes()
+            material = json.loads(data[20:len(data) - len(glb_payload(data))])["materials"][0]
+            need(material["alphaMode"] == "BLEND" and material["doubleSided"]
+                 and abs(material["pbrMetallicRoughness"]["baseColorFactor"][3] - 0.8) < 1e-6,
+                 "Variant tint lost the material alpha or changed visible faces")
         print("PASS embedded texture, solid view, matched orbit, wireframe and exact approved bytes")
         return
 
@@ -538,5 +551,6 @@ if __name__ == "__main__":
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
     mode.add_argument("--texture-only", action="store_true")
+    mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")
     run(parser.parse_args())

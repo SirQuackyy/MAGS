@@ -1,7 +1,7 @@
 //! Headless wgpu backend: offscreen RGBA8 + Depth32 targets, readback to an image.
 //!
-//! Opaque and masked maps are sampled in linear space and converted to display bytes.
-//! Solid geometry and overlays retain the existing pass-through path.
+//! Sample and blend in linear space. The sRGB attachment encodes display bytes.
+//! Solid geometry and overlays arrive in display space, so decode them first.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -29,24 +29,31 @@ fn vs_main(@location(0) pos: vec4<f32>, @location(1) color: vec4<f32>, @location
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    return i.color;
+    let c = clamp(i.color.rgb, vec3(0.0), vec3(1.0));
+    let linear = select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
+    return vec4(linear, i.color.a);
 }
 
 @group(0) @binding(0) var base_map: texture_2d<f32>;
 @group(0) @binding(1) var base_sampler: sampler;
-@group(0) @binding(2) var<uniform> alpha_cutoff: f32;
+@group(0) @binding(2) var<uniform> material: vec2<f32>; // cutoff, double sided
 
 @fragment
 fn fs_map(i: VOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_map, base_sampler, i.uv);
-    if (texel.a * i.color.a < alpha_cutoff) { discard; }
-    let rgb = clamp(texel.rgb * i.color.rgb, vec3(0.0), vec3(1.0));
-    let srgb = select(1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, 12.92 * rgb, rgb <= vec3(0.0031308));
-    return vec4(srgb, 1.0);
+    if (texel.a * i.color.a < material.x) { discard; }
+    return vec4(clamp(texel.rgb * i.color.rgb, vec3(0.0), vec3(1.0)), 1.0);
+}
+
+@fragment
+fn fs_blend(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let texel = textureSample(base_map, base_sampler, i.uv);
+    if (!front && material.y == 0.0) { discard; }
+    return clamp(texel * i.color, vec4(0.0), vec4(1.0));
 }
 "#;
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 struct Targets {
@@ -65,6 +72,7 @@ pub(crate) struct GpuRenderer {
     queue: wgpu::Queue,
     tri_pipeline: wgpu::RenderPipeline,
     map_pipeline: wgpu::RenderPipeline,
+    blend_pipeline: wgpu::RenderPipeline,
     maps: Option<(u64, Vec<wgpu::BindGroup>)>,
     depth_line_pipeline: wgpu::RenderPipeline,
     top_line_pipeline: wgpu::RenderPipeline,
@@ -147,11 +155,11 @@ impl GpuRenderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some(if mapped { "fs_map" } else { "fs_main" }),
+                    entry_point: Some(if !mapped { "fs_main" } else if depth_write { "fs_map" } else { "fs_blend" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
-                        blend: None,
+                        blend: (mapped && !depth_write).then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -159,9 +167,10 @@ impl GpuRenderer {
                 cache: None,
             })
         };
+        let blend_pipeline = make(wgpu::PrimitiveTopology::TriangleList, false, wgpu::CompareFunction::Less, true);
         let map_pipeline = make(wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less, true);
         let tri_pipeline = make(wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less, false);
-        let depth_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::LessEqual, false);
+        let depth_line_pipeline = make(wgpu::PrimitiveTopology::LineList, true, wgpu::CompareFunction::LessEqual, false);
         let top_line_pipeline = make(wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::Always, false);
         Ok(Self {
             adapter_name: format!("{} / {:?}", info.name, info.backend),
@@ -169,6 +178,7 @@ impl GpuRenderer {
             queue,
             tri_pipeline,
             map_pipeline,
+            blend_pipeline,
             maps: None,
             depth_line_pipeline,
             top_line_pipeline,
@@ -233,6 +243,7 @@ impl GpuRenderer {
             WrappingMode::ClampToEdge => AddressMode::ClampToEdge,
         };
         let layout = self.map_pipeline.get_bind_group_layout(0);
+        let translucent = self.blend_pipeline.get_bind_group_layout(0);
         let mut views = std::collections::HashMap::new();
         let mut cutoffs = std::collections::HashMap::new();
         let mut groups = Vec::new();
@@ -255,15 +266,15 @@ impl GpuRenderer {
                 address_mode_u: wrap(map.wrap[0]), address_mode_v: wrap(map.wrap[1]),
                 mag_filter: filter, min_filter: filter, ..Default::default()
             });
-            let cutoff = cutoffs.entry(map.cutoff.to_bits()).or_insert_with(|| {
+            let cutoff = cutoffs.entry((map.cutoff.to_bits(), map.double_sided)).or_insert_with(|| {
                 self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Base map alpha cutoff"),
-                    contents: &map.cutoff.to_le_bytes(),
+                    contents: bytemuck::cast_slice(&[map.cutoff, if map.double_sided { 1. } else { 0. }]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 })
             });
             groups.push(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Base color map"), layout: &layout,
+                label: Some("Base color map"), layout: if map.blend { &translucent } else { &layout },
                 entries: &[
                     wgpu::BindGroupEntry {binding: 0, resource: wgpu::BindingResource::TextureView(view)},
                     wgpu::BindGroupEntry {binding: 1, resource: wgpu::BindingResource::Sampler(&sampler)},
@@ -308,9 +319,9 @@ impl GpuRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: bg[0] as f64 / 255.0,
-                            g: bg[1] as f64 / 255.0,
-                            b: bg[2] as f64 / 255.0,
+                            r: crate::base_maps::linear(bg[0]) as f64,
+                            g: crate::base_maps::linear(bg[1]) as f64,
+                            b: crate::base_maps::linear(bg[2]) as f64,
                             a: bg[3] as f64 / 255.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -334,9 +345,11 @@ impl GpuRenderer {
                         pass.set_pipeline(&self.tri_pipeline);
                         pass.draw(first as u32..map.range.start as u32, 0..1);
                     }
-                    pass.set_pipeline(&self.map_pipeline);
-                    pass.set_bind_group(0, group, &[]);
-                    pass.draw(map.range.start as u32..map.range.end as u32, 0..1);
+                    if !map.blend {
+                        pass.set_pipeline(&self.map_pipeline);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.draw(map.range.start as u32..map.range.end as u32, 0..1);
+                    }
                     first = map.range.end;
                 }
                 if first < geom.triangles.len() {
@@ -344,15 +357,25 @@ impl GpuRenderer {
                     pass.draw(first as u32..geom.triangles.len() as u32, 0..1);
                 }
             }
-            for (vb, pipeline, count) in [
-                (&dl_vb, &self.depth_line_pipeline, geom.depth_lines.len()),
-                (&tl_vb, &self.top_line_pipeline, geom.top_lines.len()),
-            ] {
-                if let Some(vb) = vb {
-                    pass.set_pipeline(pipeline);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.draw(0..count as u32, 0..1);
+            if let Some(vb) = &dl_vb {
+                pass.set_pipeline(&self.depth_line_pipeline);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..geom.depth_lines.len() as u32, 0..1);
+            }
+            if let Some(vb) = tri_vb.as_ref().filter(|_| !geom.translucent.is_empty()) {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                let groups = &self.maps.as_ref().expect("prepared maps").1;
+                for &index in &geom.translucent {
+                    let map = &scene.maps[index];
+                    pass.set_pipeline(&self.blend_pipeline);
+                    pass.set_bind_group(0, &groups[index], &[]);
+                    pass.draw(map.range.start as u32..map.range.end as u32, 0..1);
                 }
+            }
+            if let Some(vb) = &tl_vb {
+                pass.set_pipeline(&self.top_line_pipeline);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..geom.top_lines.len() as u32, 0..1);
             }
         }
         enc.copy_texture_to_buffer(
