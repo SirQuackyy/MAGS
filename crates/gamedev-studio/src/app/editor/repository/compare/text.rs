@@ -37,6 +37,25 @@ impl Cards {
                 })
                 .when_some(next, |d, n| d.child(jump(cx, "Next change", n, self))),
         );
+        // Keep both paging controls beside the group navigation. Appending
+        // them below the grid can strand them outside a short dock's viewport.
+        if total > LINES {
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(label(format!("Rows {}–{end} of {total}", start + 1)))
+                    .child(div().flex_1())
+                    .when(start > 0, |d| {
+                        d.child(jump(
+                            cx,
+                            "Previous lines",
+                            start.saturating_sub(LINES),
+                            self,
+                        ))
+                    })
+                    .when(end < total, |d| d.child(jump(cx, "Next lines", end, self))),
+            );
+        }
         if limited {
             panel = panel.child(
                 label("Limited or sanitized excerpts · compare full blobs in Git")
@@ -115,23 +134,6 @@ impl Cards {
                 cells = cells.child(cell);
             }
             panel = panel.child(cells);
-        }
-        if total > LINES {
-            panel = panel.child(
-                row()
-                    .flex_wrap()
-                    .child(label(format!("Rows {}–{end} of {total}", start + 1)))
-                    .child(div().flex_1())
-                    .when(start > 0, |d| {
-                        d.child(jump(
-                            cx,
-                            "Previous lines",
-                            start.saturating_sub(LINES),
-                            self,
-                        ))
-                    })
-                    .when(end < total, |d| d.child(jump(cx, "Next lines", end, self))),
-            );
         }
         panel
     }
