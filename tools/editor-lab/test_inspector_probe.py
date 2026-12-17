@@ -60,6 +60,8 @@ class Probe(unittest.TestCase):
             raise TimeoutError("unknown")
         if self.result.get("drift"):
             (root / check.SCENE).write_bytes(b"changed")
+        if self.result.get("drawerChanged"):
+            (root / check.COMMANDS / "EditorInspectorDrawers.cs").write_bytes(b"changed during test")
         return self.result
 
     def test_one_filtered_submission_preserves_assets_and_rejects_replay(self):
@@ -97,6 +99,41 @@ class Probe(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertFalse(self.requests)
+
+    def test_unverified_drawer_nested_and_catalog_code_blocks_all_dispatch(self):
+        check.prepare(self.root)
+        for name in ("EditorInspectorDrawers.cs", "EditorInspectorNested.cs", "InspectorCatalog.cs"):
+            with self.subTest(name=name):
+                relative = check.COMMANDS + name
+                path = self.root / relative
+                original = self.files[relative]
+                path.write_bytes(b"stale implementation")
+                with self.assertRaises(RuntimeError):
+                    check.run(self.root, 37)
+                path.unlink()
+                with self.assertRaises(RuntimeError):
+                    check.run(self.root, 37)
+                # A linked copy with byte-identical content is still inadmissible.
+                path.symlink_to(check.HERE.parents[2] / "crates/studio-templates/bundle" / relative)
+                with self.assertRaises(RuntimeError):
+                    check.run(self.root, 37)
+                path.unlink()
+                path.write_bytes(original)
+        self.assertEqual(self.requests, [])
+        self.assertFalse((self.root / check.RECORD).exists())
+
+    def test_drawer_drift_during_tests_cannot_issue_success_or_trigger_a_retry(self):
+        check.prepare(self.root)
+        self.result.update(drawerChanged=True)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        # Returning to the original source cannot re-arm an issued run.
+        relative = check.COMMANDS + "EditorInspectorDrawers.cs"
+        (self.root / relative).write_bytes(self.files[relative])
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+        self.assertEqual(self.requests.count("run_tests"), 1)
 
     def test_missing_acknowledgement_is_not_retried(self):
         self.result = None
