@@ -28,6 +28,9 @@ pub struct AnimatorInspection {
 pub struct AnimatorTriggerOption {
     pub name: String,
     pub transitions: Vec<String>,
+    /// Aligned with the route labels. An older peer supplies names only.
+    #[serde(default, rename = "transitionRules")]
+    pub transition_rules: Option<Vec<String>>,
 }
 
 fn label(value: &str, max: usize) -> bool {
@@ -109,7 +112,13 @@ impl AnimatorInspection {
                     && names.insert(&option.name)
                     && option.transitions.len() <= 8
                     && total <= 128
-                    && option.transitions.iter().all(|s| label(s, 192)),
+                    && option.transitions.iter().all(|s| label(s, 192))
+                    && option.transition_rules.as_ref().is_none_or(|rules| {
+                        rules.len() == option.transitions.len()
+                            && rules
+                                .iter()
+                                .all(|s| label(s, 320) && !s.contains(['/', '\\']))
+                    }),
                 "Invalid or ambiguous Animator parameter response."
             );
         }
@@ -226,6 +235,33 @@ mod tests {
             let mut row = response();
             *row.pointer_mut(field).unwrap() = incorrect;
             assert!(check(row).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn transition_rules_require_one_bounded_label_per_route_but_older_names_only_peers_work() {
+        let check = |v| {
+            serde_json::from_value::<AnimatorInspection>(v)
+                .unwrap()
+                .checked("a", TARGET, Some(SCENE))
+        };
+        assert!(check(response()).unwrap().triggers[0]
+            .transition_rules
+            .is_none());
+        let mut row = response();
+        row["triggers"][0]["transitionRules"] =
+            json!(["Exit at 0.75 cycles · Blend 0.2 s · Also requires Speed > 2"]);
+        assert!(check(row.clone()).is_ok());
+        for bad in [
+            json!([]),
+            json!(["one", "too many"]),
+            json!([""]),
+            json!(["A\nB"]),
+            json!(["/home/actor"]),
+            json!(["a".repeat(321)]),
+        ] {
+            row["triggers"][0]["transitionRules"] = bad;
+            assert!(check(row.clone()).is_err());
         }
     }
 

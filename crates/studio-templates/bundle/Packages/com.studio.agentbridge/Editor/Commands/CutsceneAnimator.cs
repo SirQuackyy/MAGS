@@ -21,6 +21,9 @@ namespace Studio.AgentBridge
         const int TriggerLimit = 64, PerTrigger = 8, LabelBytes = 192;
         readonly JArray triggers = new JArray();
         readonly Dictionary<string, JArray> labels = new Dictionary<string, JArray>(StringComparer.Ordinal);
+        readonly Dictionary<string, JArray> rules = new Dictionary<string, JArray>(StringComparer.Ordinal);
+        readonly Dictionary<string, AnimatorControllerParameterType> known =
+            new Dictionary<string, AnimatorControllerParameterType>(StringComparer.Ordinal);
         readonly Dictionary<AnimatorState, string> states = new Dictionary<AnimatorState, string>();
         readonly HashSet<AnimatorStateMachine> visited = new HashSet<AnimatorStateMachine>();
         readonly List<(string from, AnimatorTransitionBase[] edges)> groups =
@@ -135,14 +138,78 @@ namespace Studio.AgentBridge
             var duplicates = new HashSet<int>();
             foreach (var p in parameters) if (!seen.Add(p.nameHash)) duplicates.Add(p.nameHash);
             foreach (var p in parameters)
+                if (Label(p.name, 64) && !duplicates.Contains(p.nameHash)) known[p.name] = p.type;
+            foreach (var p in parameters)
             {
                 if (p.type != AnimatorControllerParameterType.Trigger) continue;
                 if (labels.Count >= TriggerLimit) { truncated = true; break; }
                 if (!CueName(p.name) || duplicates.Contains(p.nameHash)) { truncated = true; continue; }
                 var list = new JArray();
                 labels.Add(p.name, list);
-                triggers.Add(new JObject { ["name"] = p.name, ["transitions"] = list });
+                rules.Add(p.name, new JArray());
+                triggers.Add(new JObject { ["name"] = p.name, ["transitions"] = list,
+                    ["transitionRules"] = rules[p.name] });
             }
+        }
+
+        static string Number(float n) => n.ToString("R", CultureInfo.InvariantCulture);
+
+        string Condition(AnimatorCondition c)
+        {
+            if (string.IsNullOrEmpty(c.parameter) || !known.TryGetValue(c.parameter, out var type)) return null;
+            if (type == AnimatorControllerParameterType.Trigger)
+                return c.mode == AnimatorConditionMode.If ? "Trigger " + c.parameter : null;
+            if (type == AnimatorControllerParameterType.Bool)
+                return c.mode == AnimatorConditionMode.If ? c.parameter + " = true" :
+                    c.mode == AnimatorConditionMode.IfNot ? c.parameter + " = false" : null;
+            if (float.IsNaN(c.threshold) || float.IsInfinity(c.threshold)) return null;
+            string op;
+            switch (c.mode)
+            {
+                case AnimatorConditionMode.Greater: op = " > "; break;
+                case AnimatorConditionMode.Less: op = " < "; break;
+                case AnimatorConditionMode.Equals: op = " = "; break;
+                case AnimatorConditionMode.NotEqual: op = " ≠ "; break;
+                default: return null;
+            }
+            return c.parameter + op + Number(c.threshold);
+        }
+
+        string Rule(AnimatorTransitionBase transition, AnimatorCondition[] conditions, string trigger)
+        {
+            // A Trigger can reference several otherwise identical paths with
+            // different conditions. Keep those separate and never imply that
+            // sending a Trigger guarantees entry into a destination state.
+            var parts = new List<string>();
+            if (transition is AnimatorStateTransition state)
+            {
+                if (float.IsNaN(state.duration) || float.IsInfinity(state.duration) || state.duration < 0 ||
+                    (state.hasExitTime && (float.IsNaN(state.exitTime) || float.IsInfinity(state.exitTime))))
+                {
+                    truncated = true;
+                    parts.Add("Timing unavailable");
+                }
+                else
+                {
+                    parts.Add(state.hasExitTime ? "Exit at " + Number(state.exitTime) + " cycles" : "No exit wait");
+                    parts.Add("Blend " + Number(state.duration) + (state.hasFixedDuration ? " s" : " × source length"));
+                }
+            }
+            else parts.Add("State machine route");
+            var additional = new List<string>();
+            bool omitted = false;
+            foreach (var c in conditions)
+            {
+                if (c.parameter == trigger && c.mode == AnimatorConditionMode.If) continue;
+                var term = Condition(c);
+                if (term == null || additional.Count >= 4) { omitted = true; break; }
+                additional.Add(term);
+            }
+            var timing = string.Join("  ·  ", parts);
+            var summary = timing + (additional.Count == 0 ? "" : "  ·  Also requires " + string.Join(" and ", additional));
+            if (!omitted && Text(summary, 320)) return summary;
+            truncated = true;
+            return timing + "  ·  Other conditions omitted. Check Unity.";
         }
 
         void Transitions(AnimatorController controller)
@@ -165,6 +232,7 @@ namespace Studio.AgentBridge
                     var conditions = t.conditions;
                     if (conditions.Length > conditionsLeft) { truncated = true; return; }
                     conditionsLeft -= conditions.Length;
+                    var reported = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var condition in conditions)
                     {
                         if (!CueName(condition.parameter) || !labels.TryGetValue(condition.parameter, out var list)) continue;
@@ -172,10 +240,11 @@ namespace Studio.AgentBridge
                             !states.TryGetValue(t.destinationState, out var to))
                         { truncated = true; continue; }
                         string text = group.from + " → " + to;
-                        if (list.Any(s => (string)s == text)) continue;
+                        if (!reported.Add(condition.parameter)) continue;
                         if (!Text(text, LabelBytes) || list.Count >= PerTrigger || labelsLeft == 0)
                         { truncated = true; continue; }
                         list.Add(text);
+                        rules[condition.parameter].Add(Rule(t, conditions, condition.parameter));
                         labelsLeft--;
                     }
                 }
