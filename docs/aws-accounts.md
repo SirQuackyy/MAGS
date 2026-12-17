@@ -4,6 +4,23 @@ Use **Settings → MAGS account** in the desktop app or the welcome screen in Co
 
 [Open the account portal](https://5nwp0td4pi.execute-api.us-east-1.amazonaws.com/login) to review devices, revoke sessions, configure encrypted provider keys, connect GitHub, create a private project repository or view jobs. A desktop browser login is a separate session from the native desktop grant. The desktop app can resume its own session from the OS credential store. On iPhone the account page also provides direct provider key entry. A stale save requires reviewing the latest change before retrying.
 
+## Approve a Mac from Companion 71.2
+
+For a Mac that already has a local MAGS project binding and needs its first device session, start the signed phone login helper on the Mac. On your signed-in iPhone, tap the computer icon, then **Approve Mac sign-in**. The same button is on the project picker. Enter the Mac’s 12-character code. Check the name and the account, then tap **Approve sign-in** and confirm with Face ID, Touch ID or the iPhone passcode. Deny any request you did not start.
+
+The code expires in 14 minutes. The Mac must finish the exchange within 90 seconds of approval. The phone keeps its login. The Mac receives a separate, revocable Cognito session bound to this Mac through the Secure Enclave. A code cannot authorize a different computer, switch the project to another account or replace an existing session. After an explicit sign-out, use the normal sign-in screen.
+
+To build and run the helper from this checkout, on the enrolled Mac run the following with a registered local project path.
+
+```sh
+folder="$(mktemp -d)"
+tools/macos/build-phone-login.sh "$folder/mags-phone-login"
+"$folder/mags-phone-login" "/absolute/path/to/project"
+"/Applications/MAGS.app/Contents/MacOS/gamedev-studio" --mags-preflight "/absolute/path/to/project"
+```
+
+Once preflight succeeds, use **Settings → Updates → Continue in background** in the old desktop window. Leave it open while active tasks finish. The new process waits for the scheduler lock before picking up work.
+
 ## Connect GitHub
 
 Make sure you choose the intended GitHub identity. The first link stays bound to your MAGS account even after you disconnect. After signing in to MAGS, choose **Sign in to GitHub** in the account portal. Use your own personal GitHub account and grant MAGS Studio Workspaces access to your project repositories. If GitHub asks you to install the app, select your personal account. Return to MAGS and choose **Check connection**. Your GitHub user ID is bound to one MAGS account. You can reconnect the same user after disconnecting.

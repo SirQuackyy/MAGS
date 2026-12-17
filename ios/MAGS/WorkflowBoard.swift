@@ -1166,6 +1166,7 @@ struct DesktopControlSection: View {
     var body:some View {
         if !reviewsOnly {
             Section("Account computers") {
+                MacSignInButton()
                 ForEach(account.onlineRunners) { machine in
                     let status=machine.status(for:studio.profile?.projectID ?? "")
                     VStack(alignment:.leading,spacing:6) {
