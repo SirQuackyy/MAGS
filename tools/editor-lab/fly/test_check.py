@@ -26,8 +26,10 @@ class Flight(unittest.TestCase):
         self.work = self.root / check.RECORD
         self.pid = 1234
 
-    def start(self):
-        ticket = check.prepare(self.root)
+    def start(self, history=False):
+        if history:
+            (self.root / check.ALIGNMENT).write_bytes(b"bounded camera history")
+        ticket = check.prepare(self.root, history)
         (self.work/"issued").write_text(ticket)
         self.now = time.time_ns() // 1_000_000
         self.first = dict(ticket=ticket, pid=self.pid, initialDirty=False, startedUtcMs=self.now,
@@ -93,6 +95,29 @@ class Flight(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 check.verify(self.root, self.pid)
         self.end([])
+        with self.assertRaises(RuntimeError):
+            check.verify(self.root, self.pid)
+
+    def test_optional_per_capture_channel_binds_history_and_rejects_overwritten_ring_slots(self):
+        self.start(history=True)
+        sparse = [self.row(), self.row(2)]
+        self.end(sparse)
+        lease = check.read(self.work, "lease.json")
+        def write_history(seq):
+            history = self.work/"history.jsonl"
+            rows = [dict(r, seq=i, observedMs=self.now+8, elapsedMs=r["tick"]) for r, i in zip(sparse, seq)]
+            history.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            record = dict(self.first, reason="closed", dirtySeen=False, count=2, sessions=1,
+                          alignment=lease["alignment"], history=lease["history"],
+                          samplesHash=check.digest(history), endedUtcMs=self.now+10)
+            (self.work/"history-closed.json").write_text(json.dumps(record))
+        write_history([1, 2])
+        self.assertEqual(check.verify(self.root, self.pid)["history"]["samples"], 2)
+        write_history([1, 3])
+        with self.assertRaises(RuntimeError):
+            check.verify(self.root, self.pid)
+        write_history([1, 2])
+        (self.root/check.ALIGNMENT).write_bytes(b"changed source")
         with self.assertRaises(RuntimeError):
             check.verify(self.root, self.pid)
 

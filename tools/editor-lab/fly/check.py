@@ -21,6 +21,8 @@ SCRIPT = "Assets/Editor/MagsFlyObserver.cs"
 VIEW = "Packages/com.studio.agentbridge/Editor/Commands/ViewportCommand.cs"
 NORTH = "Assets/North Pier.unity"
 MAX = 300000
+HISTORY = "Assets/Editor/MagsFlyHistory.cs"
+ALIGNMENT = "Packages/com.studio.agentbridge/Editor/Commands/EditorTransformPreview.cs"
 
 
 def read(root, rel):
@@ -43,8 +45,12 @@ def inputs(root):
                 script=digest(HERE / "MagsFlyObserver.cs"))
 
 
-def prepare(root):
+def prepare(root, history=False):
     facts = inputs(root)
+    if history:
+        fresh(root, HISTORY)
+        fresh(root, HISTORY + ".meta")
+        facts.update(history=digest(HERE / "MagsFlyHistory.cs"), alignment=digest(checked(root, ALIGNMENT)))
     fresh(root, "Temp/UnityLockfile")
     fresh(root, SCRIPT)
     fresh(root, SCRIPT + ".meta")
@@ -59,6 +65,9 @@ def prepare(root):
         json.dump(lease, output)
     with (root / SCRIPT).open("xb") as output:
         output.write((HERE / "MagsFlyObserver.cs").read_bytes())
+    if history:
+        with (root / HISTORY).open("xb") as output:
+            output.write((HERE / "MagsFlyHistory.cs").read_bytes())
     return lease["ticket"]
 
 
@@ -74,6 +83,10 @@ def ready(root, pid):
          and first["reason"] == "ready" and first["startedUtcMs"] >= lease["issuedMs"]
          and digest(checked(root, SCRIPT)) == lease["script"]
          and all(lease[key] == value for key, value in facts.items()), "Wrong Editor, lease, scene or script")
+    if "history" in lease:
+        need(lease["history"] == digest(checked(root, HISTORY)) == digest(HERE / "MagsFlyHistory.cs")
+             and lease["alignment"] == digest(checked(root, ALIGNMENT))
+             and checked(work, "history.jsonl").is_file(), "Wrong camera history observer or bridge")
     return first
 
 
@@ -91,6 +104,10 @@ def stop(root, pid):
         while not (work / "closed.json").is_file() and time.monotonic() < deadline:
             time.sleep(.2)
         need((work / "closed.json").is_file(), "No terminal receipt. Preserve the lab and do not resubmit.")
+    if "history" in read(work, "lease.json"):
+        deadline = time.monotonic() + 5
+        while not (work / "history-closed.json").is_file() and time.monotonic() < deadline:
+            time.sleep(.2)
     return verify(root, pid)
 
 
@@ -113,7 +130,7 @@ def travel_axes(p, q, previous):
     return dot(right), dot(forward)
 
 
-def measure(stream, receipt, interval=None):
+def measure(stream, receipt, interval=None, history=False):
     previous = None
     moved = turned = both = total = 0
     window = dict(samples=0, sessions=0, moved=0, rotated=0, simultaneousUpdates=0,
@@ -132,6 +149,12 @@ def measure(stream, receipt, interval=None):
              and type(row["elapsedMs"]) in (float, int) and 0 <= row["elapsedMs"] <= 1200000
              and receipt["startedUtcMs"] <= row["utcMs"] <= receipt["endedUtcMs"]
              and 1 <= row["tick"] <= receipt["ticks"], "Invalid or dirty camera sample")
+        if history:
+            expected = previous["seq"] + 1 if previous and row["session"] == previous["session"] else 1
+            need(row["seq"] == expected and row["tick"] == total and
+                 row["utcMs"] <= row["observedMs"] <= receipt["endedUtcMs"] and
+                 row["elapsedMs"] == row["utcMs"] - receipt["startedUtcMs"],
+                 "Gap in recorded Unity camera history")
         inside = interval is not None and start <= row["utcMs"] <= end
         if inside:
             window["samples"] += 1
@@ -182,7 +205,18 @@ def verify(root, pid, interval=None):
          and samples.stat().st_size <= MAX * 512 and digest(samples) == receipt["samplesHash"],
          "Observer failed, scene changed, or capture was truncated")
     with samples.open("rb") as stream:
-        return measure(stream, receipt, interval)
+        result = measure(stream, receipt, interval)
+    lease = read(work, "lease.json")
+    if "history" in lease:
+        record = read(work, "history-closed.json")
+        history = checked(work, "history.jsonl")
+        need(record["reason"] in ("closed", "quit") and record["dirtySeen"] is False
+             and record["pid"] == pid and all(record[k] == lease[k] for k in ("ticket", "alignment", "history"))
+             and history.stat().st_size <= MAX*512 and digest(history) == record["samplesHash"],
+             "Missing or invalid frame history")
+        with history.open("rb") as stream:
+            result["history"] = measure(stream, dict(record, ticks=record["count"]), interval, history=True)
+    return result
 
 
 if __name__ == "__main__":
@@ -192,14 +226,16 @@ if __name__ == "__main__":
     parser.add_argument("--pid", type=int)
     parser.add_argument("--start-ms", type=int, help="verify only, inclusive UTC ms")
     parser.add_argument("--end-ms", type=int, help="verify only, inclusive UTC ms")
+    parser.add_argument("--history", action="store_true", help="prepare the additional per-capture pose reader")
     args = parser.parse_args()
     try:
         root = args.lab.absolute()
+        need(not args.history or args.action == "prepare", "--history is a prepare option")
         if args.start_ms is not None or args.end_ms is not None:
             need(args.action == "verify", "Intervals are available for verified observations only")
             print(json.dumps(verify(root, args.pid, (args.start_ms, args.end_ms))))
         elif args.action == "prepare":
-            print(prepare(root))
+            print(prepare(root, args.history))
         else:
             result = dict(ready=ready, stop=stop, verify=verify)[args.action](root, args.pid)
             print(json.dumps({k: v for k, v in result.items() if k != "ticket"}))
