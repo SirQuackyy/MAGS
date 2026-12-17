@@ -137,21 +137,63 @@ impl UvSets {
     pub(crate) fn advance(&mut self, count: usize) {
         self.vertices = self.vertices.saturating_add(count);
     }
-    fn inspect(mut self, meshes: &[Mesh]) -> UvReview {
+    fn complete(mut self) -> Self {
         self.channels.entry(0).or_default();
-        let maps = self
-            .channels
-            .into_iter()
-            .map(|(set, mut coords)| {
-                coords.resize(self.vertices.min(MAX_VERTICES), [f32::NAN; 2]);
-                (set, inspect_coords(meshes, Some(&coords)))
-            })
-            .collect();
+        for coords in self.channels.values_mut() {
+            coords.resize(self.vertices.min(MAX_VERTICES), [f32::NAN; 2]);
+        }
+        self
+    }
+
+    fn inspect(self, meshes: &[Mesh]) -> UvReview {
+        let complete = self.complete();
         UvReview {
-            maps,
-            skipped: self.skipped,
+            maps: complete
+                .channels
+                .into_iter()
+                .map(|(set, coords)| (set, inspect_coords(meshes, Some(&coords))))
+                .collect(),
+            skipped: complete.skipped,
         }
     }
+}
+
+/// Coordinates and geometry from one decode. The orbit viewer and texture
+/// review stay bound to the same mesh even after a project file changes.
+pub struct UvSource {
+    scene: std::sync::Arc<crate::Scene>,
+    sets: UvSets,
+}
+
+impl UvSource {
+    /// These are authored set numbers. Set zero also reports missing mappings.
+    pub fn channels(&self) -> impl Iterator<Item = u32> + '_ {
+        self.sets.channels.keys().copied()
+    }
+
+    pub fn skipped(&self) -> bool {
+        self.sets.skipped
+    }
+
+    /// Rasterize just the requested channel on a worker. No filesystem reads.
+    pub fn inspect(&self, channel: u32) -> Option<Inspection> {
+        let coords = self.sets.channels.get(&channel)?;
+        Some(inspect_coords(&self.scene.meshes, Some(coords)))
+    }
+}
+
+/// Load an admitted glTF once, deferring the optional atlas work until a user
+/// asks to see one of the coordinate sets. The regular scene loader is unchanged.
+pub fn load_for_inspection(
+    path: &std::path::Path,
+) -> anyhow::Result<(std::sync::Arc<crate::Scene>, UvSource)> {
+    let mut sets = UvSets::default();
+    let scene = std::sync::Arc::new(crate::scene::load_gltf(path, Some(&mut sets))?);
+    let source = UvSource {
+        scene: scene.clone(),
+        sets: sets.complete(),
+    };
+    Ok((scene, source))
 }
 
 pub struct UvReview {

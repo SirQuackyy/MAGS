@@ -16,7 +16,10 @@ use studio_core::blueprint::AssetKind;
 use studio_mesh::render::{Previewer, RenderParams};
 use studio_mesh::scene::Scene;
 
+mod uv_review;
+
 pub struct MeshState {
+    uv: uv_review::Panel,
     scene: Arc<Scene>,
     previewer: Previewer,
     params: RenderParams,
@@ -33,6 +36,7 @@ pub struct MeshState {
 /// The Project dock and Review can share a decoded, immutable model. GPU
 /// resources and playback clocks remain private to each viewport.
 pub(crate) struct ModelView {
+    uv: Option<Arc<studio_mesh::topology::UvSource>>,
     scene: Arc<Scene>,
     rest_size_m: Option<[f32; 3]>,
     params: RenderParams,
@@ -77,7 +81,12 @@ impl AssetPreview {
         Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false, review_panel: false, audio_session: None }
     }
 
-    fn model_content(&self, scene: Arc<Scene>, rest_size_m: Option<[f32; 3]>) -> Content {
+    fn model_content(
+        &self,
+        scene: Arc<Scene>,
+        rest_size_m: Option<[f32; 3]>,
+        uv: Option<Arc<studio_mesh::topology::UvSource>>,
+    ) -> Content {
         let mut params = if self.compact {
             let (width, height) = Self::variant_size(false);
             RenderParams { width, height, show_grid: false, ..Default::default() }
@@ -101,6 +110,7 @@ impl AssetPreview {
             params.clip = Some(0);
         }
         Content::Mesh(Box::new(MeshState {
+            uv: uv_review::Panel::new(uv),
             scene,
             previewer: Previewer::new(true),
             params,
@@ -118,6 +128,7 @@ impl AssetPreview {
     pub(crate) fn model_view(&self) -> Option<ModelView> {
         let Content::Mesh(m) = &self.content else { return None };
         Some(ModelView {
+            uv: m.uv.source.clone(),
             scene: m.scene.clone(),
             rest_size_m: m.rest_size_m,
             params: m.params.clone(),
@@ -128,7 +139,7 @@ impl AssetPreview {
         self.clear(cx);
         self.path = Some(path);
         self.kind = Some(AssetKind::Model);
-        self.content = self.model_content(view.scene.clone(), view.rest_size_m);
+        self.content = self.model_content(view.scene.clone(), view.rest_size_m, view.uv.clone());
         self.restore_orbit(&view, cx);
     }
 
@@ -217,6 +228,12 @@ impl AssetPreview {
         }
     }
 
+    // Project hands off the decoded mesh to full Review. The compact Forge
+    // viewer already owns a separate set of per-variant diagnostics.
+    pub(crate) fn project_preview() -> Self {
+        Self { compact: true, review_panel: true, ..Self::new() }
+    }
+
     pub(crate) fn compact() -> Self {
         Self { compact: true, ..Self::new() }
     }
@@ -241,6 +258,7 @@ impl AssetPreview {
         self.stop_audio();
         self.audio_session = None;
         if let Content::Mesh(mesh)=&mut self.content {
+            mesh.uv.release(cx);
             if let Some(image)=mesh.image.take(){cx.drop_image(image,None);}
             for old in mesh.stale.drain(..){cx.drop_image(old,None);}
         }
@@ -294,7 +312,7 @@ impl AssetPreview {
     /// The toolbar and focused Review shortcut share one transport.
     pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         match &mut self.content {
-            Content::Mesh(m) if m.params.clip.is_some() => {
+            Content::Mesh(m) if m.params.clip.is_some() && !m.uv.showing_map() => {
                 m.playing = !m.playing;
                 m.last_tick = None;
             }
@@ -331,10 +349,16 @@ impl AssetPreview {
         match kind {
             AssetKind::Model | AssetKind::Animation => {
                 self.content = Content::Loading;
+                let inspect_uv = self.review_panel && path.extension().is_some_and(|v| v.eq_ignore_ascii_case("glb"));
                 cx.spawn(async move |this, cx| {
                     let p = path.clone();
                     let loaded = cx.background_executor().spawn(async move {
-                        let scene = studio_mesh::scene::load_scene(&p)?;
+                        let (scene, uv) = if inspect_uv {
+                            let (scene, source) = studio_mesh::topology::load_for_inspection(&p)?;
+                            (scene, Some(Arc::new(source)))
+                        } else {
+                            (Arc::new(studio_mesh::scene::load_scene(&p)?), None)
+                        };
                         // GLB uses metres. Do not infer Unity import settings or
                         // report the renderer's fallback box as real geometry.
                         let size = if p.extension().is_some_and(|v|v.eq_ignore_ascii_case("glb")) {
@@ -342,15 +366,15 @@ impl AssetPreview {
                                 .map(|(lo,hi)| (hi-lo).to_array())
                                 .filter(|v| v.iter().all(|n| n.is_finite() && *n >= 0.0))
                         } else { None };
-                        anyhow::Ok((scene, size))
+                        anyhow::Ok((scene, size, uv))
                     }).await;
                     let _ = this.update(cx, |this, cx| {
                         if this.generation != generation || this.path.as_ref() != Some(&path) {
                             return;
                         }
                         this.content = match loaded {
-                            Ok((scene, rest_size_m)) => {
-                                this.model_content(Arc::new(scene), rest_size_m)
+                            Ok((scene, rest_size_m, uv)) => {
+                                this.model_content(scene, rest_size_m, uv)
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
                         };
@@ -599,60 +623,65 @@ impl Render for AssetPreview {
                 for old in m.stale.drain(..) {
                     let _ = window.drop_image(old);
                 }
-                let image = m.image.clone();
-                let controls = (!compact).then(|| Self::mesh_controls(m, cx));
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("viewport")
-                            .when(compact, |d| d.relative().flex_1().min_h_0().w_full())
-                            .when(!compact, |d| d.relative().w_full().max_w(px(512.)).aspect_ratio(512. / 400.).flex_none())
-                            .rounded_md()
-                            .overflow_hidden()
-                            .bg(rgb(BG))
-                            .cursor_grab()
-                            .when_some(image, |d, im| d.child(img(im).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain)))
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                                if let Content::Mesh(m) = &mut this.content {
+                let tabs = if compact { None } else { m.uv.tabs(generation, cx) };
+                let mut body = div().flex().flex_col().gap_1().min_w_0()
+                    .children(tabs)
+                    .when(compact, |d| d.size_full().min_h_0());
+                if m.uv.showing_map() {
+                    body = body.child(m.uv.panel());
+                } else {
+                    let viewport = div()
+                        .id("viewport")
+                        .when(compact, |d| d.relative().flex_1().min_h_0().w_full())
+                        .when(!compact, |d| d.relative().w_full().max_w(px(512.)).aspect_ratio(512. / 400.).flex_none())
+                        .rounded_md()
+                        .overflow_hidden()
+                        .bg(rgb(BG))
+                        .cursor_grab()
+                        .when_some(m.image.clone(), |d, im| d.child(img(im).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain)))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                            if let Content::Mesh(m) = &mut this.content {
+                                m.drag_from = Some(ev.position);
+                            }
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                            if let Content::Mesh(m) = &mut this.content {
+                                m.drag_from = None;
+                            }
+                        }))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
+                            if let Content::Mesh(m) = &mut this.content {
+                                m.drag_from = None;
+                            }
+                        }))
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if let Content::Mesh(m) = &mut this.content {
+                                if let (Some(from), Some(MouseButton::Left)) = (m.drag_from, ev.pressed_button) {
+                                    let d = ev.position - from;
+                                    m.params.yaw_deg += f32::from(d.x) * 0.5;
+                                    m.params.pitch_deg = (m.params.pitch_deg + f32::from(d.y) * 0.3).clamp(-80.0, 80.0);
                                     m.drag_from = Some(ev.position);
-                                }
-                            }))
-                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                                if let Content::Mesh(m) = &mut this.content {
-                                    m.drag_from = None;
-                                }
-                            }))
-                            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
-                                if let Content::Mesh(m) = &mut this.content {
-                                    m.drag_from = None;
-                                }
-                            }))
-                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                                if let Content::Mesh(m) = &mut this.content {
-                                    if let (Some(from), Some(MouseButton::Left)) = (m.drag_from, ev.pressed_button) {
-                                        let d = ev.position - from;
-                                        m.params.yaw_deg += f32::from(d.x) * 0.5;
-                                        m.params.pitch_deg = (m.params.pitch_deg + f32::from(d.y) * 0.3).clamp(-80.0, 80.0);
-                                        m.drag_from = Some(ev.position);
-                                        m.dirty = true;
-                                        cx.notify();
-                                    }
-                                }
-                            }))
-                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                                if let Content::Mesh(m) = &mut this.content {
-                                    let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
-                                    m.params.zoom = (m.params.zoom * (1.0 + dy * 0.002)).clamp(0.2, 8.0);
                                     m.dirty = true;
                                     cx.notify();
                                 }
-                            })),
-                    )
-                    .when(compact, |d| d.size_full().min_h_0())
-                    .when_some(controls, |d, controls| d.child(controls))
+                            }
+                        }))
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                            if let Content::Mesh(m) = &mut this.content {
+                                let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
+                                m.params.zoom = (m.params.zoom * (1.0 + dy * 0.002)).clamp(0.2, 8.0);
+                                m.dirty = true;
+                                cx.notify();
+                            }
+                        }));
+                    #[cfg(debug_assertions)]
+                    let viewport = viewport.children(m.uv.measure("canvas"));
+                    body = body.child(viewport);
+                    if !compact {
+                        body = body.child(Self::mesh_controls(m, cx));
+                    }
+                }
+                body
             }
             Content::Audio(a) => {
                 a.watch(window, cx, generation);

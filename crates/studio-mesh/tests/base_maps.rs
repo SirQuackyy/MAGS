@@ -17,8 +17,16 @@ fn material_plane(
     transformed: bool,
     mask: Option<(f32, Option<f32>, u8, bool)>,
 ) -> Scene {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("card.glb");
+    let file = plane_file(opaque, transformed, mask);
+    load_scene(file.path()).unwrap()
+}
+
+fn plane_file(
+    opaque: bool,
+    transformed: bool,
+    mask: Option<(f32, Option<f32>, u8, bool)>,
+) -> tempfile::NamedTempFile {
+    let file = tempfile::Builder::new().suffix(".glb").tempfile().unwrap();
     let mut payload = Vec::new();
     for value in [
         -1f32, 1., 0., -1., -1., 0., 1., -1., 0., -1., 1., 0., 1., -1., 0., 1., 1., 0.,
@@ -113,8 +121,32 @@ fn material_plane(
         bytes.extend(kind);
         bytes.extend(chunk);
     }
-    std::fs::write(&path, bytes).unwrap();
-    load_scene(&path).unwrap()
+    std::fs::write(file.path(), bytes).unwrap();
+    file
+}
+
+#[test]
+fn lazy_coordinates_stay_bound_to_the_original_model_after_source_replacement() {
+    let file = plane_file(true, true, None);
+    let (scene, source) = studio_mesh::topology::load_for_inspection(file.path()).unwrap();
+    let (_, full) = studio_mesh::topology::load_for_review(file.path()).unwrap();
+    std::fs::write(file.path(), b"changed since rendering").unwrap();
+    assert_eq!(source.channels().collect::<Vec<_>>(), [0, 1]);
+    assert!(!source.skipped());
+    assert_eq!(scene.triangle_count(), 2);
+    // The material transform redirects the sample to UV1. The inspector
+    // must still show the authored, degenerate UV0 separately.
+    let first = source.inspect(0).unwrap();
+    assert_eq!((first.stats.mapped, first.stats.collapsed), (2, 2));
+    assert!(first.issues.is_some());
+    let second = source.inspect(1).unwrap();
+    assert_eq!((second.stats.mapped, second.stats.collapsed), (2, 0));
+    assert!(second.issues.is_none());
+    assert_ne!(first.atlas, second.atlas);
+    assert_eq!(first.atlas, full.maps[0].1.atlas);
+    assert_eq!(second.atlas, full.maps[1].1.atlas);
+    assert!(source.inspect(2).is_none());
+    assert!(source.inspect(u32::MAX).is_none());
 }
 
 fn view() -> RenderParams {

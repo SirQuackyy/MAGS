@@ -505,7 +505,7 @@ impl Editor {
                     return;
                 };
                 if let Preview::Media(file, kind, _) = &preview {
-                    let viewer = cx.new(|_| AssetPreview::compact());
+                    let viewer = cx.new(|_| AssetPreview::project_preview());
                     viewer.update(cx, |v, cx| {
                         v.load(file.path().to_owned(), *kind, vec![], Value::Null, cx)
                     });
