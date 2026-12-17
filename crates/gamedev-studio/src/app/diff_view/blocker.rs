@@ -29,7 +29,7 @@ fn summarize<'a, 'p>(reason: &'a str, files: impl Iterator<Item = &'p str>) -> N
     if reason.starts_with("Save changes in the candidate checkout") {
         return Notice {
             label: "Unsaved changes",
-            text: "Save the edits in the candidate checkout, then recheck the merge.".into(),
+            text: "Keep a copy of your edits outside the candidate checkout. Restore a clean checkout, then recheck.".into(),
         };
     }
     // Historical records use Rust debug tuples. Match the complete single-path
