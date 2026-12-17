@@ -821,6 +821,13 @@ struct ReviewIndex {
         space.visible.filter { $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
+    func allowsRepair(_ offer:RepairOffer,on host:DesktopDevice)->Bool {
+        // An absent synced feed can lag a live offer. A present record that
+        // withdrew the workflow or moved past its block must take precedence.
+        guard let source=desktop.first(where:{$0.feed==host.feed}) else{return true}
+        let runs=source.items.filter{$0.id==offer.id}
+        return runs.count==1 && runs[0].canRepair(on:host,feed:host.feed)
+    }
     func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
         guard scope==currentScope,run.plan != nil else {return false}
         return desktop.first(where:{$0.feed==feed})?.items.contains {
@@ -1501,8 +1508,11 @@ struct DesktopDevice: Decodable, Identifiable {
                 default: return "Mac started planning"
                 }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
-            case "expired": return "No confirmation received. Check workflows before resending."
+            case "expired":
+                if op=="repair-apply" {return "No confirmation received. Refresh this workflow and check Recent requests."}
+                return "No confirmation received. Check workflows before resending."
             default:
+                if RepairOffer.ops.contains(op) {return "The recovery proposal changed. Refresh this workflow and review the latest files."}
                 if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
                 if DesktopDevice.workflowOps.contains(op) {return "The workflow changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
@@ -1949,8 +1959,11 @@ struct WorkspaceLibraryItem:Identifiable {
 struct DecisionIdentity {
     let scope,feed,idea,kind,digest:String
     var defaults:UserDefaults = .standard
+    var account:String? = nil
     private var key:String {
-        "decision."+Data([scope,feed,idea,kind,digest].joined(separator:"\u{0}").utf8).digest
+        // Keep existing plan and merge keys readable across upgrades.
+        let parts = [scope,feed,idea,kind,digest] + (account.map { [$0] } ?? [])
+        return "decision."+Data(parts.joined(separator:"\u{0}").utf8).digest
     }
     func receipt(in device:DesktopDevice?)->DesktopDevice.Receipt? {
         guard let device,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
@@ -1960,6 +1973,18 @@ struct DecisionIdentity {
         guard defaults.string(forKey:key) != nil else{return false}
         if let result=receipt(in:device),result.state=="stale" {return false}
         return true
+    }
+    @MainActor func reserveRepair(_ id:UUID,offer:RepairOffer,on device:DesktopDevice)->Bool {
+        guard kind=="repair-apply",scope.isRef,device.feed==feed,device.ready,device.validHistory,
+              offer.valid,offer.stage=="review",offer.digest==digest,offer.id==idea,
+              device.repairs?.filter({$0.id==idea}) == [offer],!pending(on:device) else {return false}
+        defaults.set(id.uuidString.lowercased()+"/repair-apply",forKey:key)
+        return true
+    }
+    @MainActor func rejectedRepair(_ receipt:DesktopDevice.Receipt) {
+        guard kind=="repair-apply",receipt.valid,receipt.op==kind,receipt.state=="stale",
+              defaults.string(forKey:key)==receipt.id+"/"+kind else {return}
+        defaults.removeObject(forKey:key)
     }
     @MainActor func reserve(_ id:UUID,action:DesktopDecision,on device:DesktopDevice)->Bool {
         guard scope.isRef,digest.isDigest,device.feed==feed,device.ready,
@@ -2032,6 +2057,25 @@ struct StudioPanel:Identifiable {
 
 // A repair is independent of the final merge. Its receipt can never satisfy
 // DesktopDecision.merge, even after recovery produces a new merge offer.
+// A repair may target a whole role or the project base. A task name alone
+// cannot identify the reviewed operation. Bind the exact offer to its owner,
+// workspace head and the workflow revision available when the dialog opened.
+struct RepairConfirmation:Equatable {
+    let offer:RepairOffer
+    private let scope,feed,session:String
+    private let head:Pointer
+    private let controlRevision:String?
+    private let updated:Int64?
+    init?(_ offer:RepairOffer,on host:DesktopDevice,in base:Workspace,index:ReviewIndex?) {
+        guard offer.valid,offer.stage=="review",host.ready,let session=host.session,
+              host.repairs?.filter({$0.id==offer.id})==[offer],
+              index?.matches(base) != false,index?.allowsRepair(offer,on:host) != false else {return nil}
+        let run=index?.desktop.first(where:{$0.feed==host.feed})?.items.first(where:{$0.id==offer.id})
+        self.offer=offer;scope=base.scope;head=base.head;feed=host.feed;self.session=session
+        controlRevision=run?.controlRevision
+        updated=run?.updated
+    }
+}
 struct RepairOffer:Decodable,Equatable,Identifiable {
     let id,digest,stage:String
     static let ops=["repair-inspect","repair-prepare","repair-plan","repair-apply","repair-recheck","repair-dismiss","repair-consult"]

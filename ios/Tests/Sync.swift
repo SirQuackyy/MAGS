@@ -134,6 +134,12 @@ struct SignIn {
         precondition(ReviewSummary(jobs:[],devices:[host],index:index).waiting==0)
         var paused=run;paused.manualPause=true
         precondition(!paused.canRepair(on:host,feed:feed) && !run.canRepair(on:host,feed:"wrong"))
+        precondition(index.allowsRepair(offer,on:host))
+        var merged=run;merged.mergeState="merged"
+        for bad in [[paused],[merged],[run,run],[]] {
+            let moved=ReviewIndex(scope:scope,entries:[],cloud:[],desktop:[.init(v:1,feed:feed,items:bad)])
+            precondition(!moved.allowsRepair(offer,on:host))
+        }
         var scans=0,posts=0,reads=0,ticket=""
         app.testTransport=Transport(profile:profile,token:"fixture"){ req in
             let url=req.url!
@@ -165,6 +171,151 @@ struct SignIn {
         do{_=try await app.repairDetail(offer,feed:feed,scope:scope,session:session);fatalError("Reused a stale comparison")}catch Issue.stale{}
         print("PASS • repair inbox routing, verified cache, duplicate tap, sending, started, completed and stale comparison")
     }
+    @MainActor static func lostRepair(_ profile:Profile) async throws {
+        let suite="mags-repair-tests-"+UUID().uuidString
+        let defaults=UserDefaults(suiteName:suite)!
+        defer{defaults.removePersistentDomain(forName:suite)}
+        let feed=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
+        let scope=String(repeating:"d",count:40),idea="idea-lamp",key=feed+"/"+idea
+        let row:[String:Any]=["path":"Assets/Lamp.cs","change":"conflict","local":String(repeating:"a",count:40),
+                             "committed":String(repeating:"b",count:40)]
+        let raw:[String:Any]=["id":idea,"stage":"review","binding":String(repeating:"b",count:64),
+            "snapshot":String(repeating:"c",count:64),"at":1,"files":[row],"reason":"conflict",
+            "role":"unity-systems","agent":"resolve","task":"light","choices":["task"],"qa":true,"advice":[]]
+        let bytes=try JSONSerialization.data(withJSONObject:raw)
+        let offer=RepairOffer(id:idea,digest:bytes.digest,stage:"review")
+        let changed=RepairOffer(id:idea,digest:Data("different".utf8).digest,stage:"review")
+        func project(_ scope:String,_ revision:Int)->Workspace {
+            Workspace(scope:scope,head:.init(revision:revision,digest:bytes.digest),
+                      manifest:.init(v:1,revision:revision,parent:"",files:[]))
+        }
+        let base=project(scope,1)
+        func owner(_ receipt:DesktopDevice.Receipt?=nil,peer:String?=nil,_ proposal:RepairOffer?=nil)->DesktopDevice {
+            var value=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Lab",session:peer ?? session,
+                                    online:true,age:1,last:receipt)
+            value.repairs=[proposal ?? offer]
+            return value
+        }
+        var run=DesktopActivity.Run(id:idea,title:"Lamp",gate:"approved",updated:1,revision:nil,review:nil,
+            tasks:[.init(id:"light",title:"Lighting",role:"unity-systems",status:"done",deps:[],summary:"Done",attempts:1,retries:0)],
+            mergeState:"merge blocked")
+        run.controlRevision=String(repeating:"c",count:64)
+        func view(_ run:DesktopActivity.Run)->ReviewIndex {
+            ReviewIndex(scope:scope,entries:[],cloud:[],desktop:[.init(v:1,feed:feed,items:[run])])
+        }
+        let review=RepairConfirmation(offer,on:owner(),in:base,index:view(run))!
+        precondition(review==RepairConfirmation(offer,on:owner(),in:base,index:view(run)))
+        precondition(review != RepairConfirmation(offer,on:owner(),in:project(scope,2),index:view(run)))
+        precondition(review != RepairConfirmation(offer,on:owner(peer:feed),in:base,index:view(run)))
+        precondition(review != RepairConfirmation(offer,on:owner(),in:base,index:nil))
+        run.controlRevision=String(repeating:"d",count:64)
+        precondition(review != RepairConfirmation(offer,on:owner(),in:base,index:view(run)))
+        run.manualPause=true
+        precondition(RepairConfirmation(offer,on:owner(),in:base,index:view(run))==nil)
+        print("PASS • repair confirmation binds the loaded workflow revision, workspace head, pause state and Mac session")
+        var sent=[String]()
+        var immediate:String?
+        let api=Transport(profile:profile,token:"fixture") { req in
+            if req.httpMethod=="GET" {
+                precondition(req.url!.lastPathComponent==offer.digest)
+                return (bytes,HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            let body=try JSONDecoder().decode([String:String].self,from:req.httpBody!)
+            let ticket=body["id"]!
+            precondition(body==["op":"repair-apply","session":session,"id":ticket,"idea":idea,"digest":offer.digest])
+            precondition(!sent.contains(ticket))
+            sent.append(ticket)
+            if let immediate {
+                let data=try JSONSerialization.data(withJSONObject:["id":ticket,"op":"repair-apply","state":immediate])
+                return (data,HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            throw URLError(.networkConnectionLost)
+        }
+        @MainActor func make()->Studio {
+            let app=Studio()
+            app.testTransport=api
+            app.testRepairDefaults=UserDefaults(suiteName:suite)!
+            app.space=base;app.devices=[owner()]
+            return app
+        }
+        @MainActor func dispatch(_ app:Studio) {
+            let device=app.devices[0]
+            app.sendRepair("repair-apply",offer:offer,owner:device,target:device,base:base)
+        }
+        @MainActor func settled(_ app:Studio) async throws {
+            for _ in 0..<150 where app.repairRequests[key]?.pending==true {try await Task.sleep(for:.milliseconds(10))}
+            precondition(app.repairRequests[key]?.pending != true)
+        }
+
+        let app=make()
+        let initial=app.repairDecision(offer,feed:feed,scope:scope)
+        dispatch(app) // An unverified diff cannot issue an Apply.
+        try await settled(app)
+        precondition(sent.isEmpty && !initial.pending(on:nil))
+        _=try await app.repairDetail(offer,feed:feed,scope:scope,session:session)
+        for state in 0...3 {
+            app.devices=[owner()];app.space=base
+            dispatch(app)
+            // Change the live owner immediately, before the queued Task resumes.
+            switch state {
+            case 0:app.devices=[owner(peer:UUID().uuidString.lowercased())]
+            case 1:app.devices=[owner(nil,peer:session,changed)]
+            case 2:app.space=project(scope,2)
+            default:app.space=project(String(repeating:"f",count:40),1)
+            }
+            try await Task.sleep(for:.milliseconds(10))
+            try await settled(app)
+            precondition(sent.isEmpty && !initial.pending(on:nil))
+        }
+        print("PASS • repair Apply checks the reviewed bytes, current session, offer and exact project before dispatch")
+        let first=make()
+        _=try await first.repairDetail(offer,feed:feed,scope:scope,session:session)
+        dispatch(first);dispatch(first)
+        try await settled(first)
+        precondition(sent.count==1 && initial.pending(on:nil))
+        first.suspendDesktops()
+        let reopened=make()
+        _=try await reopened.repairDetail(offer,feed:feed,scope:scope,session:session)
+        let identity=reopened.repairDecision(offer,feed:feed,scope:scope)
+        func response(_ state:String,_ operation:String="repair-apply",_ index:Int=0)->DesktopDevice.Receipt {
+            .init(id:sent[index],op:operation,state:state)
+        }
+        for result in [nil,response("failed"),response("expired"),response("started"),response("queued"),
+                       response("stale","merge"),response("stale","repair-plan")] {
+            reopened.devices=[owner(result)]
+            dispatch(reopened)
+            precondition(identity.pending(on:reopened.devices[0]) && reopened.repairRequests[key]==nil)
+        }
+        precondition(sent.count==1 && !reopened.repairDecision(changed,feed:feed,scope:scope).pending(on:nil))
+        precondition(!reopened.repairDecision(offer,feed:feed,scope:String(repeating:"e",count:40)).pending(on:nil))
+        precondition(!reopened.repairDecision(offer,feed:session,scope:scope).pending(on:nil))
+        var otherAccount=identity;otherAccount.account=Data("other".utf8).digest
+        precondition(!otherAccount.pending(on:nil))
+        let saved=defaults.persistentDomain(forName:suite)!
+        precondition(saved.count==1 && saved.values.first as? String==sent[0]+"/repair-apply")
+        reopened.devices=[owner(response("stale"))]
+        precondition(!identity.pending(on:reopened.devices[0]) && sent.count==1)
+        dispatch(reopened) // Explicit new user action only after exact stale refusal.
+        try await settled(reopened)
+        precondition(sent.count==2 && identity.pending(on:reopened.devices[0]))
+        identity.rejectedRepair(response("stale"))
+        identity.rejectedRepair(response("failed","repair-apply",1))
+        precondition(identity.pending(on:nil))
+        identity.rejectedRepair(response("stale","repair-apply",1))
+        precondition(!identity.pending(on:nil))
+        print("PASS • lost Apply acknowledgement, restarts, denial, competing tickets and exact stale recovery")
+        for terminal in ["stale","expired"] {
+            immediate=terminal
+            reopened.devices=[owner()]
+            dispatch(reopened)
+            try await settled(reopened)
+            let request=reopened.repairRequests[key]!
+            precondition(request.receipt?.state==terminal && request.error==request.receipt?.message)
+            precondition(identity.pending(on:nil)==(terminal=="expired"))
+        }
+        precondition(sent.count==4)
+        print("PASS • an immediate rejection stops polling, expiry preserves the original Apply ticket")
+    }
     @MainActor static func main() async throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -195,6 +346,7 @@ struct SignIn {
         }catch Issue.invalid{}
         print("PASS • notification scope, authorization, preference encoding and token isolation")
         try await repairProgress(p)
+        try await lostRepair(p)
         try await reviewBoard(p)
         try await syncPreferences(p)
         try await workspaceSwitching(p,dir)

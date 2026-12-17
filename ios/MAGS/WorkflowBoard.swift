@@ -1725,7 +1725,7 @@ private struct MergeRecovery:View {
     @State private var loaded=""
     @State private var status=""
     @State private var submitting=false
-    @State private var approval:RepairOffer?
+    @State private var approval:RepairConfirmation?
     @State private var showApproval=false
     @State private var destination=""
     @State private var advice=""
@@ -1754,8 +1754,17 @@ private struct MergeRecovery:View {
               let draft=try? v.consultation(in:base,profile:profile),profile.permits(draft) else{return nil}
         return draft
     }
+    private var confirmation:RepairConfirmation? {
+        guard let offer,let host,let base=studio.space,base.scope==scope else{return nil}
+        return RepairConfirmation(offer,on:host,in:base,index:studio.verifiedReviews)
+    }
+    private var pendingApply:DecisionIdentity? {
+        guard let offer,offer.stage=="review" else{return nil}
+        let sent=studio.repairDecision(offer,feed:feed,scope:scope)
+        return sent.pending(on:host) ? sent:nil
+    }
     private var canSend:Bool {
-        !paused && host?.ready==true && !submitting && offer?.busy==false &&
+        !paused && pendingApply==nil && host?.ready==true && !submitting && offer?.busy==false &&
         offer?.stage != "passed" && request?.pending != true && verified != nil
     }
     var body:some View {
@@ -1774,7 +1783,16 @@ private struct MergeRecovery:View {
                 progress(verified?.validation?.last ?? o.inboxLabel)
             } else if let v=verified,let o=offer {
                 summary(v)
-                if let error=request?.error,request?.original==o.digest {Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)}
+                if let pendingApply {
+                    PendingPhoneDecision(identity:pendingApply,device:host)
+                    Text("Apply is locked for this proposal. Refresh to check the original request or review a new proposal.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if o.stage=="review",host?.ready==true,confirmation==nil {
+                    Label("This workflow changed. Refresh before reviewing these files.",systemImage:"arrow.clockwise")
+                        .font(.footnote).foregroundStyle(.orange)
+                } else if let error=request?.error,request?.original==o.digest {
+                    Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
+                }
                 if host?.ready != true {progress("Waiting for the desktop to finish its last request…")}
                 if !status.isEmpty {Text(status).font(.footnote)}
                 if !advice.isEmpty {Text(advice).font(.footnote)}
@@ -2039,12 +2057,12 @@ private struct MergeRecovery:View {
                     expanded="";showAll=false
                 }
             }
-            Button(v.approvalTitle){approval=o;showApproval=true}
-                .buttonStyle(EditorButton(primary:true)).disabled(!canSend || (editingFeedback && feedbackRevision==revision))
+            Button(v.approvalTitle){approval=confirmation;showApproval=approval != nil}
+                .buttonStyle(EditorButton(primary:true)).disabled(!canSend || confirmation==nil || (editingFeedback && feedbackRevision==revision))
                 .confirmationDialog(v.approvalTitle+" on "+studio.desktopName(feed)+"?",isPresented:$showApproval,titleVisibility:.visible){
                     Button(v.approvalTitle){
-                        guard let a=approval,a==offer else{status="The review changed. Inspect again.";return}
-                        send("repair-apply",expected:a)
+                        guard let a=approval,a==confirmation else{status="The review changed. Inspect again.";return}
+                        send("repair-apply",expected:a.offer)
                     }
                     Button("Cancel",role:.cancel){}
                 }message:{Text(v.approvalDetail)}
