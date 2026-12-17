@@ -95,11 +95,16 @@ impl StudioApp {
         F: Fn(&mut Self, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Self>) + 'static,
     {
         let ticket = Arc::downgrade(&self.chat_ui.controls);
-        cx.listener(move |app, event, w, cx| {
-            if ticket.ptr_eq(&Arc::downgrade(&app.chat_ui.controls)) && app.chat_root().is_some() {
-                apply(app, event, w, cx);
-            }
-        })
+        let view = cx.entity().downgrade();
+        move |event: &gpui::ClickEvent, w: &mut gpui::Window, app: &mut gpui::App| {
+            let _ = view.update(app, |this, cx| {
+                if ticket.ptr_eq(&Arc::downgrade(&this.chat_ui.controls))
+                    && this.chat_root().is_some()
+                {
+                    apply(this, event, w, cx);
+                }
+            });
+        }
     }
 
     fn chat_new_context(&mut self) {
