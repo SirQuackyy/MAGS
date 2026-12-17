@@ -6,7 +6,9 @@ pub(super) struct Draft {
     pub(super) input: Entity<TextInput>,
     window: gpui::AnyWindowHandle,
     focus: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
+    #[cfg(debug_assertions)]
+    pub(super) enum_hit: Option<std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>>,
     option_scroll: Option<gpui::ScrollHandle>,
 }
 
@@ -276,6 +278,10 @@ impl StudioApp {
             scroll
         });
         c.field = Some(Draft {
+            #[cfg(debug_assertions)]
+            enum_hit: (choice.is_some()
+                && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum"))
+                .then(Default::default),
             command,
             option_scroll,
             ticket: c.token.clone(),
@@ -539,8 +545,7 @@ fn choice_list(draft: &Draft, cx: &mut Context<StudioApp>) -> Option<gpui::State
         let name = name.as_str()?;
         let field = draft.input.clone();
         let selected = field.read(cx).text.trim() == name;
-        list = list.child(
-            shell::row()
+        let option = shell::row()
                 .id(("component-enum-option", index))
                 .flex_none()
                 .h(px(27.))
@@ -554,8 +559,28 @@ fn choice_list(draft: &Draft, cx: &mut Context<StudioApp>) -> Option<gpui::State
                 .when(index == current, |d| d.child(shell::label("Current")))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.stage_component_choice(&field, choices::Pick::Row(index), cx)
-                })),
-        );
+                }));
+        #[cfg(debug_assertions)]
+        let option = if let Some(hit) = draft.enum_hit.clone().filter(|_| name == "Last") {
+            option.relative().child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let at = bounds.center();
+                        if window.content_mask().bounds.contains(&at) {
+                            hit.set(Some(at));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+        } else {
+            option
+        };
+        list = list.child(option);
     }
     Some(list)
 }
