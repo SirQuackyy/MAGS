@@ -98,6 +98,10 @@ def run(args):
             or names != [("Lighting", "Studio"), ("Movement", "Playtest")]
             or save[-1]["mode"] != "Playtest"):
         raise ValueError("Save, duplicate rejection or preset switch failed")
+    if args.stale_backup:
+        from layout_stale import verify
+        verify(args.binary.resolve(), out, lab, env, local, checked_rows, replay)
+        return
     restore, names = replay("restore")
     if (len(restore) != 22 or names != [("Daylight", "Studio"), ("Movement", "Playtest")]
             or restore[0]["mode"] != "Playtest" or restore[3]["n"] != 2
@@ -162,9 +166,10 @@ if __name__ == "__main__":
     parser.add_argument("--rail", action="store_true", help="Test simultaneous tool and hierarchy navigation")
     parser.add_argument("--recovery", action="store_true", help="Test keyboard docking, resizing, backup repair and restart")
     parser.add_argument("--floating", action="store_true", help="Also open and redock a real Hierarchy window")
+    parser.add_argument("--stale-backup", action="store_true", help="Change only the named-layout backup while the picker is open, then reopen and explicitly save")
     args = parser.parse_args()
-    if args.rail and args.recovery:
-        parser.error("--rail and --recovery each require a fresh output directory")
+    if sum((args.rail, args.recovery, args.stale_backup)) > 1:
+        parser.error("--rail, --stale-backup and --recovery each require a fresh output directory")
     if args.floating and not args.recovery:
         parser.error("--floating requires --recovery")
     run(args)

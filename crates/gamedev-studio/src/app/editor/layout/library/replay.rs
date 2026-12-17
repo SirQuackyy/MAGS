@@ -154,6 +154,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "enter",
             "finish",
         ],
+        Ok("stale-backup") => &[
+            "ctrl-k", "layouts", "enter", "draft", "wait-backup", "enter", "escape", "finish",
+        ],
+        Ok("after-backup") => &["ctrl-k", "layouts", "enter", "draft", "enter", "finish"],
         Ok("save") => &[
             "ctrl-1",
             "ctrl-k",
@@ -312,7 +316,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             state["active"] = json!(true);
             state["focus"] = json!(expected.label());
             println!("MAGS_LAYOUT {state}");
-            if matches!(step, "finish" | "observe-main") {
+            if matches!(step, "finish" | "observe-main" | "wait-backup") {
                 return Ok(());
             }
             let text = match step {
@@ -378,6 +382,39 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         if let Err(reason) = delivered.unwrap_or(Err("lost-window")) {
             fail(reason);
             break;
+        }
+        if step == "wait-backup" {
+            // Only the external fixture may replace its private sidecar. Wait
+            // for a valid change with the primary still exactly as opened.
+            // Keep the original form and its ownership ticket for Enter.
+            if std::io::Write::flush(&mut std::io::stdout()).is_err() {
+                fail("missing-receipt");
+                break;
+            }
+            let start = std::time::Instant::now();
+            let changed = loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let Ok(Some(stale)) = this.update(cx, |s, cx| {
+                    let form = s.editor.library.form.as_ref()?;
+                    let opened = form.shelf.as_ref()?;
+                    if !owner.current(s) || form.input.read(cx).text != "Panorama"
+                        || form.rename.is_some() || form.remove.is_some() || form.error.is_some()
+                        || opened.rows.len() != 2 {
+                        return None;
+                    }
+                    let now = Shelf::load(&Library::path()?).ok()?;
+                    match (opened.source, now.source) {
+                        (Source::Current(a, Some(old)), Source::Current(b, Some(new)))
+                            if a == b && opened.rows == now.rows => Some(old != new),
+                        _ => None,
+                    }
+                }) else { break false; };
+                if stale || start.elapsed() > Duration::from_secs(6) { break stale; }
+            };
+            if !changed {
+                fail("changed-owner-or-wrong-sidecar");
+                break;
+            }
         }
     }
     cx.update(|app| app.quit());
