@@ -161,10 +161,42 @@ fn click(
         }),
         cx,
     );
+    let mut result = json!({"target":tag,"from":[f32::from(from.x),f32::from(from.y)],
+        "to":[f32::from(to.x),f32::from(to.y)]});
+    if scrub {
+        // A subsequent unrelated drag crosses the timeline. It must not
+        // continue the completed seek, including before the next paint.
+        let outside = point(px(x + width * 0.8), px(y + height + 3.));
+        ensure!(y + height + 3. < size[1], "Missing room beside scrubber");
+        w.dispatch_event(moved(outside, None), cx);
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: outside,
+                click_count: 1,
+                first_mouse: false,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        let cross = pos(0.8);
+        w.dispatch_event(moved(cross, Some(button)), cx);
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: cross,
+                click_count: 1,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        result["crossing"] = json!([
+            [f32::from(outside.x), f32::from(outside.y)],
+            [f32::from(cross.x), f32::from(cross.y)]
+        ]);
+    }
     w.dispatch_event(moved(point(px(4.), px(4.)), None), cx);
-    Ok(
-        json!({"target":tag,"from":[f32::from(from.x),f32::from(from.y)],"to":[f32::from(to.x),f32::from(to.y)]}),
-    )
+    Ok(result)
 }
 
 async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {

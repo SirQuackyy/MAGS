@@ -117,6 +117,12 @@ def check_input(row, step, tag):
     for event in actions:
         x, y, width, height = hits[event["target"]]
         fractions = (.2, .6) if event["target"] == "scrub" else (.5, .5)
+        if event["target"] == "scrub":
+            crossing = event.get("crossing")
+            need(isinstance(crossing, list) and len(crossing) == 2 and
+                 all(vector(p, 2) and abs(p[0] - (x+.8*width)) < .001 for p in crossing)
+                 and abs(crossing[0][1] - (y+height+3)) < .001 and crossing[0][1] < h
+                 and abs(crossing[1][1] - (y+height*.5)) < .001, "Missing external drag")
         for key, fraction in zip(("from", "to"), fractions):
             p = event[key]
             need(vector(p, 2) and abs(p[0] - (x+width*fraction)) < .001
@@ -294,7 +300,7 @@ def run(args):
     with (out / "verified.json").open("x") as proof:
         json.dump(dict(scope="Native GPUI on a disconnected synthetic GLB, no Unity", sha256=HASH,
                        desktopSha256=pins[0], captureSha256=pins[1], observations=rows, frames=frames), proof, indent=2)
-    print("PASS GPUI animation · 22 observations · 2 scrubs · partial endpoint · pause and clip switch · 2 stale guards")
+    print("PASS GPUI animation · 22 observations · 2 scrubs · 2 foreign drags refused · partial endpoint · pause and clip switch · 2 stale guards")
 
 
 if __name__ == "__main__":

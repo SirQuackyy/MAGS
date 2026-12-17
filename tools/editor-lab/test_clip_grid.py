@@ -39,6 +39,8 @@ def receipts():
             x, y, w, h = hits[tag]
             a, b = (.2, .6) if tag == "scrub" else (.5, .5)
             actions.append({"target": tag, "from": [x+a*w, y+h/2], "to": [x+b*w, y+h/2]})
+            if tag == "scrub":
+                actions[-1]["crossing"] = [[x+.8*w, y+h+3], [x+.8*w, y+h/2]]
         after = dict(clock, time=grid.f32(times[i+1]), playing=False, ticking=False)
         if i in (11, 16):
             after.update(time=t, playing=True)
@@ -140,6 +142,8 @@ class ClipGrid(unittest.TestCase):
             with self.assertRaises(ValueError):
                 grid.verify(bad)
         for mutate in (lambda r: r[6]["actions"][0]["to"].__setitem__(0, 130),
+                       lambda r: r[6]["actions"][0].pop("crossing"),
+                       lambda r: r[6]["actions"][0]["crossing"][0].__setitem__(1, 207),
                        lambda r: r[7]["sample"]["hits"]["next"].__setitem__(1, 820),
                        lambda r: r[10]["actions"].pop(),
                        lambda r: r[11]["sample"]["clock"].update(playing=0),
