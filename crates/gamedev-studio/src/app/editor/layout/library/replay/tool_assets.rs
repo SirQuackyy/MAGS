@@ -161,15 +161,15 @@ pub(super) fn state(
     console: bool,
     saved: Option<Value>,
     modified: Option<String>,
-) -> Option<Value> {
+) -> Check<Value> {
     let e = &s.editor;
-    let target = expected(phase, i)?;
+    let target = expected(phase, i).ok_or("unknown-tool-step")?;
     let active = match phase {
         "tools-save" => i >= 11,
         "tools-reopen" => matches!(i,0..=2|13..=18|23),
         "tools-column-save" => i >= 2,
         "tools-column-reopen" => true,
-        _ => return None,
+        _ => return Err("wrong-tool-phase"),
     };
     let column = match phase {
         "tools-column-save" => i >= 3 && i != 12,
@@ -183,17 +183,21 @@ pub(super) fn state(
         || e.layouts.tools[0].leading != leading
         || e.layouts.tools[0].below
     {
-        return None;
+        return Err("wrong-tool-column");
     }
-    if e.layouts.tool_assets != active
-        || e.tool_row_visible(s.tab) != active
-        || e.dock.history.first() != Some(&s.tab)
+    if e.layouts.tool_assets != active {
+        return Err("wrong-tool-row-preference");
+    }
+    if e.tool_row_visible(s.tab) != active {
+        return Err("wrong-tool-row-visibility");
+    }
+    if e.dock.history.first() != Some(&s.tab)
         || e.dock.moving.is_some()
         || e.dock.scene_focus
         || e.layouts.wide_assets
         || !e.layouts.tools[0].tabs.is_empty()
     {
-        return None;
+        return Err("wrong-tool-visit");
     }
     let filter = e.search.field.as_ref().map(|f| f.read(cx).text.clone());
     let focus = e.tool_row_focused(s.tab);
@@ -210,7 +214,7 @@ pub(super) fn state(
             | ("tools-column-reopen", 1 | 2)
     ) && !focus
     {
-        return None;
+        return Err("wrong-tool-filter-or-focus");
     }
     let map = e.lab_targets.borrow();
     let bounds = |key: &str| {
@@ -227,17 +231,24 @@ pub(super) fn state(
         && matches!(target, Target::Main | Target::Filter)
         && (context.is_none() || control.is_some() != active)
     {
-        return None;
+        return Err("wrong-column-paint");
     }
-    if matches!(target, Target::Main | Target::Filter)
-        && (scene.is_none() || page.is_none() || button.is_none() || lower.is_some() != active)
-    {
-        return None;
+    if matches!(target, Target::Main | Target::Filter) {
+        if scene.is_none() || page.is_none() || button.is_none() {
+            return Err("missing-tool-scene-paint");
+        }
+        if lower.is_some() != active {
+            return Err(if active {
+                "missing-lower-paint"
+            } else {
+                "unexpected-lower-paint"
+            });
+        }
     }
-    Some(json!({
+    Ok(json!({
         "step":step,"tool":nav::meta(s.tab).id,"open":active,"console":console,
         "column":e.dock.asset_column,"preference":column,"leading":leading,"control":control,"context":context,
         "filter":filter,"ownsRow":focus,"scene":scene,"page":page,"button":button,"lower":lower,
-        "still":e.cached.as_ref()?.label(false),"bottom":e.bottom,"saved":saved,"modified":modified,
+        "still":e.cached.as_ref().ok_or("missing-saved-scene")?.label(false),"bottom":e.bottom,"saved":saved,"modified":modified,
     }))
 }

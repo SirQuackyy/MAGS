@@ -139,16 +139,27 @@ impl Owner {
         }
     }
 
-    pub(super) fn current(&self, app: &StudioApp) -> bool {
+    pub(super) fn current(&self, app: &StudioApp) -> Check<()> {
         let e = &app.editor;
-        app.editor_visible()
-            && app.backend.studio().is_none()
-            && !e.connected
-            && e.windows.main == Some(self.window)
-            && Arc::ptr_eq(&e.keys, &self.keys)
-            && e.lab.as_ref() == Some(&self.lab)
-            && self.lab.join(".mags-disposable").is_file()
-            && !self.lab.join("ProjectSettings").exists()
+        if !app.editor_visible() {
+            return Err("editor-hidden");
+        }
+        if app.backend.studio().is_some() || e.connected {
+            return Err("unexpected-session");
+        }
+        if e.windows.main != Some(self.window) {
+            return Err("main-window-replaced");
+        }
+        if !Arc::ptr_eq(&e.keys, &self.keys) {
+            return Err("editor-session-replaced");
+        }
+        if e.lab.as_ref() != Some(&self.lab)
+            || !self.lab.join(".mags-disposable").is_file()
+            || self.lab.join("ProjectSettings").exists()
+        {
+            return Err("fixture-owner-changed");
+        }
+        Ok(())
     }
 
     pub(super) fn ready(
@@ -160,8 +171,9 @@ impl Owner {
         phase: &str,
         i: usize,
     ) -> std::result::Result<(), &'static str> {
-        if !self.current(app) || w.window_handle() != self.window {
-            return Err("changed-owner");
+        self.current(app)?;
+        if w.window_handle() != self.window {
+            return Err("secondary-window");
         }
         if !w.is_window_active() || cx.active_window() != Some(self.window) {
             return Err("inactive-window");

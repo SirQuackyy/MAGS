@@ -2,6 +2,7 @@
 use super::*;
 mod assets;
 mod tool_assets;
+type Check<T> = std::result::Result<T, &'static str>;
 mod guard;
 #[cfg(target_os = "macos")]
 mod previews;
@@ -260,14 +261,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             .or_else(||tool_assets::expected(&phase,i))
             .unwrap_or_else(||guard::expected(&phase, steps, i));
         let fail = |reason: &str| guard::report(&phase, i, step, reason, expected);
-        let Ok(Some((mut state, hit, input))) = this.update(cx, |app, cx| {
+        let observation = this.update(cx, |app, cx| -> Check<_> {
+            owner.current(app)?;
             let e = &app.editor;
-            if !owner.current(app) {
-                return None;
-            }
             let form = e.library.form.as_ref();
             let input = if expected == guard::Target::Filter {
-                e.search.field.clone()?
+                e.search.field.clone().ok_or("missing-filter")?
             } else {
                 form.map(|f| f.input.clone()).unwrap_or_else(|| app.palette_input.clone())
             };
@@ -301,10 +300,18 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 _ if rail => None,
                 _ => e.lab_targets.borrow_mut().remove(step),
             };
-            Some((state, hit, input))
-        }) else {
-            fail("changed-owner");
-            break;
+            Ok((state, hit, input))
+        });
+        let (mut state, hit, input) = match observation {
+            Ok(Ok(sample)) => sample,
+            Ok(Err(reason)) => {
+                fail(reason);
+                break;
+            }
+            Err(_) => {
+                fail("owner-released");
+                break;
+            }
         };
         if matches!(
             step,
@@ -446,7 +453,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 let Ok(Some(stale)) = this.update(cx, |s, cx| {
                     let form = s.editor.library.form.as_ref()?;
                     let opened = form.shelf.as_ref()?;
-                    if !owner.current(s) || form.input.read(cx).text != "Panorama"
+                    if owner.current(s).is_err() || form.input.read(cx).text != "Panorama"
                         || form.rename.is_some() || form.remove.is_some() || form.error.is_some()
                         || opened.rows.len() != 2 {
                         return None;

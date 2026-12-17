@@ -136,7 +136,7 @@ pub(super) async fn prepare(
     let mut available = false;
     while start.elapsed() < Duration::from_secs(7) {
         let ready = app.update(cx, |s, cx| {
-            if !owner.current(s) || !lab(s) || s.editor.missing_capture {
+            if owner.current(s).is_err() || !lab(s) || s.editor.missing_capture {
                 return None;
             };
             let e = &mut s.editor;
@@ -187,6 +187,26 @@ pub(super) async fn prepare(
     true
 }
 
+// The replay can see multiple GPUI frames between two inputs. Clearing hits
+// only when dispatching an event leaves the old lower pane in the map if the
+// next layout omits it. Each row is built once per main-window render and
+// all these canvas callbacks run after the element tree has been constructed.
+fn begin_row_render<T>(marks: &mut std::collections::HashMap<&'static str, T>) {
+    for key in [
+        "tool-row-page",
+        "tool-row-camera",
+        "tool-row-lower",
+        "tool-row-context",
+        "tool-assets-toggle",
+        "tool-column-toggle",
+        "asset-row-span",
+        "asset-row-scene",
+        "asset-row-pane",
+    ] {
+        marks.remove(key);
+    }
+}
+
 impl Editor {
     pub(in crate::app::editor) fn asset_row_mark(
         &self,
@@ -206,6 +226,9 @@ impl Editor {
             return None;
         }
         let marks = self.lab_targets.clone();
+        if matches!(key, "tool-row-page" | "asset-row-scene") {
+            begin_row_render(&mut marks.borrow_mut());
+        }
         Some(
             gpui::canvas(
                 |_, _, _| {},
@@ -227,13 +250,23 @@ pub(super) fn state(
     phase: &str,
     i: usize,
     step: &str,
-) -> Option<Value> {
+) -> Check<Value> {
+    let expected_tab = match phase {
+        "tools-save" | "tools-column-save" => Tab::Lighting,
+        "tools-reopen" | "tools-column-reopen" => Tab::Materials,
+        _ => Tab::Home,
+    };
+    if s.tab != expected_tab {
+        return Err("asset-tab-changed");
+    }
     if !lab(s) {
-        return None;
+        return Err("unsafe-asset-fixture");
     }
     #[cfg(target_os = "macos")]
-    if super::previews::app_focus().ok() != Some(1) {
-        return None;
+    match super::previews::app_focus() {
+        Ok(1) => (),
+        Ok(_) => return Err("no-application-key-window"),
+        Err(_) => return Err("application-lost-foreground"),
     }
     let e = &s.editor;
     let tools = phase.starts_with("tools-");
@@ -248,22 +281,24 @@ pub(super) fn state(
         "tools-reopen" | "tools-column-reopen" => i >= 2,
         _ => phase == "assets-save" && i >= 11,
     };
-    if wide != e.layouts.wide_assets
-        || e.lower
-            != if console {
-                Panel::Console
-            } else {
-                Panel::Project
-            }
+    if wide != e.layouts.wide_assets {
+        return Err("asset-width-changed");
+    }
+    if e.lower
+        != if console {
+            Panel::Console
+        } else {
+            Panel::Project
+        }
     {
-        return None;
+        return Err("lower-tab-changed");
     }
     let map = e.lab_targets.borrow();
     let bounds = |key: &str| {
         map.get(key)
             .map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::from))
     };
-    let main = !tools && expected(phase, i)? == Target::Main;
+    let main = !tools && expected(phase, i).ok_or("unknown-row-step")? == Target::Main;
     if main
         && [
             "asset-row-span",
@@ -275,14 +310,20 @@ pub(super) fn state(
         .iter()
         .any(|key| bounds(key).is_none())
     {
-        return None;
+        return Err("missing-asset-row-paint");
     }
     let prefs = e
         .lab
-        .as_ref()?
+        .as_ref()
+        .ok_or("lost-lab")?
         .join("Library/Preferences/gamedev-studio/editor-layouts.json");
     let saved = if prefs.exists() {
-        Some(serde_json::from_slice::<Value>(&std::fs::read(&prefs).ok()?).ok()?)
+        Some(
+            serde_json::from_slice::<Value>(
+                &std::fs::read(&prefs).map_err(|_| "presets-unreadable")?,
+            )
+            .map_err(|_| "presets-json")?,
+        )
     } else {
         None
     };
@@ -297,9 +338,9 @@ pub(super) fn state(
         })
         .map(|d| d.as_nanos().to_string());
     if let Some(v) = &saved {
-        let disk: Layouts = serde_json::from_value(v.clone()).ok()?;
+        let disk: Layouts = serde_json::from_value(v.clone()).map_err(|_| "presets-schema")?;
         if Snapshot::new(String::new(), disk) != Snapshot::new(String::new(), e.layouts) {
-            return None;
+            return Err("presets-do-not-match-ui");
         }
     }
     if s.palette_open
@@ -314,10 +355,10 @@ pub(super) fn state(
                 )
             })
     {
-        return None;
+        return Err("wrong-palette-command");
     }
     if let Some(form) = e.library.form.as_ref() {
-        let rows = &form.shelf.as_ref()?.rows;
+        let rows = &form.shelf.as_ref().ok_or("layout-shelf-unavailable")?.rows;
         if form.error.is_some()
             || if phase.ends_with("-save") {
                 !rows.is_empty()
@@ -329,7 +370,7 @@ pub(super) fn state(
                     || rows[0].project_under_tool != phase.starts_with("tools-column-")
             }
         {
-            return None;
+            return Err("wrong-named-layout");
         }
         if step == "enter"
             && form.moves.is_none()
@@ -340,16 +381,51 @@ pub(super) fn state(
                     ""
                 }
         {
-            return None;
+            return Err("wrong-name-field");
         }
     }
     if tools {
         return super::tool_assets::state(s, cx, phase, i, step, console, saved, modified);
     }
-    Some(json!({
+    Ok(json!({
         "wide":wide,"console":console,"lower":bounds("asset-row-pane"),"button":bounds("asset-row-span"),
         "tree":bounds("layout-tree"),"inspector":bounds("layout-details"),"scene":bounds("asset-row-scene"),
-        "still":e.cached.as_ref()?.label(false),"bottom":e.bottom,"saved":saved,"modified":modified,
+        "still":e.cached.as_ref().ok_or("missing-saved-scene")?.label(false),"bottom":e.bottom,"saved":saved,"modified":modified,
         "step":step
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::begin_row_render;
+
+    #[test]
+    fn undo_and_named_restore_only_accept_geometry_painted_in_the_current_layout() {
+        let mut marks = std::collections::HashMap::from([
+            ("layout-tree", 7),
+            ("tool-row-camera", 1),
+            ("tool-row-page", 1),
+            ("tool-column-toggle", 1),
+            ("tool-row-lower", 1),
+            ("tool-assets-toggle", 1),
+        ]);
+        // An intermediate paint captured the original open row. Undo
+        // removes it without another input, as in tools-reopen step 19.
+        begin_row_render(&mut marks);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks["layout-tree"], 7);
+        marks.insert("tool-row-camera", 2);
+        marks.insert("tool-row-page", 2);
+        marks.insert("tool-assets-toggle", 2);
+        assert!(!marks.contains_key("tool-row-lower"));
+        assert!(!marks.contains_key("tool-column-toggle"));
+
+        // Applying a named copy opens the row again. The new layout cannot
+        // borrow a missing camera or button from the immediately prior paint.
+        begin_row_render(&mut marks);
+        marks.insert("tool-row-lower", 3);
+        assert_eq!(marks["tool-row-lower"], 3);
+        assert!(!marks.contains_key("tool-row-camera"));
+        assert!(!marks.contains_key("tool-assets-toggle"));
+    }
 }
