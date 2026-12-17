@@ -67,6 +67,19 @@ namespace Studio.AgentBridge
                 throw new CliException("Review the linked, hidden or locked lighting object in Unity.");
         }
 
+        static string CheckLightingPath(string path)
+        {
+            string full = ProjectPaths.Root;
+            foreach (string part in path.Split('/'))
+            {
+                full = Path.Combine(full, part);
+                if ((Directory.Exists(full) || File.Exists(full)) &&
+                    (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                    throw new CliException("A lighting path is linked outside the project.");
+            }
+            return full;
+        }
+
 #if STUDIO_HAS_URP
         // A scene-local search cannot prove that a prefab or a closed scene
         // does not reference this asset. Never edit an existing profile, even
@@ -80,19 +93,6 @@ namespace Studio.AgentBridge
                 assigned.EndsWith(".asset", StringComparison.Ordinal) &&
                 assigned.Length == stem.Length + 32 + ".asset".Length &&
                 Guid.TryParseExact(assigned.Substring(stem.Length, 32), "N", out _);
-        }
-
-        static string CheckProfilePath(string path)
-        {
-            string full = ProjectPaths.Root;
-            foreach (string part in path.Split('/'))
-            {
-                full = Path.Combine(full, part);
-                if ((Directory.Exists(full) || File.Exists(full)) &&
-                    (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
-                    throw new CliException("A lighting path is linked outside the project.");
-            }
-            return full;
         }
 
         static void CheckProfileSource(string path, VolumeProfile profile)
@@ -114,7 +114,7 @@ namespace Studio.AgentBridge
             string path = ProjectPaths.NormalizeAssetPath((string)spec["profilePath"] ?? (ProfileDir + "/Studio_Volume.asset"));
             if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
                 throw new CliException("volume.profilePath must be an Assets/… .asset");
-            CheckProfilePath(path);
+            CheckLightingPath(path);
             var source = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
             var go = FindRoot(scene, (string)spec["name"] ?? "Studio Lighting Volume");
             var volume = go ? go.GetComponent<Volume>() : null;
@@ -192,7 +192,7 @@ namespace Studio.AgentBridge
             if (path != (string)spec["profilePath"] || !path.StartsWith(ProfileDir + "/", StringComparison.Ordinal) ||
                 !path.EndsWith("_Volume.asset", StringComparison.Ordinal) || path.LastIndexOf('/') != ProfileDir.Length)
                 throw new CliException("Use a profile inside the Studio lighting directory.");
-            string full = CheckProfilePath(path);
+            string full = CheckLightingPath(path);
             var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
             if (File.Exists(full) || profile)
             {
