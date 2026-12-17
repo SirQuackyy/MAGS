@@ -18,6 +18,105 @@ struct LivePage: Decodable {
     var sourceInfo:WorkflowSourceInfo? = nil
     var sourceSession:String? = nil
     var detailPending:Bool? = nil
+    var taskPage:LiveTaskPage? = nil
+    var taskUnchanged:String? = nil
+    var taskGraphPending:Bool? = nil
+    var taskGraphUnavailable:Bool? = nil
+}
+
+struct LiveTaskPage:Decodable {
+    struct Publisher:Decodable,Equatable {
+        let scope,feed,session,installation,platform,workflow,state:String
+        let stamp:Int64
+
+        func matches(_ context:LiveDetailContext,_ run:LiveRun)->Bool {
+            let source=WorkflowSource.key(for:feed)
+            return WorkflowSource.isID(feed) && scope==context.scope &&
+                source==context.publisher.source && source==run.source &&
+                session==context.publisher.session && installation==context.publisher.installation &&
+                platform==context.publisher.platform && run.id==context.run && run.id==source+"/"+workflow &&
+                state==run.state && stamp==run.stamp
+        }
+    }
+    struct Cursor:Decodable,Equatable {
+        let revision:String
+        let part:Int
+        var query:[String:Any] {["revision":revision,"part":part]}
+    }
+    let v,total,done,part,offset:Int
+    let parent:Publisher
+    let revision:String
+    let nodes:[LiveNode]
+    let next:Cursor?
+}
+
+struct TaskPageReply:Decodable {
+    let taskPage:LiveTaskPage?
+    let taskReset:Bool?
+    let taskGraphPending:Bool?
+    let taskGraphUnavailable:Bool?
+}
+
+struct LiveTaskWindow {
+    private(set) var nodes:[LiveNode]=[]
+    private(set) var first:LiveTaskPage?
+    private(set) var next:LiveTaskPage.Cursor?
+
+    mutating func observe(_ response:LivePage,run:LiveRun?,context:LiveDetailContext)throws {
+        guard let run else{self=Self();return}
+        if let page=response.taskPage {
+            if first?.revision==page.revision {
+                try validate(page,run:run,context:context,cursor:nil)
+                guard first?.parent==page.parent,first?.total==page.total,first?.done==page.done else{throw Issue.invalid}
+                return
+            }
+            var replacement=Self()
+            try replacement.accept(page,run:run,context:context,cursor:nil)
+            self=replacement
+            return
+        }
+        if let unchanged=response.taskUnchanged {
+            guard let first,unchanged==first.revision,first.parent.matches(context,run) else{throw Issue.stale}
+            return
+        }
+        self=Self()
+    }
+
+    mutating func append(_ page:LiveTaskPage,run:LiveRun,context:LiveDetailContext,cursor:LiveTaskPage.Cursor)throws {
+        guard next==cursor else{throw Issue.stale}
+        try accept(page,run:run,context:context,cursor:cursor)
+    }
+
+    private func validate(_ page:LiveTaskPage,run:LiveRun,context:LiveDetailContext,cursor:LiveTaskPage.Cursor?)throws {
+        guard page.parent.matches(context,run),page.revision.isDigest,
+              page.v==1,(0...8192).contains(page.total),(0...page.total).contains(page.done),
+              page.part==(cursor?.part ?? 0),(0..<256).contains(page.part),
+              page.offset==(cursor==nil ? 0:nodes.count),
+              page.nodes.count<=160,page.offset+page.nodes.count<=page.total,
+              !page.nodes.isEmpty || (page.total==0 && page.part==0),
+              page.next.map({$0.revision==page.revision && $0.part==page.part+1 && $0.part<256}) != false,
+              (page.next==nil)==(page.offset+page.nodes.count==page.total)
+        else{throw Issue.invalid}
+        if let cursor {
+            guard let first,page.revision==cursor.revision,page.revision==first.revision,
+                  page.parent==first.parent,page.total==first.total,page.done==first.done else{throw Issue.stale}
+        }
+    }
+
+    private mutating func accept(_ page:LiveTaskPage,run:LiveRun,context:LiveDetailContext,cursor:LiveTaskPage.Cursor?)throws {
+        try validate(page,run:run,context:context,cursor:cursor)
+        var ids=Set(nodes.map(\.id))
+        guard page.nodes.allSatisfy({node in
+            !node.id.isEmpty && ids.insert(node.id).inserted &&
+            ["pending","ready","running","awaiting-review","paused","done","failed","cancelled"].contains(node.status)
+        }) else{throw Issue.invalid}
+        let combined=nodes+page.nodes
+        let completed=combined.filter{$0.status=="done"}.count
+        guard completed<=page.done,combined.count-completed<=page.total-page.done else{throw Issue.invalid}
+        if first==nil {first=page}
+        nodes=combined
+        next=page.next
+    }
 }
 
 enum LiveDetailIssue:LocalizedError {
@@ -307,10 +406,14 @@ extension Studio {
     }
 }
 
-private func feed(_ studio:Studio,_ scope:String,run:String,after:Int64,cursor:LivePage.Stream?) async throws -> LivePage {
+private func feed(_ studio:Studio,_ scope:String,run:String,after:Int64,cursor:LivePage.Stream?,taskRevision:String?=nil,taskPages:Bool=false) async throws -> LivePage {
     guard await studio.space?.scope==scope else { throw Issue.stale }
     var query:[String:Any]=["action":"live","run":run,"after":after]
     if let cursor { query["cursor"]=cursor.query }
+    if taskPages {
+        query["taskPages"]=1
+        if let taskRevision {query["taskRevision"]=taskRevision}
+    }
     let row=try await studio.client().repository(scope:scope,query:query)
     return try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:row))
 }
@@ -491,6 +594,40 @@ struct LiveRunView:View {
         return (feed,saved)
     }
     @State private var timeline=LiveTimeline()
+    @State private var taskWindow=LiveTaskWindow()
+    @State private var loadingTaskPage=false
+    @State private var taskPageRequest:UUID?
+    @State private var graphNote:String?
+
+    private func loadMoreTasks() async {
+        guard !loadingTaskPage,let context=requestContext,context==timeline.context,
+              let cursor=taskWindow.next,context.publisher.installation != nil else{return}
+        let request=UUID()
+        taskPageRequest=request
+        loadingTaskPage=true
+        graphNote=nil
+        defer {
+            if taskPageRequest==request {loadingTaskPage=false;taskPageRequest=nil}
+        }
+        do {
+            let row=try await studio.client().repository(scope:context.scope,
+                query:["action":"live","run":context.run,"taskPages":1,"taskCursor":cursor.query])
+            let reply=try JSONDecoder().decode(TaskPageReply.self,from:JSONSerialization.data(withJSONObject:row))
+            guard taskPageRequest==request,requestContext==context,phase == .active,let run,
+                  taskWindow.next==cursor else{return}
+            if reply.taskReset==true {
+                taskWindow=LiveTaskWindow()
+                graphNote="The workflow changed. Its latest tasks will appear after the next refresh."
+            } else if let page=reply.taskPage {
+                try taskWindow.append(page,run:run,context:context,cursor:cursor)
+            } else {
+                graphNote="The next task page is unavailable. You can retry."
+            }
+        } catch {
+            guard taskPageRequest==request,requestContext==context,!Task.isCancelled else{return}
+            graphNote=error.localizedDescription
+        }
+    }
     private var run:LiveRun? {
         guard timeline.context != nil,timeline.context==requestContext else{return nil}
         return timeline.run
@@ -500,7 +637,9 @@ struct LiveRunView:View {
     @State private var note:String?
     var body:some View {
         let graph=preview
-        let nodes=graph.nodes
+        let currentGraph=requestContext==timeline.context ? taskWindow.first:nil
+        let nodes=currentGraph==nil ? graph.nodes:taskWindow.nodes
+        let progress=currentGraph.map{TaskGraphProgress(nodes:nodes,total:$0.total,done:$0.done)} ?? graph.progress
         List {
             Section {
                 HStack {
@@ -533,7 +672,7 @@ struct LiveRunView:View {
                     }
                 }
             }
-            if waitingForDetails {
+            if waitingForDetails && currentGraph==nil {
                 Section {
                     Label("Waiting for current task details",systemImage:"arrow.triangle.2.circlepath")
                     Text("This view refreshes automatically when the desktop sends its latest update.")
@@ -548,7 +687,28 @@ struct LiveRunView:View {
             if !nodes.isEmpty,mode != 1 {
                 if mode==0 {
                     Section {
-                        TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets())
+                        if currentGraph != nil {
+                            ForEach(nodes) { node in
+                                Button {
+                                    selected=node.id
+                                    mode=2
+                                } label: {
+                                    HStack {
+                                        Text(node.title)
+                                        Spacer()
+                                        Text(node.displayStatus).font(.caption).foregroundStyle(.secondary)
+                                    }.frame(minHeight:44)
+                                }
+                            }
+                            if taskWindow.next != nil {
+                                Button(loadingTaskPage ? "Loading tasks…" : "Load more tasks") {
+                                    Task {await loadMoreTasks()}
+                                }.disabled(loadingTaskPage)
+                            }
+                            if let graphNote {Text(graphNote).font(.callout).foregroundStyle(.secondary)}
+                        } else {
+                            TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets())
+                        }
                         ForEach(nodes.filter{$0.recovery != nil}) { node in
                             if let hold=node.recovery {
                                 VStack(alignment:.leading,spacing:4) {
@@ -557,14 +717,14 @@ struct LiveRunView:View {
                                 }
                             }
                         }
-                        ForEach(nodes.filter{$0.status=="running" || $0.status=="failed"}) { node in
+                        ForEach(currentGraph==nil ? nodes.filter{$0.status=="running" || $0.status=="failed"}:[]) { node in
                             Button {selected=node.id;mode=2} label:{
                                 Label(node.title,systemImage:node.status=="running" ? "waveform":"exclamationmark.triangle").frame(minHeight:44,alignment:.leading)
                             }
                         }
-                    } header:{Text("Tasks · "+graph.progress.label)}
+                    } header:{Text("Tasks · "+progress.label)}
                       footer:{
-                        if let hint=graph.progress.hint { Text(hint) }
+                        if let hint=progress.hint { Text(hint) }
                         Text("Select a task to see its dependencies, latest result and output.")
                     }
                 }
@@ -611,6 +771,8 @@ struct LiveRunView:View {
             let link=phase == .active ? requestContext:nil
             if timeline.context != link {
                 timeline.bind(link)
+                taskWindow=LiveTaskWindow()
+                taskPageRequest=nil;loadingTaskPage=false;graphNote=nil
                 selected=nil;note=nil
             }
             guard let link else{return}
@@ -622,19 +784,35 @@ struct LiveRunView:View {
             repeat{
                 var full=false
                 do {
-                    let page=try await feed(studio,scope,run:initial.id,after:timeline.after,cursor:timeline.stream)
+                    let requestedRevision=taskWindow.first?.revision
+                    let page=try await feed(studio,scope,run:initial.id,after:timeline.after,cursor:timeline.stream,
+                                            taskRevision:requestedRevision,taskPages:link.publisher.installation != nil)
                     try Task.checkCancellation()
                     guard requestContext==link,phase == .active else{return}
                     try timeline.apply(page,scope:scope,initial:initial,request:link)
+                    // An in-flight continuation can reset the graph while
+                    // this timeline request is waiting for its response.
+                    if page.taskUnchanged==nil || requestedRevision==taskWindow.first?.revision {
+                        do {
+                            try taskWindow.observe(page,run:timeline.run,context:link)
+                        } catch {
+                            taskWindow=LiveTaskWindow()
+                            graphNote="The full task list could not be verified. Showing the current preview."
+                        }
+                    }
                     full=page.events.count==100 && !timeline.detailPending
                     note=timeline.unavailable ? "No current activity record for this workflow.":nil
                 } catch {
                     guard !Task.isCancelled,requestContext==link,phase == .active else{return}
                     if error is LiveDetailIssue {
                         timeline.bind(nil);timeline.bind(link)
+                        taskWindow=LiveTaskWindow()
+                        taskPageRequest=nil;loadingTaskPage=false;graphNote=nil
                         selected=nil;opened=nil
                     } else if case Issue.stale=error {
                         timeline.bind(nil);timeline.bind(link)
+                        taskWindow=LiveTaskWindow()
+                        taskPageRequest=nil;loadingTaskPage=false;graphNote=nil
                         selected=nil;opened=nil
                         await studio.pollWorkflows()
                         guard !Task.isCancelled,requestContext==link else{return}

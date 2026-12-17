@@ -122,7 +122,77 @@ import Foundation
             precondition(row.plan==nil && row.reviewExplanation.contains(phrase) && !row.reviewExplanation.contains("sensitive data"))
         }
         if let path=ProcessInfo.processInfo.environment["MAGS_TEST_DETAIL_WIRE"] {try wire(path)}
+        try paging(first)
+        if let path=ProcessInfo.processInfo.environment["MAGS_TEST_TASK_GRAPH_WIRE"] {
+            try taskGraphWire(path)
+        }
         print("Detail identity, interrupted publication, retained history, late replies and unverified plan reasons passed")
+    }
+
+    static func paging(_ sourceInfo:Wire)throws {
+        let source:WorkflowSourceInfo=try decode(sourceInfo)
+        let publisher=DetailPublisher(source:self.source,session:session,info:source)!
+        let context=LiveDetailContext(account:account,scope:scope,run:run,publisher:publisher,epoch:nil)
+        let parent:Wire=["scope":scope,"feed":feed,"session":session,"installation":sourceInfo["installation"]!,
+                         "platform":sourceInfo["platform"]!,"workflow":"idea-1","state":"running","stamp":1]
+        let firstNode:Wire=["id":"one","title":"First task","role":"qa","status":"done","deps":[]]
+        let lastNode:Wire=["id":"two","title":"Later task","role":"qa","status":"running","deps":["one"]]
+        let revision=String(repeating:"f",count:64)
+        func graph(part:Int,node:Wire,parent:Wire)throws->LiveTaskPage {
+            try decode(["v":1,"parent":parent,"total":2,"done":1,"revision":revision,
+                        "part":part,"offset":part,"nodes":[node],
+                        "next":part==0 ? ["revision":revision,"part":1] as Wire:NSNull()])
+        }
+        var response=try page(sourceInfo)
+        response.taskPage=try graph(part:0,node:firstNode,parent:parent)
+        var window=LiveTaskWindow()
+        try window.observe(response,run:initial,context:context)
+        precondition(window.nodes.count==1)
+        let next=window.next!
+        for invalid in [
+            try graph(part:1,node:firstNode,parent:parent),
+            try graph(part:1,node:lastNode,parent:parent.merging(["installation":String(repeating:"b",count:64)]){_,value in value})
+        ] {
+            do {
+                try window.append(invalid,run:initial,context:context,cursor:next)
+                preconditionFailure("An invalid graph page was copied into the task list")
+            } catch Issue.invalid {}
+            precondition(window.next==next && window.nodes.count==1)
+        }
+        try window.append(graph(part:1,node:lastNode,parent:parent),run:initial,context:context,cursor:next)
+        try window.observe(response,run:initial,context:context)
+        precondition(window.next==nil && window.nodes.map(\.id)==["one","two"])
+        response.taskPage=nil
+        response.taskUnchanged=revision
+        try window.observe(response,run:initial,context:context)
+        precondition(window.nodes.count==2)
+        response.taskUnchanged=nil
+        response.taskGraphPending=true
+        try window.observe(response,run:initial,context:context)
+        precondition(window.nodes.isEmpty && window.first==nil)
+    }
+
+    private struct GraphWire:Decodable {
+        let scope:String
+        let result:LivePage
+        let tail:[TaskPageReply]
+        let unchanged:LivePage
+    }
+    static func taskGraphWire(_ path:String)throws {
+        let fixture=try JSONDecoder().decode(GraphWire.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+        let row=fixture.result.runs[0]
+        let publisher=DetailPublisher(source:row.source,session:fixture.result.sourceSession,info:fixture.result.sourceInfo)!
+        let context=LiveDetailContext(account:account,scope:fixture.scope,run:row.id,publisher:publisher,epoch:nil)
+        var window=LiveTaskWindow()
+        try window.observe(fixture.result,run:row,context:context)
+        precondition(window.nodes.count==160 && window.first?.total==1001 && window.first?.done==1000)
+        for response in fixture.tail {
+            try window.append(response.taskPage!,run:row,context:context,cursor:window.next!)
+        }
+        try window.observe(fixture.unchanged,run:row,context:context)
+        precondition(window.nodes.count==1001 && window.nodes.last?.status=="running" && window.next==nil)
+        precondition(window.nodes.last?.summary=="Updated after the first manifest commit")
+        print("Account handler task pagination reached task 1001 and preserved pages after refresh")
     }
 
     private struct Sample:Decodable {
