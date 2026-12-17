@@ -51,6 +51,7 @@ pub(in crate::app::editor) struct Form {
     scope: Scope,
     key: Arc<()>,
     fields: Vec<Entry>,
+    show_options: bool,
     shown: Option<String>,
     note: &'static str,
 }
@@ -92,6 +93,14 @@ fn hint(spec: &Value) -> String {
 }
 
 impl Form {
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn lab_input(&self) -> Option<Entity<TextInput>> {
+        self.fields.first().map(|field| field.input.clone())
+    }
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn tray(&self, cx: &Context<StudioApp>) -> Value {
+        json!({"valid":self.payload(cx).is_ok(),"preview":self.shown.as_deref()==Some(r#"{"name":"LanternDash"}"#),"rows":self.fields.len()})
+    }
     fn new(scope: Scope, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Self {
         let mut fields = vec![];
         let key = Arc::new(());
@@ -136,6 +145,7 @@ impl Form {
             scope,
             key,
             fields,
+            show_options: spec.required == "-",
             shown: None,
             note: "",
         }
@@ -261,8 +271,39 @@ impl Form {
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
+        let options = self.fields.iter().filter(|field| !field.required).count();
         for (i, field) in self.fields.iter().enumerate() {
-            panel = panel.child(self.field(i, field, cx))
+            if !field.required && i == self.fields.len() - options {
+                let filled = self.fields[i..]
+                    .iter()
+                    .filter(|f| !f.input.read(cx).text.trim().is_empty())
+                    .count();
+                let key = Arc::downgrade(&self.key);
+                let title = if self.show_options {
+                    "Hide optional inputs"
+                } else {
+                    "Show optional inputs"
+                };
+                panel = panel.child(
+                    button(
+                        "tool-options",
+                        format!("{title} · {filled}/{options}"),
+                        MUTED,
+                    )
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if Self::current(app, &key).is_some() {
+                            if let Some(form) = app.editor.tool_form.as_mut() {
+                                form.show_options = !form.show_options
+                            }
+                            w.focus(&app.pane_focus(w), cx);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            if field.required || self.show_options {
+                panel = panel.child(self.field(i, field, cx));
+            }
         }
         if FORMS[self.scope.tool]["properties"]
             .get("pageToken")
@@ -279,8 +320,14 @@ impl Form {
         };
         let key = Arc::downgrade(&self.key);
         if self.shown.as_ref() != Some(&payload) {
-            return panel.child(button("tool-form-show", "Preview inputs", ACCENT).on_click(
-                cx.listener(move |app, _, w, cx| {
+            return panel.child(
+                routes::measure_tool(
+                    "form-view",
+                    true,
+                    button("tool-form-show", "Preview inputs", ACCENT),
+                    cx,
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
                     if Self::current(app, &key)
                         .is_some_and(|f| f.payload(cx).as_ref() == Ok(&payload))
                     {
@@ -291,8 +338,8 @@ impl Form {
                         w.focus(&app.pane_focus(w), cx);
                         cx.notify();
                     }
-                }),
-            ));
+                })),
+            );
         }
         let copy = payload.clone();
         let lab = app.editor.lab.is_some();
@@ -331,8 +378,14 @@ impl Form {
         };
         if blocked.is_none() {
             let key = Arc::downgrade(&self.key);
-            actions = actions.child(button("tool-form-pin", "Add to draft", ACCENT).on_click(
-                cx.listener(move |app, _, w, cx| {
+            actions = actions.child(
+                routes::measure_tool(
+                    "form-add",
+                    true,
+                    button("tool-form-pin", "Add to draft", ACCENT),
+                    cx,
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
                     let Some(form) = Self::current(app, &key) else {
                         return;
                     };
@@ -364,8 +417,8 @@ impl Form {
                         w.focus(&app.prompt.read(cx).focus_handle(), cx);
                     }
                     cx.notify();
-                }),
-            ));
+                })),
+            );
         }
         panel
             .child(label("Inputs ready · Nothing sent").text_color(rgb(OK)))
@@ -377,16 +430,16 @@ impl Form {
                     .p_2()
                     .bg(rgb(0x10141b))
                     .rounded_sm()
-                    .child(div().whitespace_nowrap().child(payload_for_display(self))),
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(self.shown.clone().unwrap_or_default()),
+                    ),
             )
             .child(actions)
             .when_some(blocked, |p, s| p.child(label(s)))
             .when(!self.note.is_empty(), |p| p.child(label(self.note)))
     }
-}
-
-fn payload_for_display(form: &Form) -> String {
-    form.shown.clone().unwrap_or_default()
 }
 
 pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Div {
@@ -403,15 +456,27 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
         .flex_none()
         .gap_1()
         .child(
-            button("tool-inputs-create", "Prepare inputs", ACCENT).on_click(cx.listener(
-                move |app, _, w, cx| {
-                    if scope.current(app) && schema(scope.tab, scope.tool).is_some() {
-                        app.editor.tool_form = Some(Form::new(scope.clone(), spec, cx));
+            routes::measure_tool(
+                "form-open",
+                true,
+                button("tool-inputs-create", "Prepare inputs", ACCENT),
+                cx,
+            )
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if scope.current(app) && schema(scope.tab, scope.tool).is_some() {
+                    let form = Form::new(scope.clone(), spec, cx);
+                    let first = form.fields.first().filter(|field| {
+                        choices(&FORMS[spec.id]["properties"][field.name]).is_empty()
+                    });
+                    if let Some(field) = first {
+                        w.focus(&field.input.read(cx).focus_handle(), cx);
+                    } else {
                         w.focus(&app.pane_focus(w), cx);
-                        cx.notify();
                     }
-                },
-            )),
+                    app.editor.tool_form = Some(form);
+                    cx.notify();
+                }
+            })),
         )
         .child(label(
             "Validate locally. Running a tool still requires its normal permissions.",

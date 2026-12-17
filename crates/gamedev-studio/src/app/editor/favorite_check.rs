@@ -26,6 +26,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(950))
         .await;
+    let form = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("form");
     let _ = this.update(cx, |app, cx| {
         if !app.editor.connected
             && app.editor.cached.is_none()
@@ -33,6 +34,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             && app.backend.studio().is_none()
         {
             app.editor_command(Command::Still, cx);
+            if form {
+                app.prompt.update(cx, |draft, cx| {
+                    draft.text = "Check the ability name".into();
+                    cx.notify();
+                });
+            }
         }
     });
     let steps: &[&str] = match std::env::var("MAGS_PIN_PHASE").as_deref() {
@@ -41,6 +48,18 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ],
         Ok("reopen") => &["Favorites", "pin", "ctrl-1", "ctrl-k", "escape", "finish"],
         Ok("recent") => &["Recent", "finish"],
+        Ok("form") => &[
+            "ctrl-k",
+            "type",
+            "enter",
+            "form-open",
+            "fill",
+            "form-view",
+            "form-add",
+            "ctrl-z",
+            "ctrl-shift-z",
+            "finish",
+        ],
         _ => return,
     };
     for (i, &step) in steps.iter().enumerate() {
@@ -56,19 +75,47 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         "still":e.cached.is_some()});
                     println!("MAGS_FAVORITE {state}");
                     let hit=e.lab_targets.borrow_mut().remove(step);
-                    Some((e.windows.main?,hit,s.palette_input.clone()))
+                    if form {
+                        let draft=&s.prompt.read(cx).text;
+                        let pushed=concat!("Check the ability name\nMAGS tool · ability_build ",r#"{"name":"LanternDash"}"#);
+                        let trace=json!({"step":step, "form":e.tool_form.as_ref().map(|form|form.tray(cx)), "click":hit.is_some(),
+                            "draft":if draft==pushed {"inserted"}else if draft=="Check the ability name" {"initial"}else{"unexpected"}});
+                        println!("MAGS_FORM {trace}");
+                    }
+                    let input=if step=="fill"{e.tool_form.as_ref()?.lab_input()?}else{s.palette_input.clone()};
+                    Some((e.windows.main?,hit,input))
                 })else{break};
         if step == "finish" {
             break;
         }
-        if matches!(step, "pin" | "Favorites" | "Recent") && hit.is_none() {
+        if step == "form-add" {
+            cx.background_executor()
+                .timer(Duration::from_millis(2400))
+                .await;
+        }
+        if matches!(
+            step,
+            "pin" | "Favorites" | "Recent" | "form-open" | "form-view" | "form-add"
+        ) && hit.is_none()
+        {
             break;
         }
         let _ = cx.update_window(handle, |_, w, cx| {
-            if step == "type" {
+            if matches!(step, "type" | "fill") {
                 if input.read(cx).focus_handle().is_focused(w) {
                     input.update(cx, |v, cx| {
-                        v.replace_text_in_range(None, "material_generate", w, cx)
+                        v.replace_text_in_range(
+                            None,
+                            if step == "fill" {
+                                "LanternDash"
+                            } else if form {
+                                "ability_build"
+                            } else {
+                                "material_generate"
+                            },
+                            w,
+                            cx,
+                        )
                     });
                 }
             } else if let Some(b) = hit {
