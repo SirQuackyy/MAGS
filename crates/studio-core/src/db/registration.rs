@@ -195,6 +195,7 @@ impl Intake {
                 && match self.source.as_str() {
                     "backlog" | "gdd" => self.backlog.is_some_and(|n| n > 0),
                     "desktop" | "quick" => self.backlog.is_none(),
+                    "phone" => self.backlog.is_none() && p.approvals.iter().any(|v| v == "reviewed"),
                     _ => false,
                 },
             BAD
@@ -299,8 +300,59 @@ impl Intake {
         };
         ensure!(checksum == value.checksum()?, BAD);
         value.policy()?;
+        if value.source == "phone" {
+            ensure!(
+                c.query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM phone_workflow_intake_v1 i
+                         JOIN phone_workflow_planning_v1 p ON p.ticket=i.ticket
+                         WHERE i.idea=?1 AND i.birth=?2 AND i.binding=?3 AND i.repository=?4
+                           AND i.seq=?5 AND i.created_ms=?6 AND p.expires>0
+                      )",
+                    params![value.idea,value.birth,value.binding,value.repository,value.seq,value.created],
+                    |row| row.get::<_, bool>(0),
+                )?,
+                BAD
+            );
+        }
         Ok(Some(value))
     }
+}
+
+pub(super) fn link_phone_draft(
+    c: &Connection,
+    identity: &super::PhoneWorkflowIdentity,
+    binding: &str,
+    mut policy: RegistrationPolicy,
+    prompt: &str,
+    kind: &str,
+) -> Result<()> {
+    // This call and the positive receipt belong to the same IMMEDIATE
+    // transaction. A failed idea or intake insert cannot consume the grant.
+    ensure!(c.query_row("SELECT EXISTS(
+        SELECT 1 FROM phone_workflow_intake_v1 i
+        JOIN phone_workflow_planning_v1 p ON p.ticket=i.ticket WHERE i.ticket=?1
+        AND i.idea=?2 AND i.binding=?3 AND p.expires>0)",
+        params![identity.ticket,identity.idea,binding], |row| row.get::<_, bool>(0))?, BAD);
+    if !policy.sources.iter().any(|source| source == "phone") {
+        policy.sources.push("phone".to_owned());
+        policy.sources.sort();
+    }
+    Intake {
+        birth: identity.birth.clone(),
+        binding: binding.to_owned(),
+        policy: policy.policy.clone(),
+        repository: policy.binding.clone(),
+        scope: policy.scope.clone(),
+        source: "phone".to_owned(),
+        request: hash(("workflow-request-v1", "phone", prompt, kind))?,
+        backlog: None,
+        idea: Some(identity.idea.clone()),
+        seq: Some(identity.seq),
+        created: Some(identity.created_ms),
+        delegation: policy_json(&policy)?,
+    }.insert(c)?;
+    Ok(())
 }
 
 fn queued_request(c: &Connection, id: i64) -> Result<String> {
@@ -572,7 +624,7 @@ fn approved(c: &Connection, i: &Intake) -> Result<WorkflowRegistration> {
     let policy = i.policy()?;
     ensure!(
         policy.approvals.iter().any(|x| x == approval)
-            && (i.source != "desktop" || approval == "reviewed")
+            && (!matches!(i.source.as_str(), "desktop" | "phone") || approval == "reviewed")
             && (i.source != "quick" || approval == "quick"),
         POLICY
     );
@@ -653,7 +705,7 @@ impl Stored {
                 && tasks.iter().all(|s| task_id(s))
                 && tasks.windows(2).all(|v| v[0] < v[1])
                 && policy.approvals.iter().any(|v| v == approval)
-                && (i.source != "desktop" || approval == "reviewed")
+                && (!matches!(i.source.as_str(), "desktop" | "phone") || approval == "reviewed")
                 && (i.source != "quick" || approval == "quick")
                 && (approval != "quick" || tasks.len() == 1),
             BAD

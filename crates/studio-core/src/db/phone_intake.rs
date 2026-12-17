@@ -334,6 +334,39 @@ fn consume_planning(
     }
 }
 
+fn save_phone_draft(
+    tx: &Connection,
+    identity: &PhoneWorkflowIdentity,
+    title: &str,
+    prompt: &str,
+    kind: &str,
+    clock: i64,
+) -> Result<()> {
+    ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM phone_workflow_planning_v1 p
+         JOIN phone_workflow_intake_v1 i ON i.ticket=p.ticket WHERE i.idea=?1 AND p.expires>0)",
+            [&identity.idea],
+            |row| row.get::<_, bool>(0),
+        )?,
+        BAD
+    );
+    tx.execute(
+        "INSERT INTO ideas(id,seq,title,prompt,kind,gate,created_ms,updated_ms)
+         VALUES (?1,?2,?3,?4,?5,'drafting',?6,?7)",
+        params![
+            identity.idea,
+            identity.seq,
+            title,
+            prompt,
+            kind,
+            identity.created_ms,
+            clock
+        ],
+    )?;
+    Ok(())
+}
+
 impl Db {
     pub(crate) fn consume_phone_planning(
         &self,
@@ -341,6 +374,8 @@ impl Db {
         desktop: &PhoneDesktopSession<'_>,
         delivery: &PhoneWorkflowDelivery,
         reply: &PhonePlanningReply,
+        title: &str,
+        kind: &str,
     ) -> Result<PhonePlanningDecision> {
         let mut conn = self.conn.lock();
         durable::sync_writes(&conn)?;
@@ -350,6 +385,7 @@ impl Db {
             policy.policy == delivery.policy && policy.scope == delivery.scope,
             BAD
         );
+        let clock = now_ms();
         let permit = consume_planning(
             &tx,
             binding,
@@ -357,8 +393,12 @@ impl Db {
             desktop,
             delivery,
             reply,
-            now_ms(),
+            clock,
         )?;
+        if let PhonePlanningDecision::Start(identity) = &permit {
+            registration::link_phone_draft(&tx, identity, binding, policy, &delivery.prompt, kind)?;
+            save_phone_draft(&tx, identity, title, &delivery.prompt, kind, clock)?;
+        }
         tx.commit()?;
         Ok(permit)
     }
@@ -389,9 +429,10 @@ mod tests {
     fn database() -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
-            "CREATE TABLE ideas(id TEXT PRIMARY KEY,seq INTEGER NOT NULL);
+            "CREATE TABLE ideas(id TEXT PRIMARY KEY,seq INTEGER NOT NULL,title TEXT,prompt TEXT,
+              kind TEXT,gate TEXT,created_ms INTEGER,updated_ms INTEGER);
              CREATE TABLE workflow_intake_v2(birth TEXT PRIMARY KEY);
-             INSERT INTO ideas VALUES('idea-0004-existing',4);",
+             INSERT INTO ideas(id,seq) VALUES('idea-0004-existing',4);",
         )?;
         conn.execute_batch(include_str!("phone_intake.sql"))?;
         Ok(conn)
@@ -561,6 +602,64 @@ mod tests {
         let mut conn = database()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let identity = reserve_identity(&tx, &fixture.binding, "repo", delivery, fixture.clock)?;
+        tx.commit()?;
+
+        for conflict in [true, false] {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let decision = consume_planning(
+                &tx,
+                &fixture.binding,
+                "repo",
+                &desktop,
+                delivery,
+                &fixture.first,
+                fixture.clock,
+            )?;
+            let PhonePlanningDecision::Start(draft) = decision else {
+                anyhow::bail!("Expected an unconsumed grant");
+            };
+            assert_eq!(draft, identity);
+            if conflict {
+                tx.execute(
+                    "INSERT INTO ideas(id,seq) VALUES (?1,?2)",
+                    params![draft.idea, draft.seq],
+                )?;
+                assert!(
+                    save_phone_draft(
+                        &tx,
+                        &draft,
+                        "Feature",
+                        &delivery.prompt,
+                        "Full-Feature",
+                        fixture.clock
+                    )
+                    .is_err()
+                );
+                tx.rollback()?;
+                assert_eq!(
+                    conn.query_row("SELECT COUNT(*) FROM phone_workflow_planning_v1", [], |r| r
+                        .get::<_, i64>(0))?,
+                    0
+                );
+            } else {
+                save_phone_draft(
+                    &tx,
+                    &draft,
+                    "Feature",
+                    &delivery.prompt,
+                    "Full-Feature",
+                    fixture.clock,
+                )?;
+                tx.commit()?;
+            }
+        }
+        let gate: String = conn.query_row(
+            "SELECT gate FROM ideas WHERE id=?1",
+            [&identity.idea],
+            |r| r.get(0),
+        )?;
+        assert_eq!(gate, "drafting");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         assert_eq!(
             consume_planning(
                 &tx,
@@ -571,7 +670,7 @@ mod tests {
                 &fixture.first,
                 fixture.clock
             )?,
-            PhonePlanningDecision::Start(identity)
+            PhonePlanningDecision::Reconcile
         );
         tx.commit()?;
         let mut restored = database()?;
@@ -615,7 +714,7 @@ mod tests {
         assert!(reserve_identity(&tx, "account/project", "repo", &request, 10_000).is_err());
         request = delivery();
         tx.execute(
-            "INSERT INTO ideas VALUES ('idea-0020-nf312d0eda729469fa50ea9d22fb8385c',20)",
+            "INSERT INTO ideas(id,seq) VALUES ('idea-0020-nf312d0eda729469fa50ea9d22fb8385c',20)",
             [],
         )?;
         assert!(reserve_identity(&tx, "account/project", "repo", &request, 10_000).is_err());

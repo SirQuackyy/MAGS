@@ -405,3 +405,72 @@ fn registration_refuses_imports_expired_cache_and_previous_phone_tickets() -> Re
     assert!(!reserved(&create(&db, false)?));
     Ok(())
 }
+
+#[test]
+fn phone_draft_and_its_one_use_planning_receipt_commit_together() -> Result<()> {
+    use crate::db::{PhoneDesktopSession, PhonePlanningDecision, PhonePlanningReply, PhoneWorkflowDelivery};
+
+    let db = Db::open_in_memory()?;
+    activate(&db)?;
+    let prompt = "Plan a co-op tutorial";
+    let now = now_ms() / 1000;
+    let delivery = PhoneWorkflowDelivery {
+        op: "confirmed-phone-start-v1".into(),
+        id: "706bb3ca-1fce-403c-aaf7-198b1ca739c6".into(),
+        policy: policy().policy,
+        prompt: prompt.into(),
+        prompt_digest: digest(prompt),
+        seal: "d".repeat(64),
+        scope: policy().scope,
+        feed: "3d5959eb-5946-4ddd-844b-7989e11ccb03".into(),
+        session: "5df1c090-6b60-4873-8c99-c5263a96cc85".into(),
+        generation: 2,
+        deliver_by: now + 120,
+    };
+    let desktop = PhoneDesktopSession {
+        sid: "5cbe4d71-993d-465b-ac9d-42ef1269b57b",
+        feed: &delivery.feed,
+        session: &delivery.session,
+        generation: delivery.generation,
+    };
+    let identity = db.reserve_phone_workflow(OWNER, &delivery)?;
+    let (account, project) = OWNER.split_once('/').unwrap();
+    let claim = digest(&serde_json::to_string(&serde_json::json!([
+        "mags-phone-planning-v1",account,project,delivery.scope,delivery.feed,delivery.session,
+        delivery.generation,desktop.sid,delivery.policy,delivery.prompt_digest,delivery.id,delivery.seal,
+        identity.birth,identity.idea,identity.seq,identity.created_ms,
+    ]))?);
+    let reply = PhonePlanningReply {
+        ticket: identity.ticket,
+        birth: identity.birth,
+        idea: identity.idea.clone(),
+        seq: identity.seq,
+        created_ms: identity.created_ms,
+        claim,
+        scope: delivery.scope.clone(),
+        feed: delivery.feed.clone(),
+        session: delivery.session.clone(),
+        generation: delivery.generation,
+        claimed: true,
+        expires: Some(now + 15),
+        state: None,
+    };
+    assert!(db.idea(&identity.idea)?.is_none());
+    assert!(matches!(
+        db.consume_phone_planning(OWNER, &desktop, &delivery, &reply, "Tutorial", "Full-Feature")?,
+        PhonePlanningDecision::Start(_)
+    ));
+    assert_eq!(db.idea(&identity.idea)?.context("Missing drafted workflow")?.gate, GateState::Drafting);
+    {
+        let c = db.conn.lock();
+        let intake = Intake::get(&c, Some(&identity.idea), None)?.context("Missing phone intake")?;
+        assert_eq!(intake.source, "phone");
+    }
+    assert!(db.registration_required(&identity.idea)?);
+    assert!(db.tasks(&identity.idea)?.is_empty());
+    assert_eq!(
+        db.consume_phone_planning(OWNER, &desktop, &delivery, &reply, "Tutorial", "Full-Feature")?,
+        PhonePlanningDecision::Reconcile
+    );
+    Ok(())
+}

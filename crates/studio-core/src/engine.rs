@@ -1725,6 +1725,40 @@ impl Studio {
 
     // --------------------------------------------------------------- Tier 1
 
+    /// Run the phone planner only after a verified service decision and
+    /// an atomic local draft/consumption commit.
+    pub async fn plan_confirmed_phone_workflow(
+        self: Arc<Self>,
+        account_project: &str,
+        desktop: &crate::db::PhoneDesktopSession<'_>,
+        delivery: &crate::db::PhoneWorkflowDelivery,
+        reply: &crate::db::PhonePlanningReply,
+    ) -> Result<bool> {
+        let classification = router::classify(
+            &format!("Feature request: {}", delivery.prompt),
+            &["feature".to_owned()],
+        );
+        anyhow::ensure!(classification.kind == TaskKind::FullFeature, "Expected a feature plan");
+        let title = title_from(&delivery.prompt);
+        let decision = self.consume_phone_planning(
+            account_project, desktop, delivery, reply, &title, classification.kind.label(),
+        )?;
+        let crate::db::PhonePlanningDecision::Start(identity) = decision else {
+            return Ok(false);
+        };
+        self.emit(StudioEvent::IdeaCreated { idea: identity.idea.clone(), title });
+        self.emit(StudioEvent::Classified {
+            idea: Some(identity.idea.clone()),
+            prompt: delivery.prompt.clone(),
+            classification: classification.clone(),
+        });
+        if let Err(error) = self.clone().plan(&identity.idea, &classification).await {
+            self.record_plan_failure(&identity.idea, &format!("{error:#}"))?;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     async fn plan(self: Arc<Self>, idea: &str, c: &Classification) -> Result<()> {
         self.plan_checked(idea,c,false).await
     }
