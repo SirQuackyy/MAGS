@@ -16,6 +16,7 @@ use studio_core::cutscene::CutscenePlan;
 use tracks::Tracks;
 
 const RATE: f64 = 30.0;
+const TRIGGER_JUMP: usize = 31;
 
 #[derive(Default)]
 pub(super) struct Transport {
@@ -25,7 +26,7 @@ pub(super) struct Transport {
     saved: Option<Arc<str>>,
     notice: Option<String>,
     #[cfg(debug_assertions)]
-    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 31],
+    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; TRIGGER_JUMP + 1],
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,
@@ -177,6 +178,84 @@ impl Transport {
         let time = self.position();
         (next.blend_in > 0. && time >= next.clip_start && time < next.start)
             .then_some((index, next.start - time))
+    }
+
+    fn trigger_card(
+        &self,
+        cue: &tracks::Trigger<'_>,
+        plan: &Arc<CutscenePlan>,
+        epoch: Arc<()>,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        use crate::app::perf::tip;
+        let line = |id: &'static str, text: String, color: u32| {
+            div()
+                .id(id)
+                .text_xs()
+                .text_color(rgb(color))
+                .min_w_0()
+                .truncate()
+                .tooltip(tip(text.clone()))
+                .child(text)
+        };
+        let shot = format!("Shot {:02} · {}", cue.shot_index + 1, cue.shot_id);
+        let mut details = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(line(
+                "trigger-name",
+                format!("◆ Animator Trigger · {}", cue.parameter),
+                tracks::TRIGGER,
+            ))
+            .child(line(
+                "trigger-target",
+                format!("Target · {}", cue.target),
+                TEXT,
+            ))
+            .child(line(
+                "trigger-time",
+                format!("Timeline · {:.3} s", cue.time),
+                TEXT,
+            ))
+            .child(line(
+                "trigger-offset",
+                format!("+{:.3} s from cut", cue.offset),
+                MUTED,
+            ));
+        if self.shot() != cue.shot_index {
+            details = details.child(line(
+                "trigger-board",
+                format!("Preview · Shot {:02}", self.shot() + 1),
+                WARN,
+            ));
+        }
+        let Some(event) = self.selected.filter(|_| !self.trim_active()) else {
+            return details.child(line("trigger-draft-shot", shot, ACCENT));
+        };
+        let plan = plan.clone();
+        details.child(
+            div().flex().min_w_0().child(
+                button("story-trigger-shot", format!("Go to {shot}"), ACCENT)
+                    .max_w_full()
+                    .truncate()
+                    .when(cfg!(debug_assertions), |b| {
+                        b.relative().child(self.target(TRIGGER_JUMP))
+                    })
+                    .tooltip(tip(format!("Select {shot} at its exact cut")))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.editor_visible()
+                            && app.cutscene_panel(&epoch)
+                            && app.cutscene_ui.transport.find_trigger_shot(&plan, event)
+                        {
+                            w.focus(&app.focus, cx);
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
     }
 
     fn seek_bar(&self, cx: &mut Context<StudioApp>) -> impl IntoElement {
@@ -469,7 +548,36 @@ impl StudioApp {
         )
     }
 
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn storyboard_trigger(
+        &self,
+    ) -> Option<(usize, String, String, String, f64, f64)> {
+        let t = &self.cutscene_ui.transport;
+        let cue = t.selected_event()?.trigger(&t.source.as_ref()?.2)?;
+        Some((
+            cue.shot_index,
+            cue.shot_id.into(),
+            cue.target.into(),
+            cue.parameter.into(),
+            cue.time,
+            cue.offset,
+        ))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn storyboard_trigger_jump(&self) -> Option<Bounds<Pixels>> {
+        let t = &self.cutscene_ui.transport;
+        t.selected_event()?.trigger(&t.source.as_ref()?.2)?;
+        if t.trim_active() {
+            return None;
+        }
+        t.targets[TRIGGER_JUMP].get()
+    }
+
     pub(super) fn storyboard_transport(&mut self, cx: &mut Context<Self>) -> Div {
+        #[cfg(debug_assertions)]
+        self.cutscene_ui.transport.targets[TRIGGER_JUMP].set(None);
+        let epoch = self.cutscene_ui.epoch.clone();
         let t = &mut self.cutscene_ui.transport;
         let Some((root, _, plan)) = &t.source else {
             return div();
@@ -482,7 +590,10 @@ impl StudioApp {
         let shot = &plan.shots[index];
         let running = t.started.is_some() || t.mix.playing();
         let inspection = t.mix.inspection(plan);
-        let mut details =
+        let trigger = t.selected_event().and_then(|m| m.trigger(plan));
+        let mut details = if let Some(cue) = &trigger {
+            t.trigger_card(cue, plan, epoch, cx)
+        } else {
             div()
                 .flex()
                 .flex_col()
@@ -511,7 +622,8 @@ impl StudioApp {
                         t.selected_event()
                             .map_or_else(|| shot.description.clone(), |m| m.details(plan, &t.waves))
                     }),
-                ));
+                ))
+        };
         if let Some(line) = plan
             .audio
             .iter()
@@ -569,7 +681,16 @@ impl StudioApp {
                     .bg(rgb(if i == index { 0x2759ca } else { 0x30394b }))
                     .text_color(rgb(TEXT))
                     .hover(|d| d.bg(rgb(0x396ac6)))
-                    .child(format!("{:02}    {}", i + 1, shot.id))
+                    .child(format!(
+                        "{}{:02}    {}",
+                        if trigger.as_ref().is_some_and(|c| c.shot_index == i) {
+                            "◆ "
+                        } else {
+                            ""
+                        },
+                        i + 1,
+                        shot.id
+                    ))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus, cx);
                         if !s.storyboard_trim_armed() {
@@ -662,8 +783,14 @@ impl StudioApp {
             );
         }
         if let Some(m) = t.selected_event() {
-            let (label, color) = m.style();
+            let (label, color, title) = if let Some(cue) = &trigger {
+                ("◆ Trigger", tracks::TRIGGER, cue.parameter.to_owned())
+            } else {
+                let (label, color) = m.style();
+                (label, color, m.title(plan))
+            };
             event_bar = event_bar
+                .when(trigger.is_some(), |d| d.flex_wrap())
                 .child(
                     div()
                         .text_color(rgb(color))
@@ -675,7 +802,7 @@ impl StudioApp {
                         .min_w_0()
                         .truncate()
                         .text_color(rgb(TEXT))
-                        .child(m.title(plan)),
+                        .child(title),
                 );
         } else if let Some((next, remaining)) = t.overlap() {
             event_bar = event_bar.child(div().text_color(rgb(0xf0b869)).child(format!(
@@ -769,7 +896,7 @@ impl StudioApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(t.tracks.labels().when(t.mix.playable(), |d| {
+                    .child(t.tracks.labels(plan).when(t.mix.playable(), |d| {
                         d.child(
                             div()
                                 .flex()
