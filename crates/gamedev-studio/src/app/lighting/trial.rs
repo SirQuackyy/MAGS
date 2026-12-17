@@ -361,12 +361,12 @@ impl Trial {
     }
 
     #[cfg(not(debug_assertions))]
-    fn mark(&self, _i: usize) -> impl IntoElement {
+    pub(super) fn mark(&self, _i: usize) -> impl IntoElement {
         gpui::Empty
     }
 
     #[cfg(debug_assertions)]
-    fn mark(&self, i: usize) -> impl IntoElement {
+    pub(super) fn mark(&self, i: usize) -> impl IntoElement {
         let hit = self.buttons[i].clone();
         canvas(
             |_, _, _| {},

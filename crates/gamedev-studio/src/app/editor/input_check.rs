@@ -23,6 +23,17 @@ impl StudioApp {
         Some((self.editor.windows.main?, self.editor.cached.is_some()))
     }
 
+    pub(in crate::app) fn sun_lab_window(&self, root: &std::path::Path, epoch: &str, sun: &str) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        (e.lab.as_deref() == Some(root) && self.tab == Tab::Lighting
+            && self.editor_visible() && self.editor_unobstructed()
+            && e.connected && e.modern && !e.busy && e.picture.is_none()
+            && e.state["activeScene"] == "Assets/North Pier.unity" && e.state["epoch"] == epoch
+            && e.state["selection"]["id"] == sun && e.state["selection"]["name"] == "Evening sun"
+            && e.state["playing"] == false && e.link.as_ref().is_some_and(|link| link.root == root))
+            .then_some(e.windows.main?)
+    }
+
     pub(in crate::app) fn camera_read_lab_window(&self, root: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
         let e = &self.editor;
         (e.lab.as_deref() == Some(root) && self.tab == Tab::Cutscenes
@@ -120,6 +131,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
             self.check_tool_favorites(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-sun") {
+            self.check_sun_panel(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-trial") {
