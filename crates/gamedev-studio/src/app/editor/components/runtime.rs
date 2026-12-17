@@ -56,6 +56,9 @@ impl Editor {
         // current selection. Reject injected command or target overrides.
         if !self.components.accepts(ticket)
             || self.components.origin != identity(&self.state)
+            // Editor::object fills in the current revision. Never let a
+            // reviewed write acquire a different one at that boundary.
+            || (request["op"] != "read" && !self.components.matches_edit_revision(&self.state))
             || (self.state["playing"] != false
                 && (!self.runtime_inspector_browse("read") || !only_page_fields(&request)))
         {
@@ -279,6 +282,45 @@ mod tests {
         ]);
         reply["inspector"]["detail"]["properties"][0]["label"] = json!("New page");
         reply
+    }
+
+    #[test]
+    fn write_cannot_rebind_during_poll_then_valid_readback_keeps_its_new_revision() {
+        let (mut e, requests) = fixture();
+        e.state["playing"] = json!(false);
+        e.components.update(&e.state, true);
+        let old = e.components.token.clone();
+        let request = json!({"op":"set","key":"script.7","path":"enabled","value":true});
+        for revision in [json!(10), Value::Null, json!(0), json!("9")] {
+            e.state["revision"] = revision;
+            e.send_inspector_request(&old, request.clone());
+            assert!(requests.is_empty() && !e.busy && !e.components.pending);
+        }
+        e.state["revision"] = json!(10);
+        e.components.update(&e.state, true);
+        e.send_inspector_request(&old, request.clone());
+        assert!(requests.is_empty());
+        let fresh = e.components.token.clone();
+        e.send_inspector_request(&fresh, request);
+        let (op, start) = requests.try_recv().unwrap();
+        assert!(matches!(&op, Operation::Objects(a) if a["revision"] == 10));
+        let mut after = readback(&e);
+        after["componentEdited"] = json!(true);
+        after["revision"] = json!(12);
+        e.received(Reply::Result(op, Ok(after), start));
+        e.components.update(&e.state, true);
+        let token = e.components.token.clone();
+        let mut status = e.state.clone();
+        status["inspector"]["detail"] = Value::Null;
+        status["componentEdited"] = Value::Null;
+        e.received(Reply::Poll(status));
+        e.components.update(&e.state, true);
+        assert!(e.components.accepts(&token) && e.components.matches_edit_revision(&e.state));
+        assert_eq!(
+            e.components.data["detail"]["properties"][0]["label"],
+            "New page"
+        );
+        assert!(requests.is_empty() && !e.busy && !e.components.pending);
     }
 
     #[test]

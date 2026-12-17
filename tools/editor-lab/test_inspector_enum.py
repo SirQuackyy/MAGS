@@ -64,8 +64,10 @@ class EnumPeer(unittest.TestCase):
     def changed(self):
         self.opened()
         status = dict(action="status", editorEpoch=EPOCH, componentOverview=True)
-        self.assertEqual(self.send(status, "race-last")["revision"], 1)
-        self.assertEqual(self.send(status, "race")["revision"], 2)
+        old = self.send(status, "race-last")
+        updated = self.send(status, "race")
+        self.assertEqual((old["revision"], updated["revision"]), (1, 2))
+        self.assertEqual(old["inspectorStamp"], updated["inspectorStamp"])
         second = self.send(dict(self.base, op="read", revision=2), "reopen-component")
         self.assertEqual(second["inspector"]["detail"]["properties"][0]["options"].index("Last"), 2)
 
