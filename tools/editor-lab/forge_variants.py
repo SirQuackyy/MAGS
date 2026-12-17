@@ -202,19 +202,22 @@ def run(args):
                 command["env"]["XDG_CONFIG_HOME"] = str(out / "prefs-second")
             if task == "audio-cue":
                 command["env"]["MAGS_CHECK_AUDIO_CUE"] = "1"
-            if task == "mip-preview" and args.mip_capture:
-                capture = args.mip_capture.resolve(strict=True)
+            capture = {"mip-preview": args.mip_capture, "audio-cue": args.audio_cue_capture}.get(task)
+            if capture:
+                capture = capture.resolve(strict=True)
+                step = {"mip-preview": "mip-coarser", "audio-cue": "compare"}[task]
+                artifact = out / f"{task}.png"
                 with subprocess.Popen([binary], **command) as app:
                     try:
                         deadline = time.monotonic() + 30
                         while app.poll() is None and time.monotonic() < deadline:
-                            if '"step":"mip-coarser"' in log.read_text(errors="replace"):
-                                subprocess.run([capture, str(app.pid), out / "mip-preview.png"],
+                            if f'"step":"{step}"' in log.read_text(errors="replace"):
+                                subprocess.run([capture, str(app.pid), artifact],
                                                check=True, timeout=5, stdout=subprocess.DEVNULL)
                                 break
                             time.sleep(.08)
-                        need(app.wait(timeout=18) == 0 and (out / "mip-preview.png").is_file(),
-                             "Native mip capture did not complete")
+                        need(app.wait(timeout=18) == 0 and artifact.is_file(),
+                             f"Native {task} capture did not complete")
                     finally:
                         if app.poll() is None:
                             app.kill()
@@ -794,9 +797,12 @@ if __name__ == "__main__":
     mode.add_argument("--mip-only", action="store_true")
     mode.add_argument("--audio-cue-only", action="store_true")
     parser.add_argument("--mip-capture", type=Path, help="Capture the enlarged mip preview")
+    parser.add_argument("--audio-cue-capture", type=Path, help="Capture the selected Forge waveform cue")
     mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")
     args = parser.parse_args()
     if args.mip_capture and not args.mip_only:
         parser.error("--mip-capture needs --mip-only")
+    if args.audio_cue_capture and not args.audio_cue_only:
+        parser.error("--audio-cue-capture needs --audio-cue-only")
     run(args)
