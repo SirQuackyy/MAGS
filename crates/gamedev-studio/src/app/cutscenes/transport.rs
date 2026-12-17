@@ -1,5 +1,6 @@
 //! Saved storyboard transport. Silent by default, with opt-in local voice playback.
 mod captions;
+mod key_lane;
 mod mix;
 mod tracks;
 pub(super) mod trim;
@@ -34,6 +35,7 @@ pub(super) struct Transport {
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,
+    key_lane: key_lane::KeyLane,
     tracks: Arc<Tracks>,
     waves: waves::Waves,
     dragging: bool,
@@ -100,12 +102,16 @@ impl Transport {
             self.started = None;
             self.tracks = Arc::new(Tracks::from_plan(&id.2));
             self.selected = None;
+            self.key_lane = Default::default();
             self.waves = waves::Waves::default();
             self.captions = captions::State::default();
             self.source = Some(id);
         }
         let previous = self.saved.clone();
         self.remember();
+        if let Some((_, _, plan)) = &self.source {
+            self.key_lane.refresh(self.saved.as_ref(), plan);
+        }
         if previous != self.saved {
             self.captions = captions::State::default();
         }
@@ -127,6 +133,9 @@ impl Transport {
         if let Some(p) = self.mix.cursor {
             return p;
         }
+        if let Some(key) = self.key_lane.current() {
+            return key.time;
+        }
         self.selected_event()
             .map_or(self.frame as f64 / RATE, |m| m.time)
     }
@@ -145,6 +154,7 @@ impl Transport {
         self.started = None;
         self.dragging = false;
         self.selected = None;
+        self.key_lane.selected = None;
         self.frame = frame.min(self.last());
     }
 
@@ -172,10 +182,20 @@ impl Transport {
             self.dragging = true;
             return;
         }
-        if let Some(index) =
-            self.tracks
-                .near(local_y, ratio * duration, 5. * duration / f64::from(width))
-        {
+        let hit_tolerance = 5. * duration / f64::from(width);
+        if self.key_lane.visible() && !self.mix.open {
+            let row = self.tracks.row(tracks::Lane::Camera);
+            if let Some(i) = self
+                .key_lane
+                .hit(local_y - row, ratio * duration, hit_tolerance)
+            {
+                if self.select_key(i) {
+                    self.dragging = true;
+                    return;
+                }
+            }
+        }
+        if let Some(index) = self.tracks.near(local_y, ratio * duration, hit_tolerance) {
             self.select(index);
         } else {
             self.seek((frame + tolerance).floor() as u64);
@@ -284,6 +304,8 @@ impl Transport {
         let tracks = self.tracks.clone();
         let waves = self.waves.snapshot();
         let selected = self.selected;
+        let keys = (self.key_lane.visible() && !self.mix.open && self.draft.is_none())
+            .then(|| self.key_lane.clone());
         let bins = self.mix.bins();
         let height = tracks.height()
             + if bins.is_some() {
@@ -346,6 +368,12 @@ impl Transport {
                                 w.paint_quad(bar(x, y, dx, dy, color));
                             }
                         });
+                        if let Some(keys) = &keys {
+                            let y = tracks.row(tracks::Lane::Camera);
+                            keys.paint(width, end, |x, oy, dx, dy, color| {
+                                w.paint_quad(bar(x, y + oy, dx, dy, color));
+                            });
+                        }
                         if let Some(bins) = &bins {
                             let y = tracks.height() + 1.;
                             let h = mix::peaks::HEIGHT - 2.;
@@ -470,6 +498,7 @@ impl Transport {
         self.frame = next.min(self.last());
         if before != self.frame {
             self.selected = None;
+            self.key_lane.selected = None;
         }
         self.started.is_none() || before != self.frame
     }
@@ -611,12 +640,16 @@ impl StudioApp {
         let running = t.started.is_some() || t.mix.playing();
         let inspection = t.mix.inspection(plan);
         let trigger = t.selected_event().and_then(|m| m.trigger(plan));
+        let camera_key = t.key_lane.current();
         let show_cc = can_preview
+            && camera_key.is_none()
             && trigger.is_none()
             && inspection.is_none()
             && !t.mix.open
             && plan.signals.iter().any(|s| s.kind == "line");
-        let mut details = if let Some(cue) = &trigger {
+        let mut details = if let Some(mark) = camera_key {
+            t.key_card(plan, mark, cx)
+        } else if let Some(cue) = &trigger {
             t.trigger_card(cue, plan, epoch, cx)
         } else {
             div()
@@ -670,6 +703,7 @@ impl StudioApp {
             .iter()
             .filter(|a| {
                 inspection.is_none()
+                    && camera_key.is_none()
                     && t.selected.is_none()
                     && a.shot == shot.id
                     && a.time <= t.position()
@@ -850,6 +884,15 @@ impl StudioApp {
                         .text_color(rgb(TEXT))
                         .child(title),
                 );
+        } else if camera_key.is_some() {
+            event_bar = event_bar.child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .child("Edit key opens this script key · Board is a still"),
+            );
         } else if let Some((next, remaining)) = t.overlap() {
             event_bar = event_bar.child(div().text_color(rgb(0xf0b869)).child(format!(
                 "Blend into shot {:02} · {:.2} s to cut",
@@ -866,6 +909,8 @@ impl StudioApp {
                 "Click a peak · Red exceeds 0 dBFS".to_owned()
             } else if missing > 0 {
                 format!("{missing} unavailable · Select an audio cue for details")
+            } else if t.key_lane.visible() && !t.mix.open {
+                "Select a square in the Camera lane to inspect a key".to_owned()
             } else {
                 "Drag to scrub · Select a marker for details".to_owned()
             });

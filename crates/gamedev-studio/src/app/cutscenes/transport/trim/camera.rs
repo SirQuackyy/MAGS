@@ -377,14 +377,25 @@ impl Transport {
     pub(super) fn arm_camera(&mut self, editor: Option<&str>) -> Result<()> {
         let base = self.editable_source(editor)?;
         let (_, _, plan) = self.source.as_ref().context(STALE)?;
-        let session = Session::open(
+        let mut session = Session::open(
             base,
             plan.clone(),
-            self.shot(),
+            self.camera_owner(),
             self.position(),
             &self.tracks,
             self.selected_event(),
         )?;
+        if let Some(mark) = self.key_lane.current() {
+            // The storyboard clock is rounded to milliseconds, while the
+            // script can own much finer values. Only select the exact source.
+            let key = session.frame.keys.get(mark.index).context(STALE)?;
+            ensure!(
+                session.frame.custom && key.t == mark.local && key.offset == mark.offset,
+                STALE
+            );
+            session.frame.select(mark.index)?;
+            session.initial = session.frame.clone();
+        }
         self.start_draft(Edit::Camera(session));
         Ok(())
     }

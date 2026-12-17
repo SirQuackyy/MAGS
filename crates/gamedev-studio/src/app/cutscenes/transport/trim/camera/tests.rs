@@ -712,3 +712,30 @@ fn artist_and_legacy_tangents_keep_the_linear_guide() {
         assert_eq!(f.sample(0.75), [16., 0., 0.]);
     }
 }
+
+#[test]
+fn selecting_a_storyboard_key_opens_the_precise_authoring_time_even_at_a_shared_cut() {
+    let text = BODY.replace("duration=3.0", "duration=3.0006\ncamera_keys=[{t=0.5837,offset=[1,2,3]},{t=3.0006,offset=[4,5,6]}]")
+        .replace("duration=2.0", "duration=2.0\nblend=0.4\ncamera_keys=[{t=0.0,offset=[1,2,3]},{t=0.1166,offset=[4,5,6]}]");
+    let (_dir, path, mut t) = timeline(&text, Lane::Camera);
+    for (slot, owner, index, when) in [
+        (0, 0, 0, 0.5837),
+        (1, 0, 1, 3.0006),
+        (2, 1, 0, 0.),
+        (3, 1, 1, 0.1166),
+    ] {
+        assert!(t.select_key(slot));
+        t.arm_camera(None).unwrap();
+        let c = camera(&t);
+        assert_eq!(
+            (c.index, c.frame.selected, c.frame.cursor),
+            (owner, index, when)
+        );
+        assert!(c.undo.is_empty() && !c.modified(&c.frame));
+        assert!(!t.select_key(0));
+        t.cancel_draft();
+        assert_eq!(t.key_lane.selected, Some(slot));
+    }
+    fs::write(&path, text.replace("0.1166", "0.1167")).unwrap();
+    assert!(t.arm_camera(None).is_err());
+}

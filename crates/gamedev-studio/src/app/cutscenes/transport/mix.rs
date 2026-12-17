@@ -306,6 +306,7 @@ impl StudioApp {
             return;
         }
         t.started = None;
+        t.key_lane.selected = None;
         t.dragging = false;
         t.notice = None;
         if t.mix.open {
