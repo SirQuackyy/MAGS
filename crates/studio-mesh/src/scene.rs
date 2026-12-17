@@ -413,6 +413,9 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
                 None => normals.extend(std::iter::repeat_n([0.0, 0.0, 0.0], count)),
             }
             if let Some(sets) = review.as_deref_mut() {
+                if let Some(materials) = sets.materials.as_mut() {
+                    materials.record(prim.material(), &buffers);
+                }
                 // Capture in the same primitive and instance order as the decoded positions.
                 // Never replace UV0 in the scene used for rendering, export or budget checks.
                 for (semantic, accessor) in prim.attributes() {

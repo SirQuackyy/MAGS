@@ -629,7 +629,7 @@ impl Render for AssetPreview {
                     .children(tabs)
                     .when(compact, |d| d.size_full().min_h_0());
                 if m.uv.showing_map() {
-                    body = body.child(m.uv.panel());
+                    body = body.child(m.uv.panel(generation, cx));
                 } else {
                     let viewport = div()
                         .id("viewport")

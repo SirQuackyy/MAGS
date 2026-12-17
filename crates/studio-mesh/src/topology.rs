@@ -1,6 +1,7 @@
 //! Static, index-based geometry diagnostics and UV maps for asset review.
 //! Split vertices stay split. This deliberately makes no manifold or overlap
 //! claims about a hypothetical welded mesh or a different LOD.
+pub mod materials;
 use crate::scene::Mesh;
 use glam::{DVec2, Vec3};
 use image::{Rgba, RgbaImage};
@@ -108,6 +109,7 @@ const MAX_SETS: u32 = 4;
 
 #[derive(Default)]
 pub(crate) struct UvSets {
+    pub(crate) materials: Option<materials::Maps>,
     vertices: usize,
     channels: std::collections::BTreeMap<u32, Vec<[f32; 2]>>,
     skipped: bool,
@@ -166,6 +168,14 @@ pub struct UvSource {
 }
 
 impl UvSource {
+    /// Authored normal and metallic-roughness images for referenced materials.
+    pub fn materials(&self) -> Option<&materials::Maps> {
+        self.sets
+            .materials
+            .as_ref()
+            .filter(|s| !s.items().is_empty())
+    }
+
     /// These are authored set numbers. Set zero also reports missing mappings.
     pub fn channels(&self) -> impl Iterator<Item = u32> + '_ {
         self.sets.channels.keys().copied()
@@ -187,7 +197,10 @@ impl UvSource {
 pub fn load_for_inspection(
     path: &std::path::Path,
 ) -> anyhow::Result<(std::sync::Arc<crate::Scene>, UvSource)> {
-    let mut sets = UvSets::default();
+    let mut sets = UvSets {
+        materials: Some(materials::Maps::default()),
+        ..UvSets::default()
+    };
     let scene = std::sync::Arc::new(crate::scene::load_gltf(path, Some(&mut sets))?);
     let source = UvSource {
         scene: scene.clone(),

@@ -30,7 +30,7 @@ pub(crate) struct Decoder {
     pub maps: Vec<Surface>,
 }
 
-fn decode(data: &[u8], budget: &mut u64) -> Option<Arc<RgbaImage>> {
+pub(crate) fn decode(data: &[u8], budget: &mut u64) -> Option<Arc<RgbaImage>> {
     if data.len() > 32 * 1024 * 1024 {
         return None;
     }

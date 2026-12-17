@@ -1,7 +1,9 @@
 //! Review the authored coordinates of the exact GLB already in the viewport.
 //! Keep orbit, time and local diagnostics separate from Unity and review decisions.
+mod materials;
 use super::*;
 use std::collections::BTreeMap;
+use studio_mesh::topology::materials::Choice;
 use studio_mesh::topology::{Inspection, Statistics, UvSource};
 
 /// Only a viewport mode change needs to update the parent toolbar. Camera
@@ -20,7 +22,17 @@ impl AssetPreview {
 }
 
 impl View {
+    fn material(choice: Choice) -> Self {
+        Self {
+            material: Some(choice),
+            ..Self::default()
+        }
+    }
+
     fn hint(self) -> &'static str {
+        if self.material.is_some() {
+            return "Material maps  ·  Inspect source channels or return to 3D";
+        }
         match (self.set, self.flagged) {
             (None, _) => "3D controls  ·  Drag to orbit  ·  Scroll to zoom",
             (Some(_), false) => "UV map  ·  Choose a channel or return to 3D",
@@ -46,6 +58,7 @@ impl From<Inspection> for Layer {
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct View {
+    material: Option<Choice>,
     set: Option<u32>,
     flagged: bool,
 }
@@ -53,6 +66,7 @@ struct View {
 pub(super) struct Panel {
     pub(super) source: Option<Arc<UvSource>>,
     layers: BTreeMap<u32, Layer>,
+    surface: materials::Surface,
     loading: Option<u32>,
     view: View,
     #[cfg(debug_assertions)]
@@ -67,6 +81,7 @@ impl Panel {
     }
 
     pub(super) fn release(&mut self, cx: &mut Context<AssetPreview>) {
+        self.surface.release(cx);
         for layer in std::mem::take(&mut self.layers).into_values() {
             for image in layer.atlas.into_iter().chain(layer.issues) {
                 cx.drop_image(image, None);
@@ -75,7 +90,7 @@ impl Panel {
     }
 
     pub(super) fn showing_map(&self) -> bool {
-        self.view.set.is_some()
+        self.view.set.is_some() || self.view.material.is_some()
     }
 
     fn current(&self) -> Option<&Layer> {
@@ -83,6 +98,15 @@ impl Panel {
     }
 
     fn can_show(&self, next: View) -> bool {
+        if let Some(choice) = next.material {
+            return next.set.is_none()
+                && !next.flagged
+                && self
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.materials())
+                    .is_some_and(|maps| self.surface.accepts(maps, choice));
+        }
         if let Some(set) = next.set {
             if !self
                 .source
@@ -110,6 +134,10 @@ impl Panel {
         m.uv.view = next;
         cx.emit(ModelViewChanged);
         cx.notify();
+        if let Some(choice) = next.material {
+            m.uv.load_material(choice, cx);
+            return;
+        }
         let Some(set) = next.set else { return };
         if m.uv.layers.contains_key(&set) || m.uv.loading.is_some() {
             return;
@@ -167,7 +195,7 @@ impl Panel {
         let active = if name == "flagged" {
             original.flagged
         } else {
-            target.set == original.set
+            target.set == original.set && target.material == original.material
         };
         let control = button(name, title, if active { ACCENT } else { MUTED });
         #[cfg(debug_assertions)]
@@ -211,8 +239,17 @@ impl Panel {
                 format!("UV {set}"),
                 View {
                     set: Some(set),
-                    flagged: false,
+                    ..View::default()
                 },
+                generation,
+                cx,
+            ));
+        }
+        if let Some(choice) = src.materials().and_then(|maps| self.surface.current(maps)) {
+            tabs = tabs.child(self.tab(
+                "material-maps",
+                "Maps".into(),
+                View::material(choice),
                 generation,
                 cx,
             ));
@@ -233,7 +270,10 @@ impl Panel {
         Some(tabs)
     }
 
-    pub(super) fn panel(&self) -> gpui::Div {
+    pub(super) fn panel(&self, generation: u64, cx: &mut Context<AssetPreview>) -> gpui::Div {
+        if let Some(choice) = self.view.material {
+            return self.material_panel(choice, generation, cx);
+        }
         let frame = div()
             .flex()
             .flex_col()
@@ -382,13 +422,23 @@ mod hint_tests {
     use super::View;
 
     #[test]
+    fn material_hints_never_promote_the_channel_inspection_to_a_shaded_model() {
+        use studio_mesh::topology::materials::{Channel, Choice};
+        for channel in [Channel::Normal, Channel::Metallic, Channel::Roughness] {
+            let view = View::material(Choice { slot: 2, channel });
+            assert!(view.set.is_none() && !view.flagged);
+            assert!(view.hint().contains("source channels") && !view.hint().contains("orbit"));
+        }
+    }
+
+    #[test]
     fn orbit_and_filter_instructions_follow_the_current_surface() {
         let orbit = View::default().hint();
         assert!(orbit.contains("orbit") && orbit.contains("zoom"));
         for set in 0..4 {
             let mut view = View {
                 set: Some(set),
-                flagged: false,
+                ..View::default()
             };
             assert!(view.hint().contains("UV map") && !view.hint().contains("orbit"));
             view.flagged = true;
