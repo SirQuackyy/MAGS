@@ -171,6 +171,28 @@ enum Action {
     Cancel,
 }
 impl StudioApp {
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn tab_lab_name(
+        &self,
+        name: &str,
+        restore: bool,
+        w: &Window,
+        cx: &gpui::App,
+    ) -> Option<Entity<TextInput>> {
+        let f = self.editor.library.form.as_ref()?;
+        let rows = &f.shelf.as_ref()?.rows;
+        let field = f.input.read(cx);
+        (f.moves.is_none() && f.error.is_none() && f.rename.is_none() && f.remove.is_none()
+            && !field.composition_pending() && field.focus_handle().is_focused(w)
+            && if restore {
+                rows.len() == 1 && f.selected == 0 && rows[0].name == name
+                    && rows[0].tool.tabs.iter().eq([Tab::Lighting, Tab::Materials])
+            } else {
+                rows.is_empty()
+            })
+            .then(|| f.input.clone())
+    }
+
     pub(in crate::app) fn layout_picker_open(&self) -> bool {
         self.editor.library.open()
     }
