@@ -126,6 +126,10 @@ impl Grid {
         })
     }
 
+    pub(super) fn edges(&self) -> (&[f32], &[f32]) {
+        (&self.x[..=self.count], &self.y[..=self.count])
+    }
+
     pub(super) fn pixel(&self, (u, v): (f32, f32)) -> Option<(usize, usize)> {
         if !(0. ..self.viewport.0).contains(&u) || !(0. ..self.viewport.1).contains(&v) {
             return None;

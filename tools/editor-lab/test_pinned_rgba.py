@@ -79,6 +79,37 @@ class PinnedColorTest(unittest.TestCase):
             with self.subTest(original=old, wrong=wrong), self.assertRaises(ValueError):
                 pin.check(self.lab, self.log.replace(old, wrong, 1))
 
+    def test_crisp_paint_counts_require_a_real_toggle_and_clipped_paired_layers(self):
+        parts = []
+        for line in self.log.splitlines():
+            if line.startswith("MAGS_PIN_RGBA "):
+                step = json.loads(line[14:])["before"]
+                guards = parts.pop() if step == "guard" else None
+                for name in (["pixels", step] if step == "shift-left" else [step]):
+                    count = [63, 256]
+                    if name in ("pin-a", "next-b", "pixels"):
+                        count = [0, 0]
+                    elif name in ("shift-right", "unpin", "repin", "next-c"):
+                        count = [63, 272]
+                    elif name == "finish":
+                        count = [0, 512]
+                    event = dict(before=name, enabled=any(count), painted=count, area=[695., 559.])
+                    parts.append("MAGS_PIN_TEXELS " + json.dumps(event))
+                if guards:
+                    parts.append(guards)
+            parts.append(line)
+        log = "\n".join(parts)
+        self.assertEqual(pin.check(self.lab, log, pixels=True)["pixelPaintChecks"], 16)
+        for old, new in [("[63, 256]", "[64, 256]"), ("[63, 272]", "[63, 256]"),
+                         ("[0, 512]", "[63, 512]"), ("695.0", "315.0"),
+                         ('"enabled": true', '"enabled": false'), ('"pixels"', '"off"')]:
+            with self.subTest(before=old), self.assertRaises(ValueError):
+                pin.check(self.lab, log.replace(old, new, 1), pixels=True)
+        with self.assertRaises(ValueError):
+            pin.check(self.lab, self.log, pixels=True)
+        with self.assertRaises(ValueError):
+            pin.check(self.lab, log)
+
     def test_fixture_replacement_never_passes(self):
         (self.lab / "Assets" / pin.NAMES[0]).write_bytes(pin.png(1))
         with self.assertRaisesRegex(ValueError, "changed"):

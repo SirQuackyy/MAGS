@@ -5,9 +5,10 @@ use super::*;
 use gpui::{AppContext, ImageId, Modifiers, MouseUpEvent, PlatformInput};
 
 const FILES: [&str; 3] = ["Assets/01 A.png", "Assets/02 B.png", "Assets/03 C.png"];
-const STEPS: [&str; 15] = [
+const STEPS: [&str; 16] = [
     "pin-a",
     "next-b",
+    "pixels",
     "shift-left",
     "copy-a",
     "copy-b",
@@ -133,6 +134,7 @@ fn target(s: &mut StudioApp, step: &str, late: &mut Option<Late>) -> Option<Hit>
     let pos = match step {
         "pin-a" | "clear-a" => hits.get("repeat-pin")?.center(),
         "next-b" | "next-c" => hits.get("next-out")?.center(),
+        "pixels" => hits.get("crisp-output")?.center(),
         "copy-a" | "copy-c" => hits.get("pixel-visible")?.center(),
         "copy-b" => hits.get("pixel-paired")?.center(),
         "unpin" => hits.get("pixel-clear")?.center(),
@@ -163,6 +165,23 @@ fn target(s: &mut StudioApp, step: &str, late: &mut Option<Late>) -> Option<Hit>
             ticket: b.picked.as_ref()?.ticket.clone(),
         });
     }
+    if std::env::var("MAGS_CHECK_TEXELS").as_deref() == Ok("1") {
+        println!(
+            "MAGS_PIN_TEXELS {}",
+            json!({
+                "before":step, "enabled":b.crisp, "painted":b.cell_counts.get(), "area":area
+            })
+        );
+        if step == "pixels" {
+            drop(hits);
+            e.lab_targets.borrow_mut().clear();
+            return Some(Hit {
+                window,
+                point: pos,
+                shift: false,
+            });
+        }
+    }
     let receipt = json!({
         "before":step, "file":file, "sha":loaded.sha, "dimensions":[photo.width,photo.height],
         "reference":b.reference.is_some(), "wipe":b.reference_photo(photo).is_some(),
@@ -192,7 +211,11 @@ impl StudioApp {
         self.show_outputs(Some(FILES[0].into()), cx);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let mut late = None;
+            let pixels = std::env::var("MAGS_CHECK_TEXELS").as_deref() == Ok("1");
             for step in STEPS {
+                if step == "pixels" && !pixels {
+                    continue;
+                }
                 let mut hit = None;
                 for attempt in 0..60 {
                     cx.background_executor()

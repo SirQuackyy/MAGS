@@ -15,6 +15,7 @@ mod file_report;
 mod index;
 mod probe;
 mod repeat;
+mod texels;
 #[cfg(debug_assertions)]
 mod repeat_input;
 mod receipts;
@@ -499,6 +500,9 @@ pub(super) struct Browser {
     scan: bool,
     reference: Option<Photo>,
     repeat: repeat::Repeat,
+    crisp: bool,
+    #[cfg(debug_assertions)]
+    cell_counts: std::rc::Rc<std::cell::Cell<[usize; 2]>>,
     zoom: f32,
     offset: (f32, f32),
     split: f32,
@@ -825,6 +829,7 @@ impl StudioApp {
         b.reset();
         if b.reference.is_none() {
             b.repeat = repeat::Repeat::Single;
+            b.crisp = false;
         }
         b.loading = true;
         if b.chosen.as_ref().and_then(Item::id) != it.id() {
@@ -1069,7 +1074,10 @@ fn checkerboard() -> impl IntoElement {
     .size_full()
 }
 
-fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioApp>) -> Div {
+fn photographic(
+    b: &Browser, p: &Photo, w: f32, h: f32,
+    mut view: Option<texels::View>, cx: &mut Context<StudioApp>,
+) -> Div {
     let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
     let compare = b.reference_photo(p);
     let repeat = b.repeat_for(p);
@@ -1114,7 +1122,11 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
     if b.background == 2 {
         stage = stage.child(checkerboard());
     }
-    stage = stage.child(repeat::Grid::display(b, p, (w, h), repeat));
+    let mut display = |image: &Photo, side: usize| match &mut view {
+        Some(view) => view.display(side, b),
+        None => repeat::Grid::display(b, image, (w, h), repeat),
+    };
+    stage = stage.child(display(p, 1));
     if let Some(r) = compare.filter(|_| b.split > 0. && b.split < 1.) {
         stage = stage
             .child(
@@ -1127,7 +1139,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                     .overflow_hidden()
                     .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
                     .when(b.background == 2, |layer| layer.child(checkerboard()))
-                    .child(repeat::Grid::display(b, r, (w, h), repeat)),
+                    .child(display(r, 0)),
             )
             .child(
                 div()
@@ -1179,7 +1191,7 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                 .size_full()
                 .bg(rgb([0x14171e, 0xe9ebef, 0x656a76][b.background]))
                 .when(b.background == 2, |layer| layer.child(checkerboard()))
-                .child(repeat::Grid::display(b, r, (w, h), repeat)),
+                .child(display(r, 0)),
         );
     }
     let comparing = compare.is_some() && b.split > 0. && b.split < 1.;
@@ -1255,8 +1267,9 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
             )
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
                 let b = &mut s.editor.outputs;
+                let limit = if b.crisp && b.pick_sources().is_some() { texels::MAX_ZOOM } else { 12_f32 };
                 b.zoom = (b.zoom * (1. + f32::from(ev.delta.pixel_delta(px(20.)).y) * 0.004))
-                    .clamp(0.2_f32.min(b.zoom), 12_f32.max(b.zoom));
+                    .clamp(0.2_f32.min(b.zoom), limit.max(b.zoom));
                 cx.stop_propagation();
                 cx.notify()
             })),
@@ -1904,7 +1917,7 @@ impl StudioApp {
             && self.editor.state["assetThumbnails"] == true
             && entry.is_some_and(Item::unity_thumbnail);
         let body = if let Some(p) = photo {
-            let (ratio, zoom_label) = b.image_scale(p, (w, h));
+            let view = texels::View::prepare(b, p, (w, h));
             controls = controls
                 .child(repeat::measure(
                     "repeat-fit",
@@ -1914,19 +1927,10 @@ impl StudioApp {
                     })),
                     cx,
                 ))
-                .child(repeat::measure(
-                    "repeat-actual",
-                    tool("pixel-output", "1:1", false).on_click(cx.listener(move |s, _, _, cx| {
-                        let b = &mut s.editor.outputs;
-                        b.offset = (0., 0.);
-                        b.zoom = 1. / ratio;
-                        cx.notify()
-                    })),
-                    cx,
-                ))
-                .child(label(zoom_label).flex_none())
+                .child(texels::controls(b, p, (w, h), view.is_some(), cx))
                 .when(matches!(p.source, PixelSource::Image), |bar| {
-                    bar.child(repeat::controls(b, p, w, cx))
+                    let reviewing = b.loaded.as_ref().is_some_and(|l| l.comparison.is_some());
+                    bar.child(repeat::controls(b, p, if reviewing && w < 780. { 0. } else { w }, cx))
                 })
                 .child(div().flex_1())
                 .child(
@@ -1998,7 +2002,7 @@ impl StudioApp {
                     cx,
                 ));
             }
-            photographic(b, p, w, h, cx).into_any_element()
+            photographic(b, p, w, h, view, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
             let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.pair.as_ref());
@@ -2182,9 +2186,9 @@ impl StudioApp {
         // scroller when the Review dock cannot fit its toolbar in one row.
         let controls_width = if photo.is_some_and(|p| matches!(p.source, PixelSource::Image)) {
             if b.loaded.as_ref().is_some_and(|l| l.comparison.is_some()) {
-                502.
+                648.
             } else {
-                398.
+                530.
             }
         } else {
             292.
