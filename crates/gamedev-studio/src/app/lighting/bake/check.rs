@@ -1,7 +1,7 @@
 //! GPUI clicks against an empty, marked offline lab. A local fixture peer
 //! accepts only ping and review. There is no Editor, scene or writable tool.
 use super::*;
-use anyhow::{bail, ensure, Context as _};
+use anyhow::{bail, ensure};
 use gpui::{
     canvas, point, AnyWindowHandle, AppContext, AsyncApp, Bounds, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, WeakEntity,
