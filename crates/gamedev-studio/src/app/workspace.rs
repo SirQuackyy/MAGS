@@ -8,6 +8,7 @@ pub(super) mod sections;
 mod draft_owner;
 mod drafts;
 mod project_home;
+pub(super) mod request;
 use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
@@ -26,6 +27,7 @@ impl LibraryItem {
 #[derive(Default)]
 pub struct WorkspaceUi {
     pub(super) section: Section,
+    request_focus: Option<request::Request>,
     share_key: Option<String>,
     share_epoch: u64,
     share_offer: Option<Offer>,
@@ -117,6 +119,7 @@ impl StudioApp {
         let active = self.backend.studio();
         if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
+            self.workspace_ui.request_focus = None;
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
             self.retire_workflow_controls();

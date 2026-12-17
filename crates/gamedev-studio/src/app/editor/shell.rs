@@ -259,6 +259,21 @@ fn pane(title: &'static str) -> Div {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn request_window_ready(&self, w: &gpui::Window) -> bool {
+        let e = &self.editor;
+        e.windows.main == Some(w.window_handle()) && !e.capture && e.drag.is_none()
+            && e.camera_drag.is_none() && e.delete_review.is_none() && e.dock.moving.is_none()
+            && self.backend.studio().is_some_and(|s| s.pending_tool().is_none())
+    }
+
+    pub(in crate::app) fn reveal_request_context(&mut self, cx: &mut Context<Self>) {
+        self.editor_command(Command::Page(Tab::Workspace), cx);
+        // Install the visit before setting the tab. A new tool normally resets it to Inputs.
+        self.editor.dock.visit(Tab::Workspace);
+        self.editor.dock.context = ContextTab::Agent;
+        self.editor.dock.scene_focus = false;
+    }
+
     pub(in crate::app) fn editor_visible(&self) -> bool {
         self.editor.enabled
             && !self.editor.legacy

@@ -39,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Editor(super::editor::shortcuts::Command),
+    ResumeDraft(super::workspace::request::Request),
     Send,
     QuickEdit,
     Enqueue,
@@ -223,6 +224,18 @@ impl StudioApp {
                 cmd: e.cmd,
             })
             .collect();
+        if !query.trim().is_empty() {
+            if let Some(ticket) = self.request_visit(cx) {
+                items.push(search::Item {
+                    kind: search::Kind::Action,
+                    label: "Resume draft".into(),
+                    detail: "Focus the unsent request in this project".into(),
+                    keywords: "continue edit request composer prompt".into(),
+                    keys: String::new(),
+                    cmd: Cmd::ResumeDraft(ticket),
+                });
+            }
+        }
         if super::editor::enabled() {
             items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
             if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing | Cmd::Build)); }
@@ -285,6 +298,7 @@ impl StudioApp {
         let prompt_text = self.prompt.read(cx).text.trim().to_owned();
         match cmd {
             Cmd::Editor(cmd) => self.editor_command(cmd, cx),
+            Cmd::ResumeDraft(ticket) => self.queue_request_visit(ticket, cx),
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() && self.editor_visible() => {
                 // A disconnected editor lab has no scheduler. Setup would start
                 // app-server discovery and discard the user's editing context.

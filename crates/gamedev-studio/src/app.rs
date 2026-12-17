@@ -1742,6 +1742,7 @@ impl Render for StudioApp {
             self.palette_pending_blur = false;
             window.focus(&self.focus, cx);
         }
+        self.focus_pending_request(window, cx);
         let show = self.editor_visible();
         let top = (!show).then(|| self.top_bar(cx));
         let workspace = if show {
