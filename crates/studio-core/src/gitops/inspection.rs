@@ -3,7 +3,7 @@
 mod cache;
 mod compare;
 pub use compare::recovery;
-pub use compare::{compare_conflict, Comparison, CompareError, StagePreview};
+pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};
 mod details;
 mod transfer;
 pub use transfer::{BranchPreview, TransferFile};

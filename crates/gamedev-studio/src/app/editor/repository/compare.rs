@@ -1,6 +1,7 @@
 //! Workspace comparisons are opt-in. Only decode the selected index entry,
 //! never log its contents, and discard late results after navigation.
 mod align;
+mod identities;
 #[cfg(debug_assertions)]
 mod input;
 mod recovery;
@@ -9,7 +10,7 @@ use super::*;
 use align::Aligned;
 use gpui::ObjectFit;
 use studio_core::gitops::inspection::{
-    compare_conflict, CompareError, Comparison, Conflict, StagePreview,
+    compare_conflict_pair, CompareError, Comparison, Conflict, StagePreview,
 };
 
 const LINES: usize = 5;
@@ -35,11 +36,13 @@ pub(super) struct Compare {
     loading: Option<Arc<()>>,
     result: Option<Result<Cards, CompareError>>,
     offset: usize,
+    expanded: bool,
     recovery: recovery::Recovery,
 }
 
 struct Cards {
     data: Comparison,
+    companion: Option<(Conflict, Box<Cards>)>,
     aligned: Option<Aligned>,
     ticket: Arc<()>,
     pictures: [Option<Arc<RenderImage>>; 3],
@@ -83,6 +86,7 @@ impl Cards {
         };
         Self {
             data,
+            companion: None,
             pictures,
             aligned,
             ticket: Arc::new(()),
@@ -169,6 +173,12 @@ impl Cards {
 
 impl StudioApp {
     pub(in crate::app::editor) fn compare_git_versions(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if !self.workspace_ui.browsing_repository() {
+            return;
+        }
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
@@ -182,19 +192,17 @@ impl StudioApp {
         {
             return;
         }
-        let Some(root) = e.link.as_ref().map(|link| link.root.clone()) else {
+        if e.link.as_ref().is_none_or(|link| link.root != root) {
             return;
-        };
+        }
         let Some(repo) = e.repo.as_ref() else { return };
-        let Some(target) = repo
-            .details
-            .as_ref()
-            .and_then(|d| d.conflicts.as_ref())
-            .and_then(|v| v.get(b.index))
-            .cloned()
-        else {
+        let Some(items) = repo.details.as_ref().and_then(|d| d.conflicts.as_ref()) else {
             return;
         };
+        let Some(target) = items.get(b.index).cloned() else {
+            return;
+        };
+        let paired = target.companion_index(items).map(|i| items[i].clone());
         let branch = repo.branch.clone();
         let head = repo.head.clone();
         let ticket = Arc::new(());
@@ -204,14 +212,31 @@ impl StudioApp {
         };
         let trace = e.lab.is_some();
         cx.spawn(async move |this, cx| {
+            let here = root.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    compare_conflict(&root, branch.as_deref(), head.as_deref(), &target)
-                        .map(Cards::new)
+                    compare_conflict_pair(
+                        &here,
+                        branch.as_deref(),
+                        head.as_deref(),
+                        &target,
+                        paired.as_ref(),
+                    )
+                    .map(|(primary, secondary)| {
+                        let mut cards = Cards::new(primary);
+                        cards.companion = paired
+                            .zip(secondary)
+                            .map(|(entry, data)| (entry, Box::new(Cards::new(data))));
+                        cards
+                    })
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                let current = s.tab == Tab::Workspace
+                    && s.workspace_ui.browsing_repository()
+                    && s.output_root().as_ref() == Some(&root)
+                    && s.editor.link.as_ref().is_some_and(|link| link.root == root);
                 let b = &mut s.editor.repo_browser;
                 if !b
                     .compare
@@ -222,6 +247,10 @@ impl StudioApp {
                     return;
                 }
                 b.compare.loading = None;
+                if !current {
+                    cx.notify();
+                    return;
+                }
                 if let Ok(cards) = &result {
                     b.compare.offset = cards
                         .aligned
@@ -404,6 +433,7 @@ impl Compare {
                 CompareError::Unavailable => "One or more local versions unavailable",
             })),
             Some(Ok(cards)) => {
+                panel = panel.child(self.identities(cards, target, cx));
                 panel = panel.child(self.recovery.panel(&cards.ticket, cx));
                 let footer = "Git index snapshot   ·   Working files unchanged";
                 if let Some(aligned) = &cards.aligned {
