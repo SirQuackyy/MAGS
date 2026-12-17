@@ -37,7 +37,7 @@ def run(binary, still, out):
     observed = [line.removeprefix("MAGS_MATERIAL_REVIEW ") for line in text.splitlines()
                 if line.startswith("MAGS_MATERIAL_REVIEW ")]
     expected = ["material-sample", "material-normal", "material-inspect",
-                "refresh-output", "return", "finish"]
+                "refresh-output", "project-outputs", "return", "finish"]
     need(observed == expected, "Missing, repeated or out-of-order Review input")
     need("MAGS_TOOL_OUTPUT count=7 selected=2 kind=Image" in text,
          "Review did not start on the Normal map")
@@ -47,6 +47,7 @@ def run(binary, still, out):
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     report = {"steps": observed, "source": "Material maps", "maps": 7, "selected": "Normal",
               "scene": "saved Scene visible in Review", "refresh": "same seven files and decoded Normal SHA-256",
+              "projectOutputs": "explicit catalog switch and return to the same material",
               "assetsChanged": False, "binarySha256": digest}
     (out / "verified.json").write_text(json.dumps(report, indent=2) + "\n")
     print("Passed local material sample, Normal selection, seven-file Refresh and return")

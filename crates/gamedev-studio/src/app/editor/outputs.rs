@@ -658,6 +658,14 @@ impl Browser {
         #[cfg(debug_assertions)]
         { self.order_hits = Default::default(); }
     }
+    fn leave_tool_set(&mut self, cx: &mut Context<StudioApp>) {
+        if self.tool_set {
+            let previous = self.previous;
+            self.close(cx);
+            self.previous = previous;
+        }
+    }
+
     pub(super) fn close(&mut self, cx: &mut Context<StudioApp>) {
         self.release(cx);
         if let Some(p) = self.reference.take() {
@@ -814,6 +822,12 @@ impl StudioApp {
         Some((Arc::downgrade(&b.decision_visit), loaded.sha.clone()))
     }
 
+    pub(in crate::app) fn lab_empty_output_catalog(&self) -> bool {
+        let b = &self.editor.outputs;
+        self.tab == Tab::Review && !b.tool_set && !b.scan && !b.loading && b.files.is_empty()
+            && self.editor.review_with_scene()
+    }
+
     pub(in crate::app) fn lab_output_browser_empty(&self) -> bool {
         let b = &self.editor.outputs;
         b.root.is_none() && b.files.is_empty() && b.chosen.is_none() && b.loaded.is_none()
@@ -829,11 +843,7 @@ impl StudioApp {
             .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()))
     }
     fn scan_outputs(&mut self, prefer: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.editor.outputs.tool_set {
-            let previous = self.editor.outputs.previous;
-            self.editor.outputs.close(cx);
-            self.editor.outputs.previous = previous;
-        }
+        self.editor.outputs.leave_tool_set(cx);
         let Some(scope) = OutputScope::capture(self) else {
             return;
         };
@@ -1827,8 +1837,13 @@ impl StudioApp {
                         ),
                     )
                     .when(b.tool_set, |d| d.child(
-                        tool("project-outputs", "Project outputs", false)
-                            .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.scan_outputs(None, cx))),
+                        routes::measure_tool(
+                            "project-outputs",
+                            true,
+                            tool("project-outputs", "Project outputs", false)
+                                .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.scan_outputs(None, cx))),
+                            cx,
+                        ),
                     )),
             );
         let title = entry
@@ -3225,6 +3240,7 @@ impl StudioApp {
             source: "Review",
             review: Some(Box::new(r)),
         };
+        self.editor.outputs.leave_tool_set(cx);
         self.editor.outputs.chosen = Some(it);
         self.show_outputs(None, cx);
     }

@@ -18,8 +18,8 @@ async fn replay(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
     let root = app.update(cx, |app, _| app.output_root())?.context("Missing disposable MediaLab")?;
     let mut original = None;
     let mut paths = Vec::new();
-    for step in ["material-sample", "material-normal", "material-inspect", "refresh-output", "return", "finish"] {
-        if step == "return" {
+    for step in ["material-sample", "material-normal", "material-inspect", "refresh-output", "project-outputs", "return", "finish"] {
+        if step == "project-outputs" {
             cx.background_executor().timer(Duration::from_millis(1200)).await;
         }
         let start = Instant::now();
@@ -42,9 +42,10 @@ async fn replay(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
                         original = app.lab_tool_set(&paths, 2, "Material maps");
                         original.is_some() && hit.is_some()
                     }
-                    "return" => app.lab_tool_set(&paths, 2, "Material maps")
+                    "project-outputs" => hit.is_some() && app.lab_tool_set(&paths, 2, "Material maps")
                         .is_some_and(|(now, hash)| original.as_ref().is_some_and(|(old, before)|
                             !old.ptr_eq(&now) && hash == *before)),
+                    "return" => app.lab_empty_output_catalog(),
                     "finish" => app.tab == crate::app::Tab::Materials && m.draft.channel == 2
                         && m.draft.set.is_some(),
                     _ => false,

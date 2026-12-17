@@ -187,7 +187,7 @@ pub(in crate::app) fn measure_tool(
     #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("materials"))
-            && matches!(_name, "material-sample" | "material-normal" | "material-inspect" | "refresh-output")) {
+            && matches!(_name, "material-sample" | "material-normal" | "material-inspect" | "refresh-output" | "project-outputs")) {
         let app = _cx.entity().downgrade();
         return row.relative().child(
             gpui::canvas(
@@ -198,7 +198,7 @@ pub(in crate::app) fn measure_tool(
                         if studio.editor.lab.is_some() && studio.backend.studio().is_none() {
                             let mut marks = studio.editor.lab_targets.borrow_mut();
                             if (_name.starts_with("rig-") || _name == "project-file"
-                                || _name.starts_with("material-") || _name == "refresh-output")
+                                || _name.starts_with("material-") || matches!(_name, "refresh-output" | "project-outputs"))
                                 && window.content_mask().bounds.intersect(&bounds) != bounds
                             {
                                 // Refuse a clipped control even if a previous paint exposed it.
