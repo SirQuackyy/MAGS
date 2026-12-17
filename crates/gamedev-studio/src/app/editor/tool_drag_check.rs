@@ -319,7 +319,10 @@ fn deliver(step: &str, at: Point<Pixels>, w: &mut Window, cx: &mut gpui::App) {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
     let phase = std::env::var("MAGS_TOOL_DRAG_PHASE")?;
-    let center = matches!(phase.as_str(), "tabs" | "tabs-pair" | "tabs-cold");
+    let center = matches!(
+        phase.as_str(),
+        "tabs" | "tabs-pair" | "tabs-cold" | "tabs-order" | "tabs-order-cold"
+    );
     ensure!(
         center || matches!(phase.as_str(), "move" | "reopen"),
         "phase"

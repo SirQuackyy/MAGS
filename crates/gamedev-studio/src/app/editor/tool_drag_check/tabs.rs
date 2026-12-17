@@ -173,11 +173,23 @@ impl Session<'_> {
         Ok(())
     }
 
-    async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, restore: bool) -> Result<()> {
-        let steps: &[&'static str] = if restore {
-            &["ctrl-k", "query", "open", "restore"]
-        } else {
-            &["ctrl-k", "query", "open", "name", "save"]
+    async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, action: &str) -> Result<()> {
+        let steps: &[&'static str] = match action {
+            "restore" => &["ctrl-k", "query", "open", "restore"],
+            "save" => &["ctrl-k", "query", "open", "name", "save"],
+            "cancelled" => &[
+                "ctrl-k",
+                "query",
+                "open",
+                "tab",
+                "right",
+                "cancel-tab",
+                "dismiss",
+            ],
+            "moved" => &["ctrl-k", "query", "open", "tab", "left", "move-tab"],
+            "undone" => &["ctrl-k", "query", "open", "tab", "end", "undo-tab"],
+            "reordered" => &["ctrl-k", "query", "open", "tab", "right", "move-tab"],
+            _ => anyhow::bail!("unknown layout action"),
         };
         for &step in steps {
             cx.background_executor()
@@ -214,9 +226,30 @@ impl Session<'_> {
                                 "wrong palette command"
                             );
                         }
+                        "left" | "right" | "end" | "cancel-tab" | "move-tab" | "undo-tab" => {
+                            let mut preview = s.tab_lab_destination(step, w).ok_or_else(|| {
+                                anyhow::anyhow!("wrong Move panel focus, selection or preview")
+                            })?;
+                            let prefs = self
+                                .owner
+                                .root
+                                .join("Library/Preferences/gamedev-studio/editor-layouts.json");
+                            let modified = prefs
+                                .metadata()?
+                                .modified()?
+                                .duration_since(UNIX_EPOCH)?
+                                .as_nanos();
+                            let saved: Value = serde_json::from_slice(&fs::read(&prefs)?)?;
+                            ensure!(
+                                saved["tools"][0]["tabs"] == preview["before"],
+                                "premature tab write"
+                            );
+                            preview["modified"] = json!(modified.to_string());
+                            println!("MAGS_TOOL_ORDER_PREVIEW {preview}");
+                        }
                         _ => {
                             let input = s
-                                .tab_lab_name(NAME, restore, w, cx)
+                                .tab_lab_name(NAME, action != "save", w, cx)
                                 .ok_or_else(|| anyhow::anyhow!("wrong named snapshot or field"))?;
                             ensure!(
                                 input.read(cx).text == if step == "save" { NAME } else { "" },
@@ -232,10 +265,12 @@ impl Session<'_> {
                 if let Some((input, value)) = text {
                     input.update(cx, |v, cx| v.replace_text_in_range(None, value, w, cx));
                 } else {
-                    w.dispatch_keystroke(
-                        Keystroke::parse(if step == "ctrl-k" { step } else { "enter" }).unwrap(),
-                        cx,
-                    );
+                    let key = match step {
+                        "ctrl-k" | "tab" | "left" | "right" | "end" => step,
+                        "cancel-tab" | "dismiss" => "escape",
+                        _ => "enter",
+                    };
+                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                 }
                 println!("MAGS_TOOL_TAB_KEY {step}");
                 Ok(())
@@ -271,11 +306,25 @@ pub(super) async fn run(
         Lighting
     };
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
-    if phase == "tabs-cold" {
+    if phase == "tabs-order" {
+        for step in ["cancelled", "moved", "undone", "reordered"] {
+            s.library(cx, Lighting, step).await?;
+            s.gesture(cx, Lighting, "tabs", step, hold).await?;
+        }
+    } else if phase == "tabs-order-cold" {
+        s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
+            .await?;
+        s.gesture(cx, Materials, "tabs", "visited", hold).await?;
+        s.library(cx, Materials, "restore").await?;
+        s.gesture(cx, Materials, "tabs", "restored", hold).await?;
+        s.gesture(cx, Materials, "tabs", "switch-lighting", hold)
+            .await?;
+        s.gesture(cx, Lighting, "tabs", "returned", hold).await?;
+    } else if phase == "tabs-cold" {
         s.gesture(cx, Lighting, "tabs", "remove-materials", hold)
             .await?;
         s.gesture(cx, Lighting, "tabs", "removed", hold).await?;
-        s.library(cx, Lighting, true).await?;
+        s.library(cx, Lighting, "restore").await?;
         s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
         s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
             .await?;
@@ -291,7 +340,7 @@ pub(super) async fn run(
             s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
                 .await?;
             s.gesture(cx, Materials, "tabs", "returned", hold).await?;
-            s.library(cx, Materials, false).await?;
+            s.library(cx, Materials, "save").await?;
             s.gesture(cx, Materials, "tabs", "saved", hold).await?;
         }
     }

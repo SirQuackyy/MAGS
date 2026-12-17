@@ -357,6 +357,44 @@ impl Menu {
 }
 
 impl StudioApp {
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn tab_lab_destination(
+        &self,
+        step: &str,
+        w: &Window,
+    ) -> Option<Value> {
+        let e = &self.editor;
+        let menu = e.library.form.as_ref()?.moves.as_ref()?;
+        if self.tab != Tab::Lighting || !menu.replay_focused(e, self.tab, w) {
+            return None;
+        }
+        let choice = *menu.entries.get(menu.selected)?;
+        let expected = match step {
+            "right" | "left" | "end" => Move::Window(Group::Hierarchy, true),
+            "cancel-tab" | "move-tab" => Move::TabPosition(Tab::Lighting, 1),
+            "undo-tab" => Move::Undo,
+            _ => return None,
+        };
+        let before = e.layouts.tools[0].tabs;
+        let after = choice.preview(e.layouts, menu.prior.as_ref()).tools[0].tabs;
+        let reversed = matches!(step, "end" | "undo-tab");
+        let order = [Tab::Lighting, Tab::Materials];
+        let swapped = [Tab::Materials, Tab::Lighting];
+        if choice != expected
+            || !before.iter().eq(if reversed { swapped } else { order })
+            || !after
+                .iter()
+                .eq(if matches!(step, "cancel-tab" | "move-tab" | "end") {
+                    swapped
+                } else {
+                    order
+                })
+        {
+            return None;
+        }
+        Some(json!({"step":step,"before":before,"after":after}))
+    }
+
     fn move_window(&self, w: &Window) -> bool {
         let e = &self.editor;
         self.editor_visible()
