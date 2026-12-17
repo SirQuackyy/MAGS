@@ -119,7 +119,7 @@ fn describe(flags: Status, index: bool) -> &'static str {
         .map_or("—", |(_, text)| text)
 }
 
-fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
+pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .include_unreadable(true)
@@ -163,7 +163,6 @@ impl Details {
         Self {
             interrupted: repo.workdir().and_then(super::recovery::resolve::interrupted),
             history,
-            changes: changes(repo),
             ..Self::default()
         }
     }

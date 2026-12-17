@@ -3,6 +3,7 @@
 mod archive;
 mod compare;
 mod lfs;
+mod facts;
 mod origin;
 #[cfg(debug_assertions)]
 mod manual_check;
@@ -217,16 +218,7 @@ fn summary(repo: &RepositoryStatus, d: &Details, view: usize) -> String {
             (None, None) => "No cached upstream available for this branch".into(),
             _ => "Cannot establish a shared base for these revisions".into(),
         },
-        _ => repo
-            .pointers
-            .map_or("LFS pointer inspection unavailable".into(), |n| {
-                format!(
-                    "{} of {n} pointers  ·  {}/{} entries scanned",
-                    d.pointers.len(),
-                    repo.inspected,
-                    repo.total
-                )
-            }),
+        _ => facts::pointer_rows(repo, d.pointers.len()),
     }
 }
 
@@ -499,6 +491,11 @@ impl StudioApp {
             return panel.child(label("Checking the active folder…"));
         }
         let Some(repo) = &e.repo else {
+            if e.repo_resample {
+                return panel.child(label(
+                    "The checkout changed during inspection. Check again before reviewing files or transfers.",
+                ).text_color(rgb(WARN)));
+            }
             return panel.child(label(
                 "No readable Git repository at this project root. LFS status unavailable.",
             ));
@@ -942,17 +939,15 @@ impl StudioApp {
             return ("Checking folder".into(), "Local Git status pending".into());
         }
         let Some(repo) = e.repo.as_ref() else {
+            if e.repo_resample {
+                return ("Git changed".into(), "Branch, changes and LFS need a new check".into());
+            }
             return ("Unavailable".into(), "No local repository verified for this folder".into());
         };
-        let changes = repo.details.as_ref().and_then(|d|d.changes.as_ref())
-            .map_or_else(|| "changes unknown".to_owned(), |(n,_)| format!("{n} changed"));
-        let lfs = match repo.pointers {
-            Some(n) => format!("{n} LFS pointers"),
-            None => "LFS index unknown".to_owned(),
-        };
-        let checked = if e.repo_pending { "refreshing".into() } else { age(e.repo_checked) };
-        (format!("{} · {changes}",e.branch),
-            format!("Local index · {checked} · {lfs} · Remote references are cached"))
+        if !e.repo_browsed || repo.details.is_none() {
+            return ("Checking Git".into(), "Inspecting branch, changes and LFS pointers…".into());
+        }
+        facts::labels(repo, &e.branch, &age(e.repo_checked), e.repo_pending)
     }
 }
 

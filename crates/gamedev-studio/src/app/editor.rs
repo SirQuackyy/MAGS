@@ -685,6 +685,7 @@ pub(super) struct Editor {
     repo: Option<studio_core::gitops::inspection::RepositoryStatus>,
     repo_checked: Option<Instant>,
     repo_pending: bool,
+    repo_resample: bool,
     repo_browsed: bool,
     repo_browser: repository::Browser,
     files: Vec<PathBuf>,
@@ -1754,14 +1755,14 @@ impl StudioApp {
             let ticket = e.keys.clone();
             e.repo_pending = true;
             cx.spawn(async move |this, cx| {
-                let status = cx
+                let result = cx
                     .background_executor()
                     .spawn(async move {
                         use studio_core::gitops::inspection;
                         if browse {
-                            inspection::inspect_workspace(&root)
+                            inspection::inspect_workspace_checked(&root)
                         } else {
-                            inspection::inspect(&root)
+                            inspection::inspect(&root).ok_or(inspection::WorkspaceIssue::Unavailable)
                         }
                     })
                     .await;
@@ -1772,7 +1773,10 @@ impl StudioApp {
                     }
                     e.repo_pending = false;
                     e.repo_checked = Some(Instant::now());
+                    e.repo_resample = matches!(&result, Err(studio_core::gitops::inspection::WorkspaceIssue::Changed));
+                    let status = result.ok();
                     e.branch = match status.as_ref() {
+                        None if e.repo_resample => "Git changed".into(),
                         None => "Git unavailable".into(),
                         Some(repo) if repo.detached => "Detached HEAD".into(),
                         Some(repo) => repo.branch.clone().unwrap_or_else(|| "No branch".into()),
