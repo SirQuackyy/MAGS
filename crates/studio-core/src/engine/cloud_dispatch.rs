@@ -48,6 +48,7 @@ pub enum DispatchError {
     ActiveElsewhere,
     AlreadyComplete,
     AlreadyCancelled,
+    Quarantined,
     HistoryRequired,
 }
 
@@ -535,6 +536,7 @@ impl Studio {
             DispatchError::NotEnrolled => 120,
             DispatchError::AlreadyComplete
             | DispatchError::AlreadyCancelled
+            | DispatchError::Quarantined
             | DispatchError::HistoryRequired => 600,
         };
         self.explain_hold(proof, idea, task, seconds, reason(why));
@@ -649,6 +651,7 @@ impl Studio {
                         | DispatchError::ActiveElsewhere
                         | DispatchError::AlreadyComplete
                         | DispatchError::AlreadyCancelled
+                        | DispatchError::Quarantined
                         | DispatchError::HistoryRequired),
                     )) => Some(why),
                     _ => Some(DispatchError::Unavailable),
@@ -801,6 +804,9 @@ fn reason(error: DispatchError) -> &'static str {
         }
         DispatchError::AlreadyCancelled => {
             "The service recorded cancellation. Sync the original workflow before continuing."
+        }
+        DispatchError::Quarantined => {
+            "An operator closed the stopped attempt after reconciliation. It cannot be retried."
         }
         DispatchError::HistoryRequired => {
             "Task history differs. Restore the original project journal and check its saved results."

@@ -229,6 +229,7 @@ fn admit(
             Some("running") => DispatchError::ActiveElsewhere,
             Some("done") => DispatchError::AlreadyComplete,
             Some("cancelled") => DispatchError::AlreadyCancelled,
+            Some("quarantined") => DispatchError::Quarantined,
             Some("history") => DispatchError::HistoryRequired,
             _ => return Err(DispatchError::Denied),
         };
@@ -956,6 +957,7 @@ mod tests {
             ("running", DispatchError::ActiveElsewhere),
             ("done", DispatchError::AlreadyComplete),
             ("cancelled", DispatchError::AlreadyCancelled),
+            ("quarantined", DispatchError::Quarantined),
             ("history", DispatchError::HistoryRequired),
         ] {
             let mut ack = expected.clone();
