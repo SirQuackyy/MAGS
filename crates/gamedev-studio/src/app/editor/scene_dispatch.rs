@@ -21,8 +21,8 @@ pub(super) fn same_project<T>(
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
-        || (args["action"] == "begin" && args.get("projection").is_some()))
+        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView" | "snapQuery" | "inspect" | "reviewDelete" | "deleteObject"))
+        || (args["action"] == "begin" && (args.get("projection").is_some() || args.get("snapProbe").is_some())))
 }
 
 #[derive(Clone, Default)]
@@ -45,13 +45,15 @@ impl SceneFocus {
     pub(super) fn validate(&self, args: &Value, queued: Instant) -> Result<()> {
         // Ordinary Frame can also originate in a detached Hierarchy.
         let align = args["action"] == "alignToView";
-        if align {
+        let probe = args["action"] == "snapQuery"
+            || (args["action"] == "begin" && args.get("snapProbe").is_some());
+        if align || probe {
             ensure!(
                 queued.elapsed() <= Duration::from_millis(150),
-                "Align expired. Check the displayed camera pose."
+                "Scene request expired. Check the displayed camera pose."
             );
         }
-        if align
+        if align || probe
             || args["action"] == "deleteObject"
             || (args["action"] == "frame" && args.get("follow").is_some())
         {
@@ -128,6 +130,8 @@ mod tests {
             json!({"action":"frame"}),
             json!({"action":"select"}),
             json!({"action":"alignToView"}),
+            json!({"action":"begin","snapProbe":1}),
+            json!({"action":"snapQuery"}),
             json!({"action":"pick"}),
             json!({"action":"reviewDelete"}),
             json!({"action":"deleteObject"}),
@@ -189,6 +193,21 @@ mod tests {
         assert!(worker.validate(&args, t).is_err());
         focus.changed(true, t + Duration::from_millis(1));
         assert!(worker.validate(&args, t).is_err());
+    }
+
+    #[test]
+    fn geometry_probes_expire_even_when_the_window_is_reactivated() {
+        for args in [json!({"action":"begin","snapProbe":1}), json!({"action":"snapQuery"})] {
+            let focus = SceneFocus::default();
+            let t = Instant::now();
+            assert!(focus.validate(&args, t).is_err());
+            focus.changed(true, t - Duration::from_secs(1));
+            assert!(focus.validate(&args, t).is_ok());
+            assert!(focus.validate(&args, t - Duration::from_millis(200)).is_err());
+            focus.changed(false, t);
+            focus.changed(true, t + Duration::from_millis(1));
+            assert!(focus.validate(&args, t).is_err());
+        }
     }
 
     #[test]

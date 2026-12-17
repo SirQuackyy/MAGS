@@ -431,7 +431,7 @@ async fn work(
                     }
                 }
                 let result=match &op {
-                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"))=>{
+                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"|"snapQuery"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
                         if let Err(error)=validate_camera_target(&mut payload,generation)
@@ -489,8 +489,8 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
             "Preview reconnected. Follow again on a fresh image."
         );
     }
-    if matches!(args["action"].as_str(), Some("pick" | "handleMode" | "alignToView"))
-        || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some()))
+    if matches!(args["action"].as_str(), Some("pick" | "handleMode" | "alignToView" | "snapQuery"))
+        || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some() || args.get("snapProbe").is_some()))
         || (args["action"] == "frame" && args.get("follow").is_none() && args.get("stream").is_some())
     {
         ensure!(
@@ -506,7 +506,7 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
 
 #[test]
 fn handle_modes_and_handle_begins_require_the_current_camera() {
-    for action in ["handleMode", "begin", "alignToView"] {
+    for action in ["handleMode", "begin", "alignToView", "snapQuery"] {
         let mut args = json!({"action":action,"projection":91});
         assert!(validate_camera_target(&mut args, 3).is_err());
         args["stream"] = json!(3);
@@ -514,6 +514,7 @@ fn handle_modes_and_handle_begins_require_the_current_camera() {
         validate_camera_target(&mut args, 3).unwrap();
         assert_eq!(args, json!({"action":action,"projection":91}));
     }
+    assert!(validate_camera_target(&mut json!({"action":"begin", "snapProbe":1}), 0).is_err());
     // An Inspector edit does not need a camera.
     assert!(validate_camera_target(&mut json!({"action":"begin"}), 0).is_ok());
 }

@@ -10,6 +10,7 @@ use std::{
 };
 
 mod document;
+mod snap;
 
 const SAVE_DIALOG_SECONDS: u64 = 120;
 const SAVE_RECOVERY_SECONDS: u64 = 12;
@@ -178,10 +179,15 @@ impl EditorSession {
             bail!("Editor upgrade required")
         }
         if name == "editor_objects"
-            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode" | "alignToView"))
+            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode" | "alignToView" | "snapQuery"))
         {
             args["owner"] = json!(self.stream_owner);
         }
+        let probe = if name == "editor_objects" && args["action"] == "snapQuery" {
+            Some(snap::Query::checked(&args)?)
+        } else {
+            None
+        };
         let alignment = (name == "editor_objects" && args["action"] == "alignToView").then(|| {
             // Keep only the identity and gesture fields. Never resend a write.
             (args["id"].clone(), args["scene"].clone(), args["revision"].clone(), args["sequence"].clone())
@@ -217,6 +223,9 @@ impl EditorSession {
         let reply = self.bridge.call_live(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
         let value = reply.into_result()?;
+        if let Some(probe) = probe {
+            probe.verify(&value)?;
+        }
         if let Some((id, scene, revision, sequence)) = alignment {
             ensure!(
                 value["epoch"].as_str() == self.epoch.as_deref()
