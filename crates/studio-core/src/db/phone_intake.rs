@@ -1,6 +1,6 @@
 use super::*;
 use crate::phone_assets::digest;
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use uuid::Uuid;
 
 const BAD: &str = "Cannot verify the delivered phone workflow identity";
@@ -30,6 +30,37 @@ pub struct PhoneWorkflowIdentity {
     pub idea: String,
     pub seq: i64,
     pub created_ms: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhonePlanningReply {
+    pub ticket: String,
+    pub birth: String,
+    pub idea: String,
+    pub seq: i64,
+    pub created_ms: i64,
+    pub claim: String,
+    pub scope: String,
+    pub feed: String,
+    pub session: String,
+    pub generation: i64,
+    pub claimed: bool,
+    pub expires: Option<i64>,
+    pub state: Option<String>,
+}
+
+pub struct PhoneDesktopSession<'a> {
+    pub sid: &'a str,
+    pub feed: &'a str,
+    pub session: &'a str,
+    pub generation: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PhonePlanningDecision {
+    Start(PhoneWorkflowIdentity),
+    Reconcile,
 }
 
 fn uuid(value: &str) -> Result<Uuid> {
@@ -179,7 +210,159 @@ pub(super) fn reserve_identity(
     Ok(identity)
 }
 
+fn planning_digest(
+    binding: &str,
+    desktop: &PhoneDesktopSession<'_>,
+    delivery: &PhoneWorkflowDelivery,
+    identity: &PhoneWorkflowIdentity,
+) -> Result<String> {
+    let (account, project) = binding.split_once('/').context(BAD)?;
+    uuid(account)?;
+    uuid(project)?;
+    uuid(desktop.sid)?;
+    Ok(digest(&serde_json::to_string(&serde_json::json!([
+        "mags-phone-planning-v1",
+        account,
+        project,
+        delivery.scope,
+        delivery.feed,
+        delivery.session,
+        delivery.generation,
+        desktop.sid,
+        delivery.policy,
+        delivery.prompt_digest,
+        delivery.id,
+        delivery.seal,
+        identity.birth,
+        identity.idea,
+        identity.seq,
+        identity.created_ms,
+    ]))?))
+}
+
+fn planning_checksum(ticket: &str, claim: &str, expires: i64, consumed: i64) -> Result<String> {
+    Ok(digest(&serde_json::to_string(&(
+        "phone-workflow-planning-consumed-v1",
+        ticket,
+        claim,
+        expires,
+        consumed,
+    ))?))
+}
+
+fn consume_planning(
+    tx: &Connection,
+    binding: &str,
+    repository: &str,
+    desktop: &PhoneDesktopSession<'_>,
+    delivery: &PhoneWorkflowDelivery,
+    reply: &PhonePlanningReply,
+    clock: i64,
+) -> Result<PhonePlanningDecision> {
+    ensure!(
+        valid_number(clock)
+            && desktop.feed == delivery.feed
+            && desktop.session == delivery.session
+            && desktop.generation == delivery.generation
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM phone_workflow_intake_v1 WHERE ticket=?1)",
+                [&delivery.id],
+                |row| row.get::<_, bool>(0),
+            )?,
+        BAD
+    );
+    let identity = reserve_identity(tx, binding, repository, delivery, clock)?;
+    let claim = planning_digest(binding, desktop, delivery, &identity)?;
+    ensure!(
+        reply.ticket == identity.ticket
+            && reply.idea == identity.idea
+            && reply.birth == identity.birth
+            && reply.seq == identity.seq
+            && reply.created_ms == identity.created_ms
+            && reply.claim == claim
+            && reply.scope == delivery.scope
+            && reply.feed == delivery.feed
+            && reply.session == delivery.session
+            && reply.generation == delivery.generation,
+        BAD
+    );
+    let expires = match (reply.claimed, reply.expires, reply.state.as_deref()) {
+        (true, Some(expires), None) if valid_number(expires) => expires,
+        (false, None, Some("reconcile")) => 0,
+        _ => anyhow::bail!(BAD),
+    };
+    let existing = tx.query_row(
+        "SELECT claim,expires,recorded_ms,checksum FROM phone_workflow_planning_v1 WHERE ticket=?1",
+        [&delivery.id],
+        |row| Ok((row.get::<_, String>(0)?,row.get::<_, i64>(1)?,row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?)),
+    ).optional()?;
+    if let Some((saved, deadline, recorded, checksum)) = existing {
+        ensure!(
+            saved == claim
+                && valid_number(recorded)
+                && (deadline == 0 || recorded / 1000 < deadline)
+                && checksum == planning_checksum(&identity.ticket, &saved, deadline, recorded)?,
+            BAD
+        );
+        return Ok(PhonePlanningDecision::Reconcile);
+    }
+    // A lost reply followed by readback is also a durable fence. A stale
+    // positive echo must never override a prior reconciliation decision.
+    ensure!(
+        expires == 0
+            || (clock / 1000 < expires
+                && expires <= delivery.deliver_by
+                && expires <= clock / 1000 + 20),
+        BAD
+    );
+    tx.execute(
+        "INSERT INTO phone_workflow_planning_v1(ticket,claim,expires,recorded_ms,checksum)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![
+            identity.ticket,
+            claim,
+            expires,
+            clock,
+            planning_checksum(&identity.ticket, &claim, expires, clock)?
+        ],
+    )?;
+    if expires == 0 {
+        Ok(PhonePlanningDecision::Reconcile)
+    } else {
+        Ok(PhonePlanningDecision::Start(identity))
+    }
+}
+
 impl Db {
+    pub(crate) fn consume_phone_planning(
+        &self,
+        binding: &str,
+        desktop: &PhoneDesktopSession<'_>,
+        delivery: &PhoneWorkflowDelivery,
+        reply: &PhonePlanningReply,
+    ) -> Result<PhonePlanningDecision> {
+        let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let policy = registration::phone_intake_policy(&tx, binding)?;
+        ensure!(
+            policy.policy == delivery.policy && policy.scope == delivery.scope,
+            BAD
+        );
+        let permit = consume_planning(
+            &tx,
+            binding,
+            &policy.binding,
+            desktop,
+            delivery,
+            reply,
+            now_ms(),
+        )?;
+        tx.commit()?;
+        Ok(permit)
+    }
+
     pub(crate) fn reserve_phone_workflow(
         &self,
         binding: &str,
@@ -284,6 +467,140 @@ mod tests {
             first
         );
         assert_eq!(first.birth, delivery.id.replace('-', ""));
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_verified_grant_is_consumed_once_and_reconciliation_is_a_durable_fence() -> Result<()> {
+        let mut input = delivery();
+        input.deliver_by = 120;
+        let binding = "1f933521-4acf-4f06-9873-ec5b3a0b0232/2cb565b4-3452-4b61-8749-6bdeb1d5f782";
+        let desktop = PhoneDesktopSession {
+            sid: "acc9df9e-bcfd-4a25-a5e9-3f7c93261453",
+            feed: &input.feed,
+            session: &input.session,
+            generation: input.generation,
+        };
+        for lost in [false, true] {
+            let mut conn = database()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let identity = reserve_identity(&tx, binding, "repo", &input, 10_000)?;
+            let mut reply = PhonePlanningReply {
+                ticket: identity.ticket.clone(),
+                birth: identity.birth.clone(),
+                idea: identity.idea.clone(),
+                seq: identity.seq,
+                created_ms: identity.created_ms,
+                claim: planning_digest(binding, &desktop, &input, &identity)?,
+                scope: input.scope.clone(),
+                feed: input.feed.clone(),
+                session: input.session.clone(),
+                generation: desktop.generation,
+                claimed: !lost,
+                expires: (!lost).then_some(25),
+                state: lost.then(|| "reconcile".into()),
+            };
+            assert_eq!(
+                consume_planning(&tx, binding, "repo", &desktop, &input, &reply, 11_000)?,
+                if lost {
+                    PhonePlanningDecision::Reconcile
+                } else {
+                    PhonePlanningDecision::Start(identity)
+                }
+            );
+            tx.commit()?;
+            conn.execute_batch(include_str!("phone_intake.sql"))?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            reply.claimed = true;
+            reply.expires = Some(25);
+            reply.state = None;
+            assert_eq!(
+                consume_planning(&tx, binding, "repo", &desktop, &input, &reply, 12_000)?,
+                PhonePlanningDecision::Reconcile
+            );
+            reply.created_ms += 1;
+            assert!(
+                consume_planning(&tx, binding, "repo", &desktop, &input, &reply, 12_000).is_err()
+            );
+            tx.commit()?;
+            assert!(
+                conn.execute("DELETE FROM phone_workflow_planning_v1", [])
+                    .is_err()
+            );
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM ideas", [], |r| r.get::<_, i64>(0))?,
+                1
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn validates_a_real_service_planning_grant_and_readback() -> Result<()> {
+        let Some(path) = std::env::var_os("MAGS_TEST_PHONE_PLANNING") else {
+            return Ok(());
+        };
+        #[derive(Deserialize)]
+        struct Fixture {
+            delivery: PhoneWorkflowDelivery,
+            first: PhonePlanningReply,
+            replay: PhonePlanningReply,
+            binding: String,
+            sid: String,
+            clock: i64,
+        }
+        let fixture: Fixture = serde_json::from_slice(&std::fs::read(path)?)?;
+        let delivery = &fixture.delivery;
+        let desktop = PhoneDesktopSession {
+            sid: &fixture.sid,
+            feed: &delivery.feed,
+            session: &delivery.session,
+            generation: delivery.generation,
+        };
+        let mut conn = database()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let identity = reserve_identity(&tx, &fixture.binding, "repo", delivery, fixture.clock)?;
+        assert_eq!(
+            consume_planning(
+                &tx,
+                &fixture.binding,
+                "repo",
+                &desktop,
+                delivery,
+                &fixture.first,
+                fixture.clock
+            )?,
+            PhonePlanningDecision::Start(identity)
+        );
+        tx.commit()?;
+        let mut restored = database()?;
+        let tx = restored.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        reserve_identity(&tx, &fixture.binding, "repo", delivery, fixture.clock)?;
+        assert_eq!(
+            consume_planning(
+                &tx,
+                &fixture.binding,
+                "repo",
+                &desktop,
+                delivery,
+                &fixture.replay,
+                fixture.clock
+            )?,
+            PhonePlanningDecision::Reconcile
+        );
+        assert_eq!(
+            consume_planning(
+                &tx,
+                &fixture.binding,
+                "repo",
+                &desktop,
+                delivery,
+                &fixture.first,
+                fixture.clock
+            )?,
+            PhonePlanningDecision::Reconcile
+        );
         tx.commit()?;
         Ok(())
     }

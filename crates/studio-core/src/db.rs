@@ -8,7 +8,10 @@ mod pause;
 pub(crate) mod durable;
 pub(crate) mod registration;
 mod phone_intake;
-pub use phone_intake::{PhoneWorkflowDelivery, PhoneWorkflowIdentity};
+pub use phone_intake::{
+    PhoneDesktopSession, PhonePlanningDecision, PhonePlanningReply, PhoneWorkflowDelivery,
+    PhoneWorkflowIdentity,
+};
 pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;

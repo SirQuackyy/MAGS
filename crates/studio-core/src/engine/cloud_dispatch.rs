@@ -323,6 +323,29 @@ impl Studio {
         self.db.reserve_phone_workflow(account_project, delivery)
     }
 
+    /// Consume the first authenticated planning grant before starting an agent.
+    /// An identical response or a readback requires reconciliation instead.
+    pub fn consume_phone_planning(
+        &self,
+        account_project: &str,
+        desktop: &crate::db::PhoneDesktopSession<'_>,
+        delivery: &crate::db::PhoneWorkflowDelivery,
+        reply: &crate::db::PhonePlanningReply,
+    ) -> Result<crate::db::PhonePlanningDecision> {
+        anyhow::ensure!(
+            !self.draining() && !self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                && binding(&self.paths.root)?.as_deref() == Some(account_project),
+            "The phone request's desktop session changed"
+        );
+        let state = self.dispatch_control.read();
+        anyhow::ensure!(
+            state.durable && matches!(&state.enrollment, Enrollment::Required(current) if current == account_project)
+                && state.integrations_ready(crate::db::now_ms()),
+            "Reconnect the original account before starting phone workflow planning"
+        );
+        self.db.consume_phone_planning(account_project, desktop, delivery, reply)
+    }
+
     /// Losing an account session stops new starts without cancelling workers.
     pub fn set_session_ready(&self, ready: bool) {
         let now = crate::db::now_ms();
