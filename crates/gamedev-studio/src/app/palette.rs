@@ -4,7 +4,6 @@ use super::{forge, search, StudioApp, Tab};
 use crate::widgets::{chip, theme::*};
 use gpui::{actions, div, prelude::*, px, rgb, App, Context, KeyBinding, SharedString, Window};
 use studio_core::events::Level;
-use studio_core::review::ReviewDecision;
 
 actions!(studio, [TogglePalette, RunGame, BuildDev, OpenInUnity, SavePoint, ToggleAutopilot]);
 
@@ -191,6 +190,7 @@ pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
 impl StudioApp {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
+        self.bind_palette_batch();
         self.palette_sel = 0;
         if self.palette_open {
             self.refresh_asset_index();
@@ -387,12 +387,7 @@ impl StudioApp {
                 }
                 self.model.paused_until_ms = None;
             }
-            Cmd::AcceptAllPassing => {
-                let ids: Vec<i64> = self.review.iter().filter(|i| i.status == studio_core::db::ReviewStatus::Pending && i.auto_pass).map(|i| i.id).collect();
-                for id in ids {
-                    self.review_decide(id, ReviewDecision::Accept, cx);
-                }
-            }
+            Cmd::AcceptAllPassing => self.accept_palette_batch(cx),
             Cmd::CommitBundle => {
                 if let Some(s) = studio {
                     if let Err(e) = s.commit_bundle() {
@@ -462,6 +457,7 @@ impl StudioApp {
                 rows.push(div().px_2().pt_1().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(h.item.kind.label().to_uppercase()).into_any_element());
             }
             let cmd = h.item.cmd.clone();
+            let ticket=matches!(cmd,Cmd::AcceptAllPassing).then(||self.palette_batch_token());
             rows.push(
                 div()
                     .id(SharedString::from(format!("pal-{i}")))
@@ -478,6 +474,11 @@ impl StudioApp {
                     .when(!h.item.detail.is_empty(), |d| d.child(div().max_w(px(200.)).truncate().text_xs().text_color(rgb(MUTED)).child(h.item.detail.clone())))
                     .when(!h.item.keys.is_empty(), |d| d.child(chip(h.item.keys.clone(), MUTED)))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(batch)=&ticket {
+                            if !this.palette_open || !window.is_window_active() || cx.active_window()!=Some(window.window_handle())
+                                || window.pending_input().is_some()
+                                || !batch.as_ref().zip(this.palette_batch_token()).is_some_and(|(before,now)|before.ptr_eq(&now)) {return}
+                        }
                         this.close_palette(window, cx);
                         this.run_cmd(cmd.clone(), cx);
                     }))

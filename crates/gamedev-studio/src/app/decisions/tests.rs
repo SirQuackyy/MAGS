@@ -1,0 +1,96 @@
+use super::*;
+use studio_core::blueprint::AssetKind;
+
+fn row(id: i64, idea: &str, passed: bool) -> ReviewItem {
+    ReviewItem {
+        id,
+        idea_id: idea.into(),
+        asset_id: Some("lantern".into()),
+        kind: AssetKind::Sprite,
+        role: Role::UiDesign2d,
+        worktree: "role-art".into(),
+        path: "_Staging/feature/icon.png".into(),
+        status: ReviewStatus::Pending,
+        auto_report: serde_json::json!({"approved":passed}),
+        auto_pass: passed,
+        notes: String::new(),
+        feedback: None,
+        previews: vec!["proof.png".into()],
+        sha256: "0".repeat(64),
+        destination: None,
+        revision: 1,
+        created_ms: 123,
+    }
+}
+
+#[test]
+fn same_path_and_review_number_never_let_a_replacement_session_decide() {
+    let first = Arc::new(("Pier", row(1, "feature", true)));
+    let second = Arc::new(("Pier", row(1, "feature", true)));
+    let visit = Arc::new(());
+    let guard = Owner::new(&first, &visit, Tab::Review);
+    assert!(same_row(&first.1, &second.1));
+    assert!(guard.matches(&first, Some(&first), &visit, Tab::Review));
+    assert!(!guard.matches(&second, Some(&second), &visit, Tab::Review));
+    assert!(!guard.matches(&first, Some(&second), &visit, Tab::Review));
+    assert!(!guard.matches(&first, None, &visit, Tab::Review));
+    assert!(!guard.matches(&first, Some(&first), &Arc::new(()), Tab::Review));
+    assert!(!guard.matches(&first, Some(&first), &visit, Tab::Blueprint));
+    drop(first);
+    assert!(!guard.matches(&second, Some(&second), &visit, Tab::Review));
+}
+
+#[test]
+fn passing_batch_rechecks_exact_visible_scope_and_mixed_eligibility() {
+    let mut accepted = row(4, "a", true);
+    accepted.status = ReviewStatus::Accepted;
+    let mut visible = vec![
+        row(3, "a", true),
+        row(2, "b", true),
+        row(1, "a", false),
+        accepted,
+    ];
+    let selected = vec![visible[0].clone()];
+    let all = vec![visible[1].clone(), visible[0].clone()];
+    assert!(ready(&selected, &visible, Some("a")));
+    assert!(ready(&all, &visible, None));
+    assert!(!ready(&selected, &visible, None));
+    assert!(!ready(&all, &visible, Some("a")));
+    assert!(!ready(&[], &visible, Some("empty")));
+    visible.reverse();
+    assert!(ready(&all, &visible, None));
+    visible[1].auto_pass = true;
+    assert!(!ready(&selected, &visible, Some("a")));
+    visible[1].auto_pass = false;
+    visible[2].status = ReviewStatus::Superseded;
+    assert!(!ready(&all, &visible, None));
+    assert!(ready(&selected, &visible, Some("a")));
+    visible.push(row(3, "a", true));
+    assert!(!ready(&selected, &visible, Some("a")));
+    assert!(!ready(
+        &[selected[0].clone(), selected[0].clone()],
+        &visible,
+        Some("a")
+    ));
+}
+
+#[test]
+fn stale_worktree_report_hash_revision_or_extra_files_block_the_entire_batch() {
+    let rows = vec![row(1, "a", true), row(2, "a", true)];
+    let changes: [fn(&mut ReviewItem); 8] = [
+        |r| r.worktree = "other".into(),
+        |r| r.auto_report["approved"] = false.into(),
+        |r| r.sha256 = "f".repeat(64),
+        |r| r.revision += 1,
+        |r| r.previews.push("alternate.png".into()),
+        |r| r.asset_id = None,
+        |r| r.status = ReviewStatus::SentBack,
+        |r| r.path.push('2'),
+    ];
+    for change in changes {
+        let mut changed = rows.clone();
+        change(&mut changed[1]);
+        assert!(!same_row(&rows[1], &changed[1]));
+        assert!(!ready(&rows, &changed, None));
+    }
+}
