@@ -36,6 +36,8 @@ pub(super) struct Shelf {
     entries: Option<Result<Vec<Staged>>>,
     staged_anchor: Option<Staged>,
     page: usize,
+    #[cfg(debug_assertions)]
+    pub(super) restore_focus: Option<gpui::FocusHandle>,
 }
 
 impl Shelf {
@@ -133,6 +135,10 @@ impl StudioApp {
         };
         self.editor.variants.shelf = Some(Shelf {
             root,
+            #[cfg(debug_assertions)]
+            restore_focus: (self.editor.lab.is_some()
+                && std::env::var("MAGS_FORGE_TEST").as_deref() == Ok("catalog-restore"))
+            .then(|| cx.focus_handle().tab_stop(true)),
             ..Default::default()
         });
         self.load_forge_list(cx);
@@ -526,15 +532,18 @@ impl StudioApp {
             .child(head.child(reload));
         if let Some((previous, revision)) = &shelf.staged_anchor {
             if !entries.iter().any(|(o, _)| o.source == previous.source) {
-                list = list.child(
+                list = list.child(measure(
+                    self,
+                    "staged-removed",
                     label(format!(
                         "{} · r{} is no longer staged.",
                         previous.source.display(),
                         revision
                     ))
                     .text_xs()
-                    .text_color(rgb(MUTED)),
-                );
+                    .text_color(rgb(MUTED))
+                    .id("staged-removed"),
+                ));
             }
         }
         for (index, (origin, revision)) in entries
@@ -555,6 +564,12 @@ impl StudioApp {
             let mut select = nav_button(("staged-source", index), "Resume", ACCENT);
             if index == shelf.page * PER_PAGE {
                 select = measure(self, "resume", select);
+                #[cfg(debug_assertions)]
+                if let Some(focus) = &shelf.restore_focus {
+                    select = select.track_focus(focus);
+                }
+            } else if index == shelf.page * PER_PAGE + 2 {
+                select = measure(self, "resume-last", select);
             }
             list = list.child(
                 row()
@@ -593,7 +608,16 @@ impl StudioApp {
                                     .truncate(),
                             )
                             .when_some(caption, |d, (text, color)| {
-                                d.child(label(text).text_xs().text_color(rgb(color)))
+                                let id = if text == "Last viewed" {
+                                    "staged-viewed"
+                                } else {
+                                    "staged-updated"
+                                };
+                                d.child(measure(
+                                    self,
+                                    id,
+                                    label(text).text_xs().text_color(rgb(color)).id(id),
+                                ))
                             }),
                     )
                     .child(select.on_click(cx.listener(move |s, _, _, cx| {
@@ -718,6 +742,8 @@ mod tests {
             staged_anchor: None,
             entries: Some(Ok(vec![(source, 1); PER_PAGE + 1])),
             page: 0,
+            #[cfg(debug_assertions)]
+            restore_focus: None,
         };
         let old = shelf.token.clone();
         shelf.turn(&old, false, 0, 1);
