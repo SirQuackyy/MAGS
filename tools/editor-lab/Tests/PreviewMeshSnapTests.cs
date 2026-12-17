@@ -260,6 +260,45 @@ public sealed class PreviewMeshSnapTests
             changed=="projection" ? 10 : 9,changed=="selection" ? source.gameObject : root),"stale");
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AForeignCameraCannotClaimAnotherSceneEvenWithTheStreamNameAndFlags(bool disguised)
+    {
+        var other=EditorSceneManager.NewPreviewScene();
+        var foreign=new GameObject("MAGS preview");
+        try
+        {
+            SceneManager.MoveGameObjectToScene(foreign,other);
+            if (disguised) foreign.hideFlags=HideFlags.HideAndDontSave;
+            var lens=foreign.AddComponent<Camera>();
+            lens.CopyFrom(camera);
+            lens.enabled=false;
+            var captured=type.GetMethod("Capture").Invoke(null,
+                new object[]{lens,root,7L,9L,Pixels,Pixels});
+            Assert.AreEqual("cameraScene",type.GetProperty("Issue").GetValue(captured));
+        }
+        finally
+        {
+            if (foreign) Object.DestroyImmediate(foreign);
+            EditorSceneManager.ClosePreviewScene(other);
+        }
+    }
+
+    [Test]
+    public void MovingAnUnownedLensBetweenScenesRetiresThePreviouslyValidProof()
+    {
+        var captured=Capture();
+        var other=EditorSceneManager.NewPreviewScene();
+        try
+        {
+            SceneManager.MoveGameObjectToScene(camera.gameObject,other);
+            Assert.IsFalse((bool)type.GetMethod("ObserveCamera").Invoke(captured,new object[]{camera}));
+            SceneManager.MoveGameObjectToScene(camera.gameObject,scene);
+            Rejected(Probe(captured,"Surface",UV(target.transform.position)),"stale");
+        }
+        finally { EditorSceneManager.ClosePreviewScene(other); }
+    }
+
     [TestCase("culling")]
     [TestCase("clip")]
     [TestCase("viewport")]

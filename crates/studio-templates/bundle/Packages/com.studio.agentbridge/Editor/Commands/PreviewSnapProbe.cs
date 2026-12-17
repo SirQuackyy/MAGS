@@ -145,7 +145,7 @@ namespace Studio.AgentBridge
                 var ticket=PreviewSnapTicket.Create(args,token,v?.sequence ?? 0);
                 if (handle==null || ticket==null) throw new CliException("Expected a projected Move probe.");
                 RequireScope(v,args,go,revision,tree,false);
-                var mesh=PreviewMeshSnap.Capture(v.camera,go,revision,v.handles.Projection,v.Width,v.Height);
+                var mesh=PreviewMeshSnap.CaptureForViewport(v.camera,go,revision,v.handles.Projection,v.Width,v.Height,v);
                 if (mesh.Issue!="") throw new CliException("Mesh snap unavailable: "+mesh.Issue);
                 RequireScope(v,args,go,revision,tree,false);
                 return new SnapProbe(v,handle,ticket,mesh);

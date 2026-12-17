@@ -85,12 +85,22 @@ namespace Studio.AgentBridge
         long revision, stamp;
         public string Issue { get; private set; }
 
-        PreviewMeshSnap() { }
+        readonly ViewportCommand stream;
+        PreviewMeshSnap(ViewportCommand stream) { this.stream = stream; }
 
         public static PreviewMeshSnap Capture(Camera camera, GameObject selected, long revision,
-            long projection, int width, int height)
+            long projection, int width, int height) =>
+            CaptureCore(camera, selected, revision, projection, width, height, null);
+
+        internal static PreviewMeshSnap CaptureForViewport(Camera camera, GameObject selected, long revision,
+            long projection, int width, int height, ViewportCommand stream) =>
+            CaptureCore(camera, selected, revision, projection, width, height,
+                stream ?? throw new ArgumentNullException(nameof(stream)));
+
+        static PreviewMeshSnap CaptureCore(Camera camera, GameObject selected, long revision,
+            long projection, int width, int height, ViewportCommand stream)
         {
-            var query = new PreviewMeshSnap();
+            var query = new PreviewMeshSnap(stream);
             if (Thread.CurrentThread.ManagedThreadId != editorThread)
                 query.Issue = "thread";
             else
@@ -138,7 +148,12 @@ namespace Studio.AgentBridge
             if (!cam || !root || revision <= 0 || stamp <= 0 || width < 1 || height < 1 ||
                 width > 4096 || height > 4096 || !root.activeInHierarchy ||
                 EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
-                root.scene != cam.gameObject.scene || !root.scene.IsValid() || !root.scene.isLoaded) return "scope";
+                !root.scene.IsValid() || !root.scene.isLoaded) return "scope";
+            if (stream == null)
+            {
+                if (root.scene != cam.gameObject.scene) return "cameraScene";
+            }
+            else if (!stream.OwnsSnapCamera(cam, root.scene)) return "cameraOwner";
             if (!SupportedLens(cam)) return "unsupported";
             scene = root.scene;
             bool preview = EditorSceneManager.IsPreviewScene(scene);
@@ -221,6 +236,7 @@ namespace Studio.AgentBridge
         {
             if (Thread.CurrentThread.ManagedThreadId != editorThread || Issue != "") return false;
             if (cam && cam == camera && cam.cullingMask == mask && SupportedLens(cam) &&
+                (stream == null ? cam.gameObject.scene == scene : stream.OwnsSnapCamera(cam, scene)) &&
                 near == cam.nearClipPlane && far == cam.farClipPlane &&
                 view.Equals(cam.worldToCameraMatrix) && projection.Equals(cam.projectionMatrix) &&
                 culling.Equals(cam.cullingMatrix)) return true;
@@ -359,7 +375,7 @@ namespace Studio.AgentBridge
             if (!camera || !selected || camera != this.camera || selected != this.selected ||
                 revision != this.revision || projection != stamp) return Invalidate("stale");
             if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) return new Hit("outside");
-            var fresh = Capture(camera, selected, revision, projection, width, height);
+            var fresh = CaptureCore(camera, selected, revision, projection, width, height, stream);
             if (fresh.Issue != "") return Invalidate(fresh.Issue);
             if (!Matches(fresh)) return Invalidate("stale");
             int remaining = IntersectionLimit;

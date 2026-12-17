@@ -10,6 +10,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace Studio.AgentBridge
@@ -113,6 +114,7 @@ namespace Studio.AgentBridge
         static ViewportCommand active;
         readonly string owner;
         readonly Camera camera;
+        readonly Scene sceneAtOpen, cameraContainer;
         readonly PreviewSelectionFollow follow=new PreviewSelectionFollow();
         readonly PreviewHandles handles;
         readonly PreviewAlignment alignment;
@@ -197,6 +199,21 @@ namespace Studio.AgentBridge
                 status["alignIssue"]=PreviewAlignment.Issue(go,id);
             }
             return status;
+        }
+
+        // HideAndDontSave can place this camera outside the normal scene
+        // roots. Bind its original container separately from the Scene it
+        // renders. Neither a matching name nor hide flags prove ownership.
+        internal bool OwnsSnapCamera(Camera lens,Scene scene)
+        {
+            if (!ReferenceEquals(this,active) || disposed || lost || !navigation || !axes || handles==null ||
+                !ReferenceEquals(lens,camera) || !camera || camera.enabled ||
+                scene!=sceneAtOpen || scene!=SceneManager.GetActiveScene() ||
+                !scene.IsValid() || !scene.isLoaded || SceneManager.sceneCount!=1 ||
+                UnityEditor.SceneManagement.EditorSceneManager.IsPreviewScene(scene)) return false;
+            var go=camera.gameObject;
+            return go.scene==cameraContainer && !go.transform.parent && go.activeInHierarchy &&
+                (go.hideFlags & HideFlags.HideAndDontSave)==HideFlags.HideAndDontSave;
         }
 
         internal static PreviewHandles RequireHandles(GameObject go,long revision,JObject args)
@@ -387,6 +404,7 @@ namespace Studio.AgentBridge
             homePosition=seed.transform.position;
             homeRotation=seed.transform.rotation;
             homeSize=seed.orthographicSize;
+            sceneAtOpen=SceneManager.GetActiveScene();
             var go = new GameObject("MAGS preview") { hideFlags=HideFlags.HideAndDontSave };
             camera=go.AddComponent<Camera>();
             camera.CopyFrom(seed);
@@ -395,6 +413,7 @@ namespace Studio.AgentBridge
             camera.transform.SetPositionAndRotation(seed.transform.position,seed.transform.rotation);
             camera.aspect=(float)Width/Height;
             camera.GetUniversalAdditionalCameraData().renderType=CameraRenderType.Base;
+            cameraContainer=go.scene;
             target=new RenderTexture(Width,Height,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.sRGB)
                 { hideFlags=HideFlags.HideAndDontSave };
             request=new UniversalRenderPipeline.SingleCameraRequest { destination=target };
