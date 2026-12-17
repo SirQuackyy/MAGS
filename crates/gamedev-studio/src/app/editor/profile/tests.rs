@@ -401,9 +401,21 @@ fn tab_key_cycle_respects_custom_bindings_modifiers_and_fixed_panel_switching() 
         map.insert(raw.into(), alias.into());
         assert!(valid(&map));
         assert_eq!(owner(&map, alias), Some(raw));
-        for reserved in ["ctrl-tab", "ctrl-shift-tab", "ctrl-alt-left", "ctrl-shift-alt-right"] {
+        for reserved in ["ctrl-tab", "ctrl-shift-tab", "ctrl-alt-left", "ctrl-alt-right"] {
             map.insert(raw.into(), reserved.into());
-            assert!(!valid(&map));
+            assert!(!valid(&map), "{reserved}");
+        }
+        // The newer Move Tab defaults yield to an older explicit assignment.
+        // A second explicit owner must still fail, even after a profile reload.
+        for move_key in ["ctrl-shift-alt-left", "ctrl-shift-alt-right"] {
+            map.insert(raw.into(), move_key.into());
+            let loaded = parse(&serde_json::to_vec(&map).unwrap()).unwrap();
+            assert_eq!(owner(&loaded, move_key), Some(raw));
+            assert_eq!(binding(&loaded, move_key), "");
+            assert_eq!(owner(&loaded, raw), Some("w"));
+            let mut duplicate = loaded;
+            duplicate.insert("e".into(), move_key.into());
+            assert!(parse(&serde_json::to_vec(&duplicate).unwrap()).is_none());
         }
     }
 }

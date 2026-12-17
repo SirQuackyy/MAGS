@@ -802,6 +802,27 @@ mod tests {
         p
     }
     #[test]
+    fn moving_and_switching_tabs_need_an_explicit_swap_in_the_editor() {
+        for from in ["ctrl-pageup", "ctrl-pagedown"] {
+            for to in ["ctrl-shift-alt-left", "ctrl-shift-alt-right"] {
+                let mut panel = edit(from);
+                panel.change(to, "");
+                assert_eq!(panel.stage, Stage::Swap(to));
+                assert_eq!(panel.changed(), 0);
+                panel.choose(panel.selected);
+                assert_eq!(panel.stage, Stage::Browse);
+                assert_eq!(owner(&panel.draft, to), Some(to));
+                panel.change(to, "");
+                panel.confirm("");
+                assert_eq!(owner(&panel.draft, to), Some(from));
+                assert_eq!(owner(&panel.draft, from), Some(to));
+                assert_eq!(panel.changed(), 2);
+                assert!(valid(&panel.draft));
+            }
+        }
+    }
+
+    #[test]
     fn canceled_and_confirmed_swaps_never_change_live_dispatch() {
         let mut p = edit("w");
         p.start();
