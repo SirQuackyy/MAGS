@@ -407,7 +407,7 @@ mod tests {
     fn cutscene_build_protects_sibling_scenes_and_skips_unsaved_scenes() {
         let db = crate::db::Db::open_in_memory().unwrap();
         let role = Role::AnimationRigging;
-        let sc = crate::cutscene::parse("[[shot]]\nid='close'\nduration=2.0\n").unwrap();
+        let sc = crate::cutscene::parse("[[shot]]\nid='close'\nduration=2.0\nsubject='Pier/Lamp'\n").unwrap();
         let plan = crate::cutscene::plan(&sc, "pier").unwrap();
         let idea = "idea-0002-cut";
         let guard = crate::guard::WriteGuard::new(role, Some(idea));

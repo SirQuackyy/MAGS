@@ -356,10 +356,12 @@ triggers = [{target="Pier/Beacon", trigger="LightUp", at=0.625}]
                 .preview_attached(&bridge, opts, scene, 0, 64, 36)
                 .await,
         ] {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("outside the project root"));
+            let err = result.unwrap_err();
+            assert!(
+                matches!(err.downcast_ref::<crate::guard::PathError>(),
+                    Some(crate::guard::PathError::Escapes(path)) if Some(path.as_str()) == scene),
+                "Expected a scene path escape, got {err:#}"
+            );
         }
         assert_eq!(fs::read_dir(mb.join("inbox")).unwrap().count(), 0);
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
