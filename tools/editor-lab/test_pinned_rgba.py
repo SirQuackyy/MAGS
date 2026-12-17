@@ -11,7 +11,7 @@ def synthetic(lab):
     hashes = pin.manifest(lab)
     left = ["A  ·  3, 3  ·  #145BBB  ·  A 0", "B  ·  6, 6  ·  #4C71B0  ·  A 96"]
     right = ["B  ·  24, 9  ·  #828668  ·  A 156", "A  ·  12, 4  ·  #2F6297  ·  A 105"]
-    last = ["C  ·  24, 9  ·  #B18769  ·  A 161", right[1]]
+    last = ["B  ·  24, 9  ·  #B18769  ·  A 161", right[1]]
     lines = []
     source = 0
     pair = copied = None
@@ -22,7 +22,7 @@ def synthetic(lab):
         row = dict(before=step, file=source, sha=hashes[source], dimensions=pin.SIZES[source],
                    reference=step not in ("pin-a", "finish"), wipe=source > 0 and step != "finish",
                    split=.5, zoom=1, pan=pan, drag=False, colors=pair, copied=copied)
-        lines.append("MAGS_PIN_RGBA " + json.dumps(row))
+        lines.append("MAGS_PIN_RGBA " + json.dumps(row, ensure_ascii=False))
         if step.startswith("copy-"):
             copied = int(step == "copy-b")
             lines.append("MAGS_PIN_SINK " + {"copy-a": "#145BBB00", "copy-b": "#4C71B060",
@@ -64,6 +64,20 @@ class PinnedColorTest(unittest.TestCase):
         for extra in ("MAGS_PIN_BLOCKED isolation", "MAGS_PIN_SINK #B18769A1", "MAGS_INPUT_TIMEOUT"):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 pin.check(self.lab, self.log + "\n" + extra)
+
+    def test_replacing_the_b_side_requires_new_bytes_with_the_same_wipe_label(self):
+        hashes = pin.manifest(self.lab)
+        expected = "B  ·  24, 9  ·  #B18769  ·  A 161"
+        self.assertEqual(self.log.count(expected), 3)
+        for old, wrong in [
+            (expected, "C" + expected[1:]),
+            (expected, "B  ·  24, 9  ·  #828668  ·  A 156"),
+            (hashes[2], hashes[1]),
+            ("MAGS_PIN_SINK #B18769A1", "MAGS_PIN_SINK #8286689C"),
+            *((f'"{key}": true', f'"{key}": false') for key in pin.GUARDS),
+        ]:
+            with self.subTest(original=old, wrong=wrong), self.assertRaises(ValueError):
+                pin.check(self.lab, self.log.replace(old, wrong, 1))
 
     def test_fixture_replacement_never_passes(self):
         (self.lab / "Assets" / pin.NAMES[0]).write_bytes(pin.png(1))

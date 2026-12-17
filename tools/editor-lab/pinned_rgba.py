@@ -73,7 +73,10 @@ def manifest(lab):
 
 def sample(source, x, y):
     color = rgba(source, x, y)
-    label = f"{'ABC'[source]}  ·  {x}, {y}  ·  #{color[:3].hex().upper()}  ·  A {color[3]}"
+    # A and B are wipe positions. Changing the selected file from B.png to
+    # C.png keeps the B label and must change the source hash and RGBA bytes.
+    side = "A" if source == 0 else "B"
+    label = f"{side}  ·  {x}, {y}  ·  #{color[:3].hex().upper()}  ·  A {color[3]}"
     return label, "#" + color.hex().upper()
 
 
