@@ -2,6 +2,20 @@
 //! replace the list from a cached desktop array or edit a build settings file.
 use super::*;
 use anyhow::Context as _;
+#[cfg(debug_assertions)]
+mod replay;
+pub(super) fn fixture(_app: &StudioApp) -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(p) = &_app.editor.lab {
+        return _app.backend.studio().is_none()
+            && p.join(".mags-order-peer").is_file()
+            && p.join(".mags-disposable").is_file()
+            && !p.join("ProjectSettings").exists()
+            && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-order");
+    }
+    false
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app::editor) struct Order {
@@ -45,8 +59,7 @@ impl Order {
         let e = &app.editor;
         app.owns_build_card(Some(&self.scope.root), false, window)
             && window.is_window_active()
-            && e.lab.is_none()
-            && app.backend.studio().is_some()
+            && ((e.lab.is_none() && app.backend.studio().is_some()) || fixture(app))
             && !e.busy
             && e.drag.is_none()
             && e.state["dirty"] == false
@@ -142,29 +155,33 @@ pub(super) fn controls(e: &Editor, r: &Report, i: usize, cx: &mut Context<Studio
         let Some(order) = to.and_then(|j| Order::new(scope, r, i, j)) else {
             continue;
         };
-        buttons = buttons.child(
-            div()
-                .id(("scene-move", i * 2 + usize::from(order.to > i)))
-                .px_2()
-                .rounded_sm()
-                .bg(rgb(0x303744))
-                .hover(|d| d.bg(rgb(0x3b5081)))
-                .cursor_pointer()
-                .tooltip(crate::app::perf::tip(tooltip))
-                .child(caption)
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if order.accepts(app, w) && app.editor.profile_check.review.is_none() {
-                        app.editor.profile_check.review = Some(order.clone());
-                        app.editor.profile_check.notice = None;
-                        cx.notify();
-                    }
-                })),
-        );
+        let button = div()
+            .id(("scene-move", i * 2 + usize::from(order.to > i)))
+            .px_2()
+            .rounded_sm()
+            .bg(rgb(0x303744))
+            .hover(|d| d.bg(rgb(0x3b5081)))
+            .cursor_pointer()
+            .tooltip(crate::app::perf::tip(tooltip))
+            .child(caption)
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if order.accepts(app, w) && app.editor.profile_check.review.is_none() {
+                    app.editor.profile_check.review = Some(order.clone());
+                    app.editor.profile_check.notice = None;
+                    cx.notify();
+                }
+            }));
+        let button = if i == 0 {
+            measured(e, "order-first", button)
+        } else {
+            button
+        };
+        buttons = buttons.child(button);
     }
     buttons
 }
 
-pub(super) fn review(plan: &Order, cx: &mut Context<StudioApp>) -> Div {
+pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> Div {
     let order = plan.clone();
     let a = plan.from.min(plan.to);
     let b = a + 1;
@@ -177,7 +194,14 @@ pub(super) fn review(plan: &Order, cx: &mut Context<StudioApp>) -> Div {
         .p_2()
         .rounded_md()
         .bg(rgb(0x161c26))
-        .child("Review shared Unity scene order")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Review shared Unity scene order"),
+        )
         .child(label(format!(
             "{slot} · {} disabled slots stay fixed",
             plan.disabled
@@ -190,23 +214,28 @@ pub(super) fn review(plan: &Order, cx: &mut Context<StudioApp>) -> Div {
         .child(
             row()
                 .child(
-                    choice("order-cancel", "Cancel", false).on_click(cx.listener(|s, _, _, cx| {
-                        s.editor.profile_check.review = None;
-                        cx.notify();
-                    })),
+                    measured(e, "order-cancel", choice("order-cancel", "Cancel", false)).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            s.editor.profile_check.review = None;
+                            cx.notify();
+                        }),
+                    ),
                 )
                 .child(
-                    choice("order-apply", "Apply order in Unity", true).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            if order.accepts(s, w)
-                                && s.editor.profile_check.review.as_ref() == Some(&order)
-                            {
-                                s.editor.profile_check.review = None;
-                                s.editor.send(Operation::BuildOrder(order.clone()));
-                                cx.notify();
-                            }
-                        },
-                    )),
+                    measured(
+                        e,
+                        "order-apply",
+                        choice("order-apply", "Apply order in Unity", true),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if order.accepts(s, w)
+                            && s.editor.profile_check.review.as_ref() == Some(&order)
+                        {
+                            s.editor.profile_check.review = None;
+                            s.editor.send(Operation::BuildOrder(order.clone()));
+                            cx.notify();
+                        }
+                    })),
                 ),
         )
 }

@@ -503,7 +503,7 @@ impl StudioApp {
                     0xadb8c9,
                 ))
             }
-            Detail::Scenes => scene_list(e, report, active, !picker && !lab && !remote, cx),
+            Detail::Scenes => scene_list(e, report, active, !picker && !remote && (!lab || order::fixture(self)), cx),
         };
         card.child(summary).child(
             row()
@@ -549,7 +549,7 @@ fn scene_list(
         && e.save_unconfirmed==false && r.stamp.is_some() && r.scenes.iter().all(|s|s.found && !s.dirty);
     if let Some(notice)=e.profile_check.notice {list=list.child(label(notice));}
     if let Some(review)=e.profile_check.review.as_ref().filter(|_|ready) {
-        list=list.child(order::review(review,cx));
+        list=list.child(order::review(e,review,cx));
     } else if writable && !ready {
         list=list.child(label("Shared order requires a compatible, idle Unity Editor and saved scenes. Profile overrides stay in Unity."));
     }

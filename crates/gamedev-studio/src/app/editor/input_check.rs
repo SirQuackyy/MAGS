@@ -102,6 +102,10 @@ impl StudioApp {
             self.check_run_last(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-order") {
+            self.check_order(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-picker") {
             self.check_build_picker(cx);
             return;
