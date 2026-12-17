@@ -1,4 +1,4 @@
-//! Four native text fields stage a single shot-local key edit. The graph reads
+//! Four native text fields stage a shot-local key, duplicate or path edit. The graph reads
 //! their valid values directly. Only Apply goes through the cutscene planner.
 use super::*;
 use crate::widgets::InputEvent;
@@ -18,6 +18,7 @@ pub(super) struct Form {
     selected: usize,
     original: CameraKey,
     pub(super) duplicate: bool,
+    pub(super) whole_path: bool,
     window: AnyWindowHandle,
 }
 
@@ -86,6 +87,11 @@ impl Session {
                 .is_none_or(|next| after(time, next.t)),
             NEIGHBOR
         );
+        self.check_position(offset)?;
+        Ok(CameraKey { t: time, offset })
+    }
+
+    fn check_position(&self, offset: [f64; 3]) -> Result<()> {
         let limit = if self.original.shots[self.index].camera.space == "world" {
             1_000_000.
         } else {
@@ -96,7 +102,66 @@ impl Session {
                 && offset.iter().map(|v| v * v).sum::<f64>() <= limit * limit,
             "Keep the position within {limit} units of the origin."
         );
-        Ok(CameraKey { t: time, offset })
+        Ok(())
+    }
+
+    // Translate authored points, never the extra keys projected for Unity's
+    // pre-roll or endpoint holds. Reject a conversion that would retime the
+    // original procedural path (for example, an orbit through a blend).
+    fn preview_path(&self, time: f64, offset: [f64; 3]) -> Result<Preview> {
+        let f = &self.frame;
+        ensure!(f.keys.len() >= 2, "Move the single key with Exact values.");
+        let anchor = f
+            .keys
+            .get(f.selected)
+            .ok_or_else(|| anyhow::anyhow!("Select a camera key first."))?;
+        ensure!(
+            anchor.t == time,
+            "Whole path keeps timing. Reset time to {} s or switch to one key.",
+            display(anchor.t)
+        );
+        let shot = &self.original.shots[self.index];
+        ensure!(
+            f.custom || shot.project_camera_keys(&f.keys, self.duration)? == shot.camera.keys,
+            "This preset uses different blend timing. Customize one key before moving the path."
+        );
+        let mut frame = f.clone();
+        if offset == anchor.offset {
+            return Ok(Preview {
+                frame,
+                projected: None,
+            });
+        }
+        let delta = difference(offset, anchor.offset);
+        for (i, key) in frame.keys.iter_mut().enumerate() {
+            if i == f.selected {
+                // Keep the user's precise anchor even when x + (new - x)
+                // would lose a very small entered value to cancellation.
+                key.offset = offset;
+            } else {
+                for (v, change) in key.offset.iter_mut().zip(delta) {
+                    if change != 0. {
+                        *v += change;
+                    }
+                }
+            }
+            self.check_position(key.offset)
+                .map_err(|e| anyhow::anyhow!("Key {} · {e}", i + 1))?;
+        }
+        frame.custom = true;
+        let projected = shot.project_camera_keys(&frame.keys, self.duration)?;
+        Ok(Preview {
+            frame,
+            projected: Some(projected),
+        })
+    }
+
+    fn apply_path_preview(&mut self, preview: Preview) -> Result<Option<Arc<CutscenePlan>>> {
+        // Zero movement must not materialize a preset or invalidate Redo.
+        if preview.projected.is_none() {
+            return Ok(None);
+        }
+        self.install(preview.frame, None)
     }
 
     // A deliberate playhead or cue selection is never shifted out of the way
@@ -133,6 +198,10 @@ impl Session {
     }
 }
 
+fn difference(to: [f64; 3], from: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| to[i] - from[i])
+}
+
 impl Form {
     pub(super) fn can_apply(stale: bool, marked: bool, error: Option<&str>) -> bool {
         !stale && !marked && error.is_none()
@@ -156,6 +225,8 @@ impl Form {
         let (time, offset) = (n(0)?, [n(1)?, n(2)?, n(3)?]);
         if self.duplicate {
             c.preview_duplicate(time, offset)
+        } else if self.whole_path {
+            c.preview_path(time, offset)
         } else {
             c.preview_exact(c.validate_exact(time, offset)?)
         }
@@ -226,7 +297,7 @@ impl Transport {
                 "camera-exact",
                 "Exact values",
                 0,
-                "Change the selected key’s time and position",
+                "Edit the selected key, or move the whole path from this key",
             )
         };
         button(id, label, ACCENT)
@@ -245,6 +316,7 @@ impl Transport {
         &self,
         c: &Session,
         form: &Form,
+        preview: Option<&Preview>,
         stale: bool,
         cx: &mut Context<StudioApp>,
     ) -> Div {
@@ -274,6 +346,57 @@ impl Transport {
             }
             fields = fields.child(row);
         }
+        let scope = form.whole_path;
+        let mut header = div().flex().gap_2().items_center().flex_wrap().child(
+            div().text_color(rgb(TEXT)).child(if form.duplicate {
+                format!(
+                    "Copy key {} at {} s   ·   New time from shot start",
+                    form.selected + 1,
+                    display(form.original.t)
+                )
+            } else if scope {
+                format!(
+                    "Anchor {} / {}   ·   Fixed time {} s",
+                    form.selected + 1,
+                    c.frame.keys.len(),
+                    display(form.original.t)
+                )
+            } else {
+                format!(
+                    "Exact values   ·   Key {} / {}   ·   Shot time",
+                    form.selected + 1,
+                    c.frame.keys.len()
+                )
+            }),
+        );
+        if !form.duplicate && c.frame.keys.len() > 1 {
+            let ticket = c.revision.clone();
+            let enabled = !stale && !marked;
+            let hint =
+                "Move all keys from this anchor without changing times. Click again for one key.";
+            header =
+                header.child(
+                    button(
+                        "camera-whole-path",
+                        if scope {
+                            "✓ Whole path"
+                        } else {
+                            "Whole path"
+                        },
+                        if scope { ACCENT } else { MUTED },
+                    )
+                    .relative()
+                    .child(self.target(6))
+                    .tooltip(crate::app::perf::tip(hint))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(move |s, _, w, cx| {
+                            s.switch_camera_scope(&ticket, scope, w, cx)
+                        }))
+                    })
+                    .when(!enabled, |b| b.opacity(0.45).cursor_default()),
+                );
+        }
         let mut footer = div().flex().gap_2().items_center().flex_wrap().child(
             div()
                 .flex_1()
@@ -282,6 +405,28 @@ impl Transport {
                 .child(error.unwrap_or_else(|| {
                     if marked {
                         "Finish composing to preview.".into()
+                    } else if scope {
+                        let Some(p) = preview.filter(|p| p.projected.is_some()) else {
+                            return "Set anchor XYZ to move all keys.".into();
+                        };
+                        let [x, y, z] =
+                            difference(p.frame.keys[form.selected].offset, form.original.offset);
+                        let concise = |v: f64| {
+                            if v == 0. {
+                                "0".into()
+                            } else if v.abs() < 0.001 {
+                                format!("{v:+.2e}")
+                            } else {
+                                format!("{v:+.4}")
+                            }
+                        };
+                        format!(
+                            "{} keys  ·  Δ X {}   Y {}   Z {}",
+                            c.frame.keys.len(),
+                            concise(x),
+                            concise(y),
+                            concise(z)
+                        )
                     } else {
                         "Apply updates this draft only.".into()
                     }
@@ -292,7 +437,13 @@ impl Transport {
             (
                 true,
                 "apply-camera-values",
-                if form.duplicate { "Add copy" } else { "Apply" },
+                if form.duplicate {
+                    "Add copy"
+                } else if scope {
+                    "Apply path"
+                } else {
+                    "Apply"
+                },
                 1,
             ),
         ] {
@@ -315,7 +466,9 @@ impl Transport {
                     })
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |s, _, w, cx| {
-                            s.finish_camera_values(&ticket, apply, w, cx)
+                            if !apply || s.camera_values_scope() == Some(scope) {
+                                s.finish_camera_values(&ticket, apply, w, cx)
+                            }
                         }))
                     })
                     .when(!enabled, |b| b.opacity(0.45).cursor_default()),
@@ -325,19 +478,7 @@ impl Transport {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_color(rgb(TEXT)).child(if form.duplicate {
-                format!(
-                    "Copy key {} at {} s   ·   New time from shot start",
-                    form.selected + 1,
-                    display(form.original.t)
-                )
-            } else {
-                format!(
-                    "Exact values   ·   Key {} / {}   ·   Time from shot start",
-                    form.selected + 1,
-                    c.frame.keys.len()
-                )
-            }))
+            .child(header)
             .child(fields)
             .child(footer)
     }
@@ -429,9 +570,65 @@ impl StudioApp {
             selected: c.frame.selected,
             original,
             duplicate,
+            whole_path: false,
             window: w.window_handle(),
         });
         t.notice = None;
+        cx.notify();
+    }
+
+    fn camera_values_scope(&self) -> Option<bool> {
+        self.cutscene_ui
+            .transport
+            .draft
+            .as_ref()?
+            .camera()?
+            .exact
+            .as_ref()
+            .map(|f| f.whole_path)
+    }
+
+    fn switch_camera_scope(
+        &mut self,
+        ticket: &Arc<()>,
+        expected: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_camera_values(ticket) || self.camera_values_scope() != Some(expected) {
+            return;
+        }
+        let ui = &mut self.cutscene_ui;
+        let Some(document) = ui.revision.clone().filter(|r| ui.current(r)) else {
+            return;
+        };
+        let t = &mut ui.transport;
+        let Some(Draft {
+            edit: Edit::Camera(c),
+            stale,
+        }) = &mut t.draft
+        else {
+            return;
+        };
+        let Some(form) = c.exact.as_mut() else { return };
+        if form.window != w.window_handle()
+            || form.duplicate
+            || form.composing(cx)
+            || form.selected != c.frame.selected
+            || c.frame.keys.len() < 2
+            || c.frame.keys.get(form.selected) != Some(&form.original)
+            || !Arc::ptr_eq(&document, &form.document)
+        {
+            return;
+        }
+        if *stale || document.bytes != c.base || !document.matches_disk() {
+            *stale = true;
+            t.notice = Some(STALE.into());
+        } else {
+            // Keep the text entities, IME subscriptions and their revision ticket.
+            form.whole_path = !expected;
+            t.notice = None;
+        }
         cx.notify();
     }
 
@@ -488,7 +685,9 @@ impl StudioApp {
                 cx.notify();
                 return;
             };
-            let result = if form.duplicate {
+            let result = if form.whole_path {
+                c.apply_path_preview(preview)
+            } else if form.duplicate {
                 c.install(preview.frame, None)
             } else {
                 let key = &preview.frame.keys[preview.frame.selected];
@@ -549,3 +748,6 @@ mod tests {
 
 #[cfg(test)]
 mod duplicate_tests;
+
+#[cfg(test)]
+mod path_tests;

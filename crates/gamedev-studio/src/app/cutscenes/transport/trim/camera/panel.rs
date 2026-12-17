@@ -67,25 +67,61 @@ pub(super) fn ruler_ticks(duration: f64, width: f32) -> impl Iterator<Item = (f6
 // Paint and hit testing must share each channel's independent value range.
 // Distinct times can project onto the same horizontal pixel on a long shot.
 fn channel_y(frame: &Frame, axis: usize, changes: &[compare::Change]) -> impl Fn(f64) -> f32 {
-    scaled_y(frame, axis, changes, None)
+    scaled_y(frame, axis, changes, &[])
 }
 
 fn scaled_y(
     frame: &Frame,
     axis: usize,
     changes: &[compare::Change],
-    origin: Option<&CameraKey>,
+    origins: &[CameraKey],
 ) -> impl Fn(f64) -> f32 {
     let (lo, hi) = frame
         .keys
         .iter()
         .chain(changes.iter().flat_map(|m| [&m.script, &m.unity]))
-        .chain(origin)
+        .chain(origins)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), key| {
             (lo.min(key.offset[axis]), hi.max(key.offset[axis]))
         });
     let middle = RULER + ROW * (axis as f32 + 0.5);
     move |value| middle - (((value - (hi + lo) / 2.) / (hi - lo).max(0.001)) as f32) * (ROW - 14.)
+}
+
+#[cfg(test)]
+#[test]
+fn overlay_keeps_old_and_moved_path_in_view_on_one_scale() {
+    let before = vec![
+        CameraKey {
+            t: 0.,
+            offset: [-12.; 3],
+        },
+        CameraKey {
+            t: 1.,
+            offset: [-8.; 3],
+        },
+    ];
+    let mut moved = Frame {
+        ease_span: None,
+        custom: true,
+        selected: 0,
+        cursor: 0.,
+        imported: None,
+        interpolation: CameraInterpolation::Linear,
+        keys: before.clone(),
+    };
+    for k in &mut moved.keys {
+        k.offset[1] += 32.;
+    }
+    let y = scaled_y(&moved, 1, &[], &before);
+    assert!(y(-12.) > y(-8.) && y(-8.) > y(20.) && y(20.) > y(24.));
+    assert!(y(-12.) < RULER + 2. * ROW && y(24.) > RULER + ROW);
+    // Constant translation of a moving curve retains the shape.
+    assert!(((y(-12.) - y(20.)) - (y(-8.) - y(24.))).abs() < 1e-4);
+    let normal = channel_y(&moved, 0, &[]);
+    let paired = scaled_y(&moved, 0, &[], &before);
+    assert_eq!(normal(-12.), paired(-12.));
+    assert_eq!(normal(-8.), paired(-8.));
 }
 
 pub(super) fn hit(frame: &Frame, duration: f64, x: f32, y: f32, width: f32) -> Option<Action> {
@@ -546,7 +582,7 @@ impl Transport {
         let controls = if let Some(r) = review {
             self.camera_review_controls(c, r, draft.stale, cx)
         } else if let Some(form) = &c.exact {
-            self.exact_fields(c, form, draft.stale, cx)
+            self.exact_fields(c, form, preview, draft.stale, cx)
         } else {
             div()
                 .flex()
@@ -608,6 +644,8 @@ impl Transport {
                 if preview.is_some() {
                     if c.exact.as_ref().is_some_and(|form| form.duplicate) {
                         "·  Previewing a new key"
+                    } else if c.exact.as_ref().is_some_and(|form| form.whole_path) {
+                        "·  □ Before   ■ Moved   ·   Times unchanged"
                     } else {
                         "·  Previewing entered values"
                     }
@@ -754,6 +792,13 @@ impl Session {
             .as_ref()
             .and_then(|d| d.preview.as_ref())
             .map(|_| self.frame.keys[self.frame.selected].clone());
+        // Auto-ranging just the translated keys makes an unchanged shape
+        // look stationary. Compare both paths on the same scale while typing.
+        let prior = self
+            .exact
+            .as_ref()
+            .filter(|f| f.whole_path && frame.keys != self.frame.keys)
+            .map(|_| self.frame.clone());
         let changes = self.graph_changes();
         let pose = frame.sample(frame.cursor);
         let frame = frame.clone();
@@ -795,32 +840,46 @@ impl Session {
                         }
                         for (axis, (_, color)) in AXES.into_iter().enumerate() {
                             let top = RULER + ROW * axis as f32;
-                            let y = scaled_y(&frame, axis, &changes, origin.as_ref());
+                            let prior = prior.as_ref().filter(|old| {
+                                old.keys
+                                    .iter()
+                                    .zip(&frame.keys)
+                                    .any(|(a, b)| a.offset[axis] != b.offset[axis])
+                            });
+                            let origins =
+                                prior.map_or(origin.as_slice(), |old| old.keys.as_slice());
+                            let y = scaled_y(&frame, axis, &changes, origins);
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
-                            let mut path = PathBuilder::stroke(px(1.5));
-                            path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
-                            if frame.eased() {
-                                // Two zero endpoint slopes and a linear time coordinate.
-                                let first = y(frame.keys[0].offset[axis]);
-                                let last = y(frame.keys[1].offset[axis]);
-                                path.cubic_bezier_to(
-                                    at(x(duration), last),
-                                    at(x(duration / 3.), first),
-                                    at(x(duration * 2. / 3.), last),
-                                );
-                            } else {
-                                let mut previous = frame.keys[0].offset[axis];
-                                for k in &frame.keys {
-                                    if frame.interpolation == CameraInterpolation::Hold {
+                            for (curve, tint, stroke) in prior
+                                .into_iter()
+                                .map(|old| (old, MUTED, 1.))
+                                .chain(std::iter::once((&frame, color, 1.5)))
+                            {
+                                let mut path = PathBuilder::stroke(px(stroke));
+                                path.move_to(at(x(0.), y(curve.keys[0].offset[axis])));
+                                if curve.eased() {
+                                    // Two zero endpoint slopes and a linear time coordinate.
+                                    let first = y(curve.keys[0].offset[axis]);
+                                    let last = y(curve.keys[1].offset[axis]);
+                                    path.cubic_bezier_to(
+                                        at(x(duration), last),
+                                        at(x(duration / 3.), first),
+                                        at(x(duration * 2. / 3.), last),
+                                    );
+                                } else {
+                                    let mut previous = curve.keys[0].offset[axis];
+                                    for k in &curve.keys {
+                                        if curve.interpolation == CameraInterpolation::Hold {
+                                            path.line_to(at(x(k.t), y(previous)));
+                                        }
+                                        previous = k.offset[axis];
                                         path.line_to(at(x(k.t), y(previous)));
                                     }
-                                    previous = k.offset[axis];
-                                    path.line_to(at(x(k.t), y(previous)));
+                                    path.line_to(at(x(duration), y(previous)));
                                 }
-                                path.line_to(at(x(duration), y(previous)));
-                            }
-                            if let Ok(path) = path.build() {
-                                w.paint_path(path, rgb(color));
+                                if let Ok(path) = path.build() {
+                                    w.paint_path(path, rgb(tint));
+                                }
                             }
                             // The gold cursor marker is never a draggable key. Leave
                             // nearby key squares and comparison marks unobstructed.
@@ -843,7 +902,7 @@ impl Session {
                                 w.paint_quad(rect(ux - 5.5, uy - 0.75, 11., 1.5, LILAC));
                                 w.paint_quad(rect(ux - 0.75, uy - 5.5, 1.5, 11., LILAC));
                             }
-                            if let Some(k) = &origin {
+                            for k in origins {
                                 let sx = x(k.t);
                                 let sy = y(k.offset[axis]);
                                 for v in [-4., 3.] {
