@@ -138,6 +138,7 @@ public static class MagsCameraFixture
         // evidence to inspect, never an excuse to overwrite or replay.
         Create(Record + "/issued", intent.ticket);
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        ArmClose(intent, scene);
         var output = new GameObject("Output", typeof(Camera));
         output.tag = "MainCamera";
         new GameObject("Lantern").transform.position = new Vector3(4, 1, -2);
@@ -166,7 +167,7 @@ public static class MagsCameraFixture
                 EditorApplication.update -= Advance;
                 return;
             }
-            if (!File.Exists(Record + "/advance")) return;
+            if (!File.Exists(Record + "/advance") || File.Exists(Record + "/close")) return;
             EditorApplication.update -= Advance;
             Local(Record + "/advance");
             Local(Record + "/replay");
@@ -180,6 +181,61 @@ public static class MagsCameraFixture
             Debug.Log("MAGS_CAMERA_FIXTURE_CHANGED");
         }
         EditorApplication.update += Advance;
+    }
+
+    [Serializable]
+    sealed class Lease
+    {
+        public string ticket, nonce, recoverySha256;
+        public int pid;
+        public bool dirty;
+    }
+
+    // No global quit command. This callback exists only in the session that
+    // created the new scratch scene, not after a reload or an ordinary launch.
+    static void ArmClose(Intent intent, Scene owned)
+    {
+        Absent(Record + "/close");
+        Absent(Record + "/closing.json");
+        var lease = new Lease { ticket = intent.ticket, nonce = Guid.NewGuid().ToString("N"),
+            pid = System.Diagnostics.Process.GetCurrentProcess().Id, recoverySha256 = "" };
+        Create(Record + "/lease.json", JsonUtility.ToJson(lease));
+        double next = 0, expiry = EditorApplication.timeSinceStartup + 14400;
+        void Close()
+        {
+            if (EditorApplication.timeSinceStartup < next) return;
+            next = EditorApplication.timeSinceStartup + .25;
+            if (next >= expiry) { EditorApplication.update -= Close; return; }
+            if (!File.Exists(Record + "/close") || EditorApplication.isUpdating ||
+                EditorApplication.isCompiling || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            EditorApplication.update -= Close;
+            Local(Record + "/close");
+            Absent(".git");
+            Need(File.ReadAllText(Record + "/close") == lease.ticket + ":" + lease.nonce &&
+                Inputs.Select(Hash).SequenceEqual(intent.hashes) && Hash(Script) == intent.script &&
+                SceneManager.sceneCount == 1 && owned.IsValid() && owned.isLoaded &&
+                SceneManager.GetActiveScene() == owned && (owned.path == ScenePath || string.IsNullOrEmpty(owned.path)) &&
+                StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()) &&
+                !AnimationMode.InAnimationMode(), "wrong ticket, stage or scene during close");
+            Need(!Resources.FindObjectsOfTypeAll<UnityEngine.Object>().Any(a => a &&
+                EditorUtility.IsPersistent(a) && EditorUtility.IsDirty(a) &&
+                AssetDatabase.GetAssetPath(a)?.StartsWith("Assets/", StringComparison.Ordinal) == true),
+                "unsaved project asset during close");
+            lease.dirty = owned.isDirty;
+            if (lease.dirty)
+            {
+                // Never overwrite the reference scene or an earlier attempt.
+                string recovery = "Assets/MagsCameraRecovery_" + intent.ticket + ".unity";
+                Absent(recovery);
+                Absent(recovery + ".meta");
+                Need(EditorSceneManager.SaveScene(owned, recovery, true) && File.Exists(recovery),
+                    "cannot preserve the scratch scene");
+                lease.recoverySha256 = Hash(recovery);
+            }
+            Create(Record + "/closing.json", JsonUtility.ToJson(lease));
+            EditorApplication.Exit(0);
+        }
+        EditorApplication.update += Close;
     }
 
     static Receipt Change(Intent intent, bool second)

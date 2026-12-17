@@ -6,10 +6,12 @@ import shutil
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 
 import camera_attached as driver
 from storyboard.actor_fixture import check as actor
 from storyboard.camera_fixture import check as fixture
+from storyboard.camera_fixture import close as shutdown
 
 
 class CameraFixture(unittest.TestCase):
@@ -43,6 +45,68 @@ class CameraFixture(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.prepare(self.root)
         self.assertFalse((self.root/fixture.RECORD).exists())
+
+    def lease(self):
+        token = fixture.prepare(self.root)
+        work = self.root / fixture.RECORD
+        (work/"issued").write_text(token)
+        lease = dict(pid=87, ticket=token, nonce="a"*32, dirty=False, recoverySha256="")
+        (work/"lease.json").write_text(json.dumps(lease))
+        heartbeat = self.root/"Library/AgentBridge/heartbeat.json"
+        heartbeat.parent.mkdir(parents=True)
+        heartbeat.write_text(json.dumps(dict(pid=87,protocol=1,unityVersion="6000.5.10f1",projectPath=str(self.root),
+                                             utcMs=time.time_ns() // 1_000_000, isCompiling=False,
+                                             isPlaying=False,isUpdating=False,busyJobId=None)))
+        return work, lease, heartbeat
+
+    def test_close_refuses_changed_pid_busy_session_and_unconfirmed_prior_request(self):
+        work, lease, heartbeat = self.lease()
+        with self.assertRaises(RuntimeError):
+            shutdown.close(self.root, 88)
+        state = json.loads(heartbeat.read_text())
+        for field, value in (("isPlaying", True), ("busyJobId","import"), ("pid",88),
+                             ("projectPath",str(self.root.parent)),("utcMs",0)):
+            heartbeat.write_text(json.dumps(dict(state, **{field:value})))
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                shutdown.close(self.root, 87)
+            self.assertFalse((work/"close").exists())
+        heartbeat.write_text(json.dumps(state))
+        (work/"close").write_text("already requested")
+        with self.assertRaises(RuntimeError):
+            shutdown.close(self.root, 87)
+        self.assertEqual((work/"close").read_text(), "already requested")
+
+    def test_dirty_close_requires_matching_backup_hash_and_observed_exit(self):
+        work, lease, _ = self.lease()
+        recovery = self.root / ("Assets/MagsCameraRecovery_" + lease["ticket"] + ".unity")
+        def acknowledge(_):
+            self.assertEqual((work/"close").read_text(), lease["ticket"] + ":" + lease["nonce"])
+            recovery.write_bytes(b"synthetic recovery receipt")
+            (work/"closing.json").write_text(json.dumps(dict(
+                lease,dirty=True,recoverySha256=fixture.digest(recovery))))
+        with patch.object(shutdown.time,"sleep",side_effect=acknowledge), patch.object(
+                shutdown,"gone",return_value=True) as gone:
+            observed = shutdown.close(self.root,87)
+            gone.assert_called_once_with(87)
+            self.assertTrue(observed["recoveredDirtyScene"])
+            self.assertEqual(observed["recoverySha256"],fixture.digest(recovery))
+        self.assertEqual(json.loads((work/"closed.json").read_text()), observed)
+        with self.assertRaises(RuntimeError):
+            shutdown.close(self.root,87)
+
+    def test_close_cannot_succeed_with_missing_heartbeat_or_editor_still_alive(self):
+        work, lease, heartbeat = self.lease()
+        data = heartbeat.read_bytes()
+        heartbeat.unlink()
+        with self.assertRaises((OSError, RuntimeError)):
+            shutdown.close(self.root, 87)
+        heartbeat.write_bytes(data)
+        with patch.object(shutdown.time,"monotonic",side_effect=[0,1,60]), patch.object(
+                shutdown.time,"sleep",return_value=None), patch.object(shutdown,"gone",return_value=False):
+            with self.assertRaisesRegex(RuntimeError,"unconfirmed"):
+                shutdown.close(self.root,87)
+        self.assertTrue((work/"close").is_file())
+        self.assertFalse((work/"closed.json").exists())
 
     def test_plan_and_ticket_are_bound_to_the_fixture_and_editor(self):
         ticket = fixture.prepare(self.root)
