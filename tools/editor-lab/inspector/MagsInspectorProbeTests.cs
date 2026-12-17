@@ -71,14 +71,17 @@ public sealed class MagsInspectorProbeTests
         if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
     }
 
-    JObject Row(string path)
+    JObject Row(string path) => Row(path, out _);
+
+    JObject Row(string path, out int fieldPage)
     {
+        fieldPage = -1;
         for (int page = 0; page < 8; ++page)
         {
             var panel = (JObject)Call(read, "Read", go, new JObject { ["key"]=key, ["propertyPage"]=page });
             var detail = panel["detail"];
             var row = detail["properties"].OfType<JObject>().SingleOrDefault(v => (string)v["path"] == path);
-            if (row != null) return row;
+            if (row != null) { fieldPage = page; return row; }
             if (page + 1 >= (int)detail["pages"]) break;
         }
         Assert.Fail("No visible field " + path);
@@ -96,7 +99,11 @@ public sealed class MagsInspectorProbeTests
     [Test]
     public void NonSequentialEnumChoiceSkipsIntermediateWritesAndUndoesOnce()
     {
-        var before = Row("route");
+        // The inline preview occupies two pages before the editable sibling.
+        // Counting canonical fields alone would place it on the wrong page.
+        probe.GetField("identifiers").SetValue(target, new ulong[24]);
+        var before = Row("route", out int fieldPage);
+        Assert.GreaterOrEqual(fieldPage, 2);
         Assert.AreEqual("enum", (string)before["kind"]);
         Assert.AreEqual(1, (int)before["enumChoice"]);
         Assert.IsTrue((bool)before["editable"]);
@@ -106,6 +113,12 @@ public sealed class MagsInspectorProbeTests
         Reject(() => Apply(Request("route", "enum", 144)));
         Assert.AreEqual(group, Undo.GetCurrentGroup());
         var request = Request("route", "enum", 3);
+        request["page"] = 0;
+        request["propertyPage"] = fieldPage - 1;
+        Reject(() => Apply(request));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(initial, Actual("route"));
+        request["propertyPage"] = fieldPage;
         Apply(request);
         Assert.AreEqual(144, Convert.ToInt32(Actual("route")));
         Assert.AreEqual(3, (int)Row("route")["value"]);

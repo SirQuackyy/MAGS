@@ -788,12 +788,40 @@ namespace Studio.AgentBridge
 
         static int Pages(int count, int size) => count <= 0 ? 1 : 1 + (count - 1) / size;
 
-        static JObject Detail(SerializedObject so, string key, int page)
+        // Protocol-1 callers predating paging omit the page coordinates. A
+        // supplied coordinate must always describe this component or field.
+        // The removal action uses its page for post-delete navigation only.
+        internal static void CheckEditPage(Component component, JObject args, string path)
+        {
+            if (args["nested"] != null || args["browse"] != null ||
+                args["focusSlot"] != null || args["expectedSlots"] != null)
+                throw new CliException("Return to the component before editing.");
+            if (args["page"] != null)
+            {
+                int slot = Array.IndexOf(Components(component.gameObject), component);
+                if (args["page"].Type != JTokenType.Integer || slot < 0 ||
+                    slot / ComponentPage != Page(args, "page"))
+                    throw new CliException("Component page changed. Refresh the Inspector.");
+            }
+            if (args["propertyPage"] == null) return;
+            if (args["propertyPage"].Type != JTokenType.Integer)
+                throw new CliException("Expected a nonnegative Inspector page.");
+            using var selected = new SerializedObject(component);
+            PropertyRows(selected, Key(component), Page(args, "propertyPage"), path);
+        }
+
+        static JObject Detail(SerializedObject so, string key, int page) =>
+            PropertyRows(so, key, page, null);
+
+        // A non-null checkPath runs the identical bounded page walk without
+        // materializing unrelated fields or invoking prefab comparisons. An
+        // empty path checks only the readback page for an enabled toggle.
+        static JObject PropertyRows(SerializedObject so, string key, int page, string checkPath)
         {
             if (page < 0 || page >= Pages(MaxRows + PreviewRows, PropertyPage))
                 throw new CliException("Property page is out of range.");
             var fields = new JArray();
-            int start = page * PropertyPage, count = 0, extra = 0;
+            int start = page * PropertyPage, count = 0, extra = 0, matches = 0;
             bool omitted = false;
 
             // Only materialize values for this page, even in a large component.
@@ -801,6 +829,12 @@ namespace Studio.AgentBridge
             {
                 int index = count++;
                 if (index < start || index >= start + PropertyPage) return null;
+                if (checkPath != null)
+                {
+                    // Inline previews occupy rows but never grant write access.
+                    if (label == null && p.propertyPath == checkPath) ++matches;
+                    return null;
+                }
                 var row = Property(p);
                 if (CanBrowse(p)) row["browseChildren"] = true;
                 if (label != null)
@@ -878,6 +912,12 @@ namespace Studio.AgentBridge
             });
             int pages = Pages(count, PropertyPage);
             if (page >= pages) throw new CliException("Property page changed. Refresh the Inspector.");
+            if (checkPath != null)
+            {
+                if (checkPath.Length != 0 && matches != 1)
+                    throw new CliException("Field page changed. Refresh the Inspector.");
+                return null;
+            }
             DescribePrefabFields(so, fields);
             bool truncated = canonical > MaxRows || omitted;
             return new JObject {

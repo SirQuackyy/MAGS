@@ -619,10 +619,19 @@ namespace Studio.AgentBridge
                 Require(ComponentIssue(c));
                 if (c.gameObject!=go || EditorInspector.Key(c)!=key)
                     throw new CliException("Selected component changed. Refresh Inspector.");
+                // Reject mismatched pages before allocating an Undo group.
+                // Recheck after Undo flush callbacks alongside the signature.
+                string path=op=="set" || op=="revert" ? Text(args,"path",512) : "";
+                if (op=="set" || op=="revert" || op=="toggle") EditorInspector.CheckEditPage(c,args,path);
+                void VerifyPage()
+                {
+                    Verify();
+                    EditorInspector.CheckEditPage(c,args,path);
+                }
                 switch (op)
                 {
-                    case "set": Set(c,args,Verify); return;
-                    case "revert": Revert(c,args,Verify); return;
+                    case "set": Set(c,args,VerifyPage); return;
+                    case "revert": Revert(c,args,VerifyPage); return;
                     case "toggle":
                         Require(ToggleIssue(c));
                         bool enabled=Flag(args["value"]);
@@ -641,7 +650,7 @@ namespace Studio.AgentBridge
                             Toggled();
                             if (PrefabUtility.IsPartOfPrefabInstance(c))
                                 PrefabUtility.RecordPrefabInstancePropertyModifications(c);
-                        },Toggled,Verify);
+                        },Toggled,VerifyPage);
                         return;
                     case "remove":
                         Require(RemoveIssue(c));
