@@ -5,6 +5,7 @@ use super::details::label;
 use git2::{BranchType, ObjectType, Oid, Repository};
 use std::path::{Path, PathBuf};
 
+mod guard;
 mod net;
 mod push;
 pub use net::OriginChange;
@@ -23,6 +24,12 @@ fn directory(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchMapping {
+    AllHeads,
+    CurrentBranch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginReview {
     pub branch: String,
@@ -32,6 +39,7 @@ pub struct OriginReview {
     root_id: (u64, u64),
     git_id: (u64, u64),
     binding: String,
+    fetch: FetchMapping,
     push_binding: Option<super::transfer::PushScope>,
 }
 
@@ -62,6 +70,12 @@ pub struct PullPreview {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OriginIssue {
+    #[error("Git has unresolved files. Review Conflicts, then refresh the local branch.")]
+    Conflicts,
+    #[error("Git is busy or recovery is pending. Inspect the operation before checking again.")]
+    Busy,
+    #[error("Cannot verify the checkout index. Inspect it in Git before checking again.")]
+    Checkout,
     #[error("The project, branch, tracking ref or origin changed. Check the repository again.")]
     Changed,
     #[error("Preview needs a direct branch in a local sibling bare repository. Check this origin in Git.")]
@@ -92,7 +106,7 @@ fn source(root: &Path, raw: &str) -> Option<PathBuf> {
 
 // Require one unambiguous local binding. Never select the first of multiple
 // URLs, apply a rewrite, or guess which branch a custom refspec addresses.
-fn binding(repo: &Repository, branch: &str) -> Option<String> {
+fn binding(repo: &Repository, branch: &str) -> Option<(String, FetchMapping)> {
     let cfg = repo.config().ok()?;
     let keys = [
         "remote.origin.url".to_owned(),
@@ -121,16 +135,21 @@ fn binding(repo: &Repository, branch: &str) -> Option<String> {
         }
     }
     let fetch = cfg.get_string(&keys[1]).ok()?;
+    let mapping = if fetch == "+refs/heads/*:refs/remotes/origin/*" {
+        FetchMapping::AllHeads
+    } else if fetch == format!("+refs/heads/{branch}:refs/remotes/origin/{branch}") {
+        FetchMapping::CurrentBranch
+    } else {
+        return None;
+    };
     if !found.into_iter().all(|v| v)
-        || (fetch != "+refs/heads/*:refs/remotes/origin/*"
-            && fetch != format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"))
         || cfg.get_string(&keys[2]).ok()? != "origin"
         || cfg.get_string(&keys[3]).ok()? != format!("refs/heads/{branch}")
     {
         return None;
     }
     let url = cfg.get_string(&keys[0]).ok()?;
-    (repo.find_remote("origin").ok()?.url_bytes() == url.as_bytes()).then_some(url)
+    (repo.find_remote("origin").ok()?.url_bytes() == url.as_bytes()).then_some((url, mapping))
 }
 
 fn local(repo: &Repository) -> Option<(OriginReview, PathBuf)> {
@@ -171,7 +190,7 @@ fn local(repo: &Repository) -> Option<(OriginReview, PathBuf)> {
     {
         return None;
     }
-    let url = binding(repo, branch)?;
+    let (url, fetch) = binding(repo, branch)?;
     let path = source(&root, &url)?;
     let origin_id = crate::golden::sha256_hex(url.as_bytes());
     let binding = crate::golden::sha256_hex(root.to_str()?.as_bytes());
@@ -184,6 +203,7 @@ fn local(repo: &Repository) -> Option<(OriginReview, PathBuf)> {
             root_id,
             git_id,
             binding,
+            fetch,
             push_binding: push::binding(repo, branch),
         },
         path,
@@ -367,6 +387,7 @@ impl OriginReview {
         if identity.0 != self.root_id.0 || !supported_store(path, &self.branch) {
             return Err(Unsupported);
         }
+        guard::idle_store(path, &self.branch)?;
         let repo = Repository::open_bare(path).map_err(|_| Unsupported)?;
         if !repo.is_bare()
             || repo.path().canonicalize().ok().as_deref() != Some(path)
@@ -396,6 +417,7 @@ impl OriginReview {
     fn read(&self, root: &Path, between: impl FnOnce()) -> Result<OriginSnapshot, OriginIssue> {
         use OriginIssue::*;
         let path = self.recheck(root)?;
+        let index = guard::checkout(root, self)?;
         let source = self.open(&path)?;
         let tip = source.tip.to_string();
         let db = source.repo.odb().map_err(|_| Unreadable)?;
@@ -470,6 +492,14 @@ impl OriginReview {
             if end.identity != source.identity || end.tip != source.tip {
                 return Err(Changed);
             }
+        }
+        // Reopening the index is essential even if no file changed between
+        // the two trees. A late conflict elsewhere cancels the whole review.
+        if guard::checkout(root, self).map_err(|_| Changed)? != index
+            || self.recheck(root)? != path
+            || guard::idle_store(&path, &self.branch).is_err()
+        {
+            return Err(Changed);
         }
         // Preserve the cached-ref delta contract. When HEAD differs from
         // tracking, the checkout delta must never be labelled as Fetch.

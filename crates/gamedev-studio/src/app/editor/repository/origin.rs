@@ -38,7 +38,16 @@ struct Ticket {
 }
 
 fn local_recovery(age: Duration, issue: Option<&OriginIssue>) -> bool {
-    age >= Duration::from_secs(15) || matches!(issue, Some(OriginIssue::Changed))
+    age >= Duration::from_secs(15)
+        || matches!(
+            issue,
+            Some(
+                OriginIssue::Changed
+                    | OriginIssue::Busy
+                    | OriginIssue::Conflicts
+                    | OriginIssue::Checkout
+            )
+        )
 }
 
 impl Preview {
@@ -215,12 +224,13 @@ impl StudioApp {
             panel = panel.child(label("Waiting for the active branch check…"));
         }
         if state.refresh_local() {
-            return panel.child(
-                label(
-                    "Branch check changed or expired. Refresh locally, then preview origin again.",
-                )
-                .text_color(rgb(0xffbe75)),
-            );
+            let message = result
+                .and_then(|(_, _, _, receipt)| receipt.as_ref().err())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    "Branch check expired. Refresh locally, then preview origin again.".into()
+                });
+            return panel.child(label(message).text_color(rgb(0xffbe75)));
         }
         let Some((_, _, at, receipt)) = result else {
             return panel.child(label(
@@ -395,6 +405,13 @@ mod tests {
         assert!(!local_recovery(Duration::from_millis(14_999), None));
         assert!(local_recovery(Duration::from_secs(15), None));
         assert!(local_recovery(Duration::ZERO, Some(&OriginIssue::Changed)));
+        for issue in [
+            OriginIssue::Conflicts,
+            OriginIssue::Busy,
+            OriginIssue::Checkout,
+        ] {
+            assert!(local_recovery(Duration::ZERO, Some(&issue)));
+        }
         assert!(!local_recovery(Duration::ZERO, Some(&OriginIssue::Missing)));
     }
     #[test]

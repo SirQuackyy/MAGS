@@ -23,7 +23,7 @@ pub enum WorkspaceIssue {
 // too. A missing initial index is normal for an unborn branch. A journal and
 // an existing index.lock must stay inspectable for interrupted-operation UX.
 #[derive(PartialEq)]
-struct Index {
+pub(super) struct Index {
     file: Handle,
     size: u64,
     modified: SystemTime,
@@ -31,7 +31,7 @@ struct Index {
 }
 
 impl Index {
-    fn capture(path: &Path) -> Option<Option<Self>> {
+    pub(super) fn capture(path: &Path) -> Option<Option<Self>> {
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => return Some(None),
             Ok(m) if m.is_file() => {}
