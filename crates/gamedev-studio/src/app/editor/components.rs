@@ -18,6 +18,7 @@ mod reference;
 mod reply;
 mod runtime;
 pub(super) mod scrub;
+mod toggle;
 mod ui;
 
 #[derive(Default)]
@@ -274,6 +275,12 @@ impl Components {
                     .is_some_and(|k| !k.is_empty() && detail["key"] == k),
                 "Component changed. Reopen it."
             );
+            if action == "toggle" {
+                ensure!(
+                    toggle::valid(&self.data, &q),
+                    "Component or enabled state changed. Refresh the Inspector."
+                );
+            }
             if action == "set" {
                 let mut matches = detail["properties"]
                     .as_array()
