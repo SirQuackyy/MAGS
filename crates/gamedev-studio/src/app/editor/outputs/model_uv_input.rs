@@ -8,6 +8,7 @@ use std::io::Write;
 const MODEL: &str = "Assets/Lantern.glb";
 const HASH: &str = "6946f3d61f5f7380afb82656309f1b211e26ece2e36a3705de0db0a699591597";
 
+const MAP_BYTES: u64 = 78288;
 const MAP_HASH: &str = "12b988764c1d5fb16f8b36133f9a11e77f96be2a9a77a146e3e5d8ed4d247fbf";
 
 const LEVEL_HASH: &str = "fd9f00b8cdee1bb7d0d20d360f95d92a68b80512b8bb23cc425e082b9324bcac";
@@ -48,7 +49,7 @@ fn isolated(s: &StudioApp) -> bool {
                         .is_ok_and(|m| m.is_file() && m.len() == 0))
                 && project_path(root, Path::new(MODEL)).is_ok_and(|path| {
                     path.metadata()
-                        .is_ok_and(|m| m.len() == if levels() { 27004 } else if maps() { 78224 } else { 26320 })
+                        .is_ok_and(|m| m.len() == if levels() { 27004 } else if maps() { MAP_BYTES } else { 26320 })
                         && studio_core::review::sha256_file(&path).is_ok_and(|h| h == pin())
                 })
         })

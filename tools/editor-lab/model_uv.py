@@ -142,7 +142,7 @@ def run(args):
         preview = model_maps.derivative(blob)
         pin = model_maps.HASH
         frames_requested = model_maps.FRAMES
-        need(len(preview) == 78224 and hashlib.sha256(preview).hexdigest() == pin, "Wrong material fixture")
+        need(len(preview) == model_maps.GLB_BYTES and hashlib.sha256(preview).hexdigest() == pin, "Wrong material fixture")
     else:
         preview, pin, frames_requested = blob, HASH, FRAMES
     need(all(p.is_file() and os.access(p, os.X_OK) for p in (binary, capture))

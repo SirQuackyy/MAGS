@@ -13,6 +13,7 @@ import zlib
 from review_inputs import need
 
 SIZE = 64
+GLB_BYTES = 78288
 HASH = "12b988764c1d5fb16f8b36133f9a11e77f96be2a9a77a146e3e5d8ed4d247fbf"
 FRAMES = ["normal", "metallic", "roughness", "second", "occlusion", "uv1", "model"]
 STEPS = ["orbit", "maps", "metal", "rough", "next", "prev", "occlusion", "restore", "uv", "back", "return", "finish"]

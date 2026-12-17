@@ -42,6 +42,13 @@ def trace(change=None):
 
 
 class MaterialReplay(unittest.TestCase):
+    def test_desktop_and_python_expect_the_same_occlusion_fixture(self):
+        root = Path(__file__).resolve().parents[2]
+        source = (root / "crates/gamedev-studio/src/app/editor/outputs/model_uv_input.rs").read_text()
+        self.assertIn(f"const MAP_BYTES: u64 = {maps.GLB_BYTES};", source)
+        self.assertIn(f'const MAP_HASH: &str = "{maps.HASH}";', source)
+        self.assertEqual(maps.GLB_BYTES, 78288)
+
     def test_distinct_normal_metallic_roughness_and_second_same_named_material(self):
         rows = maps.verify(trace(), vector)
         self.assertEqual(len(rows), 12)
