@@ -512,7 +512,12 @@ public sealed class PreviewMeshSnapTests
 
     JObject SamplePlan(object planner,object captured,string kind,long sequence,Vector2 uv,bool request=false,string issue="")
     {
-        var hit=Probe(captured,kind,uv);
+        // Report consumes wire spellings. The mesh query takes the internal Kind enum.
+        string query = kind switch {
+            "sourceVertex" => "SourceVertex", "targetVertex" => "TargetVertex", "surface" => "Surface",
+            _ => throw new ArgumentException("Unexpected probe kind", nameof(kind))
+        };
+        var hit=Probe(captured,query,uv);
         Assert.AreEqual(issue,Field<string>(hit,"Issue"),kind);
         return (JObject)planner.GetType().GetMethod("Report")
             .Invoke(planner,new object[]{hit,kind,sequence,request});
