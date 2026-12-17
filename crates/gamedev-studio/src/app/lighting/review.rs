@@ -91,7 +91,15 @@ impl Review {
     }
 }
 
+pub(super) struct Matched {
+    pub frames: (image::RgbaImage, image::RgbaImage),
+    pub view: String,
+    pub selected: bool,
+    pub source_post: [bool; 2],
+}
+
 pub(super) struct Output {
+    pub matched: Option<Matched>,
     pub frames: Option<(image::RgbaImage, image::RgbaImage)>,
     pub after: Option<Value>,
     pub result: Value,
@@ -135,13 +143,7 @@ fn legacy_profile_guard(root: &Path, plan: &Value) -> Result<()> {
     Ok(())
 }
 
-fn verified_pair(
-    root: &Path,
-    initial: &Review,
-    before: &Value,
-    applied: &Review,
-    after: &Value,
-) -> Result<(image::RgbaImage, image::RgbaImage)> {
+fn pair_identity(initial: &Review, before: &Value, applied: &Review, after: &Value) -> Result<()> {
     let camera = before["camera"].as_str().context("Missing camera.")?;
     ensure!(
         initial.matches(before)
@@ -151,11 +153,23 @@ fn verified_pair(
             && initial.ticket != applied.ticket
             && before["side"] == "before"
             && after["side"] == "after"
-            && camera.len() == 64
-            && camera.bytes().all(|b| b.is_ascii_hexdigit())
+            && before.get("path").is_none()
+            && after.get("path").is_none()
+            && study::hex(camera, 64)
             && after["camera"] == camera,
         "Lighting camera or scene changed."
     );
+    Ok(())
+}
+
+fn verified_pair(
+    root: &Path,
+    initial: &Review,
+    before: &Value,
+    applied: &Review,
+    after: &Value,
+) -> Result<(image::RgbaImage, image::RgbaImage)> {
+    pair_identity(initial, before, applied, after)?;
     Ok((
         study::verified_png(
             root,
@@ -170,6 +184,79 @@ fn verified_pair(
             after["sha256"].as_str().unwrap_or(""),
         )?,
     ))
+}
+
+// Only offer a fixed-exposure comparison alongside a verified as-applied
+// pair. Never infer camera equivalence from display names or image size.
+fn verified_matched(
+    root: &Path,
+    initial: &Review,
+    before: &Value,
+    applied: &Review,
+    after: &Value,
+) -> Result<Matched> {
+    pair_identity(initial, before, applied, after)?;
+    let a = &before["matched"];
+    let b = &after["matched"];
+    let view = a["view"].as_str().context("Missing camera name.")?;
+    let selected = a["selected"].as_bool().context("Missing camera origin.")?;
+    ensure!(
+        !view.trim().is_empty()
+            && view.len() <= 512
+            && !view.chars().any(char::is_control)
+            && b["view"] == view
+            && b["selected"] == selected
+            && study::hex(a["projection"].as_str().unwrap_or(""), 64)
+            && b["projection"] == a["projection"],
+        "Matched camera or projection changed."
+    );
+    for frame in [a, b] {
+        ensure!(
+            frame["version"].as_u64() == Some(1)
+                && frame["pipeline"] == "URP"
+                && frame["camera"] == before["camera"]
+                && frame["postProcessing"] == false
+                && frame["postExposure"].as_i64() == Some(0)
+                && frame.get("path").is_none(),
+            "No verified fixed-exposure view."
+        );
+    }
+    let source_post = [
+        a["sourcePost"]
+            .as_bool()
+            .context("Missing source effects.")?,
+        b["sourcePost"]
+            .as_bool()
+            .context("Missing result effects.")?,
+    ];
+    Ok(Matched {
+        view: view.to_owned(),
+        selected,
+        source_post,
+        frames: (
+            study::verified_png(
+                root,
+                &initial.ticket,
+                "fixed-before",
+                a["sha256"].as_str().unwrap_or(""),
+            )?,
+            study::verified_png(
+                root,
+                &applied.ticket,
+                "fixed-after",
+                b["sha256"].as_str().unwrap_or(""),
+            )?,
+        ),
+    })
+}
+
+// Preserve the exact request shape of older attached bridges.
+fn frame_request(side: &str, ticket: &str, fixed: bool) -> Value {
+    let mut v = json!({"reviewFrame":side,"ticket":ticket});
+    if fixed {
+        v["includeMatchedExposure"] = json!(true);
+    }
+    v
 }
 
 // Protocol-1 still provides its light list. Never use its image paths.
@@ -199,16 +286,20 @@ pub(super) async fn apply(root: &Path, mut plan: Value) -> Result<Output> {
         let v = editor
             .request("lighting_snapshot", json!({"reviewPlan":plan}))
             .await?;
-        Some((Review::start(epoch, &v)?, v["isolatedProfiles"] == true))
+        Some((
+            Review::start(epoch, &v)?,
+            v["isolatedProfiles"] == true,
+            v["matchedExposureVersion"].as_u64() == Some(1),
+        ))
     } else {
         None
     };
-    if let Some((review, isolated)) = review {
+    if let Some((review, isolated, fixed)) = review {
         let before = if isolated {
             editor
                 .request(
                     "lighting_snapshot",
-                    json!({"reviewFrame":"before","ticket":review.ticket}),
+                    frame_request("before", &review.ticket, fixed),
                 )
                 .await
                 .ok()
@@ -231,7 +322,7 @@ pub(super) async fn apply(root: &Path, mut plan: Value) -> Result<Output> {
             editor
                 .request(
                     "lighting_snapshot",
-                    json!({"reviewFrame":"after","ticket":restore.ticket}),
+                    frame_request("after", &restore.ticket, fixed),
                 )
                 .await
                 .ok()
@@ -243,8 +334,14 @@ pub(super) async fn apply(root: &Path, mut plan: Value) -> Result<Output> {
             .as_ref()
             .zip(after.as_ref())
             .and_then(|(a, b)| verified_pair(root, &review, a, &restore, b).ok());
+        let matched = before
+            .as_ref()
+            .zip(after.as_ref())
+            .filter(|_| fixed && frames.is_some())
+            .and_then(|(a, b)| verified_matched(root, &review, a, &restore, b).ok());
         return Ok(Output {
             frames,
+            matched,
             after,
             result,
             restore: Some(restore),
@@ -258,6 +355,7 @@ pub(super) async fn apply(root: &Path, mut plan: Value) -> Result<Output> {
         "Scene save unconfirmed. Check Unity before continuing."
     );
     Ok(Output {
+        matched: None,
         frames: None,
         after: legacy_audit(&editor, &result).await,
         result,
@@ -292,6 +390,14 @@ mod tests {
     }
 
     #[test]
+    fn legacy_snapshot_shape_is_unchanged_without_a_matched_exposure_capability() {
+        let mut v = json!({"reviewFrame":"before","ticket":"q"});
+        assert_eq!(frame_request("before", "q", false), v);
+        v["includeMatchedExposure"] = json!(true);
+        assert_eq!(frame_request("before", "q", true), v);
+    }
+
+    #[test]
     fn verified_frames_bind_both_actions_scene_and_camera_and_cannot_consume_restore() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
@@ -310,8 +416,8 @@ mod tests {
             json!({"epoch":r.epoch,"scene":r.scene,"ticket":r.ticket,"side":side,"camera":"f".repeat(64),
                 "sha256":studio_core::golden::sha256_hex(&std::fs::read(&path).unwrap())})
         };
-        let before = make(&review, "before", 15);
-        let after = make(&restore, "after", 240);
+        let mut before = make(&review, "before", 15);
+        let mut after = make(&restore, "after", 240);
         let read = |a: &Value, b: &Value| verified_pair(root, &review, a, &restore, b);
         let (a, b) = read(&before, &after).unwrap();
         assert_eq!((a[(0, 0)][0], b[(0, 0)][0]), (15, 240));
@@ -327,6 +433,46 @@ mod tests {
             modified[field] = value;
             assert!(read(&before, &modified).is_err());
         }
+        let fixed = |a: &Value, b: &Value| verified_matched(root, &review, a, &restore, b);
+        assert!(fixed(&before, &after).is_err());
+        let view = |frame: Value, post: bool| {
+            json!({"version":1,"pipeline":"URP",
+            "camera":frame["camera"],"projection":"4".repeat(64),"postProcessing":false,
+            "postExposure":0,"selected":true,"view":"Harbour/Camera","sourcePost":post,
+            "sha256":frame["sha256"]})
+        };
+        before["matched"] = view(make(&review, "fixed-before", 15), false);
+        after["matched"] = view(make(&restore, "fixed-after", 120), true);
+        let verified = fixed(&before, &after).unwrap();
+        assert_eq!(verified.source_post, [false, true]);
+        assert!(verified.selected);
+        assert_eq!(verified.view, "Harbour/Camera");
+        assert_eq!(verified.frames.0[(0, 0)][0], 15);
+        assert_eq!(verified.frames.1[(0, 0)][0], 120);
+        for (field, value) in [
+            ("version", json!(2)),
+            ("pipeline", json!("HDRP")),
+            ("view", json!("Other camera")),
+            ("camera", json!("e".repeat(64))),
+            ("projection", json!("5".repeat(64))),
+            ("postProcessing", json!(true)),
+            ("postExposure", json!(1)),
+            ("selected", json!(false)),
+            ("sourcePost", Value::Null),
+            ("path", json!("secret.png")),
+            ("sha256", after["sha256"].clone()),
+        ] {
+            let mut modified = after.clone();
+            modified["matched"][field] = value;
+            assert!(fixed(&before, &modified).is_err(), "{field}");
+        }
+        std::fs::write(
+            dir.join(format!("{}-fixed-after.png", restore.ticket)),
+            b"changed",
+        )
+        .unwrap();
+        assert!(fixed(&before, &after).is_err());
+        assert!(read(&before, &after).is_ok());
         std::fs::write(
             dir.join(format!("{}-after.png", restore.ticket)),
             b"changed",

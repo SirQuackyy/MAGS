@@ -26,6 +26,13 @@ struct Painted {
 
 type Hit = Rc<Cell<Option<Bounds<Pixels>>>>;
 
+#[derive(Copy, Clone, PartialEq)]
+pub(super) enum Wipe {
+    Rig,
+    Sun,
+    Preset,
+}
+
 pub(super) struct Trial {
     origin: Option<(usize, LightingPreset)>,
     pub(super) locked: bool,
@@ -221,16 +228,17 @@ impl Trial {
             .as_ref()
             .filter(|_| ready)
             .map(|p| (p.a.clone(), p.b.clone()));
-        self.wipe_picture(frames, false, cx)
+        self.wipe_picture(frames, Wipe::Rig, cx)
     }
 
     pub(super) fn wipe_picture(
         &self,
         frames: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
-        matched: bool,
+        target: Wipe,
         cx: &mut Context<StudioApp>,
     ) -> impl IntoElement {
         let ready = frames.is_some();
+        let matched = target != Wipe::Rig;
         let (width_px, height_px) = if matched {
             study::SIZE
         } else {
@@ -239,10 +247,10 @@ impl Trial {
         let hit = self.wipe.clone();
         let split = self.split;
         div()
-            .id(if matched {
-                "lighting-sun-wipe"
-            } else {
-                "lighting-wipe"
+            .id(match target {
+                Wipe::Rig => "lighting-wipe",
+                Wipe::Sun => "lighting-sun-wipe",
+                Wipe::Preset => "lighting-preset-wipe",
             })
             .relative()
             .w_full()
@@ -321,15 +329,15 @@ impl Trial {
                 cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                     if s.tab != Tab::Lighting
                         || s.palette_open
-                        || s.lighting.wipe_mut(matched).wipe.get().is_none()
+                        || s.lighting.wipe_mut(target).wipe.get().is_none()
                     {
                         return;
                     }
                     w.focus(&s.focus, cx);
-                    let t = s.lighting.wipe_mut(matched);
+                    let t = s.lighting.wipe_mut(target);
                     t.activation = Some(cx.observe_window_activation(w, move |s, w, _| {
                         if !w.is_window_active() {
-                            s.lighting.wipe_mut(matched).dragging = false;
+                            s.lighting.wipe_mut(target).dragging = false;
                         }
                     }));
                     t.dragging = true;
@@ -339,7 +347,7 @@ impl Trial {
                 }),
             )
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                let t = s.lighting.wipe_mut(matched);
+                let t = s.lighting.wipe_mut(target);
                 if !t.dragging {
                     return;
                 }
@@ -352,11 +360,11 @@ impl Trial {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, matched, cx)),
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, target, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, matched, cx)),
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, target, cx)),
             )
     }
 
@@ -382,18 +390,18 @@ impl Trial {
 }
 
 impl LightingUi {
-    fn wipe_mut(&mut self, matched: bool) -> &mut Trial {
-        if matched {
-            &mut self.sun_wipe
-        } else {
-            &mut self.trial
+    fn wipe_mut(&mut self, target: Wipe) -> &mut Trial {
+        match target {
+            Wipe::Rig => &mut self.trial,
+            Wipe::Sun => &mut self.sun_wipe,
+            Wipe::Preset => &mut self.result_wipe,
         }
     }
 }
 
 impl StudioApp {
-    fn finish_light_wipe(&mut self, ev: &MouseUpEvent, matched: bool, cx: &mut Context<Self>) {
-        let t = self.lighting.wipe_mut(matched);
+    fn finish_light_wipe(&mut self, ev: &MouseUpEvent, target: Wipe, cx: &mut Context<Self>) {
+        let t = self.lighting.wipe_mut(target);
         if t.dragging {
             if self.tab == Tab::Lighting && !self.palette_open {
                 t.move_to(ev.position.x);

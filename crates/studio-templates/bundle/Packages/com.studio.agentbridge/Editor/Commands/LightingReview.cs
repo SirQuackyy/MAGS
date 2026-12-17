@@ -24,6 +24,17 @@ namespace Studio.AgentBridge
             internal readonly Hash128 dependency;
             internal readonly JObject settings;
             internal readonly JObject payload;
+            internal Camera source;
+            internal string cameraStamp;
+            internal bool selected;
+
+            internal void CheckCamera()
+            {
+                if (cameraStamp != null && (!source || source.gameObject.scene != scene ||
+                    CameraStamp(source) != cameraStamp ||
+                    (selected ? Selection.activeGameObject != source.gameObject : MainCamera(scene) != source)))
+                    throw new CliException("The reviewed camera changed. Inspect the scene and compare again.");
+            }
 
             internal SettingsReview(Scene source, JObject payload)
             {
@@ -259,11 +270,12 @@ namespace Studio.AgentBridge
             CheckLightingTargets(scene, plan);
             stagedLighting = new SettingsReview(scene, (JObject)plan.DeepClone());
             return new JObject { ["epoch"] = Bridge.Epoch, ["scene"] = scene.path, ["ticket"] = stagedLighting.ticket,
-                ["settings"] = stagedLighting.settings.DeepClone(), ["isolatedProfiles"] = true };
+                ["settings"] = stagedLighting.settings.DeepClone(), ["isolatedProfiles"] = true,
+                ["matchedExposureVersion"] = MatchedAvailable() ? 1 : 0 };
         }
 
-        // This is not the static, fixed-exposure sun study. Both snapshots
-        // intentionally include the real post settings at that point in time.
+        // Retain the real post settings on the ordinary capture. The optional
+        // second pass isolates scene lighting on this exact camera at 0 EV.
         // Bind pixels to one verified action, scene and camera pose. Never
         // send a bridge-supplied path for the UI to dereference.
         static JObject ReviewFrame(Scene scene, JObject args)
@@ -273,9 +285,24 @@ namespace Studio.AgentBridge
             var review = side == "before" ? stagedLighting : side == "after" ? appliedLighting : null;
             if (review == null) throw new CliException("Lighting comparison expired.");
             review.Check(scene, args);
+            bool matched = (bool?)args["includeMatchedExposure"] == true && MatchedAvailable();
             Camera camera = MainCamera(scene);
-            if (!camera) throw new CliException("A main camera is required for this comparison.");
+            bool selected = false;
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP
+            if (matched)
+            {
+                try
+                {
+                    camera = LightingStudy.View(scene);
+                    selected = Selection.activeGameObject == camera.gameObject;
+                }
+                catch (CliException) { matched = false; }
+            }
+#endif
+            if (!camera) throw new CliException("A scene camera is required for this comparison.");
             string stamp = CameraStamp(camera);
+            int undo = Undo.GetCurrentGroup();
+            var selection = Selection.objects;
             string dir = ProjectPaths.Root;
             foreach (string part in new[] { "Library", "AgentBridge", "shots" })
             {
@@ -286,16 +313,28 @@ namespace Studio.AgentBridge
             string path = Path.Combine(dir, review.ticket + "-" + side + ".png");
             if (File.Exists(path) || File.Exists(path + ".tmp"))
                 throw new CliException("This comparison was already captured.");
+            if (matched)
+            {
+                // Even a failed optional capture must not leave the reviewed
+                // camera replaceable between this read and its explicit save.
+                review.source = camera;
+                review.cameraStamp = stamp;
+                review.selected = selected;
+            }
             ScreenshotCommand.RenderToPng(camera, 960, 540, path);
-            if (!camera || camera != MainCamera(scene) || stamp != CameraStamp(camera))
+            JObject fixedFrame = matched ? MatchedFrame(camera, dir, review.ticket, side, stamp, selected) : null;
+            if (!camera || camera.gameObject.scene != scene || stamp != CameraStamp(camera) ||
+                (selected ? Selection.activeGameObject != camera.gameObject : camera != MainCamera(scene)) ||
+                !selection.SequenceEqual(Selection.objects) || Undo.GetCurrentGroup() != undo)
                 throw new CliException("The camera changed during the comparison.");
+            Reviewable(SceneManager.GetActiveScene(), args);
             review.Check(SceneManager.GetActiveScene(), args);
             using var file = File.OpenRead(path);
             if (file.Length > 3000000) throw new CliException("Oversized lighting frame.");
             using var hash = SHA256.Create();
             return new JObject { ["ticket"] = review.ticket, ["scene"] = scene.path, ["epoch"] = Bridge.Epoch,
                 ["side"] = side, ["camera"] = stamp, ["sha256"] = Hex(hash.ComputeHash(file)),
-                ["lights"] = LightingList(scene) };
+                ["matched"] = fixedFrame, ["lights"] = LightingList(scene) };
         }
 
         static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
@@ -316,6 +355,7 @@ namespace Studio.AgentBridge
             Reviewable(scene, args);
             var review = stagedLighting ?? throw new CliException("Lighting plan expired. Review it again.");
             review.Check(scene, args);
+            review.CheckCamera();
             CheckLightingTargets(scene, review.payload);
             stagedLighting = appliedLighting = null;
             var result = (JObject)Apply(review.payload);
