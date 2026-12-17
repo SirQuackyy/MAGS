@@ -294,13 +294,24 @@ async fn enrollment_survives_reopen_and_corruption_never_restores_offline_mode()
             .is_err()
     );
     s.db.meta_set(MARKER, OWNER)?;
+    // Repairing the binding invalidates predecessor stamps, even if the
+    // account is restored to its previous value. Only a new hold is valid.
+    assert!(s.db.meta_get("dispatch-holds-v1:x")?.is_none());
+    assert_eq!(
+        s.db.meta_get("dispatch-used-v1:x")?.as_deref(),
+        Some("one-time")
+    );
+    s.db.meta_set("dispatch-holds-v1:x", "fresh")?;
     assert!(
         s.unlink_checked(&other, || panic!("wrong account"))
             .is_err()
     );
     assert!(s.unlink_checked(OWNER, || Ok(false)).is_err());
     assert_eq!(s.db.meta_get(MARKER)?.as_deref(), Some(OWNER));
-    assert!(s.db.meta_get("dispatch-holds-v1:x")?.is_some());
+    assert_eq!(
+        s.db.meta_get("dispatch-holds-v1:x")?.as_deref(),
+        Some("fresh")
+    );
     s.unlink_checked(OWNER, || Ok(true))?;
     assert!(!s.requires_dispatch_authorizer());
     assert!(s.db.meta_get(MARKER)?.is_none());
