@@ -68,13 +68,23 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     }
     let duplicate = std::env::var_os("MAGS_CAMERA_DUPLICATE");
     if std::env::var_os("MAGS_CAMERA_EXACT").is_some() || duplicate.is_some() {
+        if std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("path") {
+            if camera_mode && ["MAGS_CAMERA_CURVES", "MAGS_CAMERA_DUPLICATE",
+                "MAGS_CAMERA_FRAME_CHECK", "MAGS_CAMERA_KEY_FILTER", "MAGS_CAMERA_GRAPH"]
+                .iter().all(|key| std::env::var_os(key).is_none())
+            {
+                camera::exact_replay::run(this, cx, false, true).await;
+            }
+            cx.update(|app| app.quit());
+            return;
+        }
         // Keep EXACT=1 for older peers. A malformed pose replay must never
         // fall through to the normal script-saving camera driver.
         if camera_mode && std::env::var_os("MAGS_CAMERA_CURVES").is_none()
             && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("1")
             && duplicate.as_ref().is_none_or(|mode| mode == "1")
         {
-            camera::exact_replay::run(this, cx, duplicate.is_some()).await;
+            camera::exact_replay::run(this, cx, duplicate.is_some(), false).await;
         }
         cx.update(|app| app.quit());
         return;

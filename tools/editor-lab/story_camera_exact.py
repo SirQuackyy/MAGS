@@ -146,7 +146,11 @@ def replace_external(root, script, expected):
 
 def run(args, observe=None):
     duplicate = getattr(args, "duplicate", False)
-    if duplicate:
+    whole = getattr(args, "whole_path", False)
+    need(not (whole and duplicate), "Choose one camera action")
+    if whole:
+        from story_camera_path import STEPS as steps, verify as validate, seed
+    elif duplicate:
         from story_camera_duplicate import STEPS as steps, verify as validate
     else:
         steps, validate = STEPS, verify
@@ -162,6 +166,9 @@ def run(args, observe=None):
         (root / ".mags-camera-duplicate").touch(exist_ok=False)
         env["MAGS_CAMERA_DUPLICATE"] = "1"
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CAMERA_EXACT="1", MAGS_CHECK_DRAW="1")
+    if whole:
+        seed(root, script)
+        env["MAGS_CAMERA_EXACT"] = "path"
     before = snapshot(root)
     expected = revision(script)
     need(script == root / SCRIPT and expected[1].count(ORIGINAL) == 1, "Unexpected replay source")
@@ -202,13 +209,18 @@ def run(args, observe=None):
                   rejectedCollision=True, staleApplyRefused=True, externalSizeAndMtimePreserved=True,
                   externalEditPreserved=True, cameraUndoSteps=1,
                   sourcesUnchanged=True, scriptSha256=before[SCRIPT])
-    if duplicate:
+    if whole:
+        report.pop("rejectedCollision")
+        report.update(wholePathKeys=3, rejectedRetiming=True, rejectedNeighborOverflow=True,
+                      imeHeld=True, previewMatched=True, oneKeyComparison=True,
+                      cancelledSecondMove=True)
+    elif duplicate:
         report.update(duplicatedKeys=1, sourceKeyPreserved=True, previewMatched=True, cancelledSecondCopy=True)
     else:
         report.update(fieldUndo=True, imeHeld=True, exactKeyEdits=1)
     with (out / "result.json").open("x") as result:
         print(json.dumps(report, indent=2), file=result)
-    action = "pose duplication" if duplicate else "text Undo"
+    action = "whole path" if whole else "pose duplication" if duplicate else "text Undo"
     print(f"Passed {len(trace)} exact camera observations, {action}, one camera Undo and stale refusal")
 
 
@@ -217,5 +229,6 @@ if __name__ == "__main__":
     for name in ("approach", "beacon", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--whole-path", action="store_true", help="Preview and translate all keys in one Undo")
     parser.add_argument("--duplicate", action="store_true", help="Preview and duplicate a pose without saving")
     run(parser.parse_args())

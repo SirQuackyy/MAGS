@@ -25,9 +25,51 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
     this: gpui::WeakEntity<StudioApp>,
     cx: &mut gpui::AsyncApp,
     duplicate: bool,
+    whole_path: bool,
 ) {
     use Event::*;
-    let steps = if duplicate {
+    let steps = if whole_path {
+        vec![
+            ("open", Click(8)),
+            ("next", Click(23)),
+            ("exact", Click(0)),
+            ("scope", Click(6)),
+            ("mark", Mark),
+            ("ime-enter", Click(6)), // blocked while a field is composing
+            ("invalid", Type(0, "1.25")),
+            ("reject", Click(1)),
+            ("restore", Type(0, "1.125123")),
+            ("focus-x", Key("tab")),
+            ("overflow", Type(1, "995")), // the third key, not the anchor
+            ("block", Click(1)),
+            ("x", Type(1, "-2")),
+            ("focus-y", Key("tab")),
+            ("y", Type(2, "9")),
+            ("focus-z", Key("tab")),
+            ("z", Type(3, "18")),
+            ("single", Click(6)),
+            ("local", Observe),
+            ("resume", Click(6)),
+            ("preview", Observe),
+            ("apply", Click(1)),
+            ("undo", Key("ctrl-z")),
+            ("redo", Key("ctrl-shift-z")),
+            ("edit-again", Click(0)),
+            ("all-again", Click(6)),
+            ("back-x", Key("tab")),
+            ("alter", Type(1, "8")),
+            ("cancel", Click(2)),
+            ("edit-race", Click(0)),
+            ("race-all", Click(6)),
+            ("race-x", Key("tab")),
+            ("change", Type(1, "7")),
+            ("race", Observe),
+            ("stale-apply", Click(1)),
+            ("close", Click(2)),
+            ("discard", Key("escape")),
+            ("finish", Observe),
+        ]
+    } else if duplicate {
         vec![
             ("open", Click(8)),
             ("nudge", Click(14)),
@@ -90,6 +132,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
         cx.background_executor()
             .timer(Duration::from_millis(match step {
                 "open" => 2450,
+                "apply" if whole_path => 4500,
                 "collision" | "apply" => 2100,
                 "stale-apply" => 1600,
                 _ => 540,
@@ -103,13 +146,14 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             let (root,rel,plan)=t.source.as_ref()?;
             if !root.join(".mags-camera-exact").is_file() || !root.join(".mags-camera-test").is_file()
                 || rel != "Design/cutscenes/pier-lights.toml" || t.shot()!=0 || plan.shots.first()?.id!="approach" {return None}
-            if duplicate {
-                s.story_lab_window(".mags-camera-duplicate")?;
+            if duplicate || whole_path {
+                let marker = if whole_path { ".mags-camera-path" } else { ".mags-camera-duplicate" };
+                s.story_lab_window(marker)?;
                 if !scene || s.palette_open || s.cutscene_ui.busy.is_some() || t.mix.open || t.started.is_some()
                     || t.dragging || root != &PathBuf::from(std::env::var_os("MAGS_EDITOR_LAB")?)
                     || root.file_name()?.to_str()? != "Project" || root.join(".git").exists()
                     || root.join("ProjectSettings").exists() {return None}
-                for name in [".mags-disposable",".mags-trim-test",".mags-camera-test",".mags-camera-exact",".mags-camera-duplicate"] {
+                for name in [".mags-disposable",".mags-trim-test",".mags-camera-test",".mags-camera-exact",marker] {
                     let m=root.join(name).symlink_metadata().ok()?;
                     if !m.is_file() || m.len()!=0 {return None}
                 }
@@ -117,6 +161,18 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             let d=t.draft.as_ref();
             let c=d.and_then(Draft::camera);
             let form=c.and_then(|c| c.exact.as_ref());
+            if whole_path {
+                let editing = !matches!(step, "open"|"next"|"exact"|"undo"|"redo"|"edit-again"|
+                    "edit-race"|"discard"|"finish");
+                let selected = usize::from(step != "next");
+                if c.is_some() != !matches!(step, "open"|"finish") || c.is_some() != d.is_some()
+                    || form.is_some() != editing || form.is_some_and(|f| f.duplicate)
+                    || c.is_some_and(|c| c.index!=0 || c.review.is_some() || c.frame.imported.is_some()
+                        || c.frame.keys.len()!=3 || c.frame.selected!=selected
+                        || c.frame.interpolation!=CameraInterpolation::Linear)
+                    || (d.is_some_and(|d| d.stale) && !matches!(step,"stale-apply"|"close"|"discard"))
+                {return None}
+            }
             if duplicate {
                 let editing = matches!(step, "preview"|"collision"|"reject"|"time"|"apply"|
                     "cancel"|"race"|"stale-apply"|"close");
@@ -146,6 +202,17 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 "fields":form.map(|f|f.fields.each_ref().map(|v|v.read(cx).text.clone())),
                 "marked":marked, "error":error, "applyEnabled":can_apply,
             });
+            if whole_path {
+                let preview=form.filter(|_|can_apply==Some(true)).and_then(|f| f.preview(c?,cx).ok());
+                state["path"]=serde_json::json!({
+                    "all":form.map(|f|f.whole_path),
+                    "keys":preview.as_ref().map(|p|&p.frame.keys),
+                    "projected":preview.as_ref().and_then(|p|p.projected.as_ref()),
+                    "mode":plan.shots[0].camera_interpolation,
+                    "slot":if let Click(slot)=event {Some(slot)} else {None},
+                    "hit":matches!(event,Click(_)).then_some([f32::from(pos.x),f32::from(pos.y)])
+                });
+            }
             if duplicate {
                 let preview=form.filter(|_|can_apply==Some(true)).and_then(|f| f.preview(c?,cx).ok());
                 state["copy"]=serde_json::json!({
@@ -169,6 +236,10 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             receipt["focus"] = serde_json::json!(focus);
             receipt["windowActive"] = w.is_window_active().into();
             println!("MAGS_EXACT {receipt}");
+            if whole_path && !w.is_window_active() {
+                abort(step, "camera lab window lost activation");
+                return false;
+            }
             if receipt["marked"] != matches!(step, "ime-enter" | "invalid") {
                 abort(step, "unexpected IME composition state");
                 return false;
