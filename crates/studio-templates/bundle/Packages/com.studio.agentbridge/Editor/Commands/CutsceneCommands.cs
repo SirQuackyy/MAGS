@@ -38,6 +38,15 @@ namespace Studio.AgentBridge
 #endif
         }
 
+#if STUDIO_HAS_TIMELINE
+        // Send non-default plans under a distinct wire name. An older bridge
+        // taking a queued request after a reload must reject it, never build
+        // the same shots with its default camera movement.
+        [CliCommand("cutscene_build_curves",
+            Description = "Build a Timeline containing explicit Linear or Hold camera position keys.")]
+        public static object BuildCurves(JObject args) => CutsceneBuilder.Build(args, requireCurves: true);
+#endif
+
         [CliCommand("cutscene_preview",
             Description = "Scrub a built cutscene's PlayableDirector in Edit Mode and render frames to PNGs (restores the scene objects afterwards).")]
         public static object Preview(JObject args)
@@ -131,25 +140,43 @@ namespace Studio.AgentBridge
 
         static Quaternion Yaw(Transform t) => t != null ? Quaternion.Euler(0f, t.eulerAngles.y, 0f) : Quaternion.identity;
 
-        static void SmoothTangents(AnimationCurve curve)
+        static AnimationUtility.TangentMode PositionMode(JObject shot, int index)
         {
-            if (curve.length <= 2) return; // two keys: ease in/out (flat tangents)
-            for (int i = 0; i < curve.length; i++)
+            var mode = shot["cameraInterpolation"];
+            if (mode == null) return AnimationUtility.TangentMode.ClampedAuto;
+            if (mode.Type == JTokenType.String)
             {
-                AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
-                AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
+                switch ((string)mode)
+                {
+                    case "auto": return AnimationUtility.TangentMode.ClampedAuto;
+                    case "linear": return AnimationUtility.TangentMode.Linear;
+                    case "hold": return AnimationUtility.TangentMode.Constant;
+                }
             }
+            throw new CliException($"Shot {index + 1}: cameraInterpolation must be auto, linear or hold.");
         }
 
-        static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times, Func<int, float> value)
+        static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times,
+            Func<int, float> value, AnimationUtility.TangentMode mode = AnimationUtility.TangentMode.ClampedAuto)
         {
             var curve = new AnimationCurve();
             for (int i = 0; i < times.Count; i++) curve.AddKey(new Keyframe(times[i], value(i)));
-            SmoothTangents(curve);
+            // Keep the original ease in/out for two Auto keys. Linear and
+            // Hold also govern the padded first and last pose of a shot.
+            bool manual = mode != AnimationUtility.TangentMode.ClampedAuto;
+            if (manual || curve.length > 2)
+            {
+                for (int i = 0; i < curve.length; i++)
+                {
+                    if (manual) AnimationUtility.SetKeyBroken(curve, i, true);
+                    AnimationUtility.SetKeyLeftTangentMode(curve, i, mode);
+                    AnimationUtility.SetKeyRightTangentMode(curve, i, mode);
+                }
+            }
             clip.SetCurve(path, type, prop, curve);
         }
 
-        public static JObject Build(JObject args)
+        public static JObject Build(JObject args, bool requireCurves = false)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before building a cutscene");
             var plan = args["plan"] as JObject;
@@ -168,7 +195,22 @@ namespace Studio.AgentBridge
             string rootName = Req(plan, "rootName");
             double duration = JUtil.Double(plan["duration"], 0);
             if (duration <= 0 || duration > 3600) throw new CliException("cutscene duration out of range");
-            if (!(plan["shots"] is JArray shots) || shots.Count == 0) throw new CliException("the plan has no shots");
+            if (!(plan["shots"] is JArray rawShots) || rawShots.Count == 0) throw new CliException("the plan has no shots");
+            // Validate the entire plan before opening a scene, replacing a
+            // generated director or deleting an existing playable.
+            var shots = new List<(JObject shot, AnimationUtility.TangentMode mode)>(rawShots.Count);
+            for (int i = 0; i < rawShots.Count; i++)
+            {
+                if (!(rawShots[i] is JObject shot)) throw new CliException($"Shot {i + 1} must be an object.");
+                var mode = PositionMode(shot, i);
+                if (mode != AnimationUtility.TangentMode.ClampedAuto &&
+                    (!(shot["camera"] is JObject camera) || JUtil.Bool(camera["follow"], false) ||
+                     !(camera["keys"] is JArray keys) || keys.Count < 2))
+                    throw new CliException($"Shot {i + 1}: cameraInterpolation needs position keys and cannot override Follow.");
+                shots.Add((shot, mode));
+            }
+            if (requireCurves && !shots.Any(s => s.mode != AnimationUtility.TangentMode.ClampedAuto))
+                throw new CliException("cutscene_build_curves needs at least one linear or hold cameraInterpolation.");
 
             string scenePath = CliArgs.Str(args, "scenePath");
             if (string.IsNullOrEmpty(scenePath)) scenePath = (string)plan["scene"];
@@ -230,7 +272,8 @@ namespace Studio.AgentBridge
             return root;
         }
 
-        static JObject BuildIn(Scene scene, JObject plan, JArray shots, string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
+        static JObject BuildIn(Scene scene, JObject plan, List<(JObject shot, AnimationUtility.TangentMode mode)> shots,
+            string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
         {
             var warnings = new JArray();
             if (plan["warnings"] is JArray pw)
@@ -281,10 +324,8 @@ namespace Studio.AgentBridge
 
             Camera main = FindMainCamera(scene);
             var shotObjs = new List<ShotObjects>();
-            foreach (JToken st in shots)
-            {
-                if (st is JObject shot) shotObjs.Add(CreateShot(shot, camerasGo.transform, container, main, warnings));
-            }
+            foreach (var item in shots)
+                shotObjs.Add(CreateShot(item.shot, item.mode, camerasGo.transform, container, main, warnings));
 
             GroupTrack cams = timeline.CreateTrack<GroupTrack>(null, "Cameras");
             string cameraMode;
@@ -401,7 +442,8 @@ namespace Studio.AgentBridge
             };
         }
 
-        static ShotObjects CreateShot(JObject shot, Transform parent, SceneContainer c, Camera main, JArray warnings)
+        static ShotObjects CreateShot(JObject shot, AnimationUtility.TangentMode positionMode, Transform parent,
+            SceneContainer c, Camera main, JArray warnings)
         {
             string id = Req(shot, "id");
             var cam = shot["camera"] as JObject;
@@ -510,9 +552,9 @@ namespace Studio.AgentBridge
                 var clip = new AnimationClip { name = "Camera_" + id, frameRate = 60f };
                 if (animatePosition)
                 {
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.x", times, i => positions[i].x);
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.y", times, i => positions[i].y);
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.z", times, i => positions[i].z);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.x", times, i => positions[i].x, positionMode);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.y", times, i => positions[i].y, positionMode);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.z", times, i => positions[i].z, positionMode);
                 }
                 if (animateRotation)
                 {

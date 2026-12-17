@@ -19,7 +19,7 @@ public sealed class TimelineKeyframeTests
     const string North = "Assets/North Pier.unity";
     const string PierTimeline = "Assets/_Project/Cutscenes/MagsPierCues/MagsPierCues.playable";
     const float Epsilon = 0.0002f;
-    const double Cut = 2, MoveStart = 1.5, End = 6;
+    const double Cut = 2, MoveStart = 1.5, End = 6, TimelineEnd = 20;
     static readonly float[] Times = { 0, 1, 1.5f, 2.75f, 3.75f, 4.5f };
     static readonly Vector3[] Points = {
         new Vector3(-3, 1, 5), new Vector3(-3, 1, 5), new Vector3(2, 4, -1),
@@ -28,12 +28,14 @@ public sealed class TimelineKeyframeTests
 
     // Offsets below are already in plan time. The second shot cuts at 2 s,
     // with 0.5 s of pre-roll. Its first authored pose holds through 2.5 s
-    // and the last pose holds from 5.25 s until the end of the Timeline.
+    // and the last pose holds from 5.25 s until the next cut. The three
+    // following shots share identical padded world keys for direct comparison.
+    // The final two-key shot omits cameraInterpolation, as older plans do.
     const string Request = @"{
       ""save"":false, ""plan"":{
         ""version"":1,""name"":""@ID@"",""rootName"":""Cutscene_@ID@"",
         ""assetDir"":""Assets/@ID@"",""timelinePath"":""Assets/@ID@/@ID@.playable"",
-        ""signalsDir"":""Assets/@ID@/Signals"",""duration"":6,
+        ""signalsDir"":""Assets/@ID@/Signals"",""duration"":20,
         ""shots"":[
           {""id"":""anchor"",""index"":0,""start"":0,""clipStart"":0,""end"":2,""blendIn"":0,
            ""camera"":{""space"":""subject"",""subject"":""Anchor_@ID@"",""fov"":55,""follow"":false,
@@ -43,7 +45,22 @@ public sealed class TimelineKeyframeTests
            ""camera"":{""space"":""world"",""fov"":43,""follow"":false,
              ""keys"":[{""t"":0,""offset"":[-3,1,5]},{""t"":1,""offset"":[-3,1,5]},
                      {""t"":1.5,""offset"":[2,4,-1]},{""t"":2.75,""offset"":[6,-2,3]},
-                     {""t"":3.75,""offset"":[0.5,2,7]},{""t"":4.5,""offset"":[0.5,2,7]}]}}
+                     {""t"":3.75,""offset"":[0.5,2,7]},{""t"":4.5,""offset"":[0.5,2,7]}]}},
+          {""id"":""auto"",""index"":2,""start"":6,""clipStart"":6,""end"":10,""blendIn"":0,
+           ""cameraInterpolation"":""auto"",""camera"":{""space"":""world"",""keys"":[
+             {""t"":0,""offset"":[-2,5,1]},{""t"":1,""offset"":[-2,5,1]},
+             {""t"":3,""offset"":[6,1,-7]},{""t"":4,""offset"":[6,1,-7]}]}},
+          {""id"":""linear"",""index"":3,""start"":10,""clipStart"":10,""end"":14,""blendIn"":0,
+           ""cameraInterpolation"":""linear"",""camera"":{""space"":""world"",""keys"":[
+             {""t"":0,""offset"":[-2,5,1]},{""t"":1,""offset"":[-2,5,1]},
+             {""t"":3,""offset"":[6,1,-7]},{""t"":4,""offset"":[6,1,-7]}]}},
+          {""id"":""hold"",""index"":4,""start"":14,""clipStart"":14,""end"":18,""blendIn"":0,
+           ""cameraInterpolation"":""hold"",""camera"":{""space"":""world"",""keys"":[
+             {""t"":0,""offset"":[-2,5,1]},{""t"":1,""offset"":[-2,5,1]},
+             {""t"":3,""offset"":[6,1,-7]},{""t"":4,""offset"":[6,1,-7]}]}},
+          {""id"":""legacy"",""index"":5,""start"":18,""clipStart"":18,""end"":20,""blendIn"":0,
+           ""camera"":{""space"":""world"",""keys"":[
+             {""t"":0,""offset"":[-2,5,1]},{""t"":2,""offset"":[6,1,-7]}]}}
         ],""animations"":[],""audio"":[],""signals"":[],""fadeKeys"":[],""letterbox"":0
       }}";
 
@@ -65,12 +82,12 @@ public sealed class TimelineKeyframeTests
         return Convert.ToBase64String(hash.ComputeHash(bytes));
     }
 
-    static object Build(string request)
+    static object Build(string request, string command)
     {
         // The test asmdef has no bridge or Newtonsoft assembly reference.
         var type = AppDomain.CurrentDomain.GetAssemblies().Select(a =>
             a.GetType("Studio.AgentBridge.CutsceneCommands")).Single(t => t != null);
-        var build = type.GetMethod("Build", BindingFlags.Public | BindingFlags.Static);
+        var build = type.GetMethod(command, BindingFlags.Public | BindingFlags.Static);
         Assert.That(build, Is.Not.Null);
         var json = build.GetParameters().Single().ParameterType;
         var parse = json.GetMethod("Parse", new[] { typeof(string) });
@@ -139,7 +156,7 @@ public sealed class TimelineKeyframeTests
         Undo.IncrementCurrentGroup();
         undoGroup = Undo.GetCurrentGroup();
         issued = true;
-        var result = Build(Request.Replace("@ID@", id));
+        var result = Build(Request.Replace("@ID@", id), "BuildCurves");
         var item = result.GetType().GetProperty("Item", new[] { typeof(string) });
         string Field(string key) => item.GetValue(result, new object[] { key }).ToString();
         Assert.That(Field("timeline"), Is.EqualTo(path));
@@ -153,7 +170,7 @@ public sealed class TimelineKeyframeTests
         Assert.That(director.playableAsset, Is.EqualTo(timeline));
         Assert.That(director.playOnAwake, Is.False);
         Assert.That(director.extrapolationMode, Is.EqualTo(DirectorWrapMode.None));
-        Assert.That(timeline.duration, Is.EqualTo(End).Within(0.00001));
+        Assert.That(timeline.duration, Is.EqualTo(TimelineEnd).Within(0.00001));
     }
 
     Transform Rig(string shot) => root.transform.Find("Cameras/Shot_" + shot + "/Rig");
@@ -168,7 +185,7 @@ public sealed class TimelineKeyframeTests
     public void PersistedMoveUsesRigChildBindingsAndEveryPaddedLocalKey()
     {
         var moves = timeline.GetOutputTracks().OfType<AnimationTrack>().ToArray();
-        Assert.That(moves.Length, Is.EqualTo(2));
+        Assert.That(moves.Length, Is.EqualTo(6));
         var track = moves.Single(t => t.name == "Move sweep");
         var anim = Rig("sweep").parent.GetComponent<Animator>();
         Assert.That(anim, Is.Not.Null);
@@ -220,8 +237,7 @@ public sealed class TimelineKeyframeTests
         director.RebuildGraph();
         var rig = Rig("sweep");
         Sample(Cut);
-        // Sample both holds inside the playable range. At the exact duration
-        // a DirectorWrapMode.None graph is allowed to release its bindings.
+        // Sample both holds before the next camera takes over.
         foreach (var entry in new[] { (2.125, 0), (2.5, 1), (3.0, 2), (4.25, 3),
             (5.25, 4), (5.75, 5), (End - 1.0 / 60, 5), (3.0, 2), (2.25, 0) })
         {
@@ -261,6 +277,95 @@ public sealed class TimelineKeyframeTests
             var sweep = shots.GetClips().Single(c => c.displayName == "sweep");
             Assert.That(sweep.start, Is.EqualTo(MoveStart).Within(0.00001));
         }
+    }
+
+    [TestCase("auto", 6)]
+    [TestCase("linear", 10)]
+    [TestCase("hold", 14)]
+    [TestCase("legacy", 18)]
+    public void PositionCurvesAndDirectorAgreeBetweenKeysAndAcrossPadding(string shot, int start)
+    {
+        var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single(t => t.name == "Move " + shot);
+        var move = track.GetClips().Single();
+        Assert.That(move.start, Is.EqualTo(start).Within(0.00001));
+        bool legacy = shot == "legacy";
+        var clip = ((AnimationPlayableAsset)move.asset).clip;
+        Assert.That(AssetDatabase.GetAssetPath(clip), Is.EqualTo(path));
+        var a = new Vector3(-2, 5, 1);
+        var b = new Vector3(6, 1, -7);
+        Vector3 Expected(float t)
+        {
+            float u = Mathf.Clamp01((t - (legacy ? 0 : 1)) / 2f);
+            // The padded Auto segment has stationary endpoints, just like
+            // the original two-key easing. A midpoint alone misses Linear.
+            if (shot == "hold") u = t < 3 ? 0 : 1;
+            else if (shot != "linear") u = u * u * (3 - 2 * u);
+            return Vector3.Lerp(a, b, u);
+        }
+        var times = legacy ? new[] { 0f, 2f } : new[] { 0f, 1f, 3f, 4f };
+        var samples = legacy ? new[] { .5f, 1f, 1.5f, 1.875f, .5f } :
+            new[] { .25f, .875f, 1.5f, 2f, 2.5f, 2.9375f, 3.0625f, 3.75f, 1.5f };
+        var bindings = AnimationUtility.GetCurveBindings(clip);
+        for (int axis = 0; axis < 3; axis++)
+        {
+            var binding = bindings.Single(bnd => bnd.path == "Rig" && bnd.type == typeof(Transform)
+                && bnd.propertyName == "m_LocalPosition." + "xyz"[axis]);
+            var curve = AnimationUtility.GetEditorCurve(clip, binding);
+            CollectionAssert.AreEqual(times, curve.keys.Select(k => k.time).ToArray());
+            foreach (float t in times.Concat(samples))
+                Assert.That(curve.Evaluate(t), Is.EqualTo(Expected(t)[axis]).Within(Epsilon),
+                    $"{shot} curve {axis} at local time {t}");
+        }
+
+        director.RebuildGraph();
+        var rig = Rig(shot);
+        Sample(start);
+        foreach (float t in samples)
+        {
+            Sample(start + t);
+            Assert.That(rig.gameObject.activeInHierarchy, Is.True);
+            At(rig.position, Expected(t), start + t);
+        }
+    }
+
+    [Test]
+    public void InvalidOrDefaultOnlyCurveRequestsCannotReplaceTheExistingRig()
+    {
+        var before = Digest(path);
+        var guid = AssetDatabase.AssetPathToGUID(path);
+        var original = scene.GetRootGameObjects();
+        var dirty = scene.isDirty;
+        int group = Undo.GetCurrentGroup();
+        string valid = Request.Replace("@ID@", id);
+        void Refused(string input, string command)
+        {
+            Assert.That(input, Is.Not.EqualTo(valid), "Refusing to rebuild with an unmodified positive fixture.");
+            var error = Assert.Throws<TargetInvocationException>(() => Build(input, command));
+            Assert.That(error.InnerException.GetType().Name, Is.EqualTo("CliException"));
+            StringAssert.Contains("cameraInterpolation", error.InnerException.Message);
+            Assert.That(root && director && timeline && director.playableAsset == timeline, Is.True);
+            CollectionAssert.AreEqual(original, scene.GetRootGameObjects());
+            Assert.That(scene.isDirty, Is.EqualTo(dirty));
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(group));
+            Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+            Assert.That(Digest(path), Is.EqualTo(before));
+        }
+        // An invalid *last* shot cannot bypass preflight just because an
+        // earlier shot already requested Linear or Hold.
+        const string last = "\"id\":\"legacy\"";
+        foreach (string value in new[] { "\"ease\"", "\"Linear\"", "\"\"", "null", "1", "true", "[]", "{}" })
+        {
+            string input = valid.Replace(last, last + ",\"cameraInterpolation\":" + value);
+            Refused(input, "BuildCurves");
+            Refused(input, "Build");
+        }
+        const string motion = "\"cameraInterpolation\":\"hold\",\"camera\":{";
+        Refused(valid.Replace(motion, motion + "\"follow\":true,"), "BuildCurves");
+        Refused(valid.Replace(motion + "\"space\":\"world\",\"keys\":",
+            motion + "\"space\":\"world\",\"keys\":[],\"ignored\":"), "BuildCurves");
+        const string field = "\"cameraInterpolation\":";
+        Refused(valid.Replace(field + "\"linear\"", field + "\"auto\"")
+            .Replace(field + "\"hold\"", field + "\"auto\""), "BuildCurves");
     }
 
     [OneTimeTearDown]

@@ -255,6 +255,9 @@ namespace Studio.AgentBridge
             {
                 ["protocol"] = Protocol,
                 ["bridgeVersion"] = BridgeVersion,
+#if STUDIO_HAS_TIMELINE
+                ["cameraInterpolation"] = 1,
+#endif
                 ["unityVersion"] = Application.unityVersion,
                 ["projectPath"] = ProjectPaths.RootForward,
                 ["projectName"] = ProjectName,
