@@ -982,6 +982,16 @@ impl Cards<'_> {
                 text(_action, "label")
             };
             let exact = match (_tag, label) {
+                ("attached-show", _) if _action["focusSlot"] == 18 => Some("attached-slot-18"),
+                ("attached-filter", _) => {
+                    let filter = &_action["browse"]["filter"];
+                    let active = &e.components.data["browse"]["filter"];
+                    match if filter == "all" { active } else { filter }.as_str() {
+                        Some("disabled") => Some("attached-off"),
+                        Some("missing") => Some("attached-missing"),
+                        _ => None,
+                    }
+                }
                 ("component-read", "Light") => Some("component-read-light"),
                 ("component-read", "Mesh Renderer" | "MeshRenderer") => {
                     Some("component-read-renderer")

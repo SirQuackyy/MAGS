@@ -149,17 +149,23 @@ def verify(peer, log):
 
 
 def run(out, binary, hold_ms=0):
+    run_peer(out, binary, hold_ms, Peer, verify, attached=False)
+
+
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached):
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
     out = out.resolve()
     out.mkdir(mode=0o700)
-    peer = Peer(out)
+    peer = peer_type(out)
     prefs = str(peer.root / "Library/Preferences")
     env = dict(PATH=os.defpath, HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs, LANG="en_US.UTF-8",
                LOCALAPPDATA=prefs, XDG_DATA_HOME=prefs, MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(peer.root),
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if attached:
+        env["MAGS_ATTACHED_FILTERS"] = "1"
     for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -193,11 +199,14 @@ def run(out, binary, hold_ms=0):
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and not any((peer.bridge / "inbox").glob("*.json")), "Desktop failed or left a request")
-    observed = verify(peer, log.read_text())
+    observed = check(peer, log.read_text())
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    print("PASS native GPUI synthetic Inspector · 17 observations · 8 clicks · one fresh enum edit")
+    if attached:
+        print("PASS native GPUI synthetic Inspector · 12 observations · 8 clicks · 8 reads · no edits")
+    else:
+        print("PASS native GPUI synthetic Inspector · 17 observations · 8 clicks · one fresh enum edit")
 
 
 if __name__ == "__main__":

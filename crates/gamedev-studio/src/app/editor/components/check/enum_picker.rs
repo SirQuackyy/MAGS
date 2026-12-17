@@ -2,6 +2,7 @@
 //! installed Editor is accepted. All pointer targets come from fresh paint.
 use super::*;
 use std::io::Write;
+mod attached;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -165,6 +166,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_ATTACHED_FILTERS").is_some() {
+        return attached::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     let mut owner = None;
     for (i, step) in [
         "ctrl-3",
