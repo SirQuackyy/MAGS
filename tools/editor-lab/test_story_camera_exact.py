@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import story_camera_exact as exact
+import story_camera_duplicate as duplicate
 
 
 SCRIPT = (Path(__file__).parent / "storyboard/pier-lights.toml").read_bytes()
@@ -50,6 +51,45 @@ def fixture(early_stale=False):
                           marked=i in (5, 6), notice=STALE if stale else None, windowActive=True,
                           applyEnabled=None if fields is None else not stale and i not in (5, 6, 7, 8, 10),
                           error=STALE if stale and fields else ERROR if i in (7, 8, 10) else None))
+    return trace
+
+
+def duplicate_fixture():
+    actions = ("open nudge seek duplicate preview collision reject time apply undo redo again cancel "
+               "seek-again copy-race race stale-apply close discard finish").split()
+    trace = []
+    for i, step in enumerate(actions):
+        closed = i in (0, 19)
+        changed = 2 <= i <= 18
+        copied = i == 9 or 11 <= i <= 18
+        first = [.1, 2.5, 10] if changed else [0, 2.5, 10]
+        keys = [dict(t=0, offset=first), dict(t=2.4, offset=[0, 2.5, 10])]
+        if copied:
+            keys.insert(1, dict(t=.875, offset=[.1, 2.5, 10]))
+        fields = focus = enabled = preview = selected = error = None
+        if i in (4, 5, 6, 7, 8, 12, 15, 16, 17):
+            t = {6: "0", 7: "0", 8: "0.875", 12: "0.9"}.get(i, "1.2")
+            fields = [t, "0.1", "2.5", "10"]
+            focus = 0
+            enabled = i not in (6, 7, 17)
+            if enabled:
+                preview = deepcopy(keys)
+                selected = 1 if i < 12 else 2
+                preview.insert(selected, dict(t=float(t), offset=[.1, 2.5, 10]))
+            else:
+                error = STALE if i == 17 else ERROR
+        cursor = 0 if i <= 2 else .875 if i in (9, 11, 12, 13) else 1.2
+        hit = [120., 45.] if i in (0, 1, 2, 3, 6, 8, 11, 12, 13, 14, 16, 17) else None
+        copy = dict(duplicate=True if fields else None, keys=preview, projected=deepcopy(preview),
+                    selected=selected, hit=hit)
+        trace.append(dict(before=step, scene=True, busy=False, palette=False, active=not closed,
+                          stale=None if closed else i >= 17, dirty=None if closed else changed,
+                          custom=None if closed else changed, undo=None if closed else int(changed)+int(copied),
+                          redo=None if closed else int(i == 10), selected=None if closed else int(copied),
+                          cursor=None if closed else cursor, duration=None if closed else 2.4,
+                          keys=None if closed else deepcopy(keys), planKeys=keys, focus=focus, fields=fields,
+                          marked=False, notice=STALE if i in (17, 18) else None, windowActive=True,
+                          applyEnabled=enabled, error=error, copy=copy))
     return trace
 
 
@@ -152,16 +192,16 @@ class ExactInput(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected field-undo, observed end"):
             exact.verify(fixture()[:9])
 
-    def simulate(self, mutate=None):
+    def simulate(self, mutate=None, *, copy=False):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder).resolve()
             a, b, out = work / "first.png", work / "second.png", work / "new"
             a.write_bytes(b"first")
             b.write_bytes(b"second")
-            args = SimpleNamespace(approach=a, beacon=b, output=out)
+            args = SimpleNamespace(approach=a, beacon=b, output=out, duplicate=copy)
             root = out / "Project"
             script = root / exact.SCRIPT
-            steps = iter(fixture())
+            steps = iter(duplicate_fixture() if copy else fixture())
             seen = []
 
             def prepare(_):
@@ -172,8 +212,11 @@ class ExactInput(unittest.TestCase):
 
             def launch(command, *, env, cwd, stdout, stderr):
                 self.assertEqual(command, ["fake"])
-                self.assertEqual(env, dict(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1",
-                                           MAGS_CHECK_DRAW="1", MAGS_CAMERA_EXACT="1"))
+                expected = dict(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_EXACT="1")
+                if copy:
+                    expected["MAGS_CAMERA_DUPLICATE"] = "1"
+                self.assertEqual(env, expected)
+                self.assertEqual((root / ".mags-camera-duplicate").is_file(), copy)
                 self.assertTrue(all((root / marker).is_file() for marker in exact.MARKERS))
                 old = script.stat()
 
@@ -196,8 +239,42 @@ class ExactInput(unittest.TestCase):
             with patch.object(exact, "prepare", prepare), patch.object(exact.subprocess, "Popen", launch), \
                     patch.object(exact.time, "sleep"), patch("sys.stdout", new_callable=StringIO):
                 exact.run(args, lambda pid, count: seen.append((pid, count)))
-            self.assertEqual(seen, [(123, i) for i in range(1, 33)])
+            self.assertEqual(seen, [(123, i) for i in range(1, 21 if copy else 33)])
             return json.loads((out / "result.json").read_text())
+
+    def test_pose_duplicate_driver_and_unchanged_source(self):
+        report = self.simulate(copy=True)
+        self.assertEqual(report["observations"], 20)
+        self.assertEqual(report["observedSaves"], 0)
+        self.assertEqual(report["duplicatedKeys"], 1)
+        self.assertNotIn("imeHeld", report)
+        self.assertTrue(report["externalEditPreserved"] and report["previewMatched"])
+        with self.assertRaisesRegex(ValueError, "wrote the source"):
+            self.simulate(lambda step, script: script.write_bytes(SCRIPT) if step == "close" else None, copy=True)
+
+    def test_duplicate_preview_must_show_actual_copied_pose_and_preserve_source(self):
+        for step, block, key, value in (
+            (3, "copy", "hit", None), (4, "copy", "duplicate", False),
+            (4, "copy", "keys", None), (4, "copy", "selected", 0), (6, None, "applyEnabled", True),
+            (7, None, "focus", None), (8, "copy", "projected", None), (9, None, "undo", 3),
+            (10, None, "redo", 0), (11, None, "selected", 0), (12, None, "fields", None),
+            (15, None, "notice", STALE), (17, None, "stale", False), (17, "copy", "keys", []),
+            (18, None, "active", False), (19, None, "keys", []),
+        ):
+            with self.subTest(step=step, key=key), self.assertRaises(ValueError):
+                trace = duplicate_fixture()
+                target = trace[step] if block is None else trace[step][block]
+                target[key] = value
+                duplicate.verify(trace)
+        for step, keys, index in ((4, "keys", 1), (8, "projected", 0), (9, "keys", 1),
+                                  (10, "keys", 0), (11, "planKeys", 0), (14, "keys", 1)):
+            with self.subTest(step=step, key=keys), self.assertRaises(ValueError):
+                trace = duplicate_fixture()
+                target = trace[step]["copy"] if step in (4, 8) else trace[step]
+                target[keys][index]["offset"][0] = .05
+                duplicate.verify(trace)
+        with self.assertRaises(ValueError):
+            duplicate.verify(duplicate_fixture()[:-1])
 
     def test_simulated_no_save_exact_replay(self):
         report = self.simulate()
