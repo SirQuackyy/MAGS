@@ -136,6 +136,7 @@ fn request(
     }
     let tasks: Vec<_> = r.tasks.split(',').collect();
     if !(1..=48).contains(&tasks.len())
+        || (r.approval == "quick" && tasks.len() != 1)
         || !tasks.iter().all(|t| name(t))
         || !tasks.windows(2).all(|w| w[0] < w[1])
         || manifest(project, r, &tasks) != r.manifest
@@ -366,6 +367,47 @@ mod tests {
             );
             assert_eq!(got, Err(error));
             assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn registration_quick_approval_always_binds_one_task() {
+        let (mut project, owner, mut r) = fixture();
+        let policy = project.policy.as_mut().unwrap();
+        policy.sources = ["backlog", "desktop", "gdd", "quick"]
+            .map(str::to_owned)
+            .to_vec();
+        policy.approvals = ["quick", "reviewed"].map(str::to_owned).to_vec();
+        for source in ["quick", "backlog", "gdd", "desktop"] {
+            r.source = source.into();
+            if source != "desktop" {
+                r.approval = "quick".into();
+                r.tasks = "build".into();
+                r.manifest = manifest(&project, &r, &["build"]);
+                assert_eq!(request(&project, &owner, &r).unwrap().1["count"], 1);
+
+                r.tasks = "build,qa".into();
+                r.manifest = manifest(&project, &r, &["build", "qa"]);
+                assert_eq!(
+                    register(
+                        &project,
+                        &owner,
+                        &r,
+                        || true,
+                        |_, _| panic!("sent invalid Quick Edit")
+                    ),
+                    Err(DispatchError::Denied)
+                );
+                let mut historical = project.clone();
+                historical.policy = None;
+                assert!(request(&historical, &owner, &r).is_none());
+            }
+            if source != "quick" {
+                r.approval = "reviewed".into();
+                r.tasks = "build,qa".into();
+                r.manifest = manifest(&project, &r, &["build", "qa"]);
+                assert_eq!(request(&project, &owner, &r).unwrap().1["count"], 2);
+            }
         }
     }
 
