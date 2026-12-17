@@ -31,8 +31,12 @@ def run(args):
         prefix = "MAGS_LAYOUT "
         rows = [json.loads(line[len(prefix):]) for line in log.read_text().splitlines()
                 if line.startswith(prefix)]
+        if phase == "rail" and len(rows) > 13:
+            first = rows[13]["rail"]
+            if first["tab"] != "Lighting" or first["focused"]:
+                raise ValueError("Enter did not open Lighting and release rail focus at input 12")
         if not rows or rows[-1]["step"] != "finish" or rows[-1]["panel"]:
-            raise ValueError("Incomplete layout input trace in " + log.name)
+            raise ValueError(f"Incomplete layout input after {len(rows)} states in {log.name}")
         data = json.loads(local.read_bytes())
         if data["version"] != 1 or str(lab) in json.dumps(data):
             raise ValueError("Layout schema or project isolation failed")
@@ -81,6 +85,12 @@ def verify_rail(rows, names, saved, active):
             or any(r["error"] or r["unsaved"] or r["floating"] for r in rows)):
         raise ValueError("Unexpected rail sequence, window or persistence error")
     rail = [r["rail"] for r in rows]
+    if any(r["tab"] != "Lighting" for r in rail[13:]) or rail[13]["focused"]:
+        raise ValueError("Enter did not open Lighting and release rail focus at input 12")
+    if (any(r.get("requests") != int(i >= 13) for i, r in enumerate(rail))
+            or any(type(r.get("activationRequested")) is not bool for r in rail)
+            or sum(r["activationRequested"] for r in rail) > 1):
+        raise ValueError("Unverified or repeated rail activation or page request")
     for index, state in enumerate(rail):
         visible = 1 <= index <= 20 or index == 30
         if state["mounted"] != visible or state["on"] != visible:
@@ -99,12 +109,11 @@ def verify_rail(rows, names, saved, active):
             or rail[12]["row"] != "Page(Lighting)"):
         raise ValueError("Tool focus, scroll, family expansion or keyboard choice failed")
     if (any(r["tab"] != "Home" for r in rail[:13])
-            or any(r["tab"] != "Lighting" for r in rail[13:])
-            or rail[13]["focused"] or not rail[14]["focused"] or rail[15]["focused"]
+            or not rail[14]["focused"] or rail[15]["focused"]
             or not rail[15]["sceneFocus"] or not rail[15]["treeFocus"]):
         raise ValueError("Lighting, Escape or focus handoff failed")
     if (rows[29]["move"] != "Stack(true)" or not saved["rows"][0]["stacked"]
-            or active["stacked"] != [True, False, False]):
+            or active["stacked"] != [True, False, False] or active["tools"][0]["below"]):
         raise ValueError("Keyboard docking, named layout or preset scope failed")
 
 

@@ -15,6 +15,8 @@ pub(super) struct Rail {
     focus: Option<Arc<FocusHandle>>,
     #[cfg(debug_assertions)]
     focused: std::cell::Cell<bool>,
+    #[cfg(debug_assertions)]
+    page_requests: usize,
     scroll: ScrollHandle,
     selected: Option<Entry>,
 }
@@ -221,6 +223,15 @@ impl Editor {
     }
 
     #[cfg(debug_assertions)]
+    pub(super) fn rail_has_focus(&self, w: &Window) -> bool {
+        self.library
+            .rail
+            .focus
+            .as_ref()
+            .is_some_and(|f| f.is_focused(w))
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn rail_trace(&self, tab: Tab) -> Value {
         let state = &self.library.rail;
         let bounds = self.lab_targets.borrow();
@@ -239,6 +250,7 @@ impl Editor {
             "mounted":state.focus.is_some(),
             "focused":state.focus.is_some() && state.focused.get(),
             "row":state.selected.map(|row|format!("{row:?}")),
+            "requests":state.page_requests,
             "scroll":f32::from(state.scroll.offset().y),
             "sceneFocus":self.dock.scene_focus,
             "treeFocus":self.dock.tree && self.panel == Panel::Hierarchy,
@@ -312,6 +324,16 @@ impl Editor {
             .child(header)
             .child(tools)
             .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
+                #[cfg(debug_assertions)]
+                if ev.keystroke.key == "enter" && s.editor.lab.is_some()
+                    && std::env::var("MAGS_LAYOUT_PHASE").as_deref() == Ok("rail")
+                {
+                    println!("MAGS_RAIL_ENTER active={} focused={} allowed={} matching={} selected={} held={} ime={}",
+                        w.is_window_active(), target.is_focused(w), s.can_use_rail(tab,w),
+                        s.editor.open_family == open,
+                        rows.current(s.editor.library.rail.selected).is_some(),
+                        ev.is_held, ev.prefer_character_input);
+                }
                 if !s.can_use_rail(tab, w)
                     || s.editor.open_family != open
                     || !s
@@ -387,6 +409,10 @@ impl Editor {
                     }
                     _ if key == "left" || key == "right" => (),
                     Entry::Page(page) => {
+                        #[cfg(debug_assertions)]
+                        {
+                            rail.page_requests += 1;
+                        }
                         w.focus(&s.pane_focus(w), cx);
                         s.editor.open_family = None;
                         s.editor_command(Command::Page(page), cx);
