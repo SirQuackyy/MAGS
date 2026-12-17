@@ -249,16 +249,19 @@ impl StudioApp {
         self.decisions.plan = None;
         self.nav.workflow_controls = Arc::new(());
         let decision = match action {
-            PlanAction::SaveAndApprove => None,
-            PlanAction::Approve => Some(GateDecision::Approve),
-            PlanAction::Reject => Some(GateDecision::Reject {
+            PlanAction::SaveAndApprove => {
+                self.review_plan_save(&studio, plan.idea.clone(), plan.bp.clone(), cx);
+                return;
+            }
+            PlanAction::Approve => GateDecision::Approve,
+            PlanAction::Reject => GateDecision::Reject {
                 reason: self.feedback.update(cx, |f, _| f.take()),
-            }),
+            },
             PlanAction::Constraint(text) => {
                 self.constraints.update(cx, |f, _| f.take());
-                Some(GateDecision::EditConstraints {
+                GateDecision::EditConstraints {
                     constraints: vec![text.clone()],
-                })
+                }
             }
         };
         let plan = plan.clone();
@@ -275,15 +278,7 @@ impl StudioApp {
                 plan.fresh(&studio),
                 "Blueprint changed. Review its current revision."
             );
-            if let Some(decision) = decision {
-                studio.decide_gate(plan.idea.clone(), decision).await
-            } else {
-                anyhow::ensure!(
-                    studio_core::bootstrap::uncommitted_changes(&studio.paths.root) == plan.changes,
-                    "Uncommitted file count changed. Review the save point again."
-                );
-                studio.save_point_and_approve(plan.idea.clone()).await
-            }
+            studio.decide_gate(plan.idea.clone(), decision).await
         });
         cx.notify();
     }

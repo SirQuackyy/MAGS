@@ -96,7 +96,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Build, if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" }, "Ctrl+B"),
         e(Cmd::OpenUnity, "Open project in Unity", "Ctrl+Shift+U"),
         e(Cmd::OpenFeatureUnity, "Open selected feature in Unity", ""),
-        e(Cmd::SavePoint, "Save point — commit my work so agents see it", "Ctrl+Shift+S"),
+        e(Cmd::SavePoint, "Save point — review a local Git commit", "Ctrl+Shift+S"),
         e(Cmd::MergeFeature, "Review before Merge or Apply quick edit", ""),
         e(Cmd::UndoMerge, "Undo merge of selected feature", ""),
         e(Cmd::DiscardQuick, "Review before discarding a quick edit", ""),
@@ -350,8 +350,7 @@ impl StudioApp {
                     self.backend.spawn("unity", async move { s.open_in_unity(Some(i), None).await.map(|_| ()) });
                 }
             }
-            Cmd::SavePoint if self.editor_visible() => self.review_save_point(cx),
-            Cmd::SavePoint => self.save_point(),
+            Cmd::SavePoint => self.review_save_point(cx),
             Cmd::MergeFeature => {
                 if let Some(i) = idea {
                     self.open_diff_review(i, cx);

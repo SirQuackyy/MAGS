@@ -55,6 +55,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 let label=match &b.save {
                     Save::Idle=>"idle",
                     Save::Working(..)=>return None,
+                    Save::ApprovalChanged | Save::SavedForPlan(..)=>return None,
                     Save::Review(plan,index)=>{
                         let f=&plan.files()[*index];
                         json["branch"]=plan.branch().into();
