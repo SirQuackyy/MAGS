@@ -66,6 +66,223 @@ public class PreviewObjectDeleteTests
         Object.DestroyImmediate(fixture);
     }
 
+    // Never clear dirtiness or save a scene to manufacture a clean result.
+    // Run first within this fixture, while a natural clean baseline is possible.
+    [Test, Order(-100)]
+    public void NaturallyCleanScratchSceneReturnsToCleanAfterOneUndo()
+    {
+        if (scene.isDirty) Assert.Ignore("The runner scratch scene was already dirty. Clean baseline unavailable.");
+        var token=Review();
+        Assert.IsFalse(scene.isDirty,"Read-only review dirtied the scene");
+        Confirm(token);
+        Assert.IsTrue(!lamp && twin && scene.isDirty);
+        Undo.PerformUndo();
+        Assert.AreEqual(2,fixture.transform.childCount);
+        Assert.AreEqual(1,fixture.GetComponentsInChildren<BoxCollider>(true).Length);
+        Assert.IsFalse(scene.isDirty,"One Undo did not restore the original clean state");
+    }
+
+    static GameObject LabPrefab()
+    {
+        if (!File.Exists("Assets/North Pier.unity") || !File.Exists("Assets/Lantern.prefab"))
+            Assert.Ignore("Requires the generated North Pier lab prefab");
+        var asset=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Lantern.prefab");
+        Assert.IsTrue(asset && EditorUtility.IsPersistent(asset));
+        return asset;
+    }
+
+    // Check source bytes without saving, changing import settings or creating
+    // assets. The test hierarchy owns only instances and shared references.
+    static string[] SourceDigests()
+    {
+        using var digest=System.Security.Cryptography.SHA256.Create();
+        return new[]{"Assets/Lantern.prefab","Assets/Lantern.prefab.meta","Assets/Amber.mat","Assets/Amber.mat.meta"}
+            .Select(path=>{
+                using var stream=File.OpenRead(path);
+                return Convert.ToBase64String(digest.ComputeHash(stream));
+            }).ToArray();
+    }
+
+    [Test]
+    public void OneUndoRestoresNestedLeafMeshMaterialAndBothDirectionsOfSceneReferences()
+    {
+        var prefab=LabPrefab();
+        var original=SourceDigests();
+        var mesh=prefab.GetComponent<MeshFilter>().sharedMesh;
+        var material=prefab.GetComponent<MeshRenderer>().sharedMaterial;
+        Assert.IsTrue(mesh && material);
+        Assert.AreEqual("Assets/Amber.mat",AssetDatabase.GetAssetPath(material));
+        var shelf=new GameObject("Shelf").transform;
+        shelf.SetParent(fixture.transform,false);
+        shelf.localPosition=new Vector3(2,1,-3);
+        lamp.transform.SetParent(shelf,false);
+        twin.transform.SetParent(shelf,false);
+        lamp.transform.localPosition=new Vector3(.5f,1,.25f);
+        lamp.GetComponent<BoxCollider>().size=new Vector3(2,3,4);
+        MeshRenderer Attach(GameObject go,Transform anchor)
+        {
+            go.AddComponent<MeshFilter>().sharedMesh=mesh;
+            var renderer=go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial=material;
+            renderer.probeAnchor=anchor;
+            return renderer;
+        }
+        var reviewed=Attach(lamp,twin.transform);
+        var peer=Attach(twin,lamp.transform);
+        var lod=fixture.AddComponent<LODGroup>();
+        lod.SetLODs(new[]{new LOD(.2f,new Renderer[]{peer,reviewed})});
+        lod.RecalculateBounds();
+        Selection.activeGameObject=lamp;
+        var token=Review();
+        Confirm(token);
+        Assert.IsTrue(!lamp && !reviewed && peer && !peer.probeAnchor);
+        Assert.AreEqual(1,shelf.childCount);
+        Assert.AreSame(twin.transform,shelf.GetChild(0));
+        Assert.IsTrue(lod.GetLODs()[0].renderers.All(r=>!r || r==peer));
+        Undo.PerformUndo();
+        Assert.AreEqual(2,shelf.childCount);
+        var restored=shelf.GetChild(0).gameObject;
+        Assert.AreNotSame(twin,restored);
+        Assert.AreSame(twin.transform,shelf.GetChild(1));
+        Assert.AreEqual("Lantern",restored.name);
+        Assert.AreEqual(new Vector3(.5f,1,.25f),restored.transform.localPosition);
+        Assert.AreEqual(new Vector3(2,3,4),restored.GetComponent<BoxCollider>().size);
+        Assert.AreSame(mesh,restored.GetComponent<MeshFilter>().sharedMesh);
+        var restoredRenderer=restored.GetComponent<MeshRenderer>();
+        Assert.AreSame(material,restoredRenderer.sharedMaterial);
+        Assert.AreSame(twin.transform,restoredRenderer.probeAnchor);
+        Assert.AreSame(restored.transform,peer.probeAnchor);
+        CollectionAssert.AreEqual(new Renderer[]{peer,restoredRenderer},lod.GetLODs()[0].renderers);
+        CollectionAssert.AreEqual(original,SourceDigests());
+    }
+
+    [Test]
+    public void DirtySiblingEditsBeforeAndAfterDeleteRemainIndependentUndoSteps()
+    {
+        var peer=twin.transform;
+        var original=peer.localPosition;
+        var earlier=new Vector3(1,2,3);
+        var later=new Vector3(4,5,6);
+        try
+        {
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(peer,"Disposable sibling before Delete");
+            peer.localPosition=earlier;
+            Undo.FlushUndoRecordObjects();
+            int before=Undo.GetCurrentGroup();
+            Assert.IsTrue(scene.isDirty,"Expected an actual earlier dirty edit");
+            var token=Review();
+            Confirm(token);
+            Assert.IsTrue(!lamp && twin && scene.isDirty);
+            Assert.Greater(Undo.GetCurrentGroup(),before+1,"Delete did not open and close its own group");
+
+            // Intentionally do not start another group here. Delete must have
+            // closed its own even if the next tool runs in the same update.
+            Undo.RecordObject(peer,"Disposable sibling after Delete");
+            peer.localPosition=later;
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            Undo.PerformUndo();
+            Assert.AreEqual(earlier,peer.localPosition);
+            Assert.AreEqual(1,fixture.transform.childCount,"Undo of the next edit also restored Delete");
+            Undo.PerformUndo();
+            Assert.AreEqual(2,fixture.transform.childCount);
+            Assert.AreEqual(1,fixture.GetComponentsInChildren<BoxCollider>(true).Length);
+            Assert.AreEqual(earlier,peer.localPosition,"Delete also undid the earlier sibling edit");
+            Assert.IsTrue(scene.isDirty,"Undo lost the pre-existing dirty edit");
+            Undo.PerformUndo();
+            Assert.AreEqual(original,peer.localPosition);
+            Assert.AreEqual(2,fixture.transform.childCount);
+        }
+        finally { if (peer) Undo.ClearUndo(peer); }
+    }
+
+    [Test]
+    public void ReturningToTheSameSelectionAfterExpiryRequiresNewReview()
+    {
+        var original=Review();
+        var offer=api.GetField("pending",Static).GetValue(null);
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        Assert.AreEqual(original,offer.GetType().GetField("token",fields).GetValue(offer));
+        Assert.AreSame(lamp,offer.GetType().GetField("target",fields).GetValue(offer));
+        var expiry=offer.GetType().GetField("expires",fields);
+        Assert.Greater((double)expiry.GetValue(offer),EditorApplication.timeSinceStartup);
+        var group=Undo.GetCurrentGroup();
+        var dirty=scene.isDirty;
+        Selection.activeGameObject=twin;
+        // Expire only our own offer instead of sleeping or shifting OS focus.
+        expiry.SetValue(offer,EditorApplication.timeSinceStartup-1);
+        Selection.activeGameObject=lamp;
+        Reject(()=>Confirm(original));
+        Reject(()=>Confirm(original));
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(dirty,scene.isDirty);
+        Assert.IsTrue(lamp && twin);
+        var fresh=Review();
+        Assert.AreNotEqual(original,fresh);
+        Reject(()=>Confirm(original));
+        Confirm(fresh);
+        Assert.IsTrue(!lamp && twin);
+        Undo.PerformUndo();
+        Assert.AreEqual(2,fixture.transform.childCount);
+        Assert.AreEqual(1,fixture.GetComponentsInChildren<BoxCollider>(true).Length);
+    }
+
+    [TestCase("object")]
+    [TestCase("component")]
+    [TestCase("parent")]
+    public void HiddenTargetsAndAncestryBlockBothReviewAndConfirmation(string part)
+    {
+        var token=Review();
+        var dirty=scene.isDirty;
+        var owner=part=="object" ? (Object)lamp :
+            part=="component" ? (Object)lamp.GetComponent<BoxCollider>() : fixture;
+        var original=owner.hideFlags;
+        try
+        {
+            owner.hideFlags=part=="component" ? HideFlags.HideInInspector : HideFlags.HideInHierarchy;
+            Selection.activeGameObject=lamp;
+            var group=Undo.GetCurrentGroup();
+            var afterHiding=scene.isDirty;
+            Reject(()=>Confirm(token));
+            Reject(()=>Review());
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+            Assert.AreEqual(afterHiding,scene.isDirty);
+            Assert.IsTrue(lamp && twin);
+        }
+        finally { if (owner) owner.hideFlags=original; }
+        if (dirty) Assert.IsTrue(scene.isDirty);
+    }
+
+    [Test]
+    public void PrefabDescendantAndAnAddedLeafUnderTheInstanceAreProtected()
+    {
+        var asset=LabPrefab();
+        var source=SourceDigests();
+        var instance=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+        Assert.IsTrue(instance && instance.scene==scene);
+        instance.transform.SetParent(fixture.transform,false);
+        var child=instance.GetComponentsInChildren<Transform>(true)
+            .First(t=>t!=instance.transform && t.childCount==0).gameObject;
+        Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(child));
+        var linked=PrefabUtility.GetCorrespondingObjectFromSource(child);
+        Assert.IsTrue(linked && EditorUtility.IsPersistent(linked));
+        Selection.activeGameObject=child;
+        var group=Undo.GetCurrentGroup();
+        Reject(()=>Call("Review",child,7L,9L));
+        Assert.IsTrue(child && child.transform.IsChildOf(instance.transform));
+        Assert.AreSame(linked,PrefabUtility.GetCorrespondingObjectFromSource(child));
+        Selection.activeGameObject=lamp;
+        var token=Review();
+        lamp.transform.SetParent(instance.transform,false);
+        Reject(()=>Confirm(token));
+        Reject(()=>Review());
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.IsTrue(lamp && twin && child && instance);
+        Assert.AreEqual(PrefabInstanceStatus.Connected,PrefabUtility.GetPrefabInstanceStatus(instance));
+        CollectionAssert.AreEqual(source,SourceDigests());
+    }
+
     [Test]
     public void DeleteOnlyTheReviewedLeafAndUndoOnce()
     {
