@@ -1,7 +1,10 @@
-//! One adjacent, reviewed swap. Unity owns the ordered scene list. Never
+//! One reviewed swap or inclusion change. Unity owns the scene list. Never
 //! replace the list from a cached desktop array or edit a build settings file.
 use super::*;
 use anyhow::Context as _;
+pub(super) mod inventory;
+mod slots;
+pub(super) use slots::{list as slots_list, toggle as slots_toggle};
 #[cfg(debug_assertions)]
 mod replay;
 pub(super) fn fixture(_app: &StudioApp) -> bool {
@@ -17,18 +20,43 @@ pub(super) fn fixture(_app: &StudioApp) -> bool {
     false
 }
 
+#[derive(Default, Debug, Clone)]
+pub(super) struct Visit(Arc<()>);
+impl PartialEq for Visit {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Visit {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Change {
+    Swap {
+        before: Vec<String>,
+        disabled: usize,
+        from: usize,
+        to: usize,
+        expected_slots: Option<Vec<inventory::Slot>>,
+    },
+    Inclusion(inventory::Inclusion),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app::editor) struct Order {
     scope: preflight::Scope,
     stamp: String,
-    before: Vec<String>,
-    disabled: usize,
-    from: usize,
-    to: usize,
+    visit: Visit,
+    change: Change,
 }
 
 impl Order {
-    fn new(scope: &preflight::Scope, r: &Report, from: usize, to: usize) -> Option<Self> {
+    fn new(
+        scope: &preflight::Scope,
+        r: &Report,
+        from: usize,
+        to: usize,
+        visit: &Visit,
+    ) -> Option<Self> {
         if from.abs_diff(to) != 1
             || from.max(to) >= r.scenes.len()
             || r.scenes
@@ -46,15 +74,77 @@ impl Order {
         {
             return None;
         }
+        let expected_slots = if let Some(inventory) = &r.inventory {
+            inventory.stamp.as_ref()?;
+            let mut expected = inventory.slots.clone();
+            let index = |i| {
+                inventory
+                    .slots
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .nth(i)
+                    .map(|s| s.slot)
+            };
+            let a = index(from)?;
+            let b = index(to)?;
+            expected.swap(a, b);
+            expected[a].slot = a;
+            expected[b].slot = b;
+            Some(expected)
+        } else {
+            None
+        };
         Some(Self {
             scope: scope.clone(),
             stamp: r.stamp.clone()?,
-            before,
-            disabled: r.disabled,
-            from,
-            to,
+            visit: visit.clone(),
+            change: Change::Swap {
+                before,
+                disabled: r.disabled,
+                from,
+                to,
+                expected_slots,
+            },
         })
     }
+
+    fn inclusion(scope: &preflight::Scope, r: &Report, slot: usize, visit: &Visit) -> Option<Self> {
+        Some(Self {
+            scope: scope.clone(),
+            stamp: r.inventory.as_ref()?.stamp.clone()?,
+            visit: visit.clone(),
+            change: Change::Inclusion(inventory::Inclusion::new(r, slot)?),
+        })
+    }
+
+    fn view(&self) -> (bool, usize, usize) {
+        match &self.change {
+            Change::Swap { from, to, .. } => (false, *from / PAGE_SIZE, *to / PAGE_SIZE),
+            Change::Inclusion(plan) => (true, plan.slot / PAGE_SIZE, plan.slot / PAGE_SIZE),
+        }
+    }
+
+    fn current(&self, p: &Profile) -> bool {
+        let (all, page, _) = self.view();
+        if p.scope.as_ref() != Some(&self.scope)
+            || p.visit != self.visit
+            || p.all_slots != all
+            || p.page != page
+            || p.detail != Detail::Scenes
+            || p.request.is_some()
+        {
+            return false;
+        }
+        let Some(r) = p.report.as_ref() else {
+            return false;
+        };
+        let fresh = match &self.change {
+            Change::Swap { from, to, .. } => Self::new(&self.scope, r, *from, *to, &p.visit),
+            Change::Inclusion(plan) => Self::inclusion(&self.scope, r, plan.slot, &p.visit),
+        };
+        fresh.as_ref() == Some(self)
+    }
+
     fn accepts(&self, app: &StudioApp, window: &Window) -> bool {
         let e = &app.editor;
         app.owns_build_card(Some(&self.scope.root), false, window)
@@ -62,29 +152,61 @@ impl Order {
             && ((e.lab.is_none() && app.backend.studio().is_some()) || fixture(app))
             && !e.busy
             && e.drag.is_none()
+            && e.camera_drag.is_none()
+            && !e.capture
             && e.state["dirty"] == false
             && !e.save_unconfirmed
             && app.current_profile_scope().as_ref() == Some(&self.scope)
-            && e.profile_check.scope.as_ref() == Some(&self.scope)
-            && e.profile_check.detail == Detail::Scenes
-            && e.profile_check.request.is_none()
-            && e.profile_check
-                .report
-                .as_ref()
-                .and_then(|r| Self::new(&self.scope, r, self.from, self.to))
-                .as_ref()
-                == Some(self)
+            && self.current(&e.profile_check)
     }
+
+    fn receipt_stamp<'a>(&self, r: &'a Report) -> Option<&'a str> {
+        match &self.change {
+            Change::Swap { .. } => r.stamp.as_deref(),
+            Change::Inclusion(_) => r.inventory.as_ref()?.stamp.as_deref(),
+        }
+    }
+
     fn verify(&self, v: &Value) -> Option<Report> {
         let report = preflight::parse(v, &self.scope)?;
-        let mut expected = self.before.clone();
-        expected.swap(self.from, self.to);
-        (report.stamp.as_ref()? != &self.stamp
-            && self.disabled == report.disabled
-            && report.scenes.iter().all(|s| s.found && !s.dirty)
-            && report.scenes.iter().map(|s| &s.path).eq(expected.iter()))
-        .then_some(report)
+        if self.receipt_stamp(&report)? == self.stamp {
+            return None;
+        }
+        let exact = match &self.change {
+            Change::Swap {
+                before,
+                disabled,
+                from,
+                to,
+                expected_slots,
+            } => {
+                let mut expected = before.clone();
+                expected.swap(*from, *to);
+                *disabled == report.disabled
+                    && report.scenes.iter().all(|s| s.found && !s.dirty)
+                    && report.scenes.iter().map(|s| &s.path).eq(expected.iter())
+                    && expected_slots.as_ref().is_none_or(|expected| {
+                        report
+                            .inventory
+                            .as_ref()
+                            .is_some_and(|i| i.stamp.is_some() && &i.slots == expected)
+                    })
+            }
+            Change::Inclusion(plan) => plan.matches(&report),
+        };
+        exact.then_some(report)
     }
+
+    fn args(&self) -> Value {
+        let target = self.scope.target.id();
+        match &self.change {
+            Change::Swap { from, to, .. } => {
+                json!({"target":target,"stamp":self.stamp,"from":from,"to":to})
+            }
+            Change::Inclusion(plan) => plan.args(target, &self.stamp),
+        }
+    }
+
     pub(in crate::app::editor) async fn apply(
         &self,
         session: &EditorSession,
@@ -92,25 +214,23 @@ impl Order {
     ) -> Result<Value> {
         ensure!(
             start.elapsed() < Duration::from_secs(2)
-                && session.epoch.as_deref() == Some(&self.scope.epoch),
-            "Scene order review expired. Recheck in Unity."
+                && session.epoch.as_deref() == Some(&self.scope.epoch)
+                && session.supports("build_preflight")
+                && session.supports("build_scene_order"),
+            "Scene review expired. Recheck in Unity."
         );
-        let receipt = session
-            .request(
-                "build_scene_order",
-                json!({"target":self.scope.target.id(),
-            "stamp":self.stamp,"from":self.from,"to":self.to}),
-            )
-            .await?;
+        let receipt = session.request("build_scene_order", self.args()).await?;
         let first = self
             .verify(&receipt)
             .context("Scene list changed. Recheck in Unity.")?;
         let fresh = session
             .request("build_preflight", json!({"target":self.scope.target.id()}))
             .await?;
+        session.validate()?;
         ensure!(
-            self.verify(&fresh).is_some_and(|r| r.stamp == first.stamp),
-            "Scene order changed after applying. Check Unity."
+            self.verify(&fresh)
+                .is_some_and(|r| self.receipt_stamp(&r) == self.receipt_stamp(&first)),
+            "The scene list changed after applying. Check Unity."
         );
         Ok(fresh)
     }
@@ -118,24 +238,32 @@ impl Order {
 
 impl Editor {
     pub(in crate::app::editor) fn finish_order(&mut self, order: &Order, result: Result<Value>) {
-        let report = result.as_ref().ok().and_then(|v| order.verify(v));
         let p = &mut self.profile_check;
         if p.scope.as_ref() != Some(&order.scope)
-            || p.report.as_ref().and_then(|r| r.stamp.as_ref()) != Some(&order.stamp)
+            || p.report.as_ref().and_then(|r| order.receipt_stamp(r)) != Some(order.stamp.as_str())
         {
             self.message = "Build profile changed. Check the scene list in Unity.".into();
             return;
         }
+        let current = order.current(p);
         p.review = None;
-        p.report = report;
+        p.visit = Visit::default();
+        p.report = result.as_ref().ok().and_then(|v| order.verify(v));
         if p.report.is_some() {
-            p.page = order.to / PAGE_SIZE;
-            p.notice = Some("Shared scene order verified in Unity.");
-            self.message = "Build scene order updated. No build started.".into();
+            if current {
+                p.page = order.view().2;
+            }
+            p.notice = Some(if order.view().0 {
+                "Scene inclusion verified in Unity."
+            } else {
+                "Shared scene order verified in Unity."
+            });
+            self.message = "Build scene list updated. No build started.".into();
         } else {
+            p.notice = None;
             p.issue = Some(preflight::Issue::Changed);
             self.message =
-                "Scene order unconfirmed. Recheck in Unity before changing it again.".into();
+                "Scene list unconfirmed. Recheck in Unity before changing it again.".into();
             if result.is_err_and(|e| e.to_string().contains("timed out")) {
                 self.connected = false;
             }
@@ -152,11 +280,12 @@ pub(super) fn controls(e: &Editor, r: &Report, i: usize, cx: &mut Context<Studio
         (i.checked_sub(1), "↑", "Move earlier"),
         (Some(i + 1), "↓", "Move later"),
     ] {
-        let Some(order) = to.and_then(|j| Order::new(scope, r, i, j)) else {
+        let Some(order) = to.and_then(|j| Order::new(scope, r, i, j, &e.profile_check.visit))
+        else {
             continue;
         };
         let button = div()
-            .id(("scene-move", i * 2 + usize::from(order.to > i)))
+            .id(("scene-move", i * 2 + usize::from(to.is_some_and(|j| j > i))))
             .px_2()
             .rounded_sm()
             .bg(rgb(0x303744))
@@ -165,7 +294,10 @@ pub(super) fn controls(e: &Editor, r: &Report, i: usize, cx: &mut Context<Studio
             .tooltip(crate::app::perf::tip(tooltip))
             .child(caption)
             .on_click(cx.listener(move |app, _, w, cx| {
-                if order.accepts(app, w) && app.editor.profile_check.review.is_none() {
+                if cx.active_window() == Some(w.window_handle())
+                    && order.accepts(app, w)
+                    && app.editor.profile_check.review.is_none()
+                {
                     app.editor.profile_check.review = Some(order.clone());
                     app.editor.profile_check.notice = None;
                     cx.notify();
@@ -183,9 +315,19 @@ pub(super) fn controls(e: &Editor, r: &Report, i: usize, cx: &mut Context<Studio
 
 pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> Div {
     let order = plan.clone();
-    let a = plan.from.min(plan.to);
+    let Change::Swap {
+        from,
+        to,
+        before,
+        disabled,
+        ..
+    } = &plan.change
+    else {
+        return slots::review(e, plan, cx);
+    };
+    let a = (*from).min(*to);
     let b = a + 1;
-    let impact = match plan.disabled {
+    let impact = match *disabled {
         0 => "No disabled scenes".to_owned(),
         1 => "1 disabled scene stays in place".to_owned(),
         n => format!("{n} disabled scenes stay in place"),
@@ -204,13 +346,17 @@ pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> D
         )
         .child(label(impact));
     for (new, old) in [(a, b), (b, a)] {
-        let path = plan.before[old].clone();
+        let path = before[old].clone();
         let role = if new == 0 { "Entry" } else { "Scene" };
         card = card.child(
             row()
                 .id(("review-scene", new))
                 .tooltip(crate::app::perf::tip(path.clone()))
-                .child(label(format!("{role}  #{old} → #{new}")).w(px(112.)).flex_none())
+                .child(
+                    label(format!("{role}  #{old} → #{new}"))
+                        .w(px(112.))
+                        .flex_none(),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -221,32 +367,48 @@ pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> D
                 ),
         );
     }
+    actions(e, order, card, "Apply order in Unity", cx)
+}
+
+fn actions(
+    e: &Editor,
+    order: Order,
+    card: Div,
+    apply: &'static str,
+    cx: &mut Context<StudioApp>,
+) -> Div {
+    let cancel = order.clone();
     card.child(label("Affects every profile that uses the shared list."))
         .child(
             row()
                 .child(
                     measured(e, "order-cancel", choice("order-cancel", "Cancel", false)).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            s.editor.profile_check.review = None;
-                            cx.notify();
+                        cx.listener(move |s, _, w, cx| {
+                            if w.is_window_active()
+                                && cx.active_window() == Some(w.window_handle())
+                                && s.editor.profile_check.review.as_ref() == Some(&cancel)
+                            {
+                                let p = &mut s.editor.profile_check;
+                                p.review = None;
+                                p.visit = Visit::default();
+                                cx.notify();
+                            }
                         }),
                     ),
                 )
                 .child(
-                    measured(
-                        e,
-                        "order-apply",
-                        choice("order-apply", "Apply order in Unity", true),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if order.accepts(s, w)
-                            && s.editor.profile_check.review.as_ref() == Some(&order)
-                        {
-                            s.editor.profile_check.review = None;
-                            s.editor.send(Operation::BuildOrder(order.clone()));
-                            cx.notify();
-                        }
-                    })),
+                    measured(e, "order-apply", choice("order-apply", apply, true)).on_click(
+                        cx.listener(move |s, _, w, cx| {
+                            if cx.active_window() == Some(w.window_handle())
+                                && order.accepts(s, w)
+                                && s.editor.profile_check.review.as_ref() == Some(&order)
+                            {
+                                s.editor.profile_check.review = None;
+                                s.editor.send(Operation::BuildOrder(order.clone()));
+                                cx.notify();
+                            }
+                        }),
+                    ),
                 ),
         )
 }
@@ -263,9 +425,10 @@ mod tests {
             {"index":1,"path":"Assets/B.unity","found":true,"dirty":false},
             {"index":2,"path":"Assets/C.unity","found":true,"dirty":false}]});
         let r = preflight::parse(&data, &scope).unwrap();
-        assert!(Order::new(&scope, &r, 0, 2).is_none());
-        assert!(Order::new(&scope, &r, 2, 3).is_none());
-        let plan = Order::new(&scope, &r, 1, 0).unwrap();
+        let visit = Visit::default();
+        assert!(Order::new(&scope, &r, 0, 2, &visit).is_none());
+        assert!(Order::new(&scope, &r, 2, 3, &visit).is_none());
+        let plan = Order::new(&scope, &r, 1, 0, &visit).unwrap();
         assert!(plan.verify(&data).is_none());
         data["scenes"][0]["path"] = json!("Assets/B.unity");
         data["scenes"][1]["path"] = json!("Assets/A.unity");

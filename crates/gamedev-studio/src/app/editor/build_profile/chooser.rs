@@ -53,6 +53,9 @@ impl Profile {
     // An explicit navigation choice always wins over the automatic jump
     // requested by an earlier Enter. Its read-only check may still finish.
     pub(super) fn show_detail(&mut self, detail: Detail, page: usize) {
+        self.all_slots = false;
+        self.review = None;
+        self.visit = order::Visit::default();
         self.detail = detail;
         self.page = page;
         self.follow_issue = false;
@@ -379,6 +382,7 @@ mod tests {
             }),
             request: Some(Arc::new(())),
             report: Some(Report {
+                inventory: None,
                 stamp: None,
                 module: true,
                 host: true,

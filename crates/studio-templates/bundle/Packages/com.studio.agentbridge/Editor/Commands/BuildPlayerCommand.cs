@@ -50,6 +50,7 @@ namespace Studio.AgentBridge
                 ["module"] = BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(bt), bt),
                 ["host"] = target != "ios" || Application.platform == RuntimePlatform.OSXEditor,
                 ["orderStamp"] = OrderStamp(settings),
+                ["sceneInventory"] = BuildSceneInclusion.Read(settings, target),
                 ["disabled"] = settings.Length - enabled.Length, ["scenes"] = scenes
             };
         }
@@ -80,9 +81,10 @@ namespace Studio.AgentBridge
 #endif
         }
 
-        [CliCommand("build_scene_order", Description = "Apply one reviewed adjacent swap in the shared Unity build scene list.")]
+        [CliCommand("build_scene_order", Description = "Review required. Apply one adjacent swap or inclusion change to the shared Unity scene list.")]
         public static object Reorder(JObject args)
         {
+            if (args["op"] != null) return BuildSceneInclusion.Apply(args);
             if (args.Count != 5 || args["from"]?.Type != JTokenType.Integer ||
                 args["to"]?.Type != JTokenType.Integer || args["stamp"]?.Type != JTokenType.String)
                 throw new CliException("Review two adjacent scenes before changing their order.");

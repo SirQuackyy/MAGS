@@ -553,23 +553,43 @@ fn scene_list(
             "Check in Unity to read the enabled order. The active scene can be excluded.",
         ));
     };
-    let mut list = div().child(label(format!(
+    let inventory = r.inventory.as_ref().filter(|i| !i.slots.is_empty() && e.profile_check.chooser.is_none());
+    if inventory.is_some() {
+        if let Some(list) = order::slots_list(e, r, active, writable, cx) {
+            return list;
+        }
+    }
+    let header = row().child(label(format!(
         "{} enabled  ·  {} disabled  ·  Last check",
         r.scenes.len(),
         r.disabled
-    )));
+    ))).child(div().flex_1())
+        .when(inventory.is_some() && e.profile_check.review.is_none(), |d| d.child(order::slots_toggle(e, cx)));
+    let mut list = div().child(header);
     if r.scenes.is_empty() {
         return list.child(label(
-            "Add a scene in Unity → File → Build Profiles → Scene List.",
+            if inventory.is_some() {
+                "Open All slots to inspect scenes excluded from this build."
+            } else {
+                "Add a scene in Unity → File → Build Profiles → Scene List."
+            },
         ));
     }
     let ready=writable && !e.busy && e.drag.is_none() && e.state["dirty"]==false && e.profile_check.request.is_none()
-        && e.save_unconfirmed==false && r.stamp.is_some() && r.scenes.iter().all(|s|s.found && !s.dirty);
+        && !e.capture && e.camera_drag.is_none() && !e.save_unconfirmed && r.stamp.is_some()
+        && r.inventory.as_ref().is_none_or(|i| i.stamp.is_some()) && r.scenes.iter().all(|s|s.found && !s.dirty);
     if let Some(notice)=e.profile_check.notice {list=list.child(label(notice));}
     if let Some(review)=e.profile_check.review.as_ref().filter(|_|ready) {
         list=list.child(order::review(e,review,cx));
     } else if writable && !ready {
-        list=list.child(label("Shared order requires a compatible, idle Unity Editor and saved scenes. Profile overrides stay in Unity."));
+        let issue = r.inventory.as_ref().and_then(|i| i.reason).unwrap_or_else(|| {
+            if r.scenes.len() == 1 {
+                "One scene is enabled. Inspect the full list in Unity or All slots."
+            } else {
+                "Shared order requires a compatible, idle Unity Editor and saved scenes. Profile overrides stay in Unity."
+            }
+        });
+        list=list.child(label(issue));
     }
     let last = (r.scenes.len() - 1) / PAGE_SIZE;
     let page = e.profile_check.page.min(last);

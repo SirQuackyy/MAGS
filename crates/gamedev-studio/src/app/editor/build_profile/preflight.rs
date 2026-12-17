@@ -33,6 +33,7 @@ pub(super) struct Scene {
 
 #[derive(Debug)]
 pub(super) struct Report {
+    pub inventory: Option<order::inventory::Inventory>,
     pub stamp: Option<String>,
     pub module: bool,
     pub host: bool,
@@ -40,7 +41,7 @@ pub(super) struct Report {
     pub scenes: Vec<Scene>,
 }
 
-fn project_scene(path: &str) -> bool {
+pub(super) fn project_scene(path: &str) -> bool {
     (path.starts_with("Assets/") || path.starts_with("Packages/"))
         && path.ends_with(".unity")
         && path.len() <= 4096
@@ -78,11 +79,17 @@ pub(super) fn parse(value: &Value, scope: &Scope) -> Option<Report> {
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    let disabled = usize::try_from(value["disabled"].as_u64()?).ok()?;
+    let inventory = match &value["sceneInventory"] {
+        Value::Null => None,
+        value => Some(order::inventory::Inventory::read(value, &scenes, disabled)?),
+    };
     Some(Report {
+        inventory,
         stamp: value["orderStamp"].as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_owned),
         module: value["module"].as_bool()?,
         host: value["host"].as_bool()?,
-        disabled: usize::try_from(value["disabled"].as_u64()?).ok()?,
+        disabled,
         scenes,
     })
 }
@@ -146,6 +153,8 @@ pub(in crate::app::editor) struct Profile {
     pub(super) issue: Option<Issue>,
     pub(super) page: usize,
     pub(super) review: Option<super::Order>,
+    pub(super) all_slots: bool,
+    pub(super) visit: order::Visit,
     pub(super) notice: Option<&'static str>,
 }
 impl Profile {
