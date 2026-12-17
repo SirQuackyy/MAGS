@@ -112,7 +112,7 @@ namespace Studio.AgentBridge
             return query;
         }
 
-        static bool Opaque(MeshRenderer renderer)
+        internal static bool Opaque(MeshRenderer renderer)
         {
             // Bound the slot count before reading a material. sharedMaterials
             // would allocate a caller-sized array even for rejected geometry.

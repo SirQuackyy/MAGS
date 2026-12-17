@@ -11,7 +11,9 @@ use std::{
 
 mod document;
 pub mod diagnostics;
+mod outline;
 mod snap;
+pub use outline::SelectionOutline;
 
 const SAVE_DIALOG_SECONDS: u64 = 120;
 const SAVE_RECOVERY_SECONDS: u64 = 12;
@@ -499,6 +501,8 @@ pub struct SelectionAxes {
     pub pivot: [f32; 2],
     pub position: [[f32; 3]; 3],
     pub local: [[f32; 2]; 3],
+    /// Optional display-only silhouette, bound to the same captured projection.
+    pub outline: Option<SelectionOutline>,
 }
 
 #[cfg(unix)]
@@ -521,8 +525,84 @@ impl SelectionAxes {
             pivot: [x, y],
             position: [[a, b, c], [d, e, f], [g, h, i]],
             local: [[j, k], [l, m], [n, o]],
+            outline: None,
         })
     }
+}
+
+#[cfg(unix)]
+fn projection_bytes(v3: bool, hello: &Value) -> Result<usize> {
+    let axes = v3 && hello["selectionAxes"] == 1;
+    let outline = &hello["selectionOutline"];
+    ensure!(
+        outline.is_null() || outline == 0 || (axes && outline == 1),
+        "Unsupported Scene outline extension"
+    );
+    Ok(if outline == 1 {
+        76 + outline::PACKET
+    } else if axes {
+        76
+    } else {
+        0
+    })
+}
+
+#[cfg(unix)]
+fn projected_selection(metadata: &[u8], game: bool) -> Option<SelectionAxes> {
+    if game {
+        return None;
+    }
+    let mut axes = SelectionAxes::decode(metadata.get(..76)?.try_into().ok()?)?;
+    if !metadata[76..].is_empty() {
+        axes.outline = SelectionOutline::decode(metadata[76..].try_into().ok()?, axes.revision);
+    }
+    Some(axes)
+}
+
+#[cfg(unix)]
+#[test]
+fn selection_outline_keeps_old_frame_offsets_and_rejects_wrong_projection() {
+    assert_eq!(projection_bytes(false, &json!({"wire":2})).unwrap(), 0);
+    assert_eq!(projection_bytes(true, &json!({"wire":3})).unwrap(), 0);
+    assert_eq!(
+        projection_bytes(true, &json!({"selectionAxes":1})).unwrap(),
+        76
+    );
+    assert_eq!(
+        projection_bytes(true, &json!({"selectionAxes":1,"selectionOutline":0})).unwrap(),
+        76
+    );
+    let current = json!({"selectionAxes":1,"selectionOutline":1});
+    assert_eq!(projection_bytes(true, &current).unwrap(), 1240);
+    assert!(projection_bytes(false, &current).is_err());
+    assert!(projection_bytes(true, &json!({"selectionOutline":1})).is_err());
+    assert!(projection_bytes(true, &json!({"selectionAxes":1,"selectionOutline":2})).is_err());
+    let mut meta = [0u8; 76 + outline::PACKET];
+    meta[0] = 7;
+    meta[76] = 7;
+    meta[84] = 1;
+    meta[92] = 20;
+    meta[98] = 20;
+    assert!(projected_selection(&meta[..76], false)
+        .unwrap()
+        .outline
+        .is_none());
+    assert!(projected_selection(&meta, true).is_none());
+    assert_eq!(
+        projected_selection(&meta, false)
+            .unwrap()
+            .outline
+            .unwrap()
+            .segments()
+            .count(),
+        3
+    );
+    meta[76] = 8;
+    let axes = projected_selection(&meta, false).unwrap();
+    assert_eq!(axes.revision, 7);
+    assert!(axes.outline.is_none());
+    meta[0] = 0;
+    assert!(projected_selection(&meta, false).is_none());
 }
 
 #[cfg(unix)]
@@ -911,6 +991,7 @@ impl EditorSession {
             open["cameraNavigation"] = json!(1);
             open["selectionAxes"] = json!(1);
             open["handleModes"] = json!(1);
+            open["selectionOutline"] = json!(1);
         }
         if requested == PreviewSize::Compact {
             open["previewSize"] = json!("960x540");
@@ -925,6 +1006,7 @@ impl EditorSession {
                 "Unsupported camera stream format"
             );
             let size = requested.negotiate(&handshake)?;
+            let projection_size = projection_bytes(v3, &handshake)?;
             let wait = Duration::from_secs(4);
             let (mut stream, _) = timeout(wait, listener.accept()).await??;
             drop(listener);
@@ -962,6 +1044,7 @@ impl EditorSession {
             };
             let receive = async {
                 let mut last = 0;
+                let mut projection = vec![0; projection_size];
                 loop {
                     let mut meta = [0; 48];
                     preview_read(stream.read_exact(&mut meta), wait, delivered, &mut gate).await?;
@@ -974,14 +1057,16 @@ impl EditorSession {
                     } else {
                         None
                     };
-                    let axes = if v3 && handshake["selectionAxes"] == 1 {
-                        let mut bytes = [0; 76];
-                        preview_read(stream.read_exact(&mut bytes), wait, delivered, &mut gate)
-                            .await?;
-                        SelectionAxes::decode(bytes)
-                    } else {
-                        None
-                    };
+                    if !projection.is_empty() {
+                        preview_read(
+                            stream.read_exact(&mut projection),
+                            wait,
+                            delivered,
+                            &mut gate,
+                        )
+                        .await?;
+                    }
+                    let axes = projected_selection(&projection, source == 1);
                     let mut pixels = vec![0; size.bytes()];
                     preview_read(stream.read_exact(&mut pixels), wait, delivered, &mut gate)
                         .await?;
