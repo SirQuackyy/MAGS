@@ -105,6 +105,56 @@ namespace Studio.AgentBridge
         }
 #endif
 
+        const string LightingVolumeName = "Studio Lighting Volume";
+        const string VolumeConflict = "Lighting Volume ownership or contents changed. Inspect the existing root in Unity.";
+
+        // Never infer ownership from a matching name or profile directory.
+        // Both the legacy command and the desktop check before any changes,
+        // then again at the object write after profile import callbacks.
+        static GameObject OwnedVolume(Scene scene, JObject spec)
+        {
+#if STUDIO_HAS_URP
+            if (spec == null) return null;
+            if (((string)spec["name"] ?? LightingVolumeName) != LightingVolumeName)
+                throw new CliException("Unexpected lighting Volume.");
+            var nodes = VolumeNodes(scene);
+            if (nodes.Length != 0)
+            {
+                LightingProof("owned-volume-", LightingSeal(nodes, true), false, VolumeConflict);
+                return nodes[0];
+            }
+#endif
+            return null;
+        }
+
+#if STUDIO_HAS_URP
+        static GameObject[] VolumeNodes(Scene scene)
+        {
+            var roots = scene.GetRootGameObjects().Where(go => go.name == LightingVolumeName).Take(2).ToArray();
+            if (roots.Length == 0) return roots;
+            var go = roots[0];
+            var volume = go.GetComponent<Volume>();
+            if (roots.Length > 1 || !volume || go.GetComponents<Component>().Length != 2 ||
+                go.transform.childCount > 0 || !volume.sharedProfile || !volume.isGlobal)
+                throw new CliException(VolumeConflict);
+            string path = AssetDatabase.GetAssetPath(volume.sharedProfile);
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase) || !File.Exists(CheckLightingPath(path)))
+                throw new CliException(VolumeConflict);
+            CheckOwner(volume);
+            return roots;
+        }
+
+        static void ConfirmVolume(Scene scene, Action<GameObject[]> verify)
+        {
+            if (scene != SceneManager.GetActiveScene() || scene.isDirty || string.IsNullOrEmpty(scene.path))
+                throw new CliException(VolumeConflict);
+            var nodes = VolumeNodes(scene);
+            verify(nodes);
+            LightingProof("owned-volume-", LightingSeal(nodes, true), true, VolumeConflict);
+        }
+#endif
+
         // Prepare the isolated asset before making the first scene edit. Both
         // the reviewed action and the legacy command use this boundary.
         static UnityEngine.Object PrepareProfile(Scene scene, JObject spec)
@@ -171,21 +221,11 @@ namespace Studio.AgentBridge
             }
 #if STUDIO_HAS_URP
             if (!(plan["volume"] is JObject spec)) return;
-            const string name = "Studio Lighting Volume";
-            if ((string)spec["name"] != name) throw new CliException("Unexpected lighting Volume.");
-            var roots = scene.GetRootGameObjects().Where(go => go.name == name).ToArray();
-            if (roots.Length > 1) throw new CliException("Resolve duplicate lighting Volume names in Unity.");
-            var existing = roots.FirstOrDefault();
-            Volume volume = null;
-            if (existing)
-            {
-                volume = existing.GetComponent<Volume>();
-                if (!volume || existing.GetComponents<Component>().Length != 2 ||
-                    existing.transform.childCount > 0 || !volume.sharedProfile || !volume.isGlobal ||
-                    !AssetDatabase.GetAssetPath(volume.sharedProfile).StartsWith(ProfileDir + "/", StringComparison.Ordinal))
-                    throw new CliException("An unrelated object uses the lighting Volume name. Inspect it in Unity.");
-                CheckOwner(volume);
-            }
+            if ((string)spec["name"] != LightingVolumeName) throw new CliException("Unexpected lighting Volume.");
+            var existing = OwnedVolume(scene, spec);
+            var volume = existing ? existing.GetComponent<Volume>() : null;
+            if (volume && !AssetDatabase.GetAssetPath(volume.sharedProfile).StartsWith(ProfileDir + "/", StringComparison.Ordinal))
+                throw new CliException(VolumeConflict);
             if (spec["enabled"]?.Type != JTokenType.Boolean) throw new CliException("Invalid lighting Volume switch.");
             if (!(bool)spec["enabled"]) return;
             string path = ProjectPaths.NormalizeAssetPath((string)spec["profilePath"]);

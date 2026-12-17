@@ -50,10 +50,28 @@ namespace Studio.AgentBridge
             return nodes.ToArray();
         }
 
+        // A scene save may run arbitrary callbacks. Compare both references and
+        // the pre-save values before authorizing later replacement. Fresh scene
+        // objects may not yet have a stable local file ID before SaveScene.
+        static Action<GameObject[]> CaptureLightingWrite(GameObject[] nodes)
+        {
+            var original = nodes.ToArray();
+            var components = original.SelectMany(n => n.GetComponents<Component>()).ToArray();
+            string values = LightingSeal(original, false);
+            return current =>
+            {
+                if (original.Any(n => !n) || components.Any(c => !c) ||
+                    !current.SequenceEqual(original) ||
+                    !current.SelectMany(n => n.GetComponents<Component>()).SequenceEqual(components) ||
+                    values != LightingSeal(current, false))
+                    throw new CliException("Lighting objects changed during save. Ownership was not assigned. Inspect Unity.");
+            };
+        }
+
         // Persist only a local proof, never tags, scripts, userData or new
         // project assets. Reopening works with the original scene GUID and
         // object IDs. Missing Library data or edits require manual review.
-        static string ProbeSeal(GameObject[] nodes)
+        static string LightingSeal(GameObject[] nodes, bool stableIds)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
@@ -66,7 +84,7 @@ namespace Studio.AgentBridge
             }
             foreach (var go in nodes)
             {
-                Identity(go);
+                if (stableIds) Identity(go);
                 writer.Write(go.name);
                 writer.Write(go.tag);
                 writer.Write(go.layer);
@@ -75,8 +93,19 @@ namespace Studio.AgentBridge
                 foreach (var component in go.GetComponents<Component>())
                 {
                     CheckOwner(component);
-                    Identity(component);
+                    if (stableIds) Identity(component);
                     writer.Write(component.GetType().FullName);
+                    if (!stableIds && component is LightProbeGroup group)
+                    {
+                        // Compare the native position array directly as well as
+                        // serialized data. Keep existing saved probe seals valid.
+                        var points = group.probePositions;
+                        writer.Write(points.Length);
+                        foreach (var p in points) { writer.Write(p.x); writer.Write(p.y); writer.Write(p.z); }
+                    }
+#if STUDIO_HAS_URP
+                    if (component is UnityEngine.Rendering.Volume volume) Identity(volume.sharedProfile);
+#endif
                     using var so = new SerializedObject(component);
                     using var prop = so.GetIterator();
                     bool first = true;
@@ -88,6 +117,16 @@ namespace Studio.AgentBridge
                         if (prop.propertyPath == "m_GameObject" || prop.propertyPath == "m_Father" ||
                             prop.propertyPath == "m_Children") continue;
                         writer.Write(prop.propertyPath);
+#if STUDIO_HAS_URP
+                        // A Volume's script is identified by the component type.
+                        // Use persistent IDs for its serialized asset references.
+                        if (component is UnityEngine.Rendering.Volume &&
+                            prop.propertyType == SerializedPropertyType.ObjectReference && prop.objectReferenceValue)
+                        {
+                            if (prop.propertyPath != "m_Script") Identity(prop.objectReferenceValue);
+                            continue;
+                        }
+#endif
                         writer.Write(prop.contentHash.ToString());
                     }
                 }
@@ -103,15 +142,21 @@ namespace Studio.AgentBridge
             var nodes = ProbeNodes(scene);
             if (nodes.Length == 0) return "";
             if (string.IsNullOrEmpty(scene.path)) throw new CliException(ProbeConflict);
-            string seal = ProbeSeal(nodes);
+            string seal = LightingSeal(nodes, true);
+            LightingProof("owned-probes-", seal, register, ProbeConflict);
+            return seal;
+        }
+
+        static void LightingProof(string prefix, string seal, bool register, string conflict)
+        {
             string dir = ProjectPaths.Root;
             foreach (string part in new[] { "Library", "AgentBridge" })
             {
                 dir = Path.Combine(dir, part);
                 if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                    throw new CliException(ProbeConflict);
+                    throw new CliException(conflict);
             }
-            string path = Path.Combine(dir, "owned-probes-" + seal);
+            string path = Path.Combine(dir, prefix + seal);
             if (register && !File.Exists(path))
             {
                 using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -120,8 +165,7 @@ namespace Studio.AgentBridge
             }
             if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                 new FileInfo(path).Length != 64 || File.ReadAllText(path) != seal)
-                throw new CliException(ProbeConflict);
-            return seal;
+                throw new CliException(conflict);
         }
 
         // A batch role may receive separate Editor processes for bounds and
