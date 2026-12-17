@@ -109,6 +109,7 @@ pub(super) enum ContextTab {
 pub(super) struct Dock {
     pub history: Vec<Tab>,
     pub visit_token: std::sync::Arc<()>,
+    pub tab_scroll: gpui::ScrollHandle,
     pub moving: Option<std::sync::Arc<()>>,
     pub context: ContextTab,
     pub tree: bool,

@@ -53,7 +53,8 @@ fn name(before: &str) -> Option<&'static str> {
 
 fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
     // A new default must yield to a pre-existing explicit assignment.
-    if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f" | "ctrl-n" | "ctrl-o" | "shift-up" | "shift-down")
+    if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f" | "ctrl-n" | "ctrl-o" | "shift-up" | "shift-down"
+        | "ctrl-shift-alt-left" | "ctrl-shift-alt-right")
         && !map.contains_key(before)
         && map.values().any(|key| key == before)
     {

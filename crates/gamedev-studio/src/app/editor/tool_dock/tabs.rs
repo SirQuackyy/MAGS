@@ -14,6 +14,15 @@ impl Tabs {
     pub(in crate::app::editor) fn is_empty(&self) -> bool {
         self.0[0].is_none()
     }
+    fn adjacent(&self, tab: Tab, right: bool) -> Option<usize> {
+        let at = self.iter().position(|v| v == tab)?;
+        let to = if right {
+            at.checked_add(1)?
+        } else {
+            at.checked_sub(1)?
+        };
+        self.0.get(to)?.map(|_| to)
+    }
     /// Place an already saved tab at its final zero-based position. No
     /// insertion, eviction, routing or mutation on an invalid destination.
     pub(in crate::app::editor) fn move_to(&mut self, tab: Tab, destination: usize) -> bool {
@@ -53,6 +62,70 @@ impl Tabs {
     }
 }
 
+impl Dock {
+    fn adjacent_tool(&self, tabs: Tabs, tab: Tab, right: bool) -> Option<usize> {
+        // The visible side pane (Hierarchy, Inputs or Codex) is independent
+        // of focus. Text-field focus is checked against the actual GPUI window.
+        if self.history.first() != Some(&tab) || self.moving.is_some() || self.scene_focus {
+            return None;
+        }
+        tabs.adjacent(tab, right)
+    }
+}
+
+impl StudioApp {
+    // The palette queries eligibility while its own text field has focus. All
+    // dispatch paths separately require a foreground main window and no modal.
+    pub(in crate::app) fn tool_tab_destination(&self, right: bool) -> Option<usize> {
+        let e = &self.editor;
+        if !self.editor_visible()
+            || e.mode != e.layouts.active
+            || self.tab == Tab::Home
+            || (self.tab == Tab::Review && !e.review_with_scene())
+            || self.diff_review.is_some()
+            || self.build_picker_open()
+            || e.capture
+            || e.drag.is_some()
+            || e.camera_drag.is_some()
+            || e.resizing.is_some()
+            || e.delete_review.is_some()
+            || e.components.field_open()
+        {
+            return None;
+        }
+        e.dock
+            .adjacent_tool(e.layouts.tools[e.mode as usize].tabs, self.tab, right)
+    }
+
+    pub(in crate::app::editor) fn tool_tab_move_focused(&self, w: &Window, right: bool) -> bool {
+        w.is_window_active()
+            && self.editor.windows.main == Some(w.window_handle())
+            && self.focus.is_focused(w)
+            && self.editor_unobstructed()
+            && self.tool_tab_destination(right).is_some()
+    }
+
+    pub(in crate::app::editor) fn move_tool_tab(&mut self, right: bool, cx: &mut Context<Self>) {
+        if !self.editor_unobstructed()
+            || self.editor.windows.main.is_none()
+            || self.editor.windows.main != cx.active_window()
+        {
+            return;
+        }
+        let Some(to) = self.tool_tab_destination(right) else {
+            return;
+        };
+        let e = &mut self.editor;
+        if e.layouts.tools[e.mode as usize].tabs.move_to(self.tab, to) {
+            e.dock.tab_scroll.scroll_to_item(to);
+            // Layout-only Undo owns the prior order. No tool navigation,
+            // window geometry, Scene focus or Unity history is changed.
+            e.save_layout();
+            cx.notify();
+        }
+    }
+}
+
 impl Serialize for Tabs {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.iter().map(|tab| nav::meta(tab).id))
@@ -83,7 +156,10 @@ pub(in crate::app::editor) fn strip(
     if tabs.is_empty() {
         return None;
     }
-    let mut strip = shell::strip().id("layout-tool-tabs").overflow_x_scroll();
+    let mut strip = shell::strip()
+        .id("layout-tool-tabs")
+        .track_scroll(&e.dock.tab_scroll)
+        .overflow_x_scroll();
     for tab in tabs.iter() {
         let measure = |button: gpui::Stateful<gpui::Div>, _remove: bool| {
             #[cfg(debug_assertions)]
@@ -115,6 +191,16 @@ pub(in crate::app::editor) fn strip(
                         .py_1()
                         .cursor_pointer()
                         .child(routes::title(tab))
+                        .when(current == tab, |button| {
+                            let labels = [false, true]
+                                .into_iter()
+                                .filter(|right| tabs.adjacent(tab, *right).is_some())
+                                .map(|right| shortcuts::label(Command::MoveToolTab(right)))
+                                .collect::<Vec<_>>();
+                            button.when(!labels.is_empty(), |b| {
+                                b.tooltip(crate::app::perf::tip(labels.join("\n")))
+                            })
+                        })
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if !valid(app, w, cx, mode, tabs, &visit) {
@@ -177,6 +263,71 @@ fn valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_key_disabled_for_scene_focus_drag_stale_visit_and_an_unpinned_tool() {
+        let mut dock = Dock::default();
+        let mut tabs = Tabs::default();
+        for tab in [Tab::Lighting, Tab::Materials, Tab::Workspace] {
+            assert!(tabs.set(tab, true));
+        }
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Lighting, true), None);
+        dock.visit(Tab::Lighting);
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Lighting, true), Some(1));
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Lighting, false), None);
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Materials, false), None);
+        dock.select_scene();
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Lighting, true), None);
+        dock.visit(Tab::Materials);
+        dock.moving = Some(Arc::new(()));
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Materials, true), None);
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Materials, false), None);
+        dock.moving = None;
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Materials, true), Some(2));
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Materials, false), Some(0));
+        dock.visit(Tab::Workspace);
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Workspace, true), None);
+        assert!(tabs.set(Tab::Workspace, false));
+        assert_eq!(dock.adjacent_tool(tabs, Tab::Workspace, false), None);
+        assert_eq!(
+            tabs.iter().collect::<Vec<_>>(),
+            [Tab::Lighting, Tab::Materials]
+        );
+    }
+
+    #[test]
+    fn tab_key_moves_exactly_one_place_without_wrapping_or_dropping_a_neighbor() {
+        let mut tabs = Tabs::default();
+        for tab in nav::ALL
+            .iter()
+            .copied()
+            .filter(|t| !matches!(t, Tab::Home | Tab::Lane(_)))
+            .take(6)
+        {
+            assert!(tabs.set(tab, true));
+            let pages = tabs.iter().collect::<Vec<_>>();
+            for (from, active) in pages.iter().copied().enumerate() {
+                for right in [false, true] {
+                    let mut moved = tabs;
+                    let mut expected = pages.clone();
+                    let to = if right {
+                        (from + 1 < pages.len()).then_some(from + 1)
+                    } else {
+                        from.checked_sub(1)
+                    };
+                    assert_eq!(moved.adjacent(active, right), to);
+                    if let Some(n) = to {
+                        assert!(moved.move_to(active, n));
+                        expected.swap(from, n);
+                        assert_eq!(moved.iter().collect::<Vec<_>>(), expected);
+                        assert_eq!(moved.adjacent(active, !right), Some(from));
+                        assert!(moved.move_to(active, from));
+                    }
+                    assert_eq!(moved, tabs);
+                }
+            }
+        }
+    }
+
     #[test]
     fn move_only_an_existing_tab_preserving_every_other_saved_neighbor() {
         let pages: Vec<_> = nav::ALL

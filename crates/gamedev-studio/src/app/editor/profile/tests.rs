@@ -343,3 +343,34 @@ fn music_layer_keys_respect_older_profiles_and_explicit_swaps() {
     assert!(parse(br#"{"w":"shift-down","shift-down":"w"}"#).is_some());
     assert!(parse(br#"{"w":"shift-down","shift-down":"shift-down"}"#).is_none());
 }
+
+#[test]
+fn tab_key_chords_have_one_owner_and_preserve_older_profile_assignments() {
+    for (right, raw, fallback) in [
+        (false, "ctrl-shift-alt-left", "ctrl-alt-left"),
+        (true, "ctrl-shift-alt-right", "ctrl-alt-right"),
+    ] {
+        let cmd = Command::MoveToolTab(right);
+        assert_eq!(REGISTRY.iter().filter(|r| r.0 == cmd || r.2 == raw).count(), 1);
+        assert!(REGISTRY.iter().any(|r| r.0 == cmd && r.2 == raw));
+        let mut key = Keystroke::parse(raw).unwrap();
+        assert_eq!(command_chord(&key).as_deref(), Some(raw));
+        key.modifiers.shift = false;
+        assert_eq!(command_chord(&key).as_deref(), Some(fallback));
+        if cfg!(target_os = "macos") {
+            key.modifiers.control = false;
+            key.modifiers.platform = true;
+            key.modifiers.shift = true;
+            assert_eq!(command_chord(&key).as_deref(), Some(raw));
+        }
+        let mut previous = Remaps::from([("w".into(), raw.to_owned())]);
+        assert!(valid(&previous));
+        assert_eq!(owner(&previous, raw), Some("w"));
+        assert_eq!(binding(&previous, raw), "");
+        previous.insert(raw.into(), "alt-f10".into());
+        assert!(valid(&previous));
+        assert_eq!(owner(&previous, "alt-f10"), Some(raw));
+        previous.insert(raw.into(), fallback.into());
+        assert!(!valid(&previous));
+    }
+}
