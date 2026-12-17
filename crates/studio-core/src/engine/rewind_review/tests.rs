@@ -312,6 +312,18 @@ async fn evidence(s: &Studio, rx: &EventRx, reset: bool, dags: usize) {
 
 async fn successful(root: &Path) {
     let (s, rx, cp, plan) = seed(root).await;
+    assert!(!s
+        .clone()
+        .rewind_reviewed_if(plan.clone(), || false)
+        .await
+        .unwrap());
+    tokio::task::yield_now().await;
+    assert!(s.executing.lock().is_empty());
+    assert!(s.db.meta_get(&plan.history_key()).unwrap().is_none());
+    evidence(&s, &rx, false, 0).await;
+    let reviewed = Arc::new(s.review_rewind(&cp).unwrap());
+    assert!(reviewed.as_ref() == plan.as_ref());
+    let plan = reviewed;
     let (first, duplicate) = tokio::join!(
         s.clone().rewind_reviewed(plan.clone()),
         s.clone().rewind_reviewed(plan.clone())

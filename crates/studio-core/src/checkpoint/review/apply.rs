@@ -61,7 +61,12 @@ impl Review {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn publish(&self, fresh: &Self) -> Result<()> {
+        self.publish_if(fresh, || true).map(|_| ())
+    }
+
+    pub(crate) fn publish_if(&self, fresh: &Self, allowed: impl FnOnce() -> bool) -> Result<bool> {
         ensure!(
             self == fresh && self.blocked.is_none(),
             "Restore review is stale or blocked."
@@ -92,6 +97,12 @@ impl Review {
         let prepared = bounded(&staged, MAX_INDEX)?;
         self.verify_files(false)?;
         self.original(&repo)?;
+        // A slow review can outlive the project visit that confirmed it.
+        // Ask once, after locking and verifying files but before the first
+        // durable write. After that boundary finish and verify the receipt.
+        if !allowed() {
+            return Ok(false);
+        }
         // Do not overwrite either ref. A second click, a lost acknowledgment
         // and a different restore in this checkout must all stop here.
         let marker = repo.blob(self.recovery.as_bytes())?;
@@ -144,7 +155,8 @@ impl Review {
             "MAGS reviewed checkpoint restore",
         )?;
         refs.commit()?;
-        self.verify_installed()
+        self.verify_installed()?;
+        Ok(true)
     }
 
     pub(crate) fn verify_installed(&self) -> Result<()> {

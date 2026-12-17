@@ -349,3 +349,40 @@ fn restore_review_reopens_only_the_exact_retained_commit_and_never_masks_a_pendi
         b"checkpoint bytes\n"
     );
 }
+
+#[test]
+fn restore_review_departure_before_publication_preserves_index_and_allows_new_inspection() {
+    let (project, cp) = fixture(true);
+    let root = project.path();
+    let shown = sample(root, &cp);
+    let repo = Repository::open(&cp.worktree).unwrap();
+    let index = repo.path().join("index");
+    let initial = (
+        fs::read(&index).unwrap(),
+        Handle::from_path(&index).unwrap(),
+    );
+    let mut reached = false;
+    let published = shown
+        .publish_if(&sample(root, &cp), || {
+            // The predicate is evaluated only after the final Git locks and
+            // checkout validation. No receipt may already have been recorded.
+            reached = true;
+            assert!(missing_ref(&repo, &shown.pending) && missing_ref(&repo, &shown.recovery));
+            false
+        })
+        .unwrap();
+    assert!(reached && !published);
+    assert!(missing_ref(&repo, &shown.pending) && missing_ref(&repo, &shown.recovery));
+    assert_eq!(current(&cp.worktree), shown.head);
+    assert_eq!(fs::read(&index).unwrap(), initial.0);
+    assert!(Handle::from_path(&index).unwrap() == initial.1);
+    assert_eq!(
+        fs::read(cp.worktree.join(A)).unwrap(),
+        b"later task bytes\n"
+    );
+    assert!(cp.worktree.join("later note.txt").is_file());
+    assert!(!cp.worktree.join("new note.txt").exists());
+    let reviewed = sample(root, &cp);
+    assert_eq!(reviewed.blocked, None);
+    assert!(reviewed == shown);
+}
