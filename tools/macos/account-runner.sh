@@ -26,11 +26,20 @@ case "${1:-status}" in
     plutil -insert RunAtLoad -bool YES "$tmp"
     plutil -insert KeepAlive -bool YES "$tmp"
     plutil -insert ThrottleInterval -integer 15 "$tmp"
-    plutil -insert ProcessType -string Background "$tmp"
+    # The background QoS clamp propagates to the relay and Unity. With
+    # concurrent compilers that can delay a heartbeat for several minutes.
+    plutil -insert ProcessType -string Standard "$tmp"
     plutil -insert LimitLoadToSessionType -string Aqua "$tmp"
     plutil -lint "$tmp"
     if [[ -e "$plist" || -L "$plist" ]]; then
-      [[ ! -L "$plist" ]] && cmp -s "$tmp" "$plist" || { echo "Existing runner configuration differs" >&2; exit 1; }
+      [[ -f "$plist" && ! -L "$plist" ]] || exit 1
+      if ! cmp -s "$tmp" "$plist"; then
+        # Only upgrade the exact managed legacy file. Leave custom jobs alone.
+        plutil -replace ProcessType -string Background "$tmp"
+        cmp -s "$tmp" "$plist" || { echo "Existing runner configuration differs" >&2; exit 1; }
+        plutil -replace ProcessType -string Standard "$tmp"
+        mv "$tmp" "$plist"
+      fi
     else
       mv "$tmp" "$plist"
     fi

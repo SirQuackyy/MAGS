@@ -215,17 +215,42 @@ pub fn command() -> Result<bool> {
                         .write_all(token.as_bytes())?;
                     announced = true;
                 }
-                let mut retire = SessionHost::identity(&root) != pinned
-                    || studio_core::config::account_migration_held(&root);
-                if pinned.is_some() && !retire && std::time::Instant::now() >= next_check {
+                let permanent = || SessionHost::identity(&root) != pinned
+                    || studio_core::config::account_migration_held(&root)
+                    || std::fs::read(f.with_extension("drain")).ok().as_deref()==Some(token.as_bytes());
+                if pinned.is_some() && !permanent() && std::time::Instant::now() >= next_check {
                     next_check=std::time::Instant::now()+Duration::from_secs(40);
                     if preflight(&b,&root).await.is_ok() {verified=std::time::Instant::now();}
-                    retire = verified.elapsed() >= Duration::from_secs(120);
                 }
-                if retire || std::fs::read(f.with_extension("drain")).ok().as_deref() == Some(token.as_bytes()) {
-                    let drain = Drain::wait(&b).await?;
+                if permanent() {
+                    let drain=Drain::wait(&b).await?;
                     drain.commit();
                     break;
+                }
+                if pinned.is_some() && verified.elapsed()>=Duration::from_secs(120) {
+                    // Sleep, congestion or a service outage can outlast the
+                    // heartbeat deadline while an Editor is still working.
+                    // Keep the admission barrier and the project lease, but
+                    // keep probing this same verified account during the wait.
+                    let mut guard=Drain(vec![],false);
+                    s.start_drain()?;
+                    guard.0.push(s.clone());
+                    loop {
+                        if permanent() || s.drained() {
+                            while !s.drained() { tokio::time::sleep(Duration::from_secs(1)).await; }
+                            guard.commit();
+                            return Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                        if !permanent() && preflight(&b,&root).await.is_ok() && !permanent() {
+                            verified=std::time::Instant::now();
+                            next_check=verified+Duration::from_secs(40);
+                            // Dropping an uncommitted drain restores only the
+                            // original scheduler. Live turns stay attached.
+                            drop(guard);
+                            break;
+                        }
+                    }
                 }
                 if !s.draining() {
                     host.tick(&root)

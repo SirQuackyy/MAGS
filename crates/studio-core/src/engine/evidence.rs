@@ -158,7 +158,7 @@ impl Studio {
         ))?;
         let row = self.db.idea(idea)?.context("Missing workflow")?;
         let tasks = self.db.tasks(idea)?;
-        super::qa_hold::require_clear(&tasks)?;
+        let followup=self.checked_followup(idea)?;
         let mut refs = std::collections::BTreeMap::new();
         for (node, _, _) in &tasks {
             ensure!(
@@ -187,7 +187,7 @@ impl Studio {
         );
         let mut outputs = self.db.meta_prefixed(&format!("output-v1:{idea}:"))?;
         outputs.sort();
-        let sources = planning::digest(&(
+        let mut sources = planning::digest(&(
             row.blueprint,
             self.execution_plan(idea)?,
             &refs,
@@ -195,6 +195,7 @@ impl Studio {
             &reviews,
             outputs,
         ))?;
+        if let Some(f)=followup {sources=planning::digest(&(sources,f))?;}
         Ok(Inputs {
             branch,
             base,
@@ -230,6 +231,7 @@ impl Studio {
         initial: &Inputs,
     ) -> Result<String> {
         let head = clean_candidate(c)?;
+        if let Some(f)=self.checked_followup(id)? {ensure!(head==f.head,"Merged tree differs from reviewed QA correction");}
         let repo = Repository::open(&self.paths.root)?;
         ensure!(
             rev(&repo, &c.branch)? == head

@@ -3,6 +3,27 @@
 use super::*;
 use std::sync::atomic::Ordering;
 impl Studio {
+    pub(super) fn can_reattach(&self, id: &str, nodes: &[crate::dag::TaskNode]) -> Result<bool> {
+        if !nodes.iter().any(|t| matches!(t.status,TaskStatus::Ready|TaskStatus::Pending))
+            || nodes.iter().any(|t| matches!(t.status,TaskStatus::Running|TaskStatus::Failed|TaskStatus::Cancelled))
+            || self.running.lock().iter().any(|(i,_)|i == id)
+            || self.executing.lock().contains(id)
+            || self.can_automate().is_err() || self.capacity_waiting()
+            || self.budget.blocks_idea(id) || self.ensure_open_workflow(id).is_err()
+            || self.db.manually_paused(id,None)? || self.main_merge_commit(id).is_some()
+            || self.db.meta_get("account-auto-hold")?.as_deref()==Some("yes")
+            || self.check_declared_dependencies(id).is_err() {
+            return Ok(false);
+        }
+        let (assets,_) = self.satisfied_assets(id)?;
+        for t in self.load_dag(id)?.ready_workers(&assets, &HashSet::new()) {
+            if !self.db.manually_paused(id,Some(&t))? && self.input_wait(id,&t).is_none()
+                && self.db.worker_resource(id,&t)?.is_none_or(|(_,ms)|ms<=crate::db::now_ms()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub fn draining(&self) -> bool {
         self.draining.load(Ordering::Acquire)
     }
@@ -231,11 +252,14 @@ impl Studio {
                 || self.db.manually_paused(&id,None)? || self.budget.blocks_idea(&id)
                 || crate::models::auto_merge_blocked(&self.db,&id)
                 || !self.qa_allows_automatic_merge(&id) || self.require_upstream_merges(&id).is_err()
-                || self.verified(&id).is_err() { continue; }
+                { continue; }
+            let Ok(proof) = self.verified(&id) else { continue; };
             let tasks = self.db.tasks(&id)?;
             if qa_hold::require_clear(&tasks).is_err() { continue; }
             let nodes = tasks.into_iter().map(|(node,_,_)| node).collect::<Vec<_>>();
-            let clean = gitops::tracked_changes(&self.paths.root)?.is_empty();
+            // Sync constantly changes Studio reports and activity files. Apply
+            // the same staged/overlap checks here and under the writer lock.
+            let clean = gitops::preserve_worktree(&self.paths.root,proof.inputs.base.parse()?,proof.head.parse()?).is_ok();
             if !autopilot::should_auto_merge(&nodes,&policy,clean)
                 || !self.executing.lock().insert(id.clone()) { continue; }
             let _slot = self.executing_reservation(&id);

@@ -154,3 +154,5 @@ pub mod devlog;
 pub use roles::Role;
 
 pub mod coordination;
+
+mod journal_merge;

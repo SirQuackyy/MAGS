@@ -305,6 +305,7 @@ impl Studio {
         let mut required = Required::default();
         let row = self.db.idea(id)?.context("Missing workflow")?;
         let bp = row.blueprint;
+        let followup=if task.is_none() {self.checked_followup(id)?} else {None};
         let mut generated = BTreeSet::new();
         let mut qa = false;
         if let Some(bp) = bp.as_ref() {
@@ -337,6 +338,13 @@ impl Studio {
                         && t.name == format!("new {} tests", t.kind)
                     {
                         generated.insert(t.kind.as_str());
+                        continue;
+                    }
+                    if let Some(f)=followup.as_ref(){
+                        ensure!(f.head==head,"Test bindings are for a different revision");
+                        let names=f.bindings.get(&t.name).context("Missing follow-up test")?;
+                        required.names.entry(t.kind.clone()).or_default().extend(names.iter().cloned());
+                        if f.deferred.contains(&t.name){required.external.insert(t.name.clone());}
                         continue;
                     }
                     // Built-in upgrades request full suites; other explicit

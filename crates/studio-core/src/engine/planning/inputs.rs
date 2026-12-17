@@ -33,7 +33,13 @@ impl Studio {
                 n.status == TaskStatus::Done && !self.db.manually_paused(idea, Some(&k))?,
                 "task {k} incomplete"
             );
-            ensure!(n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n), "no committed output for {k}");
+            if !n.role.needs_worktree() && !crate::coordination::admission::needs_doc_checkout(n) {
+                // A completed read-only planning dependency has a Studio
+                // record, not a Git commit. Still validate its prerequisites.
+                ensure!(k != task, "no committed output for {k}");
+                stack.extend(n.deps.iter().cloned());
+                continue;
+            }
             let last = cp
                 .iter()
                 .filter(|c| c.task_id == k)

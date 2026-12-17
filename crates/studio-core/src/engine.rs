@@ -47,6 +47,7 @@ mod dispatch;
 mod parallel_tasks;
 mod evidence;
 mod qa_hold;
+mod followup;
 mod slots;
 mod project_graph;
 mod verification;
@@ -1479,7 +1480,16 @@ impl Studio {
                 continue;
             }
             match autopilot::idea_outcome(row.gate, &tasks, merge_done, executing) {
-                Outcome::InProgress => {}
+                Outcome::InProgress => {
+                    // A remote retry may commit after resume_incomplete() ran.
+                    // Rejoin the original DAG. execute() reserves the workflow
+                    // before dispatch, and reserve_task fences each worker.
+                    if row.gate==GateState::Approved && !executing && !merge_done
+                        && self.can_reattach(&idea, &tasks)? {
+                        self.log(Level::Info,"scheduler",format!("{idea} · continuing pending tasks from saved checkpoints"));
+                        tokio::spawn(self.clone().execute(idea.clone()));
+                    }
+                }
                 Outcome::NeedsHuman(why) => {
                     if row.gate!=GateState::AwaitingApproval {needs_human.push(format!("{idea}: {why}"));}
                 }
@@ -2128,8 +2138,12 @@ impl Studio {
                     let (source,_)=self.task_checkout(idea,dn)?;
                     let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
                     if source==wt {
-                        anyhow::ensure!(worktree::git(&wt,&["rev-parse","HEAD"])?.trim()==branch,
-                            "Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.");
+                        let tip=worktree::git(&wt,&["rev-parse","HEAD"])?;
+                        if tip.trim()!=branch {
+                            self.verify_legacy_resume(idea,&node,&wt,&branch,tip.trim())
+                                .context("Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.")?;
+                            upstream.push(format!("Resuming the saved output for {task_id} at {}. Inspect existing artifacts and finish only missing evidence. Never repeat generation or payment.",tip.trim()));
+                        }
                     }else{
                         let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
                         if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
@@ -2623,7 +2637,7 @@ impl Studio {
         let prepared=(||->Result<_>{
             let tasks = self.db.tasks(idea)?;
             anyhow::ensure!(tasks.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
-            qa_hold::require_clear(&tasks)?;
+            self.checked_followup(idea)?;
             let c=self.worktrees.candidate(idea)?;
             self.prepare_private(idea,&c)?;
             let repo=git2::Repository::open(&self.paths.root)?;

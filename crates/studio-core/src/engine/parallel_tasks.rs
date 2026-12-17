@@ -5,6 +5,40 @@ use std::fs;
 use std::io::Write;
 
 impl Studio {
+    // Before per-task branches a role could save this task's output
+    // and then lose the reply. Do not accept an arbitrary descendant.
+    pub(super) fn verify_legacy_resume(&self, idea:&str, node:&TaskNode, wt:&Path, dep:&str, tip:&str)->Result<()> {
+        use anyhow::ensure;
+        let points=self.db.checkpoints(idea)?;
+        let mut own=points.iter().filter(|c|c.task_id==node.id);
+        let after=own.clone().max_by_key(|c|c.step).context("No saved task result")?;
+        let before=own.find(|c|c.step+1==after.step).context("Missing task start")?;
+        ensure!(before.label.starts_with("before ") && after.label.starts_with("after ") &&
+            after.state["status"]=="Completed", "Not a completed turn");
+        let repo=git2::Repository::open(wt)?;
+        ensure!(repo.state()==git2::RepositoryState::Clean &&
+            repo.head()?.shorthand()?==worktree::role_branch(idea,node.role) &&
+            worktree::git(wt,&["status","--porcelain","--untracked-files=all"])?.is_empty(),"Checkout changed");
+        for (c,expected) in [(before,dep),(after,tip)] {
+            let snap=repo.find_commit(c.commit_oid.parse()?)?;
+            ensure!(c.worktree.canonicalize()?==wt.canonicalize()? && repo.refname_to_id(&c.ref_name)?==snap.id()
+                && snap.parent_count()==1 && snap.parent_id(0)?.to_string()==expected
+                && snap.tree_id()==snap.parent(0)?.tree_id(),"Checkpoint changed");
+        }
+        let output=repo.find_commit(tip.parse()?)?;
+        ensure!(output.parent_count()==1 && output.parent_id(0)?.to_string()==dep,"Unrelated task commits");
+        let changes=repo.diff_tree_to_tree(Some(&output.parent(0)?.tree()?),Some(&output.tree()?),None)?;
+        let guard=crate::guard::WriteGuard::new(node.role,Some(idea));
+        for d in changes.deltas() {
+            for file in [d.old_file(),d.new_file()] {
+                let p=file.path().and_then(Path::to_str).context("Invalid output path")?;
+                ensure!(matches!(file.mode(), git2::FileMode::Blob | git2::FileMode::Unreadable)
+                    && forge::gate_allows(&guard,idea,&[],p), "Output outside the role: {p}");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn task_checkout(&self,idea:&str,node:&TaskNode)->Result<(PathBuf,String)> {
         let name=WorktreeManager::task_name(idea,node.role,&node.id);
         if self.db.meta_get(&format!("task-tree:{idea}:{}",node.id))?.as_deref()==Some(&name) {
