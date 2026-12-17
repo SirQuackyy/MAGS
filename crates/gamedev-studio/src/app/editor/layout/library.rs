@@ -832,6 +832,26 @@ mod tests {
         assert_eq!(Shelf::load(&p).unwrap(), renamed);
     }
     #[test]
+    fn named_layout_never_rotates_an_externally_changed_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("named.json");
+        let side = path.with_extension("json.bak");
+        let empty = Shelf::load(&path).unwrap();
+        let mut next = empty.clone();
+        next.rows.push(Snapshot::new("Studio".into(), Layouts::default()));
+        empty.commit(&path, &next).unwrap();
+        let opened = Shelf::load(&path).unwrap();
+        let primary = fs::read(&path).unwrap();
+        let external = [fs::read(&side).unwrap(), vec![b'\n']].concat();
+        fs::write(&side, &external).unwrap();
+        next.rows[0].name = "Movement".into();
+        assert!(opened.commit(&path, &next).is_err());
+        assert_eq!(fs::read(&path).unwrap(), primary);
+        assert_eq!(fs::read(&side).unwrap(), external);
+        Shelf::load(&path).unwrap().commit(&path, &next).unwrap();
+        assert_eq!(Shelf::load(&path).unwrap().rows, next.rows);
+    }
+    #[test]
     fn named_recovery_retains_exact_original_and_refuses_an_unreviewed_change() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("named.json");

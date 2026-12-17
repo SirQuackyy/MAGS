@@ -10,15 +10,21 @@ use std::{
     path::Path,
 };
 
+#[cfg(test)]
+mod durability;
+
 type Hash = [u8; 32];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Source {
     #[default]
     New,
-    Current(Hash),
+    // Rotation will replace the backup too. A stale window must own the
+    // exact bytes (or observed absence) of both publications.
+    Current(Hash, Option<Hash>),
     Backup(Option<Hash>, Hash),
     Damaged(Hash),
+    BackupBlocked,
     Blocked,
 }
 
@@ -32,6 +38,7 @@ impl Source {
             Self::Damaged(_) => {
                 Some("File damaged. Reset keeps the damaged file and uses defaults.")
             }
+            Self::BackupBlocked => Some("Loaded the layout. Its backup cannot be verified. Preserve the backup separately before reloading."),
             Self::Blocked => Some("Unreadable or newer format. Left untouched."),
             _ => None,
         }
@@ -132,7 +139,13 @@ fn backup<T: Preference>(path: &Path) -> Result<Option<(T, Hash)>> {
 fn inspect<T: Preference>(path: &Path, raw: Option<&[u8]>) -> Result<(T, Source)> {
     if let Some(b) = raw {
         if let Some(value) = decode::<T>(b)? {
-            return Ok((value, Source::Current(hash(b))));
+            // Keep the valid primary usable even if another process wrote a
+            // newer or damaged backup. Block publication over that sidecar.
+            let source = match backup::<T>(path) {
+                Ok(copy) => Source::Current(hash(b), copy.map(|(_, digest)| digest)),
+                Err(_) => Source::BackupBlocked,
+            };
+            return Ok((value, source));
         }
     }
     if let Some((value, digest)) = backup::<T>(path)? {
@@ -156,35 +169,61 @@ fn sync_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn publish(path: &Path, data: &[u8], replace: bool) -> Result<()> {
+fn require_source<T: Preference>(path: &Path, expected: Source) -> Result<()> {
+    ensure!(
+        read::<T>(path)?.1 == expected,
+        "Layout or backup changed. Reload before saving."
+    );
+    Ok(())
+}
+
+fn publish(
+    path: &Path,
+    data: &[u8],
+    replace: bool,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| anyhow!("Missing preferences directory"))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
+    #[cfg(test)]
+    durability::point(path, "written");
     tmp.as_file().sync_all()?;
+    #[cfg(test)]
+    durability::point(path, "synced");
+    // Re-read after staging, while holding the cooperative writer lock.
+    check()?;
     if replace {
         tmp.persist(path)?;
     } else {
         tmp.persist_noclobber(path)?;
     }
-    sync_dir(dir)
+    #[cfg(test)]
+    durability::point(path, "installed");
+    sync_dir(dir)?;
+    #[cfg(test)]
+    durability::point(path, "durable");
+    ensure!(
+        bytes(path, data.len())?.as_deref() == Some(data),
+        "Saved layout changed. Reload before saving."
+    );
+    Ok(())
 }
 
-fn rotate<T: Preference>(path: &Path, b: &[u8]) -> Result<()> {
-    // Validate any existing sidecar before replacement. Never overwrite
-    // another format, a link or an unverified file at the backup name.
-    let exists = backup::<T>(path)?.is_some();
+fn rotate<T: Preference>(path: &Path, b: &[u8], expected: Source) -> Result<Hash> {
+    let exists = matches!(expected, Source::Current(_, Some(_)));
     let copy = Backup {
         version: 1,
         sha256: checksum(b),
         json: std::str::from_utf8(b)?.into(),
     };
-    publish(
-        &path.with_extension("json.bak"),
-        &serde_json::to_vec(&copy)?,
-        exists,
-    )
+    let encoded = serde_json::to_vec(&copy)?;
+    publish(&path.with_extension("json.bak"), &encoded, exists, || {
+        require_source::<T>(path, expected)
+    })?;
+    Ok(hash(&encoded))
 }
 
 struct LayoutLock(fs::File);
@@ -226,7 +265,8 @@ pub(super) fn commit<T: Preference>(
 ) -> Result<(T, Source)> {
     next.validate()?;
     ensure!(
-        expected != Source::Blocked && expected.repairable() == repair,
+        !matches!(expected, Source::Blocked | Source::BackupBlocked)
+            && expected.repairable() == repair,
         "Review layout recovery before saving"
     );
     let data = serde_json::to_vec_pretty(next)?;
@@ -245,32 +285,48 @@ pub(super) fn commit<T: Preference>(
         expected == current,
         "Layouts changed. Reload before saving."
     );
+    let mut checked = current;
+    let mut backup_hash = match current {
+        Source::Backup(_, h) | Source::Current(_, Some(h)) => Some(h),
+        _ => None,
+    };
+    let damaged = path.with_extension("json.damaged");
     if let Some(b) = &old {
         if repair {
             // Never discard or overwrite the user's damaged original.
-            let damaged = path.with_extension("json.damaged");
             match bytes(&damaged, T::LIMIT)? {
                 Some(prior) => ensure!(prior == *b, "A different damaged copy is already kept"),
-                None => publish(&damaged, b, false)?,
+                None => publish(&damaged, b, false, || require_source::<T>(path, current))?,
             }
-        } else {
-            if b == &data {
-                return Ok((previous, current));
-            }
-            rotate::<T>(path, b)?;
+        } else if b != &data {
+            backup_hash = Some(rotate::<T>(path, b, current)?);
+            checked = Source::Current(hash(b), backup_hash);
         }
     }
-    ensure!(bytes(path, T::LIMIT)? == old, "Layout changed during save");
-    if repair {
-        ensure!(read::<T>(path)?.1 == expected, "Recovery copy changed");
+    if old.as_ref() != Some(&data) {
+        publish(path, &data, old.is_some(), || {
+            if repair && old.is_some() {
+                ensure!(
+                    bytes(&damaged, T::LIMIT)? == old,
+                    "Damaged layout copy changed"
+                );
+            }
+            require_source::<T>(path, checked)
+        })?;
     }
-    publish(path, &data, old.is_some())?;
-    if current == Source::New {
-        // The first confirmed save also needs a recoverable copy, but never
-        // publish unconfirmed data as a fallback before the primary exists.
-        rotate::<T>(path, &data)?;
+    if backup_hash.is_none() {
+        // First publication can be interrupted after the primary was saved.
+        // An explicit unchanged save completes the missing backup without
+        // replacing that primary or publishing unconfirmed settings.
+        backup_hash = Some(rotate::<T>(
+            path,
+            &data,
+            Source::Current(hash(&data), None),
+        )?);
     }
-    Ok((previous, Source::Current(hash(&data))))
+    let saved = Source::Current(hash(&data), backup_hash);
+    require_source::<T>(path, saved)?;
+    Ok((previous, saved))
 }
 
 #[cfg(all(test, unix))]

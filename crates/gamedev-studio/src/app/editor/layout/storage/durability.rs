@@ -1,0 +1,272 @@
+//! Exercise the real writer using only new temporary files. A child running
+//! this exact Rust test exits without unwinding or dropping its writer lock.
+//! No crash hooks or environment switches exist in a desktop build.
+use super::*;
+use std::{cell::RefCell, env, path::PathBuf, process::Command};
+
+const CHILD: &str = "MAGS_LAYOUT_DURABILITY_CHILD";
+const EXIT: i32 = 73;
+const PREFIX: &str = "mags-layout-durability-";
+const STAGES: [&str; 4] = ["written", "synced", "installed", "durable"];
+const PRIMARY: &str = "layouts.json";
+const BACKUP: &str = "layouts.json.bak";
+const DAMAGED: &str = "layouts.json.damaged";
+
+enum Fault {
+    Exit,
+    Replace(PathBuf, Vec<u8>),
+}
+thread_local! {
+    static TEST: RefCell<Option<(String,String,Fault)>> = const {RefCell::new(None)};
+}
+
+fn arm(file: &str, stage: &str, fault: Fault) {
+    TEST.with(|active| {
+        assert!(active
+            .replace(Some((file.to_owned(), stage.to_owned(), fault)))
+            .is_none())
+    });
+}
+
+pub(super) fn point(path: &Path, stage: &str) {
+    TEST.with(|active| {
+        let mut armed = active.borrow_mut();
+        if !armed.as_ref().is_some_and(|(name, at, _)| {
+            path.file_name().and_then(|s| s.to_str()) == Some(name.as_str()) && at == stage
+        }) {
+            return;
+        }
+        match armed.take().unwrap().2 {
+            Fault::Exit => std::process::exit(EXIT),
+            Fault::Replace(target, bytes) => fs::write(target, bytes).unwrap(),
+        }
+    });
+}
+
+fn seed(path: &Path) -> Layouts {
+    let mut value = Layouts::default();
+    value.write(path, false).unwrap();
+    value.active = Mode::Playtest;
+    value.write(path, false).unwrap();
+    value
+}
+
+fn children(scenario: &str) -> [&'static str; 2] {
+    match scenario {
+        "first" => [PRIMARY, BACKUP],
+        "update" => [BACKUP, PRIMARY],
+        "repair" => [DAMAGED, PRIMARY],
+        _ => panic!("Unknown publication"),
+    }
+}
+
+fn stop_during(spec: &str) {
+    let parts: Vec<_> = spec.split('/').collect();
+    let [scenario, file, stage] = parts.as_slice() else {
+        panic!("Missing phase")
+    };
+    assert!(children(scenario).contains(file) && STAGES.contains(stage));
+    let dir = env::current_dir().unwrap().canonicalize().unwrap();
+    assert_eq!(
+        dir.parent().unwrap(),
+        env::temp_dir().canonicalize().unwrap()
+    );
+    assert!(dir
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with(PREFIX));
+    assert_eq!(dir.read_dir().unwrap().count(), 0);
+    let folder = dir.join("preferences");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(PRIMARY);
+    let mut value = if *scenario == "first" {
+        Layouts::default()
+    } else {
+        seed(&path)
+    };
+    if *scenario == "repair" {
+        fs::write(&path, b"{").unwrap();
+        value = Layouts::load(&path);
+        assert!(value.source.repairable());
+    } else {
+        value.active = Mode::Review;
+    }
+    arm(file, stage, Fault::Exit);
+    value.write(&path, *scenario == "repair").unwrap();
+    panic!("Missed expected process exit")
+}
+
+#[test]
+fn layout_publication_process_exit_and_restart() {
+    if let Ok(spec) = env::var(CHILD) {
+        return stop_during(&spec);
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::layout_publication_process_exit_and_restart");
+    for scenario in ["first", "update", "repair"] {
+        for file in children(scenario) {
+            for stage in STAGES {
+                let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+                let spec = format!("{scenario}/{file}/{stage}");
+                let run = Command::new(env::current_exe().unwrap())
+                    .current_dir(dir.path())
+                    .args(["--exact", test.as_str(), "--test-threads=1"])
+                    .env(CHILD, &spec)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    run.status.code(),
+                    Some(EXIT),
+                    "Expected test process exit at {spec}, got {}",
+                    String::from_utf8_lossy(&run.stdout)
+                );
+                let path = dir.path().join("preferences").join(PRIMARY);
+                let installed = matches!(stage, "installed" | "durable");
+                let mut value = Layouts::load(&path);
+                let copy = backup::<Layouts>(&path).unwrap().map(|(v, _)| v.active);
+                let primary = fs::read(&path).ok();
+                let damage = fs::read(path.with_extension("json.damaged")).ok();
+                match scenario {
+                    "first" => {
+                        let has_primary = file == BACKUP || installed;
+                        assert_eq!(primary.is_some(), has_primary, "{spec}");
+                        assert_eq!(
+                            copy,
+                            (file == BACKUP && installed).then_some(Mode::Review),
+                            "{spec}"
+                        );
+                        assert_eq!(
+                            value.active,
+                            if has_primary {
+                                Mode::Review
+                            } else {
+                                Mode::Studio
+                            },
+                            "{spec}"
+                        );
+                        assert_eq!(value.source == Source::New, !has_primary, "{spec}");
+                    }
+                    "update" => {
+                        assert_eq!(
+                            copy,
+                            Some(if file == BACKUP && !installed {
+                                Mode::Studio
+                            } else {
+                                Mode::Playtest
+                            }),
+                            "{spec}"
+                        );
+                        assert_eq!(
+                            value.active,
+                            if file == PRIMARY && installed {
+                                Mode::Review
+                            } else {
+                                Mode::Playtest
+                            },
+                            "{spec}"
+                        );
+                    }
+                    _ => {
+                        assert_eq!(value.active, Mode::Studio, "{spec}");
+                        assert_eq!(copy, Some(Mode::Studio), "{spec}");
+                        assert_eq!(
+                            damage,
+                            (file == PRIMARY || installed).then(|| b"{".to_vec()),
+                            "{spec}"
+                        );
+                        let needs_repair = file == DAMAGED || !installed;
+                        assert_eq!(
+                            primary.as_deref() == Some(b"{".as_slice()),
+                            needs_repair,
+                            "{spec}"
+                        );
+                        assert_eq!(value.source.repairable(), needs_repair, "{spec}");
+                    }
+                }
+                // Restart is read-only. The fixture explicitly elects repair
+                // or save only after independently checking both generations.
+                if value.source.repairable() {
+                    assert!(value.write(&path, false).is_err(), "{spec}");
+                    assert_eq!(fs::read(&path).unwrap(), b"{");
+                    value.write(&path, true).unwrap();
+                } else {
+                    value.write(&path, false).unwrap();
+                    if let Some(old) = primary {
+                        assert_eq!(fs::read(&path).unwrap(), old, "{spec}");
+                    }
+                }
+                assert_eq!(Layouts::load(&path), value, "{spec}");
+                assert!(backup::<Layouts>(&path).unwrap().is_some(), "{spec}");
+                assert!(!value.source.repairable());
+                assert_ne!(value.source, Source::Blocked);
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_backup_is_refused_on_load_and_again_after_temp_sync() {
+    for phase in ["before", BACKUP, PRIMARY] {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(PRIMARY);
+        let mut value = seed(&path);
+        let old = fs::read(&path).unwrap();
+        let backup = d.path().join(BACKUP);
+        let replacement = [fs::read(&backup).unwrap(), vec![b'\n']].concat();
+        if phase == "before" {
+            fs::write(&backup, &replacement).unwrap();
+        } else {
+            arm(
+                phase,
+                "synced",
+                Fault::Replace(backup.clone(), replacement.clone()),
+            );
+        }
+        value.active = Mode::Review;
+        assert!(value.write(&path, false).is_err(), "{phase}");
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert_eq!(fs::read(&backup).unwrap(), replacement);
+        let mut current = Layouts::load(&path);
+        assert_eq!(current.active, Mode::Playtest);
+        current.active = Mode::Review;
+        current.write(&path, false).unwrap();
+        assert_eq!(Layouts::load(&path), current);
+    }
+}
+
+#[test]
+fn externally_changed_primary_during_staging_is_preserved_even_after_rotation() {
+    for target in [PRIMARY, BACKUP] {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(PRIMARY);
+        let mut value = seed(&path);
+        let replacement = [fs::read(&path).unwrap(), vec![b'\n']].concat();
+        arm(
+            target,
+            "synced",
+            Fault::Replace(path.clone(), replacement.clone()),
+        );
+        value.active = Mode::Review;
+        assert!(value.write(&path, false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+    }
+}
+
+#[test]
+fn broken_backup_keeps_valid_primary_visible_and_requires_explicit_recovery() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(PRIMARY);
+    seed(&path);
+    let existing = fs::read(&path).unwrap();
+    fs::write(d.path().join(BACKUP), b"unknown").unwrap();
+    let mut value = Layouts::load(&path);
+    assert_eq!(value.active, Mode::Playtest);
+    assert_eq!(value.source, Source::BackupBlocked);
+    value.active = Mode::Review;
+    assert!(value.write(&path, false).is_err());
+    assert!(value.write(&path, true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), existing);
+    assert_eq!(fs::read(d.path().join(BACKUP)).unwrap(), b"unknown");
+}

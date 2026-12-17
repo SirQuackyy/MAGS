@@ -139,8 +139,11 @@ fn interrupted_rotation_lost_primary_bad_checksum_and_repair_race() {
     let side = p.with_extension("json.bak");
     let backup = json!({"version":1,"sha256":<sha2::Sha256 as sha2::Digest>::digest(&old).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         "json":std::str::from_utf8(&old).unwrap()});
-    fs::write(&side, backup.to_string()).unwrap();
-    assert_eq!(Layouts::load(&p), prefs);
+    fs::write(&side, format!("{backup}\n")).unwrap();
+    let reread = Layouts::load(&p);
+    assert_eq!(wire(&reread), wire(&prefs));
+    assert_ne!(reread.source, prefs.source);
+    assert!(prefs.write(&p, false).is_err());
     fs::remove_file(&p).unwrap();
     let mut recovered = Layouts::load(&p);
     assert_eq!(recovered.active, Mode::Review);
