@@ -95,7 +95,7 @@ impl StudioApp {
             || b.staging.is_some() || b.compare.recovery_busy()
             || matches!(b.save, Save::Working(..))
             || matches!(b.save, Save::Failed(err) if err.needs_inspection())
-            || b.download.busy()
+            || b.transfer_busy()
             || plan.as_ref().is_some_and(|shown| !b.save.current(shown))
             || lab && (self.backend.studio().is_some() || e.connected)
         {

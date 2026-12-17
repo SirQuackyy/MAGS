@@ -23,6 +23,7 @@ pub(super) struct Browser {
     staging: Option<Arc<()>>,
     staged: Option<studio_core::gitops::inspection::recovery::resolve::Staged>,
     download: lfs::Download,
+    transfers: lfs::Transfers,
     save: save_point::Save,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
@@ -50,10 +51,14 @@ impl Browser {
         self.checking = None;
     }
 
+    fn transfer_busy(&self) -> bool {
+        self.download.busy() || self.transfers.pending()
+    }
+
     pub(super) fn ready_for_pointer(&self) -> bool {
         self.archive.is_none()
             && self.checking.is_none()
-            && !self.download.busy()
+            && !self.transfer_busy()
             && self.staging.is_none()
             && !self.compare.recovery_busy()
     }
@@ -383,7 +388,7 @@ impl StudioApp {
             || browser.view != 3
             || browser.lost_pointer
             || browser.checking.is_some()
-            || browser.download.busy()
+            || browser.transfer_busy()
             || e.repo_pending
             || e.repo_checked.is_none()
         {
@@ -582,7 +587,7 @@ impl StudioApp {
                 panel = self.lfs_panel(panel, pointer, cx);
                 if e.repo_browser.checking.is_none()
                     && !e.repo_pending
-                    && !e.repo_browser.download.busy()
+                    && !e.repo_browser.transfer_busy()
                 {
                     panel = panel.child(
                         div()
