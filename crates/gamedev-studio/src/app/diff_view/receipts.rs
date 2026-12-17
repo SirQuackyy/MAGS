@@ -25,7 +25,77 @@ fn details(head: &str, run: &CheckedRun) -> String {
     text
 }
 
-pub(super) fn badges(target: &CheckedMerge) -> gpui::Div {
+/// A selection always refers to one rendered check, even when multiple runs
+/// of the same stage have identical labels. Never key an action by row alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    generation: u64,
+    checked_ms: i64,
+    base: String,
+    head: String,
+    pub(super) index: usize,
+    run: CheckedRun,
+}
+
+impl Selection {
+    fn current(
+        &self,
+        generation: u64,
+        checked_ms: i64,
+        base: &str,
+        head: &str,
+        checks: &[CheckedRun],
+    ) -> bool {
+        self.generation == generation
+            && self.checked_ms == checked_ms
+            && self.base == base
+            && self.head == head
+            && checks.get(self.index) == Some(&self.run)
+    }
+
+    fn available(&self, review: &ReviewUi) -> bool {
+        let Some(Ok(target)) = &review.target else {
+            return false;
+        };
+        !review.busy
+            && !review.rechecking
+            && !review.confirm_discard
+            && review.confirm_revert.is_none()
+            && matches!(&review.diff, Load::Ready(diff) if diff.head == self.head && diff.base == self.base)
+            && self.current(
+                review.generation,
+                target.checked_ms,
+                &target.base,
+                &target.head,
+                &target.checks,
+            )
+    }
+
+    fn handle(&self, app: &mut StudioApp, copy: bool, cx: &mut Context<StudioApp>) {
+        let (Some(studio), Some(review)) = (app.backend.studio(), app.diff_review.as_mut()) else {
+            return;
+        };
+        if !review.owner.ptr_eq(&Arc::downgrade(&studio)) || !self.available(review) {
+            return;
+        }
+        let expanded = review.inspected_run.as_ref() == Some(self);
+        if copy {
+            if expanded {
+                let text = format!("{}\nProject {}", details(&self.head, &self.run), self.base);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+        } else {
+            review.inspected_run = (!expanded).then(|| self.clone());
+            cx.notify();
+        }
+    }
+}
+
+pub(super) fn badges(
+    target: &CheckedMerge,
+    review: &ReviewUi,
+    cx: &mut Context<StudioApp>,
+) -> gpui::Div {
     let mut strip = div().min_w_0().flex().flex_wrap().items_center().gap_1();
     if target.checks.is_empty() {
         return strip.child(
@@ -37,13 +107,82 @@ pub(super) fn badges(target: &CheckedMerge) -> gpui::Div {
         );
     }
     for (index, run) in target.checks.iter().enumerate() {
-        strip = strip.child(
-            chip(label(run), OK)
-                .id(("review-receipt", index))
-                .tooltip(crate::app::perf::tip(details(&target.head, run))),
-        );
+        let selected = Selection {
+            generation: review.generation,
+            checked_ms: target.checked_ms,
+            base: target.base.clone(),
+            head: target.head.clone(),
+            index,
+            run: run.clone(),
+        };
+        let active = review.inspected_run.as_ref() == Some(&selected);
+        let arrow = if active { "▴" } else { "▾" };
+        let badge = chip(format!("{}  {arrow}", label(run)), OK)
+            .id(("review-receipt", index))
+            .tooltip(crate::app::perf::tip(details(&target.head, run)));
+        strip = strip.child(if selected.available(review) {
+            badge
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(PANEL2)))
+                .on_click(cx.listener(move |app, _, _, cx| selected.handle(app, false, cx)))
+        } else {
+            badge
+        });
     }
     strip
+}
+
+fn digest_row(id: &'static str, title: &'static str, value: &str) -> gpui::Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w(px(92.))
+                .flex_shrink_0()
+                .text_color(rgb(MUTED))
+                .child(title),
+        )
+        .child(
+            div()
+                .id(id)
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_color(rgb(TEXT))
+                .tooltip(crate::app::perf::tip(value.to_owned()))
+                .child(value.to_owned()),
+        )
+}
+
+pub(super) fn expanded(
+    target: &CheckedMerge,
+    review: &ReviewUi,
+    cx: &mut Context<StudioApp>,
+) -> Option<gpui::Div> {
+    let chosen = review
+        .inspected_run
+        .as_ref()
+        .filter(|s| s.available(review))?;
+    let run = target.checks.get(chosen.index)?;
+    let copy = chosen.clone();
+    let close = chosen.clone();
+    Some(div().w_full().min_w_0().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL))
+        .child(div().flex().items_center().flex_wrap().gap_2()
+            .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT)).child(format!("{} receipt", run.stage)))
+            .child(button("receipt-copy","Copy details",ACCENT)
+                .tooltip(crate::app::perf::tip("Copy the result, exact revisions and file hashes. Excludes paths and log contents."))
+                .on_click(cx.listener(move |app,_,_,cx|copy.handle(app,true,cx))))
+            .child(button("receipt-collapse","Hide",MUTED)
+                .on_click(cx.listener(move |app,_,_,cx|close.handle(app,false,cx)))))
+        .child(digest_row("receipt-project","Project",&target.base))
+        .child(digest_row("receipt-head","Candidate",&target.head))
+        .child(digest_row("receipt-editor","Editor SHA-256",&run.editor_sha256))
+        .child(digest_row("receipt-log","Log SHA-256",&run.log_sha256))
+        .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row("receipt-results","Test SHA-256",sha))))
 }
 
 #[cfg(test)]
@@ -73,5 +212,35 @@ mod tests {
             assert_eq!(label(&run), format!("{stage} · 12 passed"));
             assert!(details(&head, &run).contains(&"d".repeat(64)));
         }
+    }
+
+    #[test]
+    fn inspector_pins_the_painted_attempt_and_its_position_even_when_labels_match() {
+        let run = CheckedRun {
+            stage: "Compile".into(),
+            result: "Passed".into(),
+            editor_sha256: "a".repeat(64),
+            log_sha256: "b".repeat(64),
+            results_sha256: None,
+        };
+        let selected = Selection {
+            generation: 9,
+            checked_ms: 34,
+            base: "base".into(),
+            head: "checked".into(),
+            index: 1,
+            run: run.clone(),
+        };
+        let mut rows = vec![run.clone(), run];
+        assert!(selected.current(9, 34, "base", "checked", &rows));
+        assert!(!selected.current(10, 34, "base", "checked", &rows));
+        assert!(!selected.current(9, 35, "base", "checked", &rows));
+        assert!(!selected.current(9, 34, "moved", "checked", &rows));
+        assert!(!selected.current(9, 34, "base", "other", &rows));
+        assert!(!selected.current(9, 34, "base", "checked", &rows[..1]));
+        rows[1].log_sha256 = "c".repeat(64);
+        assert!(!selected.current(9, 34, "base", "checked", &rows));
+        rows.reverse();
+        assert!(selected.current(9, 34, "base", "checked", &rows));
     }
 }

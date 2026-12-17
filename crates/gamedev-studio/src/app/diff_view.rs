@@ -62,6 +62,7 @@ pub struct ReviewUi {
     generation: u64,
     diff: Load<Arc<ReviewDiff>>,
     target: Option<Result<studio_core::engine::CheckedMerge, String>>,
+    inspected_run: Option<receipts::Selection>,
     sel: usize,
     group: Option<KindGroup>,
     split: bool,
@@ -105,6 +106,7 @@ impl ReviewUi {
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
             "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
+            "inspectedRun":self.inspected_run.as_ref().map(|selection| selection.index),
             "runChecks":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.checks.iter()
                 .map(|r| serde_json::json!({"head":t.head,"stage":r.stage,"result":r.result,"log":r.log_sha256}))
                 .collect::<Vec<_>>()),
@@ -474,6 +476,7 @@ impl StudioApp {
             generation: 0,
             diff: Load::Loading,
             target: None,
+            inspected_run: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -511,6 +514,7 @@ impl StudioApp {
             generation: 0,
             diff: Load::Loading,
             target: None,
+            inspected_run: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -572,6 +576,7 @@ impl StudioApp {
         rv.raw_yaml.clear();
         rv.diff = Load::Loading;
         rv.target = None;
+        rv.inspected_run = None;
         rv.full.clear();
         rv.image_mode = Default::default();
         rv.model_view = Default::default();
@@ -1066,6 +1071,7 @@ impl StudioApp {
             Err(e) => {
                 r.discard_error = Some(format!("{e:#}"));
                 r.target = None;
+                r.inspected_run = None;
                 r.retryable = false;
             }
         }
@@ -1074,7 +1080,7 @@ impl StudioApp {
 
     pub(super) fn cancel_diff_review(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = &mut self.diff_review {
-            if !std::mem::take(&mut r.confirm_discard) && r.confirm_revert.take().is_none() {
+            if !std::mem::take(&mut r.confirm_discard) && r.confirm_revert.take().is_none() && r.inspected_run.take().is_none() {
                 self.diff_review = None;
             }
             cx.notify();
@@ -1168,6 +1174,7 @@ impl StudioApp {
                                         && studio.can_recheck_finished_merge(&idea).is_ok()
                                         && studio.checked_merge_target(&idea).is_err();
                                     review.target = Some(Err(e.to_string()));
+                                    review.inspected_run = None;
                                 }
                             }
                         }
@@ -1244,7 +1251,8 @@ impl StudioApp {
                                 .child(div().text_color(rgb(MUTED)).child("←"))
                                 .child(div().id("review-candidate").tooltip(crate::app::perf::tip(t.head.clone()))
                                     .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head)))
-                                .child(receipts::badges(t)),
+                                .child(receipts::badges(t, rv, cx))
+                                .when_some(receipts::expanded(t, rv, cx), |row, panel| row.child(panel)),
                             Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
                                 .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
                             Err(reason) => {
