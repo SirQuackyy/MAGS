@@ -599,7 +599,7 @@ impl Browser {
     }
     #[cfg(debug_assertions)]
     pub(super) fn lab_audio_source(&self, cx: &gpui::App) -> (Option<String>, &'static str, f32, f32, usize) {
-        let name = self.chosen.as_ref().filter(|it| it.source == "Tool output").map(|it| it.name());
+        let name = self.chosen.as_ref().filter(|it| it.source == "Music stems").map(|it| it.name());
         let (kind, duration, state) = self.viewer.as_ref().map(|v| v.read(cx).review_sample()).unwrap_or(("none",0.,0.));
         (name, kind, duration, state, self.files.len())
     }
@@ -2989,17 +2989,32 @@ impl StudioApp {
 // present, is resolved against the current project's database, never inferred
 // from a filename or from the last submission shown by another workspace.
 impl StudioApp {
-    pub(in crate::app) fn inspect_tool_files(
-        &mut self,
+    pub(in crate::app) fn tool_result_click(
+        &self,
         files: Vec<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        self.inspect_tool_files_at(files, None, cx)
+        source: &'static str,
+    ) -> impl Fn(&mut Self, &gpui::ClickEvent, &mut Window, &mut Context<Self>) + use<> {
+        let root = self.output_root();
+        let studio = self.backend.studio().as_ref().map(Arc::downgrade);
+        move |app, _, _, cx| {
+            let current = app.backend.studio();
+            if root.is_some() && root == app.output_root()
+                && match (&studio, current) {
+                    (Some(original), Some(current)) => original.ptr_eq(&Arc::downgrade(&current)),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                app.inspect_tool_files_at(files.clone(), None, source, cx);
+            }
+        }
     }
+
     pub(in crate::app) fn inspect_tool_files_at(
         &mut self,
         files: Vec<PathBuf>,
         selected: Option<usize>,
+        source: &'static str,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.output_root() else {
@@ -3030,7 +3045,7 @@ impl StudioApp {
             list.push(Item {
                 root: root.clone(),
                 rel,
-                source: "Tool output",
+                source,
                 review: None,
             });
         }

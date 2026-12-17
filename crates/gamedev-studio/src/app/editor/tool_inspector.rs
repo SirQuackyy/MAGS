@@ -357,7 +357,7 @@ impl StudioApp {
                             && (source != PanelOutput::Material
                                 || selected == app.current_material_channel())
                         {
-                            app.inspect_tool_files_at(files.clone(), selected, cx)
+                            app.inspect_tool_files_at(files.clone(), selected, source.label(), cx)
                         }
                     } else {
                         app.show_outputs(None, cx)

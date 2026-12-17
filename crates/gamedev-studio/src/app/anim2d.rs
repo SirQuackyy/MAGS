@@ -425,7 +425,7 @@ impl StudioApp {
                     if self.editor_visible() && !files.is_empty(){
                         let sequence=files.clone();
                         detail=detail.child(button("inspect-sprites","Compare animation frames",ACCENT)
-                            .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(sequence.clone(),cx))));
+                            .on_click(cx.listener(self.tool_result_click(sequence, "2D animation"))));
                     }
                     let mut strip = div().flex().flex_wrap().gap_1();
                     for (i, f) in files.iter().enumerate() {

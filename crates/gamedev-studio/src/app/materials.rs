@@ -480,7 +480,7 @@ impl StudioApp {
                 let files=std::iter::once(set.preview.clone()).chain(set.files.iter().map(|(_,f)|f.clone())).collect::<Vec<_>>();
                 div().flex().flex_col().gap_2().child(div().flex().gap_2().child(div().rounded_md().overflow_hidden().child(img(set.preview.clone()).w(px(230.)).h(px(230.)))).child(maps))
                     .when(self.editor_visible(),|d|d.child(button("material-inspect","Inspect sphere and texture maps",ACCENT)
-                        .on_click(cx.listener(move|s,_,_,cx|s.inspect_tool_files(files.clone(),cx)))))
+                        .on_click(cx.listener(self.tool_result_click(files, "Material preview")))))
             }
         };
         let can_save = self.materials.albedo.is_some() && self.materials.busy.is_none();

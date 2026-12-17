@@ -144,7 +144,7 @@ impl super::StudioApp {
             return;
         }
         self.music_stop();
-        self.inspect_tool_files_at(current.files, current.focus, cx);
+        self.inspect_tool_files_at(current.files, current.focus, "Music stems", cx);
     }
 }
 

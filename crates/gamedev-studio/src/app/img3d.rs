@@ -212,7 +212,7 @@ impl StudioApp {
             if let Some(m) = &j.outputs.model {
                 let files = std::iter::once(std::path::PathBuf::from(m)).chain(j.outputs.thumbnails.iter().map(std::path::PathBuf::from)).collect::<Vec<_>>();
                 actions = actions.child(chip(m.clone(), MUTED)).when(self.editor_visible(), |d| d.child(button(("inspect-model", i as u64), "Inspect 3D", ACCENT)
-                    .on_click(cx.listener(move |s,_,_,cx| s.inspect_tool_files(files.clone(),cx)))));
+                    .on_click(cx.listener(self.tool_result_click(files, "Image to 3D")))));
             }
             if let Some(id) = j.review_id {
                 actions = actions.child(button(("i3-rv", i as u64), "Open review", OK).on_click(cx.listener(move |this, _, _, cx| {

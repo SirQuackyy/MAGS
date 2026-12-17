@@ -103,7 +103,7 @@ impl StudioApp {
             .child(
                 button("inspect-draft", "Inspect all 7 files  ↗", ACCENT).on_click(cx.listener(
                     move |app, _, _, cx| {
-                        app.inspect_tool_files_at(paths.clone(), Some(selected), cx)
+                        app.inspect_tool_files_at(paths.clone(), Some(selected), "Material maps", cx)
                     },
                 )),
             );

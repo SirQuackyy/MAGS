@@ -323,7 +323,7 @@ impl StudioApp {
                     detail=detail.child(button("inspect-boards","Browse storyboard shots",ACCENT)
                         .on_click(cx.listener(move|s,_,_,cx| {
                             if s.cutscene_action(&board_source).is_some() && board_source.matches_disk() {
-                                s.inspect_tool_files(boards.clone(),cx);
+                                s.inspect_tool_files_at(boards.clone(), None, "Storyboard shots", cx);
                             }
                         })));
                 }
@@ -364,7 +364,7 @@ impl StudioApp {
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 if app.cutscene_action(&source).is_none() || !source.matches_disk() { return; }
                                                 if let Some(files) = app.cutscene_ui.sheet.as_ref().and_then(|r| r.files(&snapshot, i)) {
-                                                    app.inspect_tool_files_at(files, Some(i), cx);
+                                                    app.inspect_tool_files_at(files, Some(i), "Storyboard shots", cx);
                                                 }
                                             })))
                                     })
@@ -439,7 +439,7 @@ impl StudioApp {
                         .on_click(cx.listener(move|s,_,_,cx| {
                             if s.cutscene_action(&sheet_source).is_some() && sheet_source.matches_disk()
                                 && s.cutscene_ui.sheet.as_ref().is_some_and(|r| r.sheet == sheet) {
-                                s.inspect_tool_files(vec![sheet.clone()],cx);
+                                s.inspect_tool_files_at(vec![sheet.clone()], None, "Lip sync", cx);
                             }
                         }))));
             }
