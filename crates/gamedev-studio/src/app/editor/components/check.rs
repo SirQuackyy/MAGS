@@ -3,6 +3,7 @@
 use super::ui::catalog::Spot;
 use super::*;
 mod find;
+mod nested;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WeakEntity,
@@ -18,6 +19,7 @@ fn marked(root: &Path) -> bool {
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && root.canonicalize().ok().as_deref() == Some(root)
         && (std::env::var_os("MAGS_COMPONENT_FIND").is_none() || find::marked(root))
+        && (std::env::var_os("MAGS_COMPONENT_NESTED").is_none() || nested::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -456,7 +458,11 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
     let find = std::env::var_os("MAGS_COMPONENT_FIND")
         .map(|_| std::env::var("MAGS_COMPONENT_FIND"))
         .transpose()?;
-    let source_name = if let Some(target) = &find {
+    let nested = std::env::var_os("MAGS_COMPONENT_NESTED").is_some();
+    let source_name = if nested {
+        ensure!(!write && !keys && find.is_none() && nested::marked(&root));
+        "Board"
+    } else if let Some(target) = &find {
         ensure!(
             !write
                 && !keys
@@ -516,7 +522,8 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 || find
                     .as_deref()
                     .is_some_and(|target| !find::twins(&e.rows, target))
-                || rows.next().is_some()
+                || (nested && !nested::boards(&e.rows, &id))
+                || (!nested && rows.next().is_some())
                 || !session.validate().is_ok_and(|h| !h.is_playing)
             {
                 return None;
@@ -577,6 +584,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if nested {
+        return nested::run(&test, cx).await;
+    }
     if let Some(target) = find {
         return find::run(&test, cx, &target).await;
     }

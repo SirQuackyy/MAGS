@@ -769,6 +769,18 @@ impl Cards<'_> {
             };
             let exact = match (_tag, label) {
                 ("component-read", "Light") => Some("component-read-light"),
+                ("component-read", "Mesh Renderer" | "MeshRenderer") => {
+                    Some("component-read-renderer")
+                }
+                ("property-browse", _)
+                    if _action["nested"]["index"].as_u64().is_some_and(|index| {
+                        index < 12
+                            && e.components.data["detail"]["properties"][index as usize]["path"]
+                                == "m_Materials"
+                    }) =>
+                {
+                    Some("property-browse-materials")
+                }
                 ("component-read", "Universal Additional Camera Data") => {
                     Some("component-read-camera-data")
                 }
