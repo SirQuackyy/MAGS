@@ -1,5 +1,6 @@
 //! Projection of the bounded Editor snapshot. All commands still target an
 //! Editor ID and revision. Labels and indices are only for presentation.
+mod group;
 use super::shell::{col, control, label, row, strip};
 use super::*;
 use crate::widgets::{InputEvent, TextInput};
@@ -67,6 +68,7 @@ pub(super) struct Hierarchy {
     frame_after_select: Option<u64>,
     pending_select: Option<String>,
     limited: bool,
+    snapshot: u64,
 }
 
 fn key(v: &Value) -> &str {
@@ -75,6 +77,7 @@ fn key(v: &Value) -> &str {
 
 impl Hierarchy {
     pub(super) fn rebuild(&mut self, rows: &[Value], limited: bool) {
+        self.snapshot = self.snapshot.wrapping_add(1);
         // Capture the highlighted ID from the previous snapshot. A reordered
         // result list must never turn Enter into selecting a different object.
         let highlighted = self
@@ -426,7 +429,7 @@ impl Editor {
         {
             return;
         }
-        let active = key(&self.state["selection"]);
+        let active = group::primary(&self.state);
         if let Some(i) = self.tree.navigate(cmd, active) {
             let id = self.tree.nodes[i].id.clone();
             self.choose_row(&id, false);
@@ -785,7 +788,7 @@ impl StudioApp {
                 w.focus(&owner, cx)
             }
         }
-        let active = key(&e.state["selection"]);
+        let active = group::primary(&e.state);
         if active != tree.last_selection {
             tree.last_selection = active.to_owned();
             tree.scene_cursor = None;
@@ -803,6 +806,8 @@ impl StudioApp {
             .unwrap_or_default();
         let filtering = !query.trim().is_empty();
         let visible = tree.visible(query);
+        let snapshot = tree.snapshot;
+        let group_ticket = Arc::new(group::Ticket::new(&e.state, query, &visible));
         let toolbar = tree_toolbar(e, visible.len(), cx);
         let mut list = div()
             .id("scene-tree")
@@ -837,6 +842,7 @@ impl StudioApp {
             let object = &e.rows[i];
             let id = key(object).to_owned();
             let second = id.clone();
+            let ticket = group_ticket.clone();
             let indent = if filtering { 0 } else { node.depth.min(12) };
             let branch = node.branch && !filtering && !id.is_empty();
             let folded = tree.folded.contains(&id);
@@ -848,6 +854,7 @@ impl StudioApp {
                     .pl(px(2. + indent as f32 * 10.))
                     .pr_1()
                     .h(px(23.))
+                    .when(group::contains(&e.state, &id), |d| d.bg(rgb(0x203e6d)))
                     .when(!id.is_empty() && active == id, |d| d.bg(rgb(0x2858c9)))
                     .when(cursor, |d| d.border_1().border_color(rgb(0x98baff)))
                     .hover(|d| d.bg(rgb(0x394963)))
@@ -873,7 +880,9 @@ impl StudioApp {
                             .min_w_0()
                             .h_full()
                             .when(!id.is_empty(), |d| d.cursor_pointer())
-                            .tooltip(crate::app::perf::tip(node.path.clone()))
+                            .tooltip(crate::app::perf::tip(if e.state["groupSelection"] == 1 {
+                                format!("{}  ·  Ctrl/Cmd to toggle  ·  Shift for range", node.path)
+                            } else { node.path.clone() }))
                             .child(if object["prefab"] == true {
                                 "◇"
                             } else {
@@ -893,6 +902,13 @@ impl StudioApp {
                                 }
                                 e.focus_hierarchy();
                                 e.tree.scene_cursor = None;
+                                let keys = ev.modifiers();
+                                if keys.shift || keys.platform || keys.control {
+                                    if snapshot != e.tree.snapshot { return; }
+                                    e.group_click(&ticket, &id, keys, cx);
+                                    cx.notify();
+                                    return;
+                                }
                                 if e.tree.search.is_some() {
                                     e.tree.close_search();
                                     if let Some(index) = e.rows.iter().position(|r| key(r) == id) {
