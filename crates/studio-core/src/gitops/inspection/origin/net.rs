@@ -138,10 +138,10 @@ pub(super) fn preview(
     ahead: Option<usize>,
 ) -> Result<Option<Vec<OriginChange>>, OriginIssue> {
     use OriginIssue::*;
-    if plan.local != plan.cached || !ahead.is_some_and(|n| n > 0) {
+    if !ahead.is_some_and(|n| n > 0) {
         return Ok(None);
     }
-    let old = Oid::from_str(&plan.cached).map_err(|_| Unsupported)?;
+    let old = Oid::from_str(&plan.local).map_err(|_| Unsupported)?;
     let tree = |id| {
         source
             .repo

@@ -1,6 +1,6 @@
 """Check the real Transfer preview against a fresh, private bare sibling.
 
-Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact]
+Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact] [--pull]
 Each commit is created independently with Git plumbing. Neither the fixture nor
 the desktop runs a Git transport, fetch, checkout or push.
 """
@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import subprocess
 
 
@@ -18,9 +19,11 @@ def need(ok, why):
         raise ValueError(why)
 
 
-def verify(data, base, first, last, origin, refresh=False, impact=False):
+def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
+    if pull_project is not None:
+        need(impact and re.fullmatch('[a-f0-9]{64}', pull_project), 'Invalid project identity or missing Pull proof')
     lines = [line for line in data.splitlines() if line.startswith('MAGS_ORIGIN_')]
     need(len(lines) == (12 if refresh else 8) and all(line.startswith('MAGS_ORIGIN_INPUT ') for line in lines),
          'Incomplete or failed origin replay')
@@ -29,6 +32,9 @@ def verify(data, base, first, last, origin, refresh=False, impact=False):
                    ahead=None, recent=None, summary=None)
     observed = dict(initial, tip=last, ahead=2, recent=[[last, 'Beacon'], [first, 'Ferry']],
                     summary='2 new commits at origin')
+    if pull_project is not None:
+        initial["cached"] = last
+        observed.update(cached=last, ahead=0, recent=[], summary="Origin matched the cached ref")
     if impact:
         def blob(data):
             return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
@@ -36,6 +42,10 @@ def verify(data, base, first, last, origin, refresh=False, impact=False):
         observed["net"] = dict(title="Modified    Beacon.txt", count=1, cachedTransfer=False,
                                 before=[0o100644, blob(b"Pier")], after=[0o100644, blob(b"Beacon")],
                                 evidence="File — staged and working edits at risk", warn=True)
+    if pull_project is not None:
+        observed["net"].update(cachedTransfer=True, pull=dict(
+            project=pull_project, branch="pier", local=base, origin=last,
+            commits=2, deleted=0, risks=1, cachedDelta=False))
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
     if refresh:
@@ -58,8 +68,7 @@ def manifest(root):
     return ans
 
 
-def run(binary, out, refresh=False, impact=False):
-    binary = binary.resolve(strict=True)
+def fixture(out, pull=False):
     out = out.resolve()
     out.mkdir(mode=0o700)
     home, root, bare = out/'home', out/'Workspace', out/'origin.git'
@@ -85,15 +94,19 @@ def run(binary, out, refresh=False, impact=False):
         args = ['-p', parent] if parent else []
         return git(folder, 'commit-tree', tree, *args, '-m', title)
 
-    git(root, 'init', '-b', 'pier')
-    git(bare, 'init', '--bare', '-b', 'pier')
+    git(root, 'init', '--template=', '-b', 'pier')
+    git(bare, 'init', '--template=', '--bare', '-b', 'pier')
     base = commit(root, 'Pier')
     need(base == commit(bare, 'Pier'), 'Fixture commits must share the same exact base')
     first = commit(bare, 'Ferry', base)
     last = commit(bare, 'Beacon', first)
     git(bare, 'update-ref', 'refs/heads/pier', last)
     git(root, 'update-ref', 'refs/heads/pier', base)
-    git(root, 'update-ref', 'refs/remotes/origin/pier', base)
+    if pull:
+        # Match a prior Fetch without any transport or object copy.
+        need(first == commit(root, 'Ferry', base) and last == commit(root, 'Beacon', first),
+             'Independently created committed histories disagree')
+    git(root, 'update-ref', 'refs/remotes/origin/pier', last if pull else base)
     url = 'file://'+str(bare)
     origin = hashlib.sha256(url.encode()).hexdigest()
     git(root, 'remote', 'add', 'origin', url)
@@ -105,15 +118,37 @@ def run(binary, out, refresh=False, impact=False):
     work.write_text('Staged edit')
     git(root, 'add', '--', work.name)
     work.write_text('Unstaged edits must survive')
-    need(git(root, 'cat-file', '--batch-check', data=(last+'\n').encode()) == last+' missing',
-         'Origin commit was unexpectedly present in local objects')
-
     def check():
+        if pull:
+            need(git(root, 'rev-parse', 'HEAD') == base
+                 and git(root, 'rev-parse', 'refs/remotes/origin/pier') == last
+                 and git(bare, 'rev-parse', 'refs/heads/pier') == last
+                 and git(root, 'rev-list', '--left-right', '--count', 'HEAD...origin/pier').split() == ['0', '2']
+                 and git(root, 'diff-tree', '-r', '--no-ext-diff', '--no-textconv', '--name-status',
+                         'HEAD', 'origin/pier') == 'M\tBeacon.txt'
+                 and git(root, 'show', ':Beacon.txt') == 'Staged edit'
+                 and work.read_bytes() == b'Unstaged edits must survive',
+                 'Pull target, file set or local edits changed')
+        else:
+            need(git(root, 'cat-file', '--batch-check', data=(last+'\n').encode()) == last+' missing',
+                 'Origin commit was unexpectedly present in local objects')
         return manifest(root/'.git'), manifest(bare), work.read_bytes()
 
-    before = check()
     env.update(MAGS_EDITOR='1', MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM='1',
                MAGS_CHECK_INPUT='workspace', MAGS_ORIGIN_PREVIEW=badge)
+    return (base, first, last, origin), env, check
+
+
+def run(binary, out, refresh=False, impact=False, pull=False):
+    binary = binary.resolve(strict=True)
+    out = out.resolve()
+    ids, env, check = fixture(out, pull)
+    before = check()
+    project = None
+    if pull:
+        impact = True
+        env['MAGS_ORIGIN_PULL'] = '1'
+        project = hashlib.sha256(str(out/'Workspace').encode()).hexdigest()
     if refresh:
         env['MAGS_ORIGIN_REFRESH'] = '1'
     if impact:
@@ -129,11 +164,11 @@ def run(binary, out, refresh=False, impact=False):
                 raise
             need(app.returncode == 0, 'Desktop failed')
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
-    need(git(root, 'cat-file', '--batch-check', data=(last+'\n').encode()) == last+' missing',
-         'Origin commit was unexpectedly present in local objects')
-    receipt = verify(log.read_text(), base, first, last, origin, refresh, impact)
-    proof = dict(inputs=8, localReads=2, cachedHeadEqual=True,
+    receipt = verify(log.read_text(), *ids, refresh, impact, project)
+    proof = dict(inputs=8, localReads=2, cachedHeadEqual=not pull,
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
+    if pull:
+        proof.update(preview="Pull", fastForwardOnly=True, commitsBehind=2, writes=0)
     if refresh:
         proof.update(inputs=12, localReads=3, checkedAgain=True, retiredReceipt=True)
     (out/'verified.json').write_text(json.dumps(proof, indent=2)+'\n')
@@ -148,5 +183,7 @@ if __name__ == '__main__':
                         help='Click Check again and confirm that an equal local status retires the old origin preview')
     parser.add_argument('--impact', action='store_true',
                         help='Require the painted net path, before/after Git blob identities and local overwrite warning')
+    parser.add_argument('--pull', action='store_true',
+                        help='Prove live origin equals the tracking ref while the checkout is two commits behind')
     args = parser.parse_args()
-    run(args.binary, args.out, args.refresh, args.impact)
+    run(args.binary, args.out, args.refresh, args.impact, args.pull)

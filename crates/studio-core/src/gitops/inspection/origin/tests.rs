@@ -496,3 +496,124 @@ fn late_origin_tree_replacement_or_local_risk_change_retires_the_whole_receipt()
         assert_eq!(result, Err(OriginIssue::Changed), "case {case}");
     }
 }
+
+fn already_fetched() -> (Pair, Oid, Oid) {
+    let p = Pair::new();
+    let first = p.advance("Ferry");
+    let last = p.advance("Beacon");
+    assert_eq!(first, commit(&p.local, "Ferry", &[p.base]));
+    assert_eq!(last, commit(&p.local, "Beacon", &[first]));
+    p.local.reference(TRACKED, last, true, "fixture").unwrap();
+    (p, first, last)
+}
+
+#[test]
+fn pull_can_be_two_commits_behind_even_when_fetch_is_current() {
+    use super::super::LocalRisk;
+    let (p, _, last) = already_fetched();
+    let file = p.root.join("Beacon.txt");
+    fs::write(&file, "Staged edit").unwrap();
+    let mut index = p.local.index().unwrap();
+    index.add_path(Path::new("Beacon.txt")).unwrap();
+    index.write().unwrap();
+    fs::write(&file, "Unsaved other edit").unwrap();
+    let plan = p.plan();
+    let before = tree(p.root.parent().unwrap());
+    let preview = plan.preview(&p.root).unwrap();
+    assert_eq!(plan.cached, last.to_string());
+    assert_eq!(preview.linear_ahead, Some(0));
+    assert!(preview.changes.is_none() && preview.recent.is_empty());
+    let pull = preview.pull.unwrap();
+    assert_eq!(pull.commits, 2);
+    let files = pull.files.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "Beacon.txt");
+    assert_eq!(files[0].risk.file, LocalRisk::StagedAndWorking);
+    let version = |id| {
+        let tree = p.bare.find_commit(id).unwrap().tree().unwrap();
+        let entry = tree.get_name("Beacon.txt").unwrap();
+        Some((0o100644, entry.id().to_string()))
+    };
+    assert_eq!(files[0].before, version(p.base));
+    assert_eq!(files[0].after, version(last));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+}
+
+#[test]
+fn pull_uses_checkout_not_cache_when_origin_advanced_again() {
+    let (p, first, _) = already_fetched();
+    let tip = p.advance("Light");
+    p.local.reference(BRANCH, first, true, "fixture").unwrap();
+    let plan = p.plan();
+    let before = tree(p.root.parent().unwrap());
+    let preview = plan.preview(&p.root).unwrap();
+    assert_eq!(preview.linear_ahead, Some(1));
+    assert!(preview.changes.is_none());
+    assert_eq!(preview.recent, vec![(tip.to_string(), "Light".into())]);
+    let pull = preview.pull.unwrap();
+    assert_eq!(pull.commits, 2);
+    let files = pull.files.unwrap();
+    let old = p.local.find_commit(first).unwrap().tree().unwrap();
+    let id = old.get_name("Beacon.txt").unwrap().id();
+    assert_eq!(files[0].before, Some((0o100644, id.to_string())));
+    assert!(!p.local.odb().unwrap().exists(tip));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+}
+
+#[test]
+fn pull_declines_a_local_fork_merge_or_unbounded_walk_without_losing_cached_result() {
+    for case in 0..3 {
+        let (p, _, tip) = already_fetched();
+        let new_tip = match case {
+            0 => {
+                let fork = commit(&p.local, "Local fork", &[p.base]);
+                p.local.reference(BRANCH, fork, true, "fixture").unwrap();
+                tip
+            }
+            1 => {
+                let mut ids = vec![];
+                for repo in [&p.bare, &p.local] {
+                    let fork = commit(repo, "Fork", &[p.base]);
+                    ids.push(commit(repo, "Merge", &[tip, fork]));
+                }
+                assert_eq!(ids[0], ids[1]);
+                ids[0]
+            }
+            _ => {
+                let mut current = tip;
+                for n in 0..31 {
+                    let title = format!("Version {n}");
+                    let local = commit(&p.local, &title, &[current]);
+                    current = commit(&p.bare, &title, &[current]);
+                    assert_eq!(local, current);
+                }
+                current
+            }
+        };
+        p.bare.reference(BRANCH, new_tip, true, "fixture").unwrap();
+        p.local
+            .reference(TRACKED, new_tip, true, "fixture")
+            .unwrap();
+        let preview = p.plan().preview(&p.root).unwrap();
+        assert_eq!(preview.linear_ahead, Some(0));
+        assert!(preview.pull.is_none(), "case {case}");
+    }
+}
+
+#[test]
+fn pull_discards_stale_plan_after_checkout_movement_or_new_pending_operation() {
+    for change in 0..3 {
+        let (p, first, _) = already_fetched();
+        let plan = p.plan();
+        let result = plan.read(&p.root, || match change {
+            0 => {
+                p.local.reference(BRANCH, first, true, "fixture").unwrap();
+            }
+            1 => {
+                p.local.reference(TRACKED, first, true, "fixture").unwrap();
+            }
+            _ => fs::write(p.local.path().join("mags-resolve.pending"), "fixture").unwrap(),
+        });
+        assert_eq!(result, Err(OriginIssue::Changed), "case {change}");
+    }
+}

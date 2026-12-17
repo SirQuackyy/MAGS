@@ -16,9 +16,9 @@ class OriginPreviewTests(unittest.TestCase):
             ('ctrl-0',None),('left',None),('preview',blank),('recheck',receipt),
             ('receipt',receipt),('right',None),('left',None),('return',blank)]]
 
-    def check(self, rows, extra='', refresh=False, impact=False):
+    def check(self, rows, extra='', refresh=False, impact=False, pull=None):
         data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(row) for row in rows)
-        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact)
+        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact,pull_project=pull)
 
     def test_correct_local_branch_and_new_commits_including_true_recheck(self):
         self.assertEqual(self.check(self.rows),self.rows[4]['proof'])
@@ -82,6 +82,45 @@ class OriginPreviewTests(unittest.TestCase):
             altered[i]["proof"]["net"] = impact
             with self.subTest(stale=i), self.assertRaises(ValueError):
                 self.check(altered, refresh=True, impact=True)
+
+    def test_pull_keeps_ahead_of_cache_separate_from_behind_origin_and_preserves_both_edits(self):
+        project = "6" * 64
+        base, _, last, _ = self.ids
+        pull = dict(project=project, branch="pier", local=base, origin=last,
+                    commits=2, deleted=0, risks=1, cachedDelta=False)
+        impact = dict(title="Modified    Beacon.txt", count=1, cachedTransfer=True, pull=pull,
+                      before=[0o100644, "bf8ae45e4d1e200e1efbfb7edc77f9767c63b52b"],
+                      after=[0o100644, "235602b0c1cde532aac407e17bbcdc0248cd68d6"],
+                      evidence="File — staged and working edits at risk", warn=True)
+        rows = copy.deepcopy(self.rows)
+        for row in rows:
+            saved = row["proof"]
+            if saved is None:
+                continue
+            saved.update(cached=last, net=None)
+            if saved["tip"]:
+                saved.update(ahead=0, recent=[], summary="Origin matched the cached ref",
+                             net=copy.deepcopy(impact))
+        self.assertEqual(self.check(rows, impact=True, pull=project)["net"], impact)
+        with self.assertRaises(ValueError):
+            self.check(rows, impact=True)
+        with self.assertRaises(ValueError):
+            self.check(rows, impact=False, pull=project)
+        rows[5:5] = [dict(step=k, proof=copy.deepcopy(rows[i]["proof"])) for k, i in
+                     [("refresh", 4), ("refreshed", 2), ("preview", 2), ("updated", 4)]]
+        self.assertEqual(self.check(rows, refresh=True, impact=True, pull=project)["net"], impact)
+        for index, key, bad in [(3, "project", "f"*64), (4, "branch", "other"),
+                                (5, "commits", 0), (8, "origin", base), (8, "local", last),
+                                (4, "risks", True), (3, "deleted", 1), (8, "cachedDelta", True)]:
+            altered = copy.deepcopy(rows)
+            altered[index]["proof"]["net"]["pull"][key] = bad
+            with self.subTest(step=index, key=key), self.assertRaises(ValueError):
+                self.check(altered, refresh=True, impact=True, pull=project)
+        for index in (2, 6, 7, 11):
+            altered = copy.deepcopy(rows)
+            altered[index]["proof"]["net"] = copy.deepcopy(impact)
+            with self.subTest(stale=index), self.assertRaises(ValueError):
+                self.check(altered, refresh=True, impact=True, pull=project)
 
     def test_lost_extra_reordered_or_failed_input_is_not_accepted(self):
         for sample in [self.rows[:-1],self.rows+self.rows[-1:],list(reversed(self.rows))]:
