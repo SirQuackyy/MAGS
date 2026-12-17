@@ -76,7 +76,9 @@ class Peer:
         state = dict(epoch=EPOCH, fixtureNonce=self.nonce, activeScene=SCENE, dirty=rev == 3,
                      playing=False, paused=False, revision=rev, treeRevision=1, componentInspector=1,
                      selection=dict(**obj, parent="", position=[0, 0, 0], rotation=[0, 0, 0], scale=[1, 1, 1]),
-                     inspectorStamp="fixture-" + str(rev), inspector=panel)
+                     # An unrelated Undo can move the Editor revision without
+                     # changing this object's component/dirty-count stamp.
+                     inspectorStamp="fixture-edited" if rev == 3 else "fixture", inspector=panel)
         if snapshot:
             state.update(rows=[obj], limited=False)
         return state
