@@ -1,6 +1,7 @@
 //! Hit testing and drawing use the same projection carried by the painted Unity frame.
 //! No independent scene graph, writable Transform cache or synthetic motion.
 mod modes;
+mod outline;
 use super::*;
 use gpui::{point, PathBuilder, Point, Window};
 use studio_core::editor_session::SelectionAxes;
@@ -358,6 +359,7 @@ mod tests {
             tool,
             active: None,
             axes: SelectionAxes {
+                outline: None,
                 revision: 11,
                 pivot: [0.5, 0.5],
                 position: [[0.1, 0., 0.2], [0., -0.2, 0.], [0., 0., 0.]],

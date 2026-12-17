@@ -117,6 +117,7 @@ namespace Studio.AgentBridge
         readonly Scene sceneAtOpen, cameraContainer;
         readonly PreviewSelectionFollow follow=new PreviewSelectionFollow();
         readonly PreviewHandles handles;
+        readonly PreviewSelectionOutline outline;
         readonly PreviewAlignment alignment;
         readonly bool navigation, axes, pacedPlay;
         readonly int payloadOffset;
@@ -183,8 +184,9 @@ namespace Studio.AgentBridge
             bool axes=navigation && (int?)args["selectionAxes"]==1;
             active = new ViewportCommand(id,source,navigation,axes,
                 (int?)args["cameraNavigation"]==1 && EditorApplication.isPlaying,
-                (string)args["previewSize"]=="960x540",axes && (int?)args["handleModes"]==1);
-            return new JObject { ["width"]=active.Width, ["height"]=active.Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
+                (string)args["previewSize"]=="960x540",axes && (int?)args["handleModes"]==1,
+                (int?)args["selectionOutline"]==1);
+            return new JObject { ["width"]=active.Width, ["height"]=active.Height, ["mode"]="camera", ["format"]="BGRA8", ["wire"]=navigation ? 3 : 2, ["cameraNavigation"]=navigation ? 1 : 0, ["transformPreview"]=navigation ? 1 : 0, ["selectionAxes"]=axes ? 1 : 0, ["selectionOutline"]=active.outline!=null ? 1 : 0, ["idleThrottle"]=true, ["input"]=EditorKeys.Available };
         }
 
         internal static JObject HandleState(GameObject go,string id,long revision)
@@ -377,7 +379,7 @@ namespace Studio.AgentBridge
             return new JObject { ["closed"]=active==null };
         }
 
-        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient, bool compact, bool handleModes)
+        ViewportCommand(string id, Camera seed, bool navigation, bool axes, bool playClient, bool compact, bool handleModes, bool selectionOutline)
         {
             // The only optional size keeps the original camera aspect.
             // A legacy viewer always receives its fixed 1280 x 720 stream.
@@ -390,6 +392,7 @@ namespace Studio.AgentBridge
             if (handleModes)
             {
                 handles=new PreviewHandles();
+                if (selectionOutline) outline=new PreviewSelectionOutline();
                 alignment=new PreviewAlignment();
             }
 #if UNITY_EDITOR_OSX
@@ -400,7 +403,7 @@ namespace Studio.AgentBridge
             pacedPlay=false;
 #endif
             pending=new PreviewFrameSlot(pacedPlay);
-            payloadOffset=axes ? 140 : navigation ? 64 : 56;
+            payloadOffset=axes ? 140+(outline!=null ? PreviewSelectionOutline.Bytes : 0) : navigation ? 64 : 56;
             homePosition=seed.transform.position;
             homeRotation=seed.transform.rotation;
             homeSize=seed.orthographicSize;
@@ -423,7 +426,7 @@ namespace Studio.AgentBridge
                     throw new CliException("URP rejected camera request");
                 if (!allocated)
                 {
-                    for (int i=0;i<3;i++) pool.Enqueue(new byte[MaxBytes+140]);
+                    for (int i=0;i<3;i++) pool.Enqueue(new byte[MaxBytes+140+PreviewSelectionOutline.Bytes]);
                     allocated=true;
                 }
                 if (EditorApplication.isPlaying) CaptureAtEndOfFrame();
@@ -759,7 +762,8 @@ namespace Studio.AgentBridge
 
         // Negotiated frame extension: revision, pivot, three position
         // derivatives with perspective and three projected object axes.
-        // Keep all geometry in Unity. No scene traversal or IDs on the socket.
+        // No scene traversal or IDs in this block. The optional silhouette
+        // uses a separate fixed block after the original axes data.
         void Project(byte[] bytes)
         {
             Array.Clear(bytes,64,76);
@@ -819,6 +823,7 @@ namespace Studio.AgentBridge
                 Field(buffer,48,game ? 1 : 0);
                 if (navigation) Field(buffer,56,acknowledged);
                 if (axes) Project(buffer);
+                if (outline!=null) Array.Clear(buffer,140,PreviewSelectionOutline.Bytes);
                 // Never align to a Game frame, surrogate drag or follow frame.
                 if (alignment!=null && !game && preview==null && follow.Stream<0 && EditorObjects.SnapCameraCurrent(camera))
                     alignment.Record(sequence,captured,acknowledged,handles.Projection,camera.transform);
@@ -844,7 +849,19 @@ namespace Studio.AgentBridge
                     var edit=preview;
                     try
                     {
-                        if (edit!=null && !edit.Show()) { ClearPreview(); Field(buffer,56,0); }
+                        if (edit!=null && !edit.Show())
+                        {
+                            ClearPreview();
+                            Field(buffer,56,0);
+                            if (axes) Array.Clear(buffer,64,76);
+                        }
+                        if (outline!=null && BitConverter.ToInt64(buffer,64)==handles.Projection &&
+                            handles.Projection>0 && Selection.count==1)
+                        {
+                            var source=Selection.activeGameObject;
+                            if (source && handles.Ready(source,EditorObjects.ProjectionRevision(source)))
+                                outline.Capture(camera,source,edit?.Handle,handles.Projection,buffer,140);
+                        }
                         RenderPipeline.SubmitRenderRequest(camera,request);
                     }
                     finally { edit?.Hide(); }

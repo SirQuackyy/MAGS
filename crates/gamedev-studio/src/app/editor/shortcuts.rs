@@ -1427,6 +1427,7 @@ mod tests {
             "center":false, "global":false, "blocked":"", "centerIssue":"", "rotationIssue":""
         });
         e.picture.as_mut().unwrap().axes = Some(studio_core::editor_session::SelectionAxes {
+            outline: None,
             revision: 401,
             pivot: [0.5, 0.5],
             position: [[0.2, 0., 0.], [0., 0.2, 0.], [0., 0., 0.]],

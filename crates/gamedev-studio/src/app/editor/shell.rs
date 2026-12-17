@@ -1169,6 +1169,7 @@ impl StudioApp {
             let paint_rate = e.paint_rate.clone();
             let ack = frame.camera_ack.unwrap_or_default();
             let gizmo = e.gizmo(frame);
+            let outline = e.selection_outline(frame);
             let last_ack = e.last_camera_ack.clone();
             let aligned_image = e.align_paint.clone();
             let view = align::PaintedView::from_scene(e, frame);
@@ -1253,6 +1254,7 @@ impl StudioApp {
                         |_, _, _| {},
                         move |bounds: Bounds<Pixels>, _, window, _| {
                             camera_bounds.set(Some(bounds));
+                            if let Some(shape)=outline { shape.paint(bounds,window); }
                             if let Some(overlay)=gizmo { overlay.paint(bounds,window); }
                             if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                                 aligned_image.set(view);
