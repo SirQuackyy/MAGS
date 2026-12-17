@@ -14,6 +14,7 @@ def run(binary, out, capture=None):
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir(mode=0o700, exist_ok=False)
+    (out/".mags-layout-scope-lab").touch(exist_ok=False)
     prefs = out / "preferences"
     config = prefs / "gamedev-studio"
     config.mkdir(parents=True)
@@ -50,7 +51,16 @@ def run(binary, out, capture=None):
         ) as app:
             if capture:
                 (out/f"{root.name}-{phase}.pid").write_text(f"{app.pid}\n")
-            need(app.wait(timeout=65) == 0, f"{root.name} {phase} process failed")
+            try:
+                need(app.wait(timeout=65) == 0, f"{root.name} {phase} process failed")
+            except subprocess.TimeoutExpired:
+                app.terminate()
+                try:
+                    app.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait(timeout=4)
+                raise
         rows = checked_rows(phase, log.read_text())
         need(rows and rows[-1]["step"] == "finish", f"Incomplete {root.name} {phase} input")
         need(legacy.read_bytes() == blob and not (config/"editor-named-layouts.json").exists(),

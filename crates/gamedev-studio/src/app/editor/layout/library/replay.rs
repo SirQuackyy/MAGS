@@ -48,12 +48,21 @@ impl StudioApp {
         let Some(lab) = self.editor.lab.as_ref() else {
             return;
         };
+        let prefs = studio_core::config::studio_config_dir();
+        let shared_scope_test = lab.file_name().is_some_and(|name| name == "ProjectA" || name == "ProjectB")
+            && lab.join(".mags-layout-scope").is_file()
+            && lab.parent().is_some_and(|container| {
+                let expected = container.join("preferences/gamedev-studio");
+                container.join(".mags-layout-scope-lab").is_file()
+                    && prefs.as_ref() == Some(&expected)
+                    && expected.canonicalize().ok().as_ref() == Some(&expected)
+                    && lab.canonicalize().ok().as_ref() == Some(lab)
+            });
         if self.backend.studio().is_some()
             || !lab.join(".mags-disposable").is_file()
             || lab.join("ProjectSettings").exists()
             || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
-            || studio_core::config::studio_config_dir()
-                != Some(lab.join("Library/Preferences/gamedev-studio"))
+            || !(shared_scope_test || prefs == Some(lab.join("Library/Preferences/gamedev-studio")))
         {
             return;
         }
