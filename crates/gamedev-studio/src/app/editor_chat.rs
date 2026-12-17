@@ -4,6 +4,8 @@
 
 use super::{StudioApp, Tab};
 use std::{path::Path, sync::Arc};
+#[cfg(debug_assertions)]
+mod replay;
 mod session;
 use crate::widgets::{button, chip, primary, section, theme::*, InputEvent, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
@@ -158,6 +160,10 @@ impl StudioApp {
     }
 
     fn chat_send(&mut self, text: String, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if replay::refuse_dispatch() {
+            return;
+        }
         let (Some(root), Some(field)) = (self.chat_root(), self.chat_ui.input.as_ref()) else {
             return;
         };
@@ -183,6 +189,10 @@ impl StudioApp {
     }
 
     fn chat_act(&mut self, kind: ChatActionKind, edit: Option<Edit>, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if replay::refuse_dispatch() {
+            return;
+        }
         let Some(root) = self.chat_root() else { return };
         let conversation = match &edit {
             None if kind == ChatActionKind::NewConversation => new_id("c"),
@@ -402,22 +412,23 @@ impl StudioApp {
                     );
             } else {
                 let apply = target.clone();
+                let arm = button(
+                    SharedString::from(format!("ch-apply-{}", m.id)),
+                    "Apply…",
+                    OK,
+                );
+                #[cfg(debug_assertions)]
+                let arm = if m.id == "fixture-ready" {
+                    replay::mark("thread-arm", arm, cx)
+                } else {
+                    arm
+                };
                 actions = actions
-                    .child(
-                        button(
-                            SharedString::from(format!("ch-apply-{}", m.id)),
-                            "Apply…",
-                            OK,
-                        )
-                        .on_click(self.chat_click(
-                            cx,
-                            move |this, _, _, cx| {
-                                this.chat_new_context();
-                                this.chat_ui.confirm_apply = Some(apply.clone());
-                                cx.notify();
-                            },
-                        )),
-                    )
+                    .child(arm.on_click(self.chat_click(cx, move |this, _, _, cx| {
+                        this.chat_new_context();
+                        this.chat_ui.confirm_apply = Some(apply.clone());
+                        cx.notify();
+                    })))
                     .child(
                         button(
                             SharedString::from(format!("ch-disc-{}", m.id)),
@@ -492,10 +503,15 @@ impl StudioApp {
         for (id, title, when, n) in convs.iter().take(30) {
             let on = current.as_deref() == Some(id.as_str());
             let id2 = id.clone();
+            let row = div().id(SharedString::from(format!("ch-c-{id}")));
+            #[cfg(debug_assertions)]
+            let row = match id.as_str() {
+                "primary" => replay::mark("thread-primary", row, cx),
+                "second" => replay::mark("thread-second", row, cx),
+                _ => row,
+            };
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("ch-c-{id}")))
-                    .px_2()
+                row.px_2()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
