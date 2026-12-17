@@ -104,6 +104,14 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse((self.evidence / "issued").exists())
 
+    def test_closed_clone_without_unity_cache_can_be_prepared(self):
+        self.heartbeat.unlink()
+        self.heartbeat.parent.rmdir()
+        self.heartbeat.parent.parent.rmdir()
+        playback.prepare(self.root)
+        self.assertTrue((self.evidence / "prepared.json").is_file())
+        self.assertFalse(self.heartbeat.exists())
+
     def test_no_installation_in_open_linked_or_reused_lab(self):
         lock = self.root / "Temp/UnityLockfile"
         lock.parent.mkdir()

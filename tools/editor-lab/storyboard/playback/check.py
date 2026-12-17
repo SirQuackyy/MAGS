@@ -93,8 +93,10 @@ def prepare(root):
     need(not folder.exists() and not checked(root, DEST + ".meta").exists() and not evidence.exists(),
          "Use a fresh clone with no previous playback installation")
     ticket = uuid.uuid4().hex
+    # A clean clone can omit the entire Unity cache. Create only our local
+    # evidence directory before installing the test assembly.
+    evidence.mkdir(parents=True)
     folder.mkdir()
-    evidence.mkdir()
     for file in TESTS:
         with (folder / file).open("xb") as stream:
             stream.write((HERE / file).read_bytes())
