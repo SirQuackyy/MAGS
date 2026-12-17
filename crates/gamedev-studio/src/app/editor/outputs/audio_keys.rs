@@ -1,4 +1,4 @@
-//! One uninterrupted, foreground audio-key run. Observe startup only. A
+//! One uninterrupted, foreground audio-key or variant run. Observe startup only. A
 //! later blur intentionally stops playback and invalidates every later key.
 use super::*;
 use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, EntityId, WeakEntity};
@@ -71,6 +71,7 @@ impl Guard {
         this: &WeakEntity<StudioApp>,
         cx: &mut AsyncApp,
         step: &str,
+        audio_keys: bool,
     ) -> Result<()> {
         cx.update_window(self.window, |_, w, cx| -> Result<()> {
             let owner = this
@@ -108,6 +109,47 @@ impl Guard {
                 s.tab == if home { Tab::Home } else { Tab::Review },
                 "wrong-page"
             );
+            if !audio_keys {
+                if home {
+                    println!("MAGS_VARIANT_OWNER {step} home");
+                    return Ok(());
+                }
+                let audio = matches!(step, "oldwave" | "newwave" | "return");
+                let target = if audio {
+                    "Lantern_sound.wav"
+                } else {
+                    "Lantern.glb"
+                };
+                let kind = if audio { "audio" } else { "mesh" };
+                let c = b
+                    .loaded
+                    .as_ref()
+                    .and_then(|v| v.comparison.as_ref())
+                    .ok_or_else(|| anyhow::anyhow!("missing-comparison"))?;
+                let v = b
+                    .viewer
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing-viewer"))?;
+                let pair = c.selected();
+                let old = pair
+                    .current
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing-current"))?;
+                ensure!(
+                    pair.destination == format!("Assets/_Project/Art/Models/pier/{target}")
+                        && c.pair.is_some()
+                        && !b.loading
+                        && !b.scan
+                        && b.media_current == matches!(step, "proposed" | "newwave")
+                        && v.read(cx).review_sample().0 == kind,
+                    "wrong-media-or-side"
+                );
+                println!(
+                    "MAGS_VARIANT_OWNER {step} {kind} {} {}",
+                    old.sha256, pair.proposed.sha256
+                );
+                return Ok(());
+            }
             if !home && !matches!(step, "first-left" | "first-right" | "sound") {
                 let viewer = b
                     .viewer

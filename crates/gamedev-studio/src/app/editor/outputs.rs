@@ -2425,16 +2425,16 @@ impl StudioApp {
             let mut owner = None;
             for &(step,x,y,dx) in steps {
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
-                if audio_keys && step == "open" {
+                if variants && step == "open" {
                     owner = audio_keys::Guard::observe(&this, cx).await;
                     if owner.is_none() {
-                        eprintln!("MAGS_AUDIO_GUARD step=open reason=unavailable-owner");
+                        eprintln!("MAGS_{}_GUARD step=open reason=unavailable-owner", if audio_keys {"AUDIO"} else {"VARIANT"});
                         cx.update(|app|app.quit());return;
                     }
                 }
                 if let Some(g) = owner.as_mut() {
-                    if let Err(e) = g.before(&this, cx, step) {
-                        eprintln!("MAGS_AUDIO_GUARD step={step} reason={e}");
+                    if let Err(e) = g.before(&this, cx, step, audio_keys) {
+                        eprintln!("MAGS_{}_GUARD step={step} reason={e}", if audio_keys {"AUDIO"} else {"VARIANT"});
                         cx.update(|app|app.quit());return;
                     }
                 }
