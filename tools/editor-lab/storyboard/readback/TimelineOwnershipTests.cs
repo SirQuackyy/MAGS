@@ -5,14 +5,16 @@ using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.Events;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.Playables;
 using UnityEngine.SceneManagement;
 using UnityEngine.Timeline;
 
-// Exercise only the preflight. Build would create tracks, register Undo and save
-// assets. None of those operations belongs in an ownership check.
+// Structural checks run on a preview scene. Rebuild checks use only a
+// unique asset folder and a disposable runner scene in a marked lab.
 public sealed class TimelineOwnershipTests
 {
     const string RootName = "Cutscene_Ownership";
@@ -98,7 +100,7 @@ public sealed class TimelineOwnershipTests
     GameObject[] Hierarchy() => scene.GetRootGameObjects()
         .SelectMany(r => r.GetComponentsInChildren<Transform>(true)).Select(t => t.gameObject).ToArray();
 
-    string[] Files() => Directory.GetFiles(folder).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+    string[] Files() => Directory.GetFiles(folder, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToArray();
 
     void Check(GameObject expected = null, bool reject = false)
     {
@@ -159,7 +161,7 @@ public sealed class TimelineOwnershipTests
     }
 
     [Test]
-    public void RebuildReturnsTheExactDirectorRootWithItsInactiveCameraGroup()
+    public void LegacyTimelineWithoutOwnershipProofCannotBeReplacedEvenWithTheExactRigShape()
     {
         var root = Node(RootName);
         AddDirector(root, Asset<TimelineAsset>(path));
@@ -168,7 +170,7 @@ public sealed class TimelineOwnershipTests
         Node("Audio", root);
         Node("Overlay", root);
         Node("Developer object");
-        Check(root);
+        Check(reject: true);
     }
 
     [Test]
@@ -262,6 +264,258 @@ public sealed class TimelineOwnershipTests
         if (problem == "extra receiver") root.AddComponent<SignalReceiver>();
         if (problem != "no rig") Node("Cameras", problem == "nested rig" ? Node("Container", root) : root);
         Check(reject: true);
+    }
+
+    static readonly string Plan = new string('a', 64);
+
+    object Command(string method, string input)
+    {
+        var command = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneCommands");
+        var invoke = command.GetMethod(method, BindingFlags.Public | BindingFlags.Static);
+        Assert.NotNull(invoke);
+        var json = invoke.GetParameters().Single().ParameterType;
+        var parsed = json.GetMethod("Parse", new[] { typeof(string) }).Invoke(null, new object[] { input });
+        return invoke.Invoke(null, new[] { parsed });
+    }
+
+    static string Field(object value, string name) =>
+        value.GetType().GetProperty("Item", new[] { typeof(string) }).GetValue(value, new object[] { name }).ToString();
+
+    object Build(bool save = false)
+    {
+        const string input = @"{'save':@SAVE@,'planSha256':'@PLAN@','plan':{
+          'version':1,'name':'Ownership','rootName':'Cutscene_Ownership','assetDir':'@DIR@',
+          'timelinePath':'@DIR@/Ownership.playable','signalsDir':'@DIR@/Signals','duration':2,
+          'shots':[{'id':'opening','start':0,'clipStart':0,'end':2,'camera':{'space':'world',
+            'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}],
+          'signals':[{'name':'Light','kind':'signal','time':0.5}]}}";
+        return Command("BuildVerified", input.Replace("@DIR@", folder).Replace("@PLAN@", Plan)
+            .Replace("@SAVE@", save ? "true" : "false"));
+    }
+
+    static string Hash(string input)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        using var stream = File.OpenRead(input);
+        return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+    }
+
+    void WithBuild(Action<GameObject, TimelineAsset, GameObject> inspect)
+    {
+        var preview = scene;
+        var previous = SceneManager.GetActiveScene();
+        Assert.IsTrue(previous.IsValid() && previous.isLoaded && !EditorSceneManager.IsPreviewScene(previous) &&
+            !Directory.Exists(".git") && !File.Exists(".git") && File.Exists(".mags-timeline-issued") &&
+            (string.IsNullOrEmpty(previous.path) || (previous.path == "Assets/North Pier.unity" && !previous.isDirty)));
+        var selected = Selection.objects;
+        var roots = previous.GetRootGameObjects();
+        var cameraName = "MagsOwner_" + owner;
+        GameObject camera = null;
+        var scratch = previous;
+        bool issued = false;
+        try
+        {
+            if (!string.IsNullOrEmpty(previous.path))
+            {
+                scratch = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.IsTrue(SceneManager.SetActiveScene(scratch));
+            }
+            scene = scratch;
+            Assert.IsTrue(string.IsNullOrEmpty(scene.path));
+            Assert.IsFalse(scene.GetRootGameObjects().Any(r => r.name == RootName || r.name == cameraName));
+            camera = Node(cameraName);
+            camera.tag = "MainCamera";
+            camera.AddComponent<Camera>().enabled = false;
+            camera.transform.SetAsFirstSibling();
+            Assert.AreSame(camera, scene.GetRootGameObjects().First());
+            Undo.IncrementCurrentGroup();
+            issued = true;
+            var result = Build();
+            Assert.IsFalse(bool.Parse(Field(result, "saved")));
+            Assert.IsTrue(bool.Parse(Field(result, "planVerified")), Field(result, "warnings"));
+            Assert.AreEqual(Plan, Field(result, "planSha256"));
+            var root = scene.GetRootGameObjects().Single(g => g.name == RootName);
+            var timeline = AssetDatabase.LoadAssetAtPath<TimelineAsset>(path);
+            Assert.AreSame(timeline, root.GetComponent<PlayableDirector>().playableAsset);
+            string mark = AssetImporter.GetAtPath(path).userData;
+            StringAssert.Contains(AssetDatabase.AssetPathToGUID(path), mark);
+            StringAssert.EndsWith(":" + Hash(path) + ":" + Plan, mark);
+            Check(root);
+            inspect(root, timeline, camera);
+        }
+        finally
+        {
+            scene = preview;
+            if (issued && scratch.IsValid() && scratch.isLoaded)
+            {
+                foreach (var generated in scratch.GetRootGameObjects().Where(g => g.name == RootName))
+                {
+                    Undo.ClearUndo(generated);
+                    UnityEngine.Object.DestroyImmediate(generated);
+                }
+                Undo.IncrementCurrentGroup();
+            }
+            if (camera) UnityEngine.Object.DestroyImmediate(camera);
+            if (scratch != previous && scratch.IsValid() && scratch.isLoaded)
+            {
+                Assert.IsTrue(SceneManager.SetActiveScene(previous));
+                Assert.IsTrue(EditorSceneManager.CloseScene(scratch, true));
+            }
+            Selection.objects = selected;
+            Assert.AreEqual(previous, SceneManager.GetActiveScene());
+            CollectionAssert.AreEqual(roots, previous.GetRootGameObjects());
+        }
+    }
+
+    [Test]
+    public void UntouchedGeneratedTimelineCanRebuildAndKeepManualReactionAndUnrelatedDirtyAsset()
+    {
+        WithBuild((root, timeline, camera) => {
+            root.transform.Find("Cameras").gameObject.SetActive(false);
+            var receiver = root.GetComponent<SignalReceiver>();
+            var signal = AssetDatabase.LoadAssetAtPath<SignalAsset>(folder + "/Signals/Light.signal");
+            var react = new UnityEvent();
+            UnityEventTools.AddBoolPersistentListener(react, camera.SetActive, false);
+            receiver.AddReaction(signal, react);
+            var other = Asset<AnimationPlayableAsset>(folder + "/Other.playable");
+            string otherHash = Hash(folder + "/Other.playable");
+            other.name = "Artist draft";
+            EditorUtility.SetDirty(other);
+            Assert.IsTrue(EditorUtility.IsDirty(other));
+            Check(root);
+            var result = Build();
+            Assert.IsTrue(bool.Parse(Field(result, "planVerified")), Field(result, "warnings"));
+            Assert.AreEqual("1", Field(result, "keptReactions"));
+            Assert.IsFalse(root);
+            var rebuilt = scene.GetRootGameObjects().Single(n => n.name == RootName);
+            Check(rebuilt);
+            var retained = rebuilt.GetComponent<SignalReceiver>().GetReaction(signal);
+            Assert.AreEqual(1, retained.GetPersistentEventCount());
+            Assert.AreSame(camera, retained.GetPersistentTarget(0));
+            Assert.AreEqual("SetActive", retained.GetPersistentMethodName(0));
+            Assert.IsTrue(EditorUtility.IsDirty(other));
+            Assert.AreEqual("Artist draft", other.name);
+            Assert.AreEqual(otherHash, Hash(folder + "/Other.playable"));
+        });
+    }
+
+    void RefusedWithoutChanges(GameObject original, Action action, string issue)
+    {
+        int undo = Undo.GetCurrentGroup();
+        var files = Files();
+        var hashes = files.Select(Hash).ToArray();
+        var roots = scene.GetRootGameObjects();
+        var originalAsset = original.GetComponent<PlayableDirector>().playableAsset;
+        var wasDirty = scene.isDirty;
+        var error = Assert.Throws<TargetInvocationException>(() => action());
+        Assert.AreEqual("Studio.AgentBridge.CliException", error.InnerException?.GetType().FullName);
+        StringAssert.Contains(issue, error.InnerException.Message);
+        Assert.IsTrue(original);
+        Assert.AreSame(originalAsset, original.GetComponent<PlayableDirector>().playableAsset);
+        Assert.AreEqual(undo, Undo.GetCurrentGroup());
+        Assert.AreEqual(wasDirty, scene.isDirty);
+        CollectionAssert.AreEqual(roots, scene.GetRootGameObjects());
+        CollectionAssert.AreEqual(files, Files());
+        CollectionAssert.AreEqual(hashes, files.Select(Hash).ToArray());
+    }
+
+    [TestCase("dirty track")]
+    [TestCase("dirty curve")]
+    [TestCase("dirty marker")]
+    [TestCase("saved added track")]
+    [TestCase("saved curve")]
+    [TestCase("saved marker")]
+    [TestCase("foreign metadata")]
+    [TestCase("missing proof")]
+    [TestCase("wrong guid")]
+    [TestCase("shared director")]
+    public void GeneratedOwnershipCannotEraseDrift(string problem)
+    {
+        WithBuild((root, timeline, camera) => {
+            string original = Hash(path);
+            UnityEngine.Object changed = null;
+            var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
+            if (problem == "dirty track")
+            {
+                track.name = "Artist move";
+                changed = track;
+            }
+            else if (problem.EndsWith("curve"))
+            {
+                var clip = ((AnimationPlayableAsset)track.GetClips().Single().asset).clip;
+                AnimationUtility.SetEditorCurve(clip,
+                    EditorCurveBinding.FloatCurve("Rig", typeof(Transform), "m_LocalPosition.y"),
+                    AnimationCurve.Constant(0, 2, 98));
+                changed = clip;
+            }
+            else if (problem.EndsWith("marker"))
+            {
+                var marker = timeline.GetOutputTracks().OfType<SignalTrack>().Single().GetMarkers().OfType<SignalEmitter>().Single();
+                marker.time = 1.75;
+                changed = marker;
+            }
+            else if (problem == "saved added track")
+            {
+                timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+                changed = timeline;
+            }
+            else if (problem == "shared director")
+            {
+                AddDirector(camera, timeline);
+                camera.SetActive(false);
+            }
+            else
+            {
+                var importer = AssetImporter.GetAtPath(path);
+                importer.userData = problem == "wrong guid"
+                    ? importer.userData.Replace(AssetDatabase.AssetPathToGUID(path), Guid.NewGuid().ToString("N"))
+                    : problem == "missing proof" ? "" : "artist metadata";
+                Assert.IsTrue(AssetDatabase.WriteImportSettingsIfDirty(path));
+            }
+            if (changed) EditorUtility.SetDirty(changed);
+            if (problem.StartsWith("saved"))
+            {
+                AssetDatabase.SaveAssetIfDirty(changed);
+                Assert.AreNotEqual(original, Hash(path));
+                Assert.IsFalse(EditorUtility.IsDirty(changed));
+            }
+            else if (changed)
+            {
+                Assert.AreEqual(original, Hash(path));
+                Assert.IsTrue(EditorUtility.IsDirty(changed));
+            }
+            Check(reject: true);
+            RefusedWithoutChanges(root, () => Build(), problem == "shared director" ? "Another loaded director" : "Timeline conflict");
+            if (changed && problem.StartsWith("dirty")) Assert.IsTrue(EditorUtility.IsDirty(changed));
+        });
+    }
+
+    [Test]
+    public void ExplicitSaveNeverFlushesTheUnrelatedDirtyScene()
+    {
+        WithBuild((root, timeline, camera) => {
+            if (!scene.isDirty) Assert.IsTrue(EditorSceneManager.MarkSceneDirty(scene));
+            RefusedWithoutChanges(root, () => Build(true), "unsaved changes");
+            Assert.IsTrue(scene.isDirty);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void VerifiedPreviewRejectsChangedPlanOrEditedPlayableBeforeOpeningAScene(bool edit)
+    {
+        WithBuild((root, timeline, camera) => {
+            if (edit)
+            {
+                timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+                EditorUtility.SetDirty(timeline);
+                AssetDatabase.SaveAssetIfDirty(timeline);
+            }
+            string request = "{'root':'" + RootName + "','scenePath':'" + folder + "/Missing.unity'," +
+                "'timelinePath':'" + path + "','times':[{'t':0}],'planSha256':'" + (edit ? Plan : new string('b', 64)) + "'}";
+            RefusedWithoutChanges(root, () => Command("PreviewVerified", request),
+                edit ? "Timeline conflict" : "different or unverified script");
+        });
     }
 }
 #endif

@@ -257,6 +257,7 @@ namespace Studio.AgentBridge
                 ["bridgeVersion"] = BridgeVersion,
 #if STUDIO_HAS_TIMELINE
                 ["cameraInterpolation"] = 1,
+                ["cutsceneProvenance"] = 1,
 #endif
                 ["unityVersion"] = Application.unityVersion,
                 ["projectPath"] = ProjectPaths.RootForward,

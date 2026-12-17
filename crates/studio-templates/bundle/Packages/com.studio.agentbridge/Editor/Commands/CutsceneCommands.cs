@@ -45,6 +45,20 @@ namespace Studio.AgentBridge
         [CliCommand("cutscene_build_curves",
             Description = "Build a Timeline containing explicit Linear or Hold camera position keys.")]
         public static object BuildCurves(JObject args) => CutsceneBuilder.Build(args, requireCurves: true);
+
+        [CliCommand("cutscene_build_verified", Description = "Build only after checking generated Timeline ownership.")]
+        public static object BuildVerified(JObject args)
+        {
+            CutsceneProvenance.Plan(args, required: true);
+            return CutsceneBuilder.Build(args);
+        }
+
+        [CliCommand("cutscene_preview_verified", Description = "Preview the Timeline for the current cutscene plan.")]
+        public static object PreviewVerified(JObject args)
+        {
+            CutsceneProvenance.Plan(args, required: true);
+            return CutscenePreview.Run(args);
+        }
 #endif
 
         [CliCommand("cutscene_preview",
@@ -212,6 +226,8 @@ namespace Studio.AgentBridge
             if (requireCurves && !shots.Any(s => s.mode != AnimationUtility.TangentMode.ClampedAuto))
                 throw new CliException("cutscene_build_curves needs at least one linear or hold cameraInterpolation.");
 
+            string planHash = CutsceneProvenance.Plan(args);
+            var prior = CutsceneProvenance.Check(timelinePath, rootName);
             string scenePath = CliArgs.Str(args, "scenePath");
             if (string.IsNullOrEmpty(scenePath)) scenePath = (string)plan["scene"];
             bool save = CliArgs.Bool(args, "save", true);
@@ -221,6 +237,7 @@ namespace Studio.AgentBridge
             {
                 scenePath = ProjectPaths.NormalizeAssetPath(scenePath);
                 Scene loaded = SceneManager.GetSceneByPath(scenePath);
+                RequireCleanSave(loaded, save);
                 if (!(loaded.IsValid() && loaded.isLoaded)) save = true; // opened only for this build: keep the result
                 handle = SceneHandle.Open(scenePath);
                 scene = handle.Scene;
@@ -229,15 +246,22 @@ namespace Studio.AgentBridge
             {
                 scene = SceneManager.GetActiveScene();
             }
-            if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
             try
             {
-                return BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save);
+                if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
+                RequireCleanSave(scene, save);
+                return BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save, prior, planHash);
             }
             finally
             {
                 handle?.Dispose();
             }
+        }
+
+        static void RequireCleanSave(Scene scene, bool save)
+        {
+            if (save && scene.IsValid() && scene.isLoaded && scene.isDirty)
+                throw new CliException("Save or resolve the scene's unsaved changes in Unity before building the cutscene.");
         }
 
         // Never take ownership of an artist's scene object or an orphaned
@@ -269,11 +293,14 @@ namespace Studio.AgentBridge
                     other && other != directors[0] && other.gameObject.scene.IsValid() &&
                     other.gameObject.scene.isLoaded && other.playableAsset == asset))
                 throw new CliException("Another loaded director uses this Timeline. Give the cutscene its own asset before rebuilding.");
+            if (CutsceneProvenance.Check(timelinePath, rootName) != asset)
+                throw new CliException("The generated Timeline changed. Review it in Unity.");
             return root;
         }
 
         static JObject BuildIn(Scene scene, JObject plan, List<(JObject shot, AnimationUtility.TangentMode mode)> shots,
-            string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
+            string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save,
+            TimelineAsset prior, string planHash)
         {
             var warnings = new JArray();
             if (plan["warnings"] is JArray pw)
@@ -286,6 +313,9 @@ namespace Studio.AgentBridge
             // A rebuild replaces the previous one but keeps the signal reactions the developer wired.
             var kept = new List<KeyValuePair<SignalAsset, UnityEvent>>();
             GameObject old = OwnedRoot(scene, rootName, timelinePath);
+            if (!ReferenceEquals(prior, old ? old.GetComponent<PlayableDirector>().playableAsset : null))
+                throw new CliException("The cutscene destination changed while opening the scene. Review it in Unity.");
+            RequireCleanSave(scene, save);
             if (old != null)
             {
                 SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
@@ -303,8 +333,14 @@ namespace Studio.AgentBridge
 
             EnsureFolder(assetDir);
             EnsureFolder(signalsDir);
-            if (AssetDatabase.LoadMainAssetAtPath(timelinePath) != null && !AssetDatabase.DeleteAsset(timelinePath))
+            // Undo and asset callbacks can change a destination synchronously.
+            // Never delete a newly appeared or differently identified asset.
+            if (!ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName), prior))
+                throw new CliException("Timeline changed during the build. Inspect the rig and asset in Unity.");
+            if (prior && !AssetDatabase.DeleteAsset(timelinePath))
                 throw new CliException("Cannot replace the owned Timeline. Check write access and restore the scene before retrying.");
+            if (CutsceneProvenance.Check(timelinePath, rootName))
+                throw new CliException("The Timeline destination is occupied. Review the asset in Unity.");
             var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
             AssetDatabase.CreateAsset(timeline, timelinePath);
             timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
@@ -416,13 +452,18 @@ namespace Studio.AgentBridge
             bool overlay = AddOverlay(timeline, director, root, (float)JUtil.Double(plan["letterbox"], 0), plan["fadeKeys"] as JArray, duration, warnings);
 
             EditorUtility.SetDirty(timeline);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            bool recorded = CutsceneProvenance.Record(timeline, timelinePath, rootName, planHash);
+            if (!recorded)
+                warnings.Add("Timeline built without a verified ownership record. Inspect the asset in Unity. An automatic replacement is blocked.");
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = save && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
             Selection.activeGameObject = root;
             return new JObject
             {
                 ["timeline"] = timelinePath,
+                ["planVerified"] = recorded && planHash != null,
+                ["planSha256"] = planHash,
                 ["root"] = StudioRequests.HierarchyPath(root.transform),
                 ["scene"] = scene.path,
                 ["saved"] = saved,
@@ -1070,15 +1111,22 @@ namespace Studio.AgentBridge
             int width = Math.Max(64, Math.Min(1920, CliArgs.Int(args, "width", 480)));
             int height = Math.Max(36, Math.Min(1080, CliArgs.Int(args, "height", 270)));
             if (!(args["times"] is JArray times) || times.Count == 0) throw new CliException("times must be a non-empty array of {t, shot}");
+            string planHash = CutsceneProvenance.Plan(args);
+            string timelinePath = planHash == null ? null : ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "timelinePath"));
+            var prior = planHash == null ? null : CutsceneProvenance.Check(timelinePath, rootName, planHash);
             string scenePath = CliArgs.Str(args, "scenePath");
             SceneHandle handle = string.IsNullOrEmpty(scenePath) ? null : SceneHandle.Open(ProjectPaths.NormalizeAssetPath(scenePath));
             try
             {
                 Scene scene = handle != null ? handle.Scene : SceneManager.GetActiveScene();
-                GameObject root = SceneContainer.ForScene(scene).FindOrNull(rootName);
+                GameObject root = planHash == null ? SceneContainer.ForScene(scene).FindOrNull(rootName)
+                    : CutsceneBuilder.OwnedRoot(scene, rootName, timelinePath);
                 if (root == null) throw new CliException("'" + rootName + "' not found in " + scene.path + " — build the cutscene first (cutscene_build)");
                 PlayableDirector director = root.GetComponent<PlayableDirector>();
                 if (director == null || director.playableAsset == null) throw new CliException("'" + rootName + "' has no PlayableDirector with a timeline");
+                if (planHash != null && (!ReferenceEquals(director.playableAsset, prior) ||
+                    !ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName, planHash), prior)))
+                    throw new CliException("The director or playable changed. Check the current script in Unity.");
                 Camera main = CutsceneBuilder.FindMainCamera(scene);
                 Snapshot snap = Snapshot.Capture(director, root, main);
 #if STUDIO_HAS_CINEMACHINE3
@@ -1136,11 +1184,14 @@ namespace Studio.AgentBridge
                 return new JObject
                 {
                     ["root"] = StudioRequests.HierarchyPath(root.transform),
+                    ["planVerified"] = planHash != null,
+                    ["planSha256"] = planHash,
                     ["durationS"] = director.duration,
                     ["width"] = width,
                     ["height"] = height,
                     ["frames"] = frames,
-                    ["note"] = "camera renders only: screen-space overlay UI (letterbox, fades) is not included",
+                    ["note"] = (planHash == null ? "Unverified script. " : "") +
+                        "Camera renders exclude screen-space overlays such as letterbox and fades.",
                 };
             }
             finally
