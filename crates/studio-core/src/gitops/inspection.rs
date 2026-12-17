@@ -6,7 +6,7 @@ pub use compare::recovery;
 pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};
 mod details;
 mod transfer;
-pub use transfer::{BranchPreview, TransferFile};
+pub use transfer::{BranchPreview, BranchRisk, LocalRisk, TransferFile, TransferRisk};
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};
 use git2::{BranchType, Repository};

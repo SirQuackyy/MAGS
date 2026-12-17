@@ -1,8 +1,10 @@
 //! A preview of tracked commits only. No contact with a remote, credentials,
 //! smudge filters, project writes or assumptions about an archive branch.
 mod compare;
+mod risk;
 use super::details::{label, ROW_LIMIT};
 use git2::{Delta, DiffOptions, Oid, Repository};
+pub use risk::{LocalRisk, TransferRisk};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchPreview {
@@ -11,7 +13,17 @@ pub struct BranchPreview {
     pub base: String,
     pub incoming: usize,
     pub outgoing: usize,
+    pub incoming_risk: BranchRisk,
+    pub outgoing_risk: BranchRisk,
     pub files: Vec<TransferFile>,
+}
+
+/// Whole committed delta, before truncating the list of visible paths.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BranchRisk {
+    pub deleted: usize,
+    pub type_changed: usize,
+    pub modified: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,9 +40,10 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
     let base = repo.merge_base(local, upstream).ok()?;
     let mut files = Vec::new();
     let from = repo.find_commit(base).ok()?.tree().ok()?;
-    let mut changes = |tip: Oid, incoming: bool| -> Option<usize> {
+    let mut changes = |tip: Oid, incoming: bool| -> Option<(usize, BranchRisk)> {
+        let mut risk = BranchRisk::default();
         if tip == base {
-            return Some(0);
+            return Some((0, risk));
         }
         let to = repo.find_commit(tip).ok()?.tree().ok()?;
         let mut opts = DiffOptions::new();
@@ -38,7 +51,16 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
         let diff = repo
             .diff_tree_to_tree(Some(&from), Some(&to), Some(&mut opts))
             .ok()?;
-        for delta in diff.deltas().take(ROW_LIMIT) {
+        for (row, delta) in diff.deltas().enumerate() {
+            match delta.status() {
+                Delta::Deleted => risk.deleted += 1,
+                Delta::Typechange => risk.type_changed += 1,
+                Delta::Added => (),
+                _ => risk.modified += 1,
+            }
+            if row >= ROW_LIMIT {
+                continue;
+            }
             let old = delta.old_file();
             let new = delta.new_file();
             let raw = new.path_bytes().or_else(|| old.path_bytes())?;
@@ -58,16 +80,18 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
                 after: (!new.id().is_zero()).then(|| new.id().to_string()),
             });
         }
-        Some(diff.deltas().len())
+        Some((diff.deltas().len(), risk))
     };
-    let incoming = changes(upstream, true)?;
-    let outgoing = changes(local, false)?;
+    let (incoming, incoming_risk) = changes(upstream, true)?;
+    let (outgoing, outgoing_risk) = changes(local, false)?;
     Some(BranchPreview {
         tracked_ref: None,
         upstream: upstream.to_string(),
         base: base.to_string(),
         incoming,
         outgoing,
+        incoming_risk,
+        outgoing_risk,
         files,
     })
 }
