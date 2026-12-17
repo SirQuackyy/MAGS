@@ -430,7 +430,7 @@ mod tests {
         let risks = studio_core::module_path::review(&goal, std::iter::empty());
         assert_eq!(risks.len(), path.steps().len());
         for &t in path.steps() {
-            assert!(risks.iter().any(|s| s.contains(meta(t).label)), "{t:?}");
+            assert!(risks.iter().any(|s| s.contains(meta(t.tab).label)), "{t:?}");
         }
     }
 }

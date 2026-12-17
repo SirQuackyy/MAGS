@@ -709,7 +709,7 @@ impl SessionPool {
                     }
                     if let Ok(mut state)=host.connections.lock(){
                         state.retain(|root,_|loaded.iter().any(|(p,_,_,_)|p==root));
-                    }
+                    };
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
