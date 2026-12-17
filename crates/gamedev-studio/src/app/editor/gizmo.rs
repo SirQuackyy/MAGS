@@ -72,9 +72,12 @@ impl StudioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.windows.main == Some(window.window_handle())
-            && self.editor.cancel_unsupported_move(event.modifiers)
-        {
+        if self.editor.windows.main != Some(window.window_handle()) {
+            return;
+        }
+        let boost_changed = self.movement_focused(window)
+            && self.editor.fly_boost(event.modifiers.shift);
+        if self.editor.cancel_unsupported_move(event.modifiers) || boost_changed {
             cx.notify();
         }
     }
