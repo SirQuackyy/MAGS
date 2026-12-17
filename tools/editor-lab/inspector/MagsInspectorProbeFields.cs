@@ -23,4 +23,10 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     public Route route = Route.Start;
     public Audience audience = Audience.Local;
     public Audience audiencePair = Audience.Local | Audience.High;
+    [System.Flags] public enum Combined { None = 0, First = 1, Second = 2, Both = 3 }
+    [System.Flags] public enum Alias { None = 0, First = 1, AlsoFirst = 1 }
+    [System.Flags] public enum Narrow : byte { None = 0, First = 1 }
+    public Combined composite = Combined.Both;
+    public Alias duplicate = Alias.First;
+    public Narrow narrow = Narrow.First;
 }

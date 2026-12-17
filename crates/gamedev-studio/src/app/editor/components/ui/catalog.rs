@@ -22,6 +22,69 @@ pub(in crate::app::editor::components) struct Picker {
     landing: Option<(AnyWindowHandle, Spot)>,
     reveal: Rc<Cell<Option<Spot>>>,
     dismissed_read: bool,
+    prerequisite: Option<Prerequisite>,
+}
+
+// A link can only request a fresh catalog page. The disabled source item
+// remains disabled and the user must explicitly review and add each type.
+pub(super) fn find_required(item: &Value) -> Option<Value> {
+    let target = item["prerequisite"].as_str()?;
+    let (name, assembly) = target.split_once(',')?;
+    if text(item, "reason").is_empty()
+        || text(item, "type").is_empty()
+        || text(item, "name").is_empty()
+        || target == item["type"]
+        || target.encode_utf16().count() > 1024
+        || target.chars().any(char::is_control)
+        || assembly.split(',').next()?.trim().is_empty()
+        || name.is_empty()
+        || name.encode_utf16().count() > 96
+        || !name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '+'))
+    {
+        return None;
+    }
+    Some(json!({"op":"catalog","query":name,"page":0}))
+}
+
+struct Prerequisite {
+    signature: String,
+    target: String,
+    previous: Value,
+}
+
+impl Prerequisite {
+    fn from_page(catalog: &Value, request: &Value) -> Option<Self> {
+        let row = rows(catalog)
+            .iter()
+            .find(|v| find_required(v).as_ref() == Some(request))?;
+        let query = catalog["query"].as_str()?;
+        let page = catalog["page"].as_u64()?;
+        if query.encode_utf16().count() > 96
+            || page >= catalog["pages"].as_u64()?
+            || catalog["query"] == request["query"]
+        {
+            return None;
+        }
+        Some(Self {
+            signature: catalog["signature"]
+                .as_str()
+                .filter(|s| !s.is_empty())?
+                .to_string(),
+            target: row["prerequisite"].as_str()?.to_string(),
+            previous: json!({"op":"catalog","query":query,"page":page}),
+        })
+    }
+
+    fn previous(&self, catalog: &Value) -> Option<Value> {
+        let first = rows(catalog).first()?;
+        (catalog["signature"] == self.signature
+            && catalog["page"] == 0
+            && catalog["query"] == self.target.split_once(',')?.0
+            && first["type"] == self.target)
+            .then(|| self.previous.clone())
+    }
 }
 
 impl Picker {
@@ -68,6 +131,7 @@ impl Components {
     ) {
         let spot = match text(action, "op") {
             "catalog" => {
+                self.picker.prerequisite = Prerequisite::from_page(&self.catalog, action);
                 self.picker.dismissed_read = false;
                 Spot::Row(0)
             }
@@ -94,6 +158,10 @@ impl Components {
             _ => return,
         };
         self.picker.landing = w.map(|owner| (owner, spot));
+    }
+
+    pub(super) fn previous_catalog(&self) -> Option<Value> {
+        self.picker.prerequisite.as_ref()?.previous(&self.catalog)
     }
 
     pub(in crate::app::editor::components) fn retire_picker(&mut self, window: AnyWindowHandle) {
@@ -150,7 +218,9 @@ fn navigate(spot: Spot, key: &str, catalog: &Value) -> Option<Action> {
         (Row(i), _) if i >= n => Stay,
         (Row(i), "enter") => {
             let item = &items[i];
-            if item["reason"] != ""
+            if let Some(read) = find_required(item) {
+                Request(read)
+            } else if item["reason"] != ""
                 || text(item, "type").is_empty()
                 || text(item, "name").is_empty()
             {
@@ -247,8 +317,13 @@ impl Cards<'_> {
                 {
                     return;
                 }
-                let Some(action) = navigate(spot, &ev.keystroke.key, &s.editor.components.catalog)
-                else {
+                let c = &s.editor.components;
+                let action = if ev.keystroke.key == "backspace" && spot != Spot::Review {
+                    c.previous_catalog().map(Action::Request)
+                } else {
+                    navigate(spot, &ev.keystroke.key, &c.catalog)
+                };
+                let Some(action) = action else {
                     return;
                 };
                 // Prevent a second activation by GPUI's key-up-to-click mapping.
@@ -267,6 +342,7 @@ impl Cards<'_> {
                         s.editor.dock.select_scene();
                         s.editor.panel = Panel::Inspector;
                         let previous = q["op"] == "catalog"
+                            && q["query"] == s.editor.components.catalog["query"]
                             && q["page"].as_u64() < s.editor.components.catalog["page"].as_u64();
                         s.component_action(&token, q, cx);
                         if previous && s.editor.components.pending {
@@ -342,6 +418,67 @@ mod tests {
         json!({"query":"Bell","page":0,"pages":2,"items":[
             {"type":"Bell, First","name":"Bell","reason":"Already attached"},
             {"type":"Bell, Second","name":"Bell","reason":""}]})
+    }
+
+    fn blocked_catalog() -> Value {
+        json!({"page":2,"pages":3,"query":"Joint","signature":"current","items":[{
+            "type":"UnityEngine.FixedJoint, UnityEngine.PhysicsModule","name":"Fixed Joint",
+            "reason":"Add Rigidbody first.","prerequisite":"UnityEngine.Rigidbody, UnityEngine.PhysicsModule"
+        }]})
+    }
+
+    #[test]
+    fn prerequisite_opens_only_a_fresh_catalog_and_back_rechecks_the_exact_mapping() {
+        let data = blocked_catalog();
+        let request = json!({"op":"catalog","query":"UnityEngine.Rigidbody","page":0});
+        assert_eq!(find_required(&data["items"][0]), Some(request.clone()));
+        assert_eq!(
+            navigate(Row(0), "enter", &data),
+            Some(Request(request.clone()))
+        );
+        let trail = Prerequisite::from_page(&data, &request).unwrap();
+        let target = json!({"page":0, "pages":1, "signature":"current", "query":"UnityEngine.Rigidbody",
+            "items":[{"type":"UnityEngine.Rigidbody, UnityEngine.PhysicsModule",
+                "name":"Rigidbody","reason":""}]});
+        assert_eq!(
+            trail.previous(&target),
+            Some(json!({"op":"catalog","query":"Joint","page":2}))
+        );
+        for (path, value) in [
+            ("/query", json!("UnityEngine.Rigidbody2D")),
+            ("/page", json!(1)),
+            ("/items/0/type", json!("UnityEngine.Rigidbody, OtherModule")),
+            ("/signature", json!("changed")),
+            ("/items", json!([])),
+        ] {
+            let mut stale = target.clone();
+            *stale.pointer_mut(path).unwrap() = value;
+            assert!(trail.previous(&stale).is_none(), "{path}");
+        }
+        assert_eq!(navigate(Review, "enter", &target), Some(Stay));
+    }
+
+    #[test]
+    fn blocked_rows_never_infer_a_dependency_from_the_displayed_reason() {
+        let mut data = blocked_catalog();
+        let source = data["items"][0]["type"].clone();
+        for malformed in [
+            Value::Null,
+            source,
+            json!("UnityEngine.Rigidbody"),
+            json!("UnityEngine.Rigidbody,  "),
+            json!("Unsafe\nCommand, A"),
+            json!("Wrong Name, Assembly"),
+            json!(format!("{}, Assembly", "x".repeat(97))),
+            json!({"op":"add"}),
+        ] {
+            data["items"][0]["prerequisite"] = malformed;
+            assert!(find_required(&data["items"][0]).is_none());
+            assert_eq!(navigate(Row(0), "enter", &data), Some(Stay));
+        }
+        let mut row = blocked_catalog()["items"][0].clone();
+        row["reason"] = json!("");
+        assert!(find_required(&row).is_none());
     }
 
     #[test]

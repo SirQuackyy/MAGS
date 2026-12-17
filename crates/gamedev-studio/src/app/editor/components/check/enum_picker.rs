@@ -4,6 +4,7 @@ use super::*;
 use std::io::Write;
 mod attached;
 mod color_input;
+mod flag_input;
 mod gradient;
 pub(in crate::app::editor::components) mod handoff_input;
 mod layer_mask;
@@ -170,15 +171,21 @@ async fn replay(
             }
         }
     };
+    let script_flags = std::env::var_os("MAGS_SCRIPT_FLAGS").is_some();
+    ensure!(
+        !script_flags || flag_input::marked(root, nonce),
+        "Wrong script flags fixture"
+    );
     if std::env::var_os("MAGS_COLOR_VIEW").is_some() {
         return color_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
     if std::env::var_os("MAGS_HANDOFF_VIEW").is_some() {
         return handoff_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
-    let mask = std::env::var_os("MAGS_LAYER_MASK").is_some();
+    let layers = std::env::var_os("MAGS_LAYER_MASK").is_some();
+    let mask = layers || script_flags;
     ensure!(
-        !mask || layer_mask::marked(root, nonce),
+        !layers || layer_mask::marked(root, nonce),
         "Wrong layer fixture"
     );
     if std::env::var_os("MAGS_GRADIENT_VIEW").is_some()
@@ -242,7 +249,10 @@ async fn replay(
                 ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
                     "Unexpected active window or overlay before {step}");
                 let command = c.field.as_ref().map(|d| &d.command);
-                if mask {
+                if script_flags {
+                    ensure!(flag_input::marked(root, nonce) && e.state["flagFixture"] == true
+                        && flag_input::picker(i, command), "Wrong script flags draft before {step}");
+                } else if mask {
                     ensure!(layer_mask::marked(root, nonce) && e.state["layerFixture"] == true
                         && layer_mask::picker(i, command), "Wrong layer draft before {step}");
                 } else {
@@ -271,7 +281,9 @@ async fn replay(
                 let detail = &c.data["detail"];
                 let fields = &detail["properties"];
                 let expanded = matches!(i, 2..=9 | 13..=16);
-                if expanded && mask {
+                if expanded && script_flags {
+                    ensure!(flag_input::detail(i, detail), "Wrong script flags page before {step}");
+                } else if expanded && mask {
                     ensure!(layer_mask::detail(i, detail), "Wrong layer page before {step}");
                 } else if expanded {
                     ensure!(detail["key"] == KEY && fields[0]["path"] == "route" && fields[0]["editable"] == true
@@ -306,7 +318,10 @@ async fn replay(
                     "stale":invalidated,"refused":blocked,"click":at.is_some(),"expanded":expanded,
                     "value":fields[0]["value"],"options":fields[0]["options"],
                     "confirmed":c.notice == "Applied in Unity · Undo available"});
-                if mask {
+                if script_flags {
+                    sample["value"] = fields[0]["flagEdit"]["bits"].clone();
+                    sample["options"] = fields[0]["flagEdit"]["slots"][5].clone();
+                } else if mask {
                     sample["value"] = fields[0]["displayValues"][0].clone();
                     sample["options"] = fields[0]["layerTable"][5].clone();
                 }

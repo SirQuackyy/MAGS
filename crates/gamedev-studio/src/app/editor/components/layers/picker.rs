@@ -7,21 +7,56 @@ pub(in crate::app::editor::components) fn picker(
     cx: &mut Context<StudioApp>,
 ) -> Option<gpui::Div> {
     let command = &draft.command;
-    if command["kind"] != KIND {
+    let text = &draft.input.read(cx).text;
+    let flags = command["kind"] == flags::KIND;
+    let (names, before, editable, staged) = if flags {
+        let table = flags::mapping(&command["flagEdit"])?;
+        (
+            table.slots,
+            table.before,
+            table.named,
+            table.parse(text).ok(),
+        )
+    } else if command["kind"] == KIND {
+        (
+            table(command)?,
+            signed(&command["previousMask"])? as u32,
+            u32::MAX,
+            parse(text).ok().map(|v| v as u32),
+        )
+    } else {
         return None;
-    }
-    let names = table(command)?;
-    let before = signed(&command["previousMask"])? as u32;
-    let staged = parse(&draft.input.read(cx).text).ok().map(|v| v as u32);
+    };
     let mut controls = shell::row().child(div().flex_1().min_w_0().truncate().text_xs().child(
         staged.map_or_else(
-            || "Check layer numbers".to_string(),
-            |mask| format!("{} of 32   ·   0x{mask:08X}", mask.count_ones()),
+            || {
+                if flags {
+                    "Check flag numbers"
+                } else {
+                    "Check layer numbers"
+                }
+                .to_string()
+            },
+            |mask| {
+                format!(
+                    "{} of {}   ·   0x{mask:08X}",
+                    (mask & editable).count_ones(),
+                    editable.count_ones()
+                )
+            },
         ),
     ));
     for (id, title, action) in [
-        ("component-layers-all", "All 32", Pick::All),
-        ("component-layers-none", "None", Pick::None),
+        (
+            "component-layers-all",
+            if flags { "All named" } else { "All 32" },
+            Pick::All,
+        ),
+        (
+            "component-layers-none",
+            if flags { "Clear named" } else { "None" },
+            Pick::None,
+        ),
     ] {
         let field = draft.input.clone();
         controls =
@@ -37,6 +72,9 @@ pub(in crate::app::editor::components) fn picker(
         .overflow_y_scroll();
     for (bit, name) in names.iter().enumerate() {
         let name = name.as_str()?;
+        if flags && name.is_empty() {
+            continue;
+        }
         let label = if name.is_empty() { "Unnamed" } else { name };
         let on = staged.map(|mask| mask & (1u32 << bit) != 0);
         let field = draft.input.clone();
@@ -48,7 +86,10 @@ pub(in crate::app::editor::components) fn picker(
             .px_2()
             .rounded_sm()
             .when(on == Some(true), |d| d.bg(rgb(0x304d79)))
-            .tooltip(crate::app::perf::tip(format!("Layer {bit}  ·  {label}")))
+            .tooltip(crate::app::perf::tip(format!(
+                "{} {bit}  ·  {label}",
+                if flags { "Bit" } else { "Layer" }
+            )))
             .child(div().w(px(18.)).child(match on {
                 Some(true) => "✓",
                 Some(false) => "–",
@@ -91,5 +132,18 @@ pub(in crate::app::editor::components) fn picker(
         };
         list = list.child(entry);
     }
-    Some(div().flex().flex_col().gap_1().child(controls).child(list))
+    let keep = before & !editable;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(controls)
+            .when(keep != 0, |panel| {
+                panel.child(
+                    shell::label(format!("Unlisted bits preserved · 0x{keep:08X}")).text_xs(),
+                )
+            })
+            .child(list),
+    )
 }

@@ -15,6 +15,9 @@ fn can_edit(key: &str, p: &Value) -> bool {
     if p["unityDrawer"] == true || key.is_empty() || text(p, "path").is_empty() {
         return false;
     }
+    if p.get("flagEdit").is_some() {
+        return flags::current(p).is_some();
+    }
     if p["kind"] == "summary" {
         return summary_edit(p).is_some();
     }
@@ -46,6 +49,9 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
     }
     let path = text(p, "path");
     if let Some(kind) = summary_edit(p) {
+        if kind == flags::KIND {
+            return flags::draft(key, p);
+        }
         if kind == layers::KIND {
             return layers::draft(key, p);
         }
@@ -327,7 +333,8 @@ impl Cards<'_> {
             if let Some(badge) = &badge {
                 hint.push_str(&format!("  ·  {}", badge.help));
             }
-            let wide = preview.is_some()
+            let wide = kind == flags::KIND
+                || preview.is_some()
                 || curve.is_some()
                 || mask.is_some()
                 || browse.is_some()

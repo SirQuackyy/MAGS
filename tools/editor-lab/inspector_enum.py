@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False):
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False):
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags)) <= 1, 'Select only one Inspector replay')
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
     out = out.resolve()
@@ -165,6 +165,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if flags:
+        env["MAGS_SCRIPT_FLAGS"] = "1"
     if layers:
         env["MAGS_LAYER_MASK"] = "1"
     if gradient:
@@ -218,6 +220,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
     if layers:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
+    elif flags:
+        print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh script flags edit")
     elif color:
         print("PASS native GPUI synthetic Inspector · RGBA and stale alpha previews · two reads · one fresh in-memory edit")
     elif handoff:

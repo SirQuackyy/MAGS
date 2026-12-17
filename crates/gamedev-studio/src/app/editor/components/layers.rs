@@ -63,7 +63,7 @@ pub(super) fn current(row: &Value) -> Option<i32> {
     Some(mask)
 }
 
-fn input(value: i32) -> String {
+pub(super) fn input(value: i32) -> String {
     match value {
         0 => "None".to_owned(),
         -1 => "All".to_owned(),
