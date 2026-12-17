@@ -84,6 +84,16 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    fn writable(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.owner.is_none() {
+            // The disconnected legacy probe is never a writer, even during
+            // the transition from the flagged desktop to the old shell.
+            return self.editor && !replay::legacy_requested();
+        }
+        self.owner.is_some()
+    }
+
     fn current(&self, backend: &Backend) -> bool {
         let published = backend.studio();
         let active = backend.engines.active();
@@ -93,7 +103,10 @@ impl Scope {
                     && published.is_some_and(|s| s.paths.root == self.root)
             }
             None => {
-                self.editor
+                let preview = self.editor;
+                #[cfg(debug_assertions)]
+                let preview = preview || replay::legacy_lab(&self.root);
+                preview
                     && self.approval.is_none()
                     && published.is_none()
                     && active.is_none()
@@ -107,7 +120,7 @@ impl Scope {
         backend: &Backend,
         plan: Option<Arc<Preview>>,
     ) -> std::result::Result<Save, Failure> {
-        if !self.current(backend) {
+        if !self.current(backend) || (plan.is_some() && !self.writable()) {
             return Err(Failure::Changed);
         }
         // Keep the engine and its project lease alive through the exact local
@@ -224,6 +237,7 @@ impl StudioApp {
             || lab != scope.owner.is_none()
             || self.output_root().as_ref() != Some(&scope.root)
             || !scope.current(&self.backend)
+            || (plan.is_some() && !scope.writable())
             || (!lab
                 && !self
                     .backend
@@ -630,6 +644,21 @@ impl StudioApp {
                         _ => MUTED,
                     }))
                     .child(line.clone()),
+            );
+        }
+        #[cfg(debug_assertions)]
+        if self
+            .editor
+            .repo_browser
+            .save_scope
+            .as_ref()
+            .is_some_and(|s| !s.writable())
+        {
+            return Some(
+                panel
+                    .child(patch)
+                    .child(label("Offline test · read-only preview"))
+                    .child(self.save_action("refresh-save", "Refresh".into(), None, cx)),
             );
         }
         Some(
