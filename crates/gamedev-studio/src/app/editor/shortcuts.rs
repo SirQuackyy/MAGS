@@ -28,6 +28,10 @@ pub enum Command {
     MusicMute,
     MusicSolo,
     MusicLayer(bool),
+    CameraFrame(bool),
+    CameraCue(bool),
+    InsertCameraKey,
+    MoveCameraKey,
     Step,
     Tool(usize),
     Panel(Panel),
@@ -76,6 +80,10 @@ pub enum Command {
 }
 
 impl Command {
+    pub(in crate::app) fn camera_timeline(self) -> bool {
+        matches!(self, Self::CameraFrame(_) | Self::CameraCue(_) | Self::InsertCameraKey | Self::MoveCameraKey)
+    }
+
     pub(in crate::app) fn tool_tab_command(self) -> bool {
         matches!(self, Self::MoveToolTab(_) | Self::SwitchToolTab(_))
     }
@@ -109,6 +117,12 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::MusicSolo, "Solo selected layer", "s"),
     (Command::MusicLayer(false), "Previous Music layer", "shift-up"),
     (Command::MusicLayer(true), "Next Music layer", "shift-down"),
+    (Command::CameraFrame(false), "Preview previous camera frame", "shift-left"),
+    (Command::CameraFrame(true), "Preview next camera frame", "shift-right"),
+    (Command::CameraCue(false), "Previous cue in camera shot", "alt-left"),
+    (Command::CameraCue(true), "Next cue in camera shot", "alt-right"),
+    (Command::InsertCameraKey, "Insert camera key at playhead", "k"),
+    (Command::MoveCameraKey, "Move selected camera key to playhead", "shift-k"),
     (Command::Step, "Step", "ctrl-alt-p"),
     (
         Command::PreviewPlayback,
@@ -262,6 +276,10 @@ pub fn install(cx: &mut gpui::App) {
             | Command::MusicMute
             | Command::MusicSolo
             | Command::MusicLayer(_)
+            | Command::CameraFrame(_)
+            | Command::CameraCue(_)
+            | Command::InsertCameraKey
+            | Command::MoveCameraKey
             | Command::FocusGame
             | Command::Tests
             | Command::RunBuild
@@ -543,6 +561,27 @@ impl StudioApp {
             && self.balance.sheet.is_none()
     }
 
+    // Palette results are filtered while its search field has focus. Check the
+    // foreground window, focus and modal state again on actual dispatch.
+    pub(in crate::app) fn camera_tools_ready(&self, command: Command, cx: &gpui::App) -> bool {
+        let e = &self.editor;
+        self.tab == Tab::Cutscenes
+            && self.editor_visible()
+            && !e.dock.scene_focus
+            && !e.tool_row_focused(self.tab)
+            && e.dock.moving.is_none()
+            && !e.capture && e.camera_drag.is_none() && e.drag.is_none()
+            && e.resizing.is_none() && e.delete_review.is_none()
+            && !e.components.field_open() && !e.library.open()
+            && self.camera_shortcut_available(command, cx)
+    }
+
+    fn camera_tools_focused(&self, w: &Window, command: Command, cx: &gpui::App) -> bool {
+        w.is_window_active() && self.editor.windows.main == Some(w.window_handle())
+            && self.focus.is_focused(w) && self.editor_unobstructed()
+            && self.camera_tools_ready(command, cx)
+    }
+
     fn music_shortcuts_ready(&self) -> bool {
         self.tab == Tab::Music
             && self.editor_visible()
@@ -563,6 +602,12 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) {
         if !self.editor_input_owner(w, cx, "action") {
+            return;
+        }
+        if action.0.camera_timeline() {
+            if self.camera_tools_focused(w, action.0, cx) {
+                self.editor_command(action.0, cx);
+            }
             return;
         }
         if action.0.tool_tab_command() {
@@ -891,6 +936,17 @@ impl StudioApp {
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
             return;
         }
+        if cmd.camera_timeline() {
+            if !ev.prefer_character_input && self.camera_tools_focused(w, cmd, cx) {
+                cx.stop_propagation();
+                // One physical press makes one local edit. Repeats never
+                // insert more keys or cross a cue after a focus change.
+                if !ev.is_held {
+                    self.editor_action(&EditorAction(cmd), w, cx);
+                }
+            }
+            return;
+        }
         if cmd.tool_tab_command() {
             if ev.prefer_character_input || !self.tool_tab_focused(w, cmd) {
                 return;
@@ -963,6 +1019,14 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        if cmd.camera_timeline() {
+            if self.editor_unobstructed() && self.editor.windows.main.is_some()
+                && self.editor.windows.main == cx.active_window() && self.camera_tools_ready(cmd, cx)
+            {
+                self.camera_shortcut(cmd, cx);
+            }
+            return;
+        }
         if cmd.tool_tab_command() {
             self.apply_tool_tab_command(cmd, cx);
             return;

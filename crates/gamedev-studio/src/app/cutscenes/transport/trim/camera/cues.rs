@@ -114,11 +114,9 @@ impl Session {
                     .child(_transport.target(if previous { 4 } else { 5 }))
             });
             b.flex_none()
-                .tooltip(tip(if previous {
-                    "Previous cue in this shot"
-                } else {
-                    "Next cue in this shot"
-                }))
+                .tooltip(tip(crate::app::editor::shortcuts::label(
+                    Command::CameraCue(!previous),
+                )))
                 .when(index.is_none(), |b| b.opacity(0.45).cursor_default())
                 .when_some(index, |b, i| {
                     b.on_click(cx.listener(move |app, _, w, cx| {

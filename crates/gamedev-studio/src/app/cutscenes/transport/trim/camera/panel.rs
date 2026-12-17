@@ -1,7 +1,7 @@
 //! One ruler and three aligned, independently scaled position channels.
 mod compare;
 use super::*;
-use crate::app::perf::tip;
+use crate::app::{editor::shortcuts::label, perf::tip};
 use gpui::PathBuilder;
 
 const AXES: [(&str, u32); 3] = [("X", 0xff928c), ("Y", 0x74deb8), ("Z", 0x8eb8ff)];
@@ -434,7 +434,6 @@ impl Transport {
                     )),
             );
         }
-        let move_to = f.cursor != selected.t && f.free(f.cursor, true);
         let can_shift = |right| enabled && c.shifted(right).is_some_and(|t| f.free(t, true));
         let mut modes = row().child("Position");
         for (slot, label, mode) in [
@@ -463,21 +462,27 @@ impl Transport {
             effective.len()
         ));
         let editing = row()
-            .child(control(
-                9,
-                "Insert here".into(),
-                ACCENT,
-                Act::Key(Action::Insert),
-                enabled && f.keys.len() < MAX_CAMERA_KEYS && f.free(f.cursor, false),
-            ))
+            .child(
+                control(
+                    9,
+                    "Insert here".into(),
+                    ACCENT,
+                    Act::Key(Action::Insert),
+                    enabled && c.shortcut(Command::InsertCameraKey).is_some(),
+                )
+                .tooltip(tip(label(Command::InsertCameraKey))),
+            )
             .child(self.exact_button(c, enabled && f.keys.len() < MAX_CAMERA_KEYS, true, cx))
-            .child(control(
-                10,
-                "Move here".into(),
-                MUTED,
-                Act::Key(Action::Move),
-                enabled && move_to,
-            ))
+            .child(
+                control(
+                    10,
+                    "Move here".into(),
+                    MUTED,
+                    Act::Key(Action::Move),
+                    enabled && c.shortcut(Command::MoveCameraKey).is_some(),
+                )
+                .tooltip(tip(label(Command::MoveCameraKey))),
+            )
             .child(control(
                 12,
                 "Remove".into(),
@@ -600,19 +605,18 @@ impl Transport {
         let seek = |forward: bool| {
             let time = step_time(f.cursor, c.duration, forward);
             let revision = c.revision.clone();
-            let (id, caption, hint) = if forward {
-                (
-                    "camera-seek-next",
-                    "›",
-                    "Inspect the next shot frame or end",
-                )
+            let (id, caption) = if forward {
+                ("camera-seek-next", "›")
             } else {
-                ("camera-seek-prev", "‹", "Inspect the previous shot frame")
+                ("camera-seek-prev", "‹")
             };
+            let hint = label(Command::CameraFrame(forward));
             button(id, caption, MUTED)
                 .flex_none()
                 .py(px(2.))
-                .tooltip(tip(format!("{hint} without moving the selected key")))
+                .tooltip(tip(format!(
+                    "{hint}\nMove only the playhead, leaving the selected key in place."
+                )))
                 .when(time.is_none(), |b| b.opacity(0.45).cursor_default())
                 .when_some(time, |b, time| {
                     b.on_click(cx.listener(move |s, _, w, cx| {

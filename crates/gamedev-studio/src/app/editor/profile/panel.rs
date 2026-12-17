@@ -45,7 +45,8 @@ fn group(cmd: Command) -> usize {
         | SelectAllAssets => 1,
         Panel(_) | Page(_) | WorkspaceSection(_) | Console | Maximize | ToggleWindow => 2,
         OpenUnity | RunBuild | BuildPreview | BuildProfiles | Play | Pause | Step | PreviewPlayback | MusicMute
-        | MusicSolo | MusicLayer(_) | VerifyLocalLfs | ReviewLfs | CompareConflict => 3,
+        | MusicSolo | MusicLayer(_) | CameraFrame(_) | CameraCue(_) | InsertCameraKey | MoveCameraKey
+        | VerifyLocalLfs | ReviewLfs | CompareConflict => 3,
         _ => 4,
     }
 }

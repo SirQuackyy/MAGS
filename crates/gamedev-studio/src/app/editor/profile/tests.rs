@@ -407,3 +407,38 @@ fn tab_key_cycle_respects_custom_bindings_modifiers_and_fixed_panel_switching() 
         }
     }
 }
+
+#[test]
+fn camera_shot_defaults_yield_to_existing_profiles_and_have_one_owner() {
+    for (command, chord) in [
+        (Command::CameraFrame(false), "shift-left"),
+        (Command::CameraFrame(true), "shift-right"),
+        (Command::CameraCue(false), "alt-left"),
+        (Command::CameraCue(true), "alt-right"),
+        (Command::InsertCameraKey, "k"),
+        (Command::MoveCameraKey, "shift-k"),
+    ] {
+        assert!(command.camera_timeline());
+        assert_eq!(REGISTRY.iter().filter(|r| r.0 == command || r.2 == chord).count(), 1);
+        assert!(REGISTRY.iter().any(|r| r.0 == command && r.2 == chord));
+        assert_eq!(command_chord(&Keystroke::parse(chord).unwrap()).as_deref(), Some(chord));
+        let mut old = Remaps::from([("w".into(), chord.to_owned())]);
+        assert!(valid(&old));
+        assert_eq!(owner(&old, chord), Some("w"));
+        assert_eq!(binding(&old, chord), "");
+        old.insert(chord.into(), "alt-f8".into());
+        assert!(valid(&old));
+        assert_eq!(owner(&old, "alt-f8"), Some(chord));
+        old.insert(chord.into(), "ctrl-k".into());
+        assert!(!valid(&old));
+    }
+    for (mask, chord) in [(0, "k"), (4, "shift-k")] {
+        let mut map = Remaps::new();
+        let profile = input(vec![entry("Tools/Rotate", 107, mask)]);
+        let result = import::apply(&profile, &mut map, true, "").unwrap();
+        assert_eq!(result.accepted.len(), 1);
+        assert_eq!(owner(&map, chord), Some("e"));
+        assert_eq!(binding(&map, chord), "");
+        assert_eq!(import::apply(&profile, &mut Remaps::new(), false, "").unwrap().skipped.len(), 1);
+    }
+}

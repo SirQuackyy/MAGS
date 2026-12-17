@@ -14,6 +14,7 @@ mod easing;
 mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
+mod navigation;
 mod panel;
 pub(super) mod readback;
 #[cfg(test)]
