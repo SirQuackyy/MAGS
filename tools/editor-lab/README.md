@@ -331,6 +331,27 @@ The disconnected runner moves its generated source and removes only its own disp
 
 The optional Unity checks in `forge/ForgeImportTests.cs` and `forge/ForgePlayTests.cs` are specific to the marked North Pier fixture. Put them only in its existing EditMode and PlayMode test assemblies. They expect approved lantern GLBs with 224 triangles, a 1280 × 720 sprite, a 3-second mono 44.1 kHz clip and an installed GLB importer. Use **Reimport & check** in attached Edit Mode. Record compiler output, retained Console entries, interactive tests and batch XML separately. Keep these tests out of game projects and the distributed bridge package.
 
+## Verify a full lighting preset, comparison frames and Restore
+
+Use Python 3.11 or newer with Pillow and one fresh North Pier copy named `Lab` for each run. The full-preset fixture **saves changes** inside that disposable copy. Start from the original generated URP project, with the current bridge, no Git metadata, no existing `Assets/_Project` folder or sidecar, and the empty `.mags-disposable` marker. Keep Timeline fixtures separate. Open only the clean saved `Assets/North Pier.unity` in Unity 6000.5.10f1 arm64. Close the additive Harbour scene before starting. Wait for import and compilation to finish and check Console separately.
+
+From the repository root, set `lab` to the canonical project path, `pid` to that Editor's PID and `out` to a new, absent directory outside the project.
+
+```sh
+python3 -B tools/editor-lab/lighting_settings.py "$lab" --pid "$pid" \
+  --out "$out" --allow-disposable-save --repeat-profile
+```
+
+1. Inspect `before.png` and `after.png` alongside `verified.json`. Both 960 × 540 PNGs must match their SHA-256, action ticket, scene, Editor session, side and camera fingerprint. The image pair covers the **first** full save, with the real post settings on each side. The driver rejects stale and duplicate frame requests. A changed PNG alone cannot establish the artistic quality of the result.
+2. The second save changes contrast and reflection intensity. It must leave a single scene Volume, a clean scene, new profile and metadata, and unchanged hashes for the first profile and its metadata. Existing versions are retained. A standalone one-save test omits `--repeat-profile` and requires another fresh clone.
+3. The driver checks refusal of a stale Restore and a conflicting light edit. After one Unity Undo reaches the saved state, Restore returns ambient, fog and reflections to their values immediately before the latest save. The scene deliberately finishes dirty. The sun and Volume stay applied. Preserve the receipts and files before retiring the copy. A timeout or lost acknowledgement requires reviewing the existing result. Never remove `Library/MagsSettingsIssued` to retry.
+
+The desktop can retain Restore when it cannot verify the images. Older bridges cannot supply a verified comparison and may require a new preset name. This protocol test does not drive GPUI, test probe placement or bake lighting. Use `lighting_attached.py` in a separate clean lab for the native fixed-exposure, static-mesh sun comparison. That study excludes post effects, fog and baked lighting.
+
+```sh
+(cd tools/editor-lab && python3 -B -m unittest test_lighting_settings test_lighting_sun test_lighting_instance test_lighting_attached)
+```
+
 ## Scrub a saved storyboard beside a saved Scene
 
 Use two local fixture PNGs and a fresh output path on macOS. The runner installs the three-shot pier script, adds a 0.4-second overlap, a two-second 44.1 kHz PCM16 waveform and a missing audio reference, and leaves shot three without a board. It creates no Unity project and never contacts a provider.
