@@ -190,11 +190,19 @@ pub(in crate::app) fn measure_tool(
         return row.relative().child(
             gpui::canvas(
                 |_, _, _| {},
-                move |bounds, _, _, cx| {
+                move |bounds, _, window, cx| {
                     if let Some(app) = app.upgrade() {
                         let studio = app.read(cx);
                         if studio.editor.lab.is_some() && studio.backend.studio().is_none() {
-                            studio.editor.lab_targets.borrow_mut().insert(_name, bounds);
+                            let mut marks = studio.editor.lab_targets.borrow_mut();
+                            if _name.starts_with("rig-")
+                                && window.content_mask().bounds.intersect(&bounds) != bounds
+                            {
+                                // Refuse a clipped control even if a previous paint exposed it.
+                                marks.remove(_name);
+                                return;
+                            }
+                            marks.insert(_name, bounds);
                         }
                     }
                 },

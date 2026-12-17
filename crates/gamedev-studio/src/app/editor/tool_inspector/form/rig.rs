@@ -53,7 +53,7 @@ fn diagram(report: &Report) -> impl IntoElement {
         },
     )
     .w_full()
-    .h(px(110.))
+    .h(px(98.))
     .flex_none()
 }
 
@@ -70,14 +70,38 @@ impl Form {
         let key = Arc::downgrade(&self.key);
         let stamp = Arc::downgrade(&self.preview_key);
         let title: String = title.into();
+        let (caption, hint) = match change {
+            Change::Preset(index) => {
+                let item = &camera_rig::PRESETS[index];
+                let short = match item.id {
+                    "action-3rd-person" => "Third person",
+                    "cozy-isometric" => "Isometric",
+                    "tight-platformer" => "Platformer",
+                    _ => item.title,
+                };
+                (
+                    short.to_owned(),
+                    format!("{} · {}", item.title, item.summary),
+                )
+            }
+            Change::Target(_) => (title.clone(), format!("Frame the {title} state")),
+            Change::Aspect(0) => (title, "Use the camera set’s aspect ratio".into()),
+            Change::Aspect(_) => (title.clone(), format!("Preview the target at {title}")),
+            Change::Quarter(_) => (title.clone(), format!("Sample director timing at {title}")),
+            Change::Reverse => (title, "Swap states and use the return transition".into()),
+        };
         routes::measure_tool(
             target,
             !target.is_empty(),
             button(
                 ("rig-preview", id),
-                title,
+                caption,
                 if active { ACCENT } else { MUTED },
-            ),
+            )
+            .px(px(5.))
+            .py(px(3.))
+            .min_h(px(26.))
+            .tooltip(crate::app::perf::tip(hint)),
             cx,
         )
         .on_click(cx.listener(move |app, _, w, cx| {
@@ -112,7 +136,7 @@ impl Form {
             .p_2()
             .rounded_md()
             .bg(rgb(0x101620))
-            .child(label("Camera framing  ·  Local diagram").text_color(rgb(OK)));
+            .child(label("Camera framing  ·  Local preview").text_color(rgb(OK)));
         let report = match result {
             Ok(report) => report,
             Err(why) => return Some(p.child(label(*why).text_color(rgb(WARN)))),
@@ -168,9 +192,48 @@ impl Form {
         } else {
             format!("{:.1}° FOV", set.fov)
         };
+        // Keep the whole interaction above the diagram and the scrollable
+        // measurements. The aspect and blend controls stay put as the lens changes.
+        p = p.child(targets).child(aspects);
+        if report.from != report.to {
+            let (style, seconds, weight) = report.blend();
+            let mut controls = row().flex_wrap().gap_1();
+            for i in 0..=4 {
+                controls = controls.child(self.rig_control(
+                    60 + i,
+                    format!("{}%", i * 25),
+                    Change::Quarter(i),
+                    i == report.quarter,
+                    if i == 2 { "rig-half" } else { "" },
+                    cx,
+                ));
+            }
+            p = p
+                .child(label(format!(
+                    "{} → {}  ·  {}  ·  {:.2} s  ·  {:.0}%",
+                    a.id,
+                    b.id,
+                    style.name(),
+                    seconds,
+                    weight * 100.
+                )))
+                .child(controls.child(self.rig_control(
+                    65,
+                    "Reverse",
+                    Change::Reverse,
+                    false,
+                    "rig-reverse",
+                    cx,
+                )))
+                .child(
+                    div()
+                        .h(px(5.))
+                        .w_full()
+                        .bg(rgb(0x28364a))
+                        .child(div().h_full().w(gpui::relative(weight)).bg(rgb(0x66abff))),
+                );
+        }
         p = p
-            .child(targets)
-            .child(aspects)
             .child(diagram(report))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                 "{}  ·  {}  ·  {}",
@@ -201,50 +264,16 @@ impl Form {
             });
         }
         if report.from != report.to {
-            let (style, seconds, weight) = report.blend();
-            let mut controls = row().flex_wrap().gap_1();
-            for i in 0..=4 {
-                controls = controls.child(self.rig_control(
-                    60 + i,
-                    format!("{}%", i * 25),
-                    Change::Quarter(i),
-                    i == report.quarter,
-                    if i == 2 { "rig-half" } else { "" },
-                    cx,
-                ));
-            }
-            p = p
-                .child(label(format!(
-                    "{} → {}  ·  {}  ·  {:.2} s",
-                    a.id,
-                    b.id,
-                    style.name(),
-                    seconds
-                )))
-                .child(controls.child(self.rig_control(
-                    65,
-                    "Reverse",
-                    Change::Reverse,
-                    false,
-                    "rig-reverse",
-                    cx,
-                )))
-                .child(
-                    div()
-                        .h(px(5.))
-                        .w_full()
-                        .bg(rgb(0x28364a))
-                        .child(div().h_full().w(gpui::relative(weight)).bg(rgb(0x66abff))),
-                )
-                .child(label(format!(
-                    "Director blend  ·  {:.3} s  ·  {:.0}% toward {}",
-                    seconds * report.quarter as f32 / 4.,
-                    weight * 100.,
-                    b.id
-                )));
+            let (_, seconds, weight) = report.blend();
+            p = p.child(label(format!(
+                "Elapsed {:.3} s  ·  {:.0}% toward {}",
+                seconds * report.quarter as f32 / 4.,
+                weight * 100.,
+                b.id
+            )));
         }
         Some(p.child(label(
-            "Target frame and fallback director timing. Inputs stay unchanged.",
+            "Target frame and fallback director timing. The draft stays unchanged.",
         )))
     }
 }
