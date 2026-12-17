@@ -1,4 +1,4 @@
-//! Stage only a matching, already present Git side, after a separate review.
+//! Review a matching Git side or a completed text merge already on disk.
 //! The exact worktree text and all index identities are checked a second time.
 use super::*;
 use stage::{Issue, Review, Staged};
@@ -17,6 +17,7 @@ pub(super) enum Resolution {
 #[derive(Clone)]
 enum Action {
     Review,
+    Merge,
     Reopen,
     Cancel(Arc<Review>),
     Confirm(Arc<Review>),
@@ -26,11 +27,14 @@ impl Action {
     fn button(self, owner: &Arc<()>, cx: &mut Context<StudioApp>) -> impl IntoElement {
         let (id, title) = match &self {
             Self::Review => ("resolve-review", "Review working file…"),
+            Self::Merge => ("resolve-merge", "Review merged text…"),
             Self::Reopen => ("resolve-reopen", "Reopen latest conflict"),
             Self::Cancel(_) => ("resolve-cancel", "Cancel"),
             Self::Confirm(plan) => (
                 "resolve-confirm",
-                if plan.ours() {
+                if plan.edited() {
+                    "Stage merged text"
+                } else if plan.ours() {
                     "Stage Ours"
                 } else {
                     "Stage Theirs"
@@ -84,8 +88,10 @@ impl Resolution {
             Self::Idle => "idle",
             Self::Checking(_) => "checking",
             Self::Saving => "saving",
+            Self::Ready(p) if p.edited() => "merged",
             Self::Ready(p) if p.ours() => "ours",
             Self::Ready(_) => "theirs",
+            Self::Denied(Issue::Different) => "different",
             Self::Denied(Issue::Stale) => "stale",
             Self::Denied(_) => "denied",
         }
@@ -123,25 +129,39 @@ impl Compare {
                             .child(Action::Review.button(owner, cx)),
                     )
                     .child(label(
-                        "Stage a matching document after review. Other merges stay in Git.",
+                        "Review a matching side or a completed text merge before staging.",
                     ))
             }
             Resolution::Checking(_) => {
                 panel.child(label("Checking the working file against both sides…"))
             }
             Resolution::Saving => panel.child(label(
-                "Backing up three versions and staging the reviewed document…",
+                "Saving private copies and staging the reviewed document…",
             )),
             Resolution::Denied(error) => panel
                 .child(label(error.to_string()).text_color(rgb(0xffbe75)))
                 .when(
-                    matches!(error, Issue::Stale | Issue::Different)
+                    matches!(error, Issue::Stale | Issue::Different | Issue::UnsafeMerge)
                         && matches!(self.recovery, recovery::Recovery::Idle),
-                    |d| d.child(row().child(Action::Reopen.button(owner, cx))),
+                    |d| {
+                        d.child(
+                            row()
+                                .flex_wrap()
+                                .when(*error == Issue::Different, |r| {
+                                    r.child(Action::Merge.button(owner, cx))
+                                })
+                                .child(Action::Reopen.button(owner, cx)),
+                        )
+                    },
                 )
                 .child(self.recovery.panel(owner, cx)),
             Resolution::Ready(plan) => {
-                let side = if plan.ours() { "Ours" } else { "Theirs" };
+                let (side, explanation) = if plan.edited() {
+                    ("Merged text", "Keep all three originals and the reviewed result privately. Add this text to Git and stage only this file. No overwrite or commit.")
+                } else {
+                    (if plan.ours() { "Matches Ours" } else { "Matches Theirs" },
+                     "Back up all three versions and resolve only this index entry. No file edit or commit.")
+                };
                 let proof = format!(
                     "Git blob   {}\nSHA-256   {}\nHEAD   {}",
                     plan.blob(),
@@ -149,22 +169,44 @@ impl Compare {
                     plan.head()
                 );
                 let summary = format!(
-                    "Matches {side}   ·   {} bytes   ·   {} @ {}",
+                    "{side}   ·   {} bytes   ·   {} @ {}",
                     plan.text().len(),
                     plan.branch(),
                     short(plan.head())
                 );
-                panel.p_2().bg(rgb(0x182d47)).rounded_sm()
-                    .child(div().id("resolve-details").tooltip(crate::app::perf::tip(proof))
-                        .child(summary))
-                    .child(row().flex_wrap()
-                        .child(Action::Confirm(plan.clone()).button(owner,cx))
-                        .child(Action::Cancel(plan.clone()).button(owner,cx)))
-                    .child(label("Back up all three versions and resolve only this index entry. No file edit or commit."))
-                    .child(div().id("resolve-document").bg(rgb(0x101d2d)).rounded_sm().p_1()
-                        .h(px(88.)).min_w_0().overflow_scroll()
-                        .child(div().font_family(crate::widgets::theme::MONO).whitespace_nowrap()
-                            .child(plan.text().to_owned())))
+                panel
+                    .p_2()
+                    .bg(rgb(0x182d47))
+                    .rounded_sm()
+                    .child(
+                        div()
+                            .id("resolve-details")
+                            .tooltip(crate::app::perf::tip(proof))
+                            .child(summary),
+                    )
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(Action::Confirm(plan.clone()).button(owner, cx))
+                            .child(Action::Cancel(plan.clone()).button(owner, cx)),
+                    )
+                    .child(label(explanation))
+                    .child(
+                        div()
+                            .id("resolve-document")
+                            .bg(rgb(0x101d2d))
+                            .rounded_sm()
+                            .p_1()
+                            .h(px(88.))
+                            .min_w_0()
+                            .overflow_scroll()
+                            .child(
+                                div()
+                                    .font_family(crate::widgets::theme::MONO)
+                                    .whitespace_nowrap()
+                                    .child(plan.text().to_owned()),
+                            ),
+                    )
             }
         }
     }
@@ -176,7 +218,7 @@ pub(super) fn fixture(root: &std::path::Path) -> bool {
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && matches!(
             std::env::var("MAGS_CONFLICT_RESOLVE").as_deref(),
-            Ok("ours" | "theirs" | "stale" | "reopen")
+            Ok("ours" | "theirs" | "stale" | "reopen" | "merge")
         )
         && [
             ".mags-disposable",
@@ -236,7 +278,11 @@ impl StudioApp {
         }
         let confirming = match (&b.compare.resolution, &action) {
             (Resolution::Idle, Action::Review) => false,
-            (Resolution::Denied(Issue::Stale | Issue::Different), Action::Reopen) => false,
+            (Resolution::Denied(Issue::Different), Action::Merge) => false,
+            (
+                Resolution::Denied(Issue::Stale | Issue::Different | Issue::UnsafeMerge),
+                Action::Reopen,
+            ) => false,
             (Resolution::Ready(active), Action::Cancel(shown)) if Arc::ptr_eq(active, shown) => {
                 b.compare.resolution = Resolution::Idle;
                 cx.notify();
@@ -299,6 +345,8 @@ impl StudioApp {
                     Action::Reopen=>stage::reopen(&here,&branch,&head,target.exact_path().ok_or(Issue::Unsupported)?)
                         .map(|(repo,index)|Outcome::Reopened(Box::new(repo),index)),
                     Action::Review=>stage::review(&here,&branch,&head,&target)
+                        .map(|p|Outcome::Preview(Arc::new(p))),
+                    Action::Merge=>stage::review_merge(&here,&branch,&head,&target)
                         .map(|p|Outcome::Preview(Arc::new(p))),
                     Action::Confirm(plan) if plan.branch()==branch && plan.head()==head && target.exact_path()==Some(plan.path())=>
                         plan.stage(&here).map(Outcome::Staged),
