@@ -295,6 +295,66 @@ public sealed class MagsInspectorProbeTests
         Assert.AreEqual(Quaternion.identity, go.transform.localRotation);
     }
 
+#if UNITY_6000_0_OR_NEWER
+    [Test]
+    public void RenderingMaskReviewCannotCrossAnEqualScriptFieldAndUndoesOnce()
+    {
+        const string path = "effects";
+        const uint before = 0x80000001u, after = before ^ 1u;
+        var row = Row(path, out int page);
+        Assert.Greater(page, 0);
+        Assert.AreEqual("summary", (string)row["kind"]);
+        Assert.AreEqual("RenderingLayerMask", (string)row["value"]);
+        Assert.IsFalse((bool)row["editable"]);
+        Assert.AreEqual(1, (int?)row["renderingMaskEdit"]);
+        var preview = row["renderingMaskPreview"];
+        Assert.AreEqual(before, (uint)preview["mask"]);
+        Assert.AreEqual(path, (string)preview["scriptField"]);
+        Assert.IsNotEmpty((string)preview["slots"][0]);
+        Assert.AreEqual("lighting", (string)Row("lighting")["renderingMaskPreview"]["scriptField"]);
+        Assert.IsNull(Row("specialEffects")["renderingMaskEdit"]);
+        Assert.IsNull(Row("passes.Array.data[0]")["renderingMaskEdit"]);
+        var request = Request(path, "RenderingLayerMask", after);
+        request["page"] = 0;
+        request["propertyPage"] = page;
+        request["renderingReview"] = preview.DeepClone();
+        int group = Undo.GetCurrentGroup();
+        foreach (string other in new[] {"lighting", "specialEffects", "passes.Array.data[0]", "hiddenEffects", "serial"})
+        {
+            var changed = (JObject)request.DeepClone();
+            changed["path"] = other;
+            if (other != "hiddenEffects")
+            {
+                Row(other, out int otherPage);
+                changed["propertyPage"] = otherPage;
+            }
+            Reject(() => Apply(changed));
+        }
+        var wrong = (JObject)request.DeepClone();
+        wrong["renderingReview"]["scriptField"] = "lighting";
+        Reject(() => Apply(wrong));
+        wrong = (JObject)request.DeepClone();
+        ((JObject)wrong["renderingReview"]).Remove("scriptField");
+        Reject(() => Apply(wrong));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(before, (uint)(RenderingLayerMask)Actual(path));
+        // Native JSON arrives as Int64 for these unsigned high-bit values.
+        // Test the serialized round trip, not just a boxed UInt32 in memory.
+        Apply(JObject.Parse(request.ToString()));
+        Assert.AreEqual(after, (uint)(RenderingLayerMask)Actual(path));
+        Assert.AreEqual(after, (uint)Row(path)["renderingMaskPreview"]["mask"]);
+        Assert.AreEqual(before, (uint)(RenderingLayerMask)Actual("lighting"));
+        Assert.AreEqual(before, (uint)(RenderingLayerMask)Actual("hiddenEffects"));
+        Assert.AreEqual(before, (uint)(RenderingLayerMask)Actual("specialEffects"));
+        Assert.AreEqual(before, (uint)((RenderingLayerMask[])Actual("passes"))[0]);
+        Assert.AreEqual(37u, Actual("serial"));
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(before, (uint)(RenderingLayerMask)Actual(path));
+        Assert.IsTrue(JToken.DeepEquals(preview, Row(path)["renderingMaskPreview"]));
+    }
+#endif
+
     [TestCase("facing", "Quaternion")]
     [TestCase("cells", "BoundsInt")]
     [TestCase("identifier", "UInt64")]

@@ -1,11 +1,26 @@
-//! Renderer membership is an unsigned sparse rendering-layer table. It must
+//! Rendering layer membership is an unsigned sparse rendering-layer table. It must
 //! stay distinct from GameObject culling layers even if the names coincide.
 use super::*;
 
 pub(super) const KIND: &str = "RenderingLayerMask";
 
 pub(super) fn mapping(offer: &Value) -> Option<flags::Mapping<'_>> {
-    if offer.as_object()?.len() != 3 || offer["version"] != 1 {
+    let count = match offer.get("scriptField") {
+        None => 3,
+        Some(item) => {
+            let path = item.as_str()?;
+            if path.is_empty()
+                || path == "m_RenderingLayerMask"
+                || path.contains('.')
+                || path.encode_utf16().count() > 512
+                || path.chars().any(char::is_control)
+            {
+                return None;
+            }
+            4
+        }
+    };
+    if offer.as_object()?.len() != count || offer["version"] != 1 {
         return None;
     }
     let before = u32::try_from(offer["mask"].as_u64()?).ok()?;
@@ -31,9 +46,14 @@ pub(super) fn mapping(offer: &Value) -> Option<flags::Mapping<'_>> {
 }
 
 pub(super) fn current(row: &Value) -> Option<flags::Mapping<'_>> {
-    if row["renderingMaskEdit"] != 1
+    let offer = &row["renderingMaskPreview"];
+    let owner = match offer.get("scriptField") {
+        Some(path) => row["path"] == *path && row["value"] == KIND,
+        None => row["path"] == "m_RenderingLayerMask",
+    };
+    if !owner
+        || row["renderingMaskEdit"] != 1
         || row["depth"] != 0
-        || row["path"] != "m_RenderingLayerMask"
         || row["unityDrawer"] == true
         || row["browseChildren"] == true
         || [
@@ -49,7 +69,7 @@ pub(super) fn current(row: &Value) -> Option<flags::Mapping<'_>> {
     {
         return None;
     }
-    let table = mapping(&row["renderingMaskPreview"])?;
+    let table = mapping(offer)?;
     (ui::renderer_bits(row) == Some(table.before)).then_some(table)
 }
 
@@ -78,7 +98,7 @@ pub(super) fn valid_set(row: &Value, q: &Value) -> bool {
 }
 
 pub(super) fn finish(data: &Value, command: &Value, raw: &str) -> Result<Value> {
-    let stale = || anyhow::anyhow!("Rendering layers changed. Cancel and refresh this Renderer.");
+    let stale = || anyhow::anyhow!("Rendering layers changed. Cancel and refresh this component.");
     let key = command["key"].as_str().ok_or_else(stale)?;
     let detail = &data["detail"];
     ensure!(
@@ -154,6 +174,44 @@ mod tests {
         for text in ["0", "31", "1", "0,5,5", "Rim", "-1"] {
             assert!(finish(&data, &d, text).is_err());
         }
+    }
+
+    #[test]
+    fn a_script_field_never_reuses_an_equal_mask_from_a_sibling_or_hidden_group() {
+        let mut row = fixture();
+        row["path"] = json!("effects");
+        row["value"] = json!(KIND);
+        assert!(draft("r", &row).is_none());
+        row["renderingMaskPreview"]["scriptField"] = json!("effects");
+        let d = draft("r", &row).unwrap();
+        let q = finish(&page(&row), &d, "5").unwrap();
+        assert!(valid_set(&row, &q));
+        for path in [
+            "",
+            "m_RenderingLayerMask",
+            "group.effects",
+            "effects.Array.data[0]",
+            "effects\n",
+        ] {
+            let mut other = row.clone();
+            other["path"] = json!(path);
+            other["renderingMaskPreview"]["scriptField"] = json!(path);
+            assert!(draft("r", &other).is_none());
+        }
+        let mut other = row.clone();
+        other["path"] = json!("lighting");
+        assert!(draft("r", &other).is_none());
+        other["renderingMaskPreview"]["scriptField"] = json!("lighting");
+        assert!(draft("r", &other).is_some());
+        assert!(!valid_set(&other, &q));
+        let mut crossed = q.clone();
+        crossed["path"] = json!("lighting");
+        assert!(!valid_set(&other, &crossed));
+        let mut switched = d.clone();
+        switched["path"] = json!("lighting");
+        assert!(finish(&page(&other), &switched, "5").is_err());
+        other["unityDrawer"] = json!(true);
+        assert!(draft("r", &other).is_none());
     }
 
     #[test]

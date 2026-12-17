@@ -38,6 +38,18 @@ namespace Studio.AgentBridge
             (p.propertyType==SerializedPropertyType.RenderingLayerMask ||
              (p.propertyType==SerializedPropertyType.Integer && p.numericType==SerializedPropertyNumericType.UInt32));
 
+        // A script can contain any number of visually identical masks. Bind
+        // the reviewed table to the actual declared field, never the label.
+        static bool ScriptRendering(SerializedProperty p)
+        {
+            if (p.propertyType!=SerializedPropertyType.RenderingLayerMask || p.depth!=0 ||
+                !(p.serializedObject.targetObject is MonoBehaviour) || p.propertyPath=="m_RenderingLayerMask")
+                return false;
+            var field=EditorInspectorEdit.ScriptField(p);
+            return field?.FieldType==typeof(RenderingLayerMask) && !field.IsInitOnly &&
+                !field.IsDefined(typeof(PropertyAttribute),true);
+        }
+
         internal static void DescribeRendering(SerializedProperty p,JObject row,bool writable)
         {
             try
@@ -50,8 +62,15 @@ namespace Studio.AgentBridge
                 row["renderingMaskPreview"]=new JObject {
                     ["version"]=1,["mask"]=p.uintValue,["slots"]=slots
                 };
-                if (writable && named!=0 && NativeRendering(p))
-                    row["renderingMaskEdit"]=1;
+                if (writable && named!=0)
+                {
+                    if (NativeRendering(p)) row["renderingMaskEdit"]=1;
+                    else if (ScriptRendering(p))
+                    {
+                        row["renderingMaskPreview"]["scriptField"]=p.propertyPath;
+                        row["renderingMaskEdit"]=1;
+                    }
+                }
             }
             catch (Exception)
             {
@@ -78,7 +97,7 @@ namespace Studio.AgentBridge
                 if (before!=after && ((before^after)&~named)==0) return after;
             }
 #endif
-            throw new CliException("Rendering layers or unnamed bits changed. Refresh the Renderer.");
+            throw new CliException("Rendering layers or unnamed bits changed. Refresh the component.");
         }
 
         static bool Supported(SerializedProperty p)
