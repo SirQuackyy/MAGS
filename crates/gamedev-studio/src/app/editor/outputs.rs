@@ -2159,19 +2159,19 @@ impl StudioApp {
             let hint = viewer.read(cx).model_hint();
             let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.media.pair.as_ref());
             if pair.is_some() {
-                let switch = |current: bool, cx: &mut Context<StudioApp>| {
+                let switch = |current: bool| {
                     let visit = Arc::downgrade(&b.decision_visit);
                     let before = b.media_current;
-                    cx.listener(move |s, _: &gpui::ClickEvent, _, cx| {
+                    move |s: &mut StudioApp, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<StudioApp>| {
                         let outputs = &s.editor.outputs;
                         if visit.ptr_eq(&Arc::downgrade(&outputs.decision_visit)) && before == outputs.media_current {
                             s.compare_media(current, cx);
                         }
-                    })
+                    }
                 };
                 controls = controls.gap_1()
-                    .child(tool("media-current","Current",b.media_current).on_click(switch(true,cx)))
-                    .child(tool("media-proposed","Proposed",!b.media_current).on_click(switch(false,cx)))
+                    .child(tool("media-current","Current",b.media_current).on_click(cx.listener(switch(true))))
+                    .child(tool("media-proposed","Proposed",!b.media_current).on_click(cx.listener(switch(false))))
                     .when(model && pair.is_some_and(|v| v.linked_only), |d| {
                         d.child(label("Linked files changed").text_color(rgb(0x96bbff)))
                     })
