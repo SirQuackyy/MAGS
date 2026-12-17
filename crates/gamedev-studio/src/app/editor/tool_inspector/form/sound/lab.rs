@@ -109,10 +109,11 @@ impl Form {
             if require_paint && paint.is_none() {
                 return Ok(None);
             }
-            let stats = &take.clip.stats;
+            ensure!(!s.mastered || take.mastered.is_some(), "missing master");
+            let stats = &take.pair(s.mastered).0.stats;
             row["preview"] = json!({
                 "preset":plan.options.preset.name(), "index":s.index, "variations":plan.options.variations,
-                "seed":plan.options.seed,"pinned":plan.pinned,"master":plan.master,
+                "seed":plan.options.seed,"pinned":plan.pinned,"master":plan.master,"mastered":s.mastered,
                 "wave":format!("{:?}",take.wave),"rate":stats.sample_rate,"channels":stats.channels,
                 "frames":(stats.duration_s*f64::from(stats.sample_rate)).round() as u64,
                 "peak":stats.sample_peak_dbfs,"paint":paint, "player":s.player.is_some()

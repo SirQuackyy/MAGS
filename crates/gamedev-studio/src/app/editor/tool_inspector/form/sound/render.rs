@@ -1,11 +1,25 @@
 //! One take in memory. Never asks a provider for audio, materializes a WAV,
-//! runs mastering or allocates a complete batch on behalf of a preview.
+//! stages a file or allocates a complete batch on behalf of a preview.
 use serde_json::Value;
-use studio_media::{audio::PcmBuffer, player::audition::Clip, sfx};
+use studio_media::{
+    audio::{self, AudioKind, PcmBuffer},
+    player::audition::Clip,
+    sfx,
+};
 
 pub(super) struct Take {
     pub clip: Clip,
     pub wave: sfx::Wave,
+    pub mastered: Option<(Clip, f64)>,
+}
+
+impl Take {
+    pub fn pair(&self, mastered: bool) -> (&Clip, Option<&Clip>) {
+        match &self.mastered {
+            Some((other, _)) if mastered => (other, Some(&self.clip)),
+            other => (&self.clip, other.as_ref().map(|(c, _)| c)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -13,6 +27,7 @@ pub(super) struct Plan {
     pub options: sfx::GenerateOptions,
     pub pinned: bool,
     pub master: bool,
+    kind: AudioKind,
 }
 
 impl Plan {
@@ -60,6 +75,17 @@ impl Plan {
                 }
             }
         }
+        let kind = match args.get("kind") {
+            Some(v) => v.as_str().and_then(AudioKind::parse),
+            None => AudioKind::parse(preset.audio_kind()),
+        }
+        .filter(|k| matches!(k, AudioKind::Sfx | AudioKind::Ui))
+        .ok_or("Choose sfx or ui.")?;
+        let master = args
+            .get("master")
+            .map(|v| v.as_bool().ok_or("Choose whether to master this sound."))
+            .transpose()?
+            .unwrap_or(true);
         Ok(Self {
             options: sfx::GenerateOptions {
                 preset,
@@ -70,7 +96,8 @@ impl Plan {
                 overrides: args.get("params").cloned(),
             },
             pinned: explicit.is_some(),
-            master: args["master"].as_bool().unwrap_or(true),
+            master,
+            kind,
         })
     }
 
@@ -83,15 +110,23 @@ impl Plan {
         if !(441..=6 * sfx::SAMPLE_RATE as usize).contains(&samples.len()) {
             return Err("This take is too short. Try another seed.");
         }
-        let clip = Clip::from_pcm(PcmBuffer {
+        let pcm = PcmBuffer {
             sample_rate: sfx::SAMPLE_RATE,
             channels: 1,
             samples,
-        })
-        .map_err(|_| "This take could not be measured.")?;
+        };
+        let mastered = if self.master {
+            audio::preview_generated_wav(pcm.clone(), self.kind)
+                .ok()
+                .and_then(|(signal, gain)| Clip::from_pcm(signal).ok().map(|clip| (clip, gain)))
+        } else {
+            None
+        };
+        let clip = Clip::from_pcm(pcm).map_err(|_| "This take could not be measured.")?;
         Ok(Take {
             clip,
             wave: params.wave,
+            mastered,
         })
     }
 }
@@ -119,10 +154,27 @@ mod tests {
     }
 
     #[test]
+    fn mastering_keeps_the_alternate_take_and_does_not_amplify_monitoring() {
+        let p = Plan::parse(r#"{"preset":"explosion","kind":"ui","seed":91}"#).unwrap();
+        let take = p.render(0).unwrap();
+        let (source, alt) = take.pair(false);
+        let (master, original) = take.pair(true);
+        assert!(std::ptr::eq(alt.unwrap(), master));
+        assert!(std::ptr::eq(original.unwrap(), source));
+        assert_ne!(source.envelope, master.envelope);
+        for (active, other) in [(source, alt), (master, original)] {
+            if let Some(level) = active.level(other) {
+                assert!(level.gain_db <= 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn workflow_identity_requires_a_pinned_seed_for_reproduction() {
         let a = Plan::parse(r#"{"preset":"blip","name":"pier","master":false}"#).unwrap();
         assert!(!a.pinned && !a.master);
         assert_eq!(a.options.variations, 4);
+        assert!(a.render(1).unwrap().mastered.is_none());
         assert_eq!(a.options.seed, sfx::default_seed("pier", None));
         assert_ne!(a.options.seed, sfx::default_seed("pier", Some("level")));
         let b = Plan::parse(
@@ -139,6 +191,8 @@ mod tests {
     #[test]
     fn invalid_take_counts_and_parameters_are_never_previewed_as_defaults() {
         for input in [
+            json!({"kind":"music"}),
+            json!({"master":"yes"}),
             json!({"seed":-1}),
             json!({"durationScale":0}),
             json!({"variations":33}),

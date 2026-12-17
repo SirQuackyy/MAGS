@@ -301,9 +301,7 @@ pub async fn sfx_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let generated = blocking(move || {
         let files = sfx::generate_batch(&opts, &raw_dir)?;
         let mastered = if master {
-            let mut mo = studio_media::audio::MasterOptions::new(kind, &out_dir);
-            mo.output = studio_media::audio::OutputFormat::Wav;
-            mo.pad_ms = 5;
+            let mo = studio_media::audio::MasterOptions::generated_wav(kind, &out_dir);
             let inputs: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
             studio_media::audio::master_batch(&inputs, &mo)
         } else {

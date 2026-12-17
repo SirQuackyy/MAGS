@@ -1,4 +1,4 @@
-//! Inspect one synthesized, unmastered take. Only an explicit Play can open
+//! Compare the source and mastered signal of one synthesized take. Only an explicit Play can open
 //! an audio device. A preview never starts a task or writes a project file.
 use super::*;
 use gpui::{AppContext, Bounds, Pixels};
@@ -16,12 +16,14 @@ pub(super) struct Preview {
     ready: Option<Result<Take, &'static str>>,
     player: Option<AudioPlayer>,
     device_error: bool,
+    mastered: bool,
     #[cfg(debug_assertions)]
     painted: lab::Probe,
 }
 #[derive(Clone, Copy)]
 enum Action {
     Pick(u32),
+    Compare(bool),
     Play,
     Stop,
     Pin,
@@ -39,6 +41,7 @@ impl Form {
             ready: None,
             player: None,
             device_error: false,
+            mastered: false,
             #[cfg(debug_assertions)]
             painted: None,
         });
@@ -95,6 +98,7 @@ impl Form {
                     .as_mut()
                     .filter(|s| ticket.ptr_eq(&Arc::downgrade(&s.ticket)) && s.index == index)
                 {
+                    state.mastered &= result.as_ref().is_ok_and(|take| take.mastered.is_some());
                     state.ready = Some(result);
                     cx.notify();
                 }
@@ -141,6 +145,24 @@ impl Form {
                 };
                 match action {
                     Action::Pick(n) => form.request_take(n, cx),
+                    Action::Compare(mastered) => {
+                        let Some(Ok(take)) = &preview.ready else {
+                            return;
+                        };
+                        if preview.mastered == mastered || (mastered && take.mastered.is_none()) {
+                            return;
+                        }
+                        // A previous Play watcher and any pending clicks belong
+                        // to the previous signal even when the take is identical.
+                        preview.ticket = Arc::new(());
+                        preview.player = None;
+                        preview.device_error = false;
+                        preview.mastered = mastered;
+                        #[cfg(debug_assertions)]
+                        {
+                            preview.painted = lab::probe();
+                        }
+                    }
                     Action::Pin => {
                         let Ok(plan) = &preview.plan else { return };
                         if plan.pinned {
@@ -183,7 +205,8 @@ impl Form {
                         if preview.player.is_some() {
                             return;
                         }
-                        let (_, stream) = take.clip.stream(take.clip.level(None), false);
+                        let (clip, other) = take.pair(preview.mastered);
+                        let (_, stream) = clip.stream(clip.level(other), false);
                         let play = || -> anyhow::Result<AudioPlayer> {
                             let mut p = AudioPlayer::new()?;
                             p.play_preview(stream)?;
@@ -274,7 +297,29 @@ impl Form {
         panel = panel.child(nav);
         match &state.ready {
             Some(Ok(take)) => {
-                let stats = &take.clip.stats;
+                let (clip, other) = take.pair(state.mastered);
+                let stats = &clip.stats;
+                if let Some((_, gain)) = &take.mastered {
+                    let mut stages = row().flex_wrap().gap_1();
+                    for (is_master, id, name) in
+                        [(false, "fx-raw", "Raw"), (true, "fx-master", "Mastered")]
+                    {
+                        stages = if is_master == state.mastered {
+                            stages.child(label(name).text_color(rgb(ACCENT)))
+                        } else {
+                            stages.child(self.sound_action(
+                                id,
+                                name,
+                                Action::Compare(is_master),
+                                cx,
+                            ))
+                        };
+                    }
+                    panel = panel.child(stages.child(label(format!("{gain:+.1} dB"))));
+                } else if plan.master {
+                    panel =
+                        panel.child(label("Master unavailable · Raw only").text_color(rgb(WARN)));
+                }
                 let cursor = state
                     .player
                     .as_ref()
@@ -291,7 +336,7 @@ impl Form {
                 };
                 panel = panel
                     .child(waveform(
-                        take.clip.envelope.clone(),
+                        clip.envelope.clone(),
                         cursor,
                         #[cfg(debug_assertions)]
                         state.painted.clone(),
@@ -303,6 +348,9 @@ impl Form {
                             .child(label(format!("{:.3} s · {peak}", stats.duration_s))),
                     )
                     .child(label(format!("{:?} · Mono · 44.1 kHz", take.wave)));
+                if other.is_some() && clip.level(other).is_some() {
+                    panel = panel.child(label("Playback matched · Levels shown as rendered"));
+                }
                 if state.device_error {
                     panel = panel.child(label("Audio output unavailable").text_color(rgb(WARN)));
                 }
@@ -323,11 +371,7 @@ impl Form {
                 )
                 .child(label("Pin to use this sound in another workflow."));
         }
-        Some(panel.child(label(if plan.master {
-            "Before mastering · Nothing staged"
-        } else {
-            "Raw take · Nothing staged"
-        })))
+        Some(panel.child(label("Preview only · Nothing staged")))
     }
 }
 

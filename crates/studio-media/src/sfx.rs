@@ -816,6 +816,41 @@ mod tests {
     }
 
     #[test]
+    fn local_master_matches_both_disk_encodes_for_every_preset() {
+        use crate::audio::{decode, master, preview_generated_wav, AudioKind, MasterOptions};
+        let dir = tempfile::tempdir().unwrap();
+        for preset in ALL_PRESETS {
+            let mut plan = opts(preset);
+            plan.variations = 2;
+            plan.seed = 426496268;
+            let kind = AudioKind::parse(preset.audio_kind()).unwrap();
+            let files = generate_batch(&plan, &dir.path().join("raw")).unwrap();
+            for (i, file) in files.iter().enumerate() {
+                let (samples, _, _) = render(&plan, i as u32).unwrap();
+                let pcm = PcmBuffer { sample_rate: SAMPLE_RATE, channels: 1, samples };
+                let (preview, gain) = preview_generated_wav(pcm, kind).unwrap();
+                let opts = MasterOptions::generated_wav(kind, dir.path().join("master"));
+                let report = master(&file.path, &opts).unwrap();
+                assert_eq!(gain, report.gain_db, "{preset:?} #{i}");
+                let actual = decode(&report.output).unwrap();
+                assert_eq!((actual.sample_rate, actual.channels), (SAMPLE_RATE, 1));
+                assert_eq!(actual.samples.len(), preview.samples.len(), "{preset:?} #{i}");
+                assert!(actual.samples == preview.samples, "{preset:?} #{i}");
+            }
+        }
+    }
+
+    #[test]
+    fn mastering_preview_rejects_incompatible_buffers_and_long_form_audio() {
+        use crate::audio::{preview_generated_wav, AudioKind};
+        let pcm = PcmBuffer { sample_rate: SAMPLE_RATE, channels: 1, samples: vec![0.; 441] };
+        assert!(preview_generated_wav(pcm.clone(), AudioKind::Music).is_err());
+        for samples in [vec![f32::NAN; 441], vec![0.; 440], vec![0.; 6 * SAMPLE_RATE as usize + 1]] {
+            assert!(preview_generated_wav(PcmBuffer { samples, ..pcm.clone() }, AudioKind::Sfx).is_err());
+        }
+    }
+
+    #[test]
     fn every_preset_renders_bounded_non_silent_audio() {
         for p in ALL_PRESETS {
             for v in 0..4 {

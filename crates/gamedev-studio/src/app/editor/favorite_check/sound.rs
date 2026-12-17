@@ -69,6 +69,10 @@ const STEPS: &[(&str, &str)] = &[
     ("invalidated", ""),
     ("rebuild", "form-view"),
     ("finish", ""),
+    ("compare", "fx-master"),
+    ("review", ""),
+    ("source", "fx-raw"),
+    ("restored", ""),
 ];
 
 fn clean(root: &Path) -> bool {
@@ -240,7 +244,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                 cx.notify();
                 let form=if i>=4 {
                     let f=e.tool_form.as_ref().ok_or_else(||anyhow::anyhow!("missing form"))?;
-                    let require_wave=matches!(step,"next"|"pin"|"wave"|"prev"|"again"|"finish");
+                    let require_wave=matches!(step,"next"|"pin"|"wave"|"prev"|"again"|"finish"|"compare"|"review"|"source"|"restored");
                     let Some(v)=f.sound_receipt(s,cx,require_wave)? else { return Ok(None) };
                     v
                 } else {
@@ -323,7 +327,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                         );
                     }
                     "query" => input.update(cx, |q, cx| q.replace_text_in_range(None, TOOL, w, cx)),
-                    "wave" | "invalidated" | "finish" => {}
+                    "wave" | "invalidated" | "finish" | "review" | "restored" => {}
                     _ => click(hit.unwrap(), w, cx),
                 }
                 Ok(true)
@@ -331,6 +335,9 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
             if done {
                 break;
             }
+        }
+        if step == "review" {
+            wait(cx, hold).await;
         }
         if step == "wave" {
             println!("MAGS_SOUND_WAVE");

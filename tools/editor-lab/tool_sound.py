@@ -23,6 +23,10 @@ REFERENCE = {
     ("coin", 1): (1538, "Square", "c00a7ec14c7b85798285ad0a022dd2367ef6b07e6772de234b343a444f049559"),
     ("laser", 0): (5546, "Saw", "ef4bb85e77cbd0f464af59435ae33d49fc4d881609d7ef19fce1b9b1922d3487"),
 }
+# Measured separately by generating, mastering and decoding laser_01.wav.
+# This includes both quantization boundaries. Previewing never writes a WAV.
+MASTER = (5546, "Saw", "383a67fe1c32966b8daa9ee2db6ca05a80f64b88920299dc5b1066649d5b79c4")
+MASTER_PEAK = -17.158320948034632
 SEED = 426496268  # FNV-1a over b"coin", low 32 bits, no workflow salt.
 TOOL = "sfx_generate"
 # Records precede each input. "pin" still has no explicit seed. The Wave
@@ -35,6 +39,8 @@ STEPS = [
     ("prev", "fx-prev", "coin", 1), ("again", "fx-next", "coin", 0),
     ("edit", "fx-laser", "coin", 1), ("invalidated", "", "laser", None),
     ("rebuild", "form-view", "laser", None), ("finish", "", "laser", 0),
+    ("compare", "fx-master", "laser", 0), ("review", "", "laser", 0),
+    ("source", "fx-raw", "laser", 0), ("restored", "", "laser", 0),
 ]
 READY = "MAGS_SOUND_WAVE"
 DONE = "MAGS_SOUND_DONE"
@@ -78,9 +84,10 @@ def verify(text):
             form = row.get("form")
             preview = form.get("preview") if isinstance(form, dict) else None
             need(isinstance(preview, dict), f"No current take at {name}")
-            frames, wave, sha = REFERENCE[preset, index]
+            mastered = name in ("review", "source")
+            frames, wave, sha = MASTER if mastered else REFERENCE[preset, index]
             peak = preview.get("peak")
-            need(type(peak) in (int, float) and abs(peak + 3.0) < .001, f"Wrong sample peak at {name}")
+            need(type(peak) in (int, float) and abs(peak - (MASTER_PEAK if mastered else -3.0)) < .001, f"Wrong sample peak at {name}")
             painted = preview.get("paint")
             # The lower preset buttons may need scrolling into view only for
             # "edit". The preceding two visits must see the exact pinned waveform.
@@ -90,7 +97,7 @@ def verify(text):
                      f"Waveform missing or clipped at {name}")
                 painted = dict(bounds=bounds, columns=480, sha256=sha)
             expected["form"]["preview"] = dict(preset=preset, index=index, variations=4,
-                seed=SEED, pinned=pinned, master=True, wave=wave, rate=44100, channels=1,
+                seed=SEED, pinned=pinned, master=True, mastered=mastered, wave=wave, rate=44100, channels=1,
                 frames=frames, peak=peak, paint=painted, player=False)
         need(exact(row, expected), f"Wrong form, paint, owner, input or sound at {name}")
         rows.append(row)
@@ -110,7 +117,7 @@ def binary_pin(binary):
         need(data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
              "Expected a macOS development executable")
         for key in (b"MAGS_SOUND_WAVE", b"MAGS_SOUND_DONE", b"MAGS_SOUND_ABORT",
-                    b"unexpected Play", b".mags-sound-lab", b"fx-coin", b"fx-laser", b"fx-pin"):
+                    b"unexpected Play", b".mags-sound-lab", b"fx-coin", b"fx-laser", b"fx-pin", b"fx-master", b"fx-raw"):
             need(data.find(key) >= 0, "Missing silent sound harness")
         return hashlib.sha256(data).hexdigest()
 
@@ -197,13 +204,13 @@ def run(args, observe=None):
          == dict(favorites=[], recent=[TOOL]), "Unexpected recent tool history")
     need(file(capture, 16 << 20) == file(lab / "Library/AgentBridge/shots/snapshot.png", 16 << 20),
          "Scene source changed")
-    proof = dict(scope="Offline GPUI, local raw synthesis and waveform only", binarySha256=pin,
+    proof = dict(scope="Offline GPUI, local raw and mastered signals, silent waveform comparison", binarySha256=pin,
                  observations=rows, projectUnchanged=True, playbackRequested=False,
                  staged=False, sent=False, editInvalidated=True)
     with (out / "verified.json").open("x") as stream:
         json.dump(proof, stream, indent=2)
         stream.write("\n")
-    print("PASS silent effect preview, two takes, seed pin, stale invalidation and new waveform")
+    print("PASS silent effect preview, two takes, seed pin, invalidation and raw / mastered comparison")
 
 
 if __name__ == "__main__":

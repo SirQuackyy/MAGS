@@ -166,6 +166,14 @@ impl MasterOptions {
         }
     }
 
+    /// Settings shared by sfx_generate and its file-free Inspector preview.
+    pub fn generated_wav(kind: AudioKind, out_dir: impl Into<PathBuf>) -> Self {
+        let mut options = Self::new(kind, out_dir);
+        options.output = OutputFormat::Wav;
+        options.pad_ms = 5;
+        options
+    }
+
     pub fn target(&self) -> f32 {
         self.target_lufs.unwrap_or_else(|| self.kind.default_target_lufs())
     }
@@ -500,6 +508,10 @@ fn wav_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
     Ok(Some(meta.permissions()))
 }
 
+fn integer_pcm(sample: f32, max: f32) -> i32 {
+    (sample.clamp(-1.0, 1.0) * max).round() as i32
+}
+
 /// Write integer PCM WAV with `bits` = 16 or 24.
 pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
     let spec = hound::WavSpec {
@@ -529,7 +541,7 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
         let mut w = hound::WavWriter::new(writer, spec)?;
         let max = ((1i64 << (bits - 1)) - 1) as f32;
         for &s in &pcm.samples {
-            let v = (s.clamp(-1.0, 1.0) * max).round() as i32;
+            let v = integer_pcm(s, max);
             w.write_sample(v)?;
         }
         w.finalize()?;
@@ -576,20 +588,24 @@ fn resolve_ffmpeg(opts: &MasterOptions) -> Option<PathBuf> {
 // Mastering
 // ---------------------------------------------------------------------------
 
-/// Trim → loop → normalise → encode one file.
-pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
-    let mut warnings = Vec::new();
-    let mut pcm = decode(input)?;
-    let before = analyze_pcm(&pcm, opts.silence_threshold_dbfs)?;
+struct Adjustments {
+    gain_db: f64,
+    trimmed_start: f64,
+    trimmed_end: f64,
+    loop_applied: bool,
+    warnings: Vec<String>,
+}
 
+fn prepare_master(pcm: &mut PcmBuffer, opts: &MasterOptions) -> Result<Adjustments> {
+    let mut warnings = Vec::new();
     let (mut trimmed_start, mut trimmed_end) = (0.0, 0.0);
     if opts.trim_silence {
-        (trimmed_start, trimmed_end) = trim_silence(&mut pcm, opts.silence_threshold_dbfs, opts.pad_ms);
+        (trimmed_start, trimmed_end) = trim_silence(pcm, opts.silence_threshold_dbfs, opts.pad_ms);
     }
 
     let mut loop_applied = false;
     if opts.make_loop {
-        match make_loop(&mut pcm, opts.crossfade_ms) {
+        match make_loop(pcm, opts.crossfade_ms) {
             Ok(_) => loop_applied = true,
             Err(e) => warnings.push(format!("loop crossfade skipped: {e}")),
         }
@@ -597,7 +613,7 @@ pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
 
     let target = opts.target() as f64;
     let ceiling = opts.peak_ceiling_dbtp as f64;
-    let (lufs, tp, _) = loudness(&pcm)?;
+    let (lufs, tp, _) = loudness(pcm)?;
     let mut gain_db = 0.0;
     match lufs {
         None => warnings.push("clip is digital silence; loudness normalisation skipped".into()),
@@ -614,9 +630,45 @@ pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
                     gain_db = limited;
                 }
             }
-            apply_gain(&mut pcm, gain_db);
+            apply_gain(pcm, gain_db);
         }
     }
+
+    Ok(Adjustments { gain_db, trimmed_start, trimmed_end, loop_applied, warnings })
+}
+
+/// Match both 16-bit PCM boundaries of sfx_generate. The raw and mastered
+/// files are normally written by hound and read back as signed PCM by Symphonia.
+/// This path never creates a file, resolves ffmpeg or opens an audio device.
+pub fn preview_generated_wav(mut pcm: PcmBuffer, kind: AudioKind) -> Result<(PcmBuffer, f64)> {
+    anyhow::ensure!(
+        matches!(kind, AudioKind::Ui | AudioKind::Sfx)
+            && pcm.channels == 1
+            && pcm.sample_rate == crate::sfx::SAMPLE_RATE
+            && (441..=6 * pcm.sample_rate as usize).contains(&pcm.samples.len())
+            && pcm.samples.iter().all(|s| s.is_finite()),
+        "Expected one bounded synthesized effect"
+    );
+    fn wav16(pcm: &mut PcmBuffer) {
+        for sample in &mut pcm.samples {
+            *sample = integer_pcm(*sample, i16::MAX as f32) as f32 / 32768.;
+        }
+    }
+    wav16(&mut pcm);
+    let opts = MasterOptions::generated_wav(kind, PathBuf::new());
+    let change = prepare_master(&mut pcm, &opts)?;
+    wav16(&mut pcm);
+    Ok((pcm, change.gain_db))
+}
+
+/// Trim → loop → normalise → encode one file.
+pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
+    let mut pcm = decode(input)?;
+    let before = analyze_pcm(&pcm, opts.silence_threshold_dbfs)?;
+    let target = opts.target() as f64;
+    let ceiling = opts.peak_ceiling_dbtp as f64;
+    let Adjustments { gain_db, trimmed_start, trimmed_end, loop_applied, mut warnings } =
+        prepare_master(&mut pcm, opts)?;
 
     let long = pcm.duration_s() >= 10.0;
     let want_ogg = match opts.output {

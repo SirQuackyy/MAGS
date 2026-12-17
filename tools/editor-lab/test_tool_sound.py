@@ -15,19 +15,20 @@ import tool_sound as sound
 def rows():
     states = []
     for i, name in enumerate(("palette query locate prepare coin render next pin wave prev "
-                              "again edit invalidated rebuild finish").split()):
+                              "again edit invalidated rebuild finish compare review source restored").split()):
         control = {3: "form-open", 4: "fx-coin", 5: "form-view", 6: "fx-next", 7: "fx-pin",
-                   9: "fx-prev", 10: "fx-next", 11: "fx-laser", 13: "form-view"}.get(i, "")
+                   9: "fx-prev", 10: "fx-next", 11: "fx-laser", 13: "form-view", 15: "fx-master", 17: "fx-raw"}.get(i, "")
         form = None
         if i >= 4:
             preset = "" if i == 4 else "coin" if i < 12 else "laser"
             form = dict(preset=preset, seed="" if i < 8 else "426496268", preview=None)
-            if 6 <= i <= 11 or i == 14:
+            if 6 <= i <= 11 or i >= 14:
                 index = int(i in (7, 8, 9, 11))
-                frames, wave, digest = sound.REFERENCE[preset, index]
+                mastered = i in (16, 17)
+                frames, wave, digest = sound.MASTER if mastered else sound.REFERENCE[preset, index]
                 form["preview"] = dict(preset=preset, index=index, frames=frames, wave=wave, variations=4,
-                    master=True, seed=426496268, pinned=i >= 8, rate=44100, channels=1,
-                    peak=-2.9999998, player=False,
+                    master=True, mastered=mastered, seed=426496268, pinned=i >= 8, rate=44100, channels=1,
+                    peak=sound.MASTER_PEAK if mastered else -2.9999998, player=False,
                     paint=dict(sha256=digest, columns=480, bounds=[865., 168., 340., 56.]))
         states.append(dict(step=name, tab="Lighting" if i < 3 else "SurfaceAudio",
             detail="sfx_generate" if i >= 3 else None, still=True, active=True, requestEmpty=True,
@@ -53,11 +54,13 @@ class SilentEffect(unittest.TestCase):
         for byte in b"coin":
             seed = ((seed ^ byte) * 0x100000001b3) & (2**64 - 1)
         self.assertEqual(seed & (2**32 - 1), sound.SEED)
-        self.assertEqual(sum(bool(v["hit"]) for v in r), 9)
+        self.assertEqual(sum(bool(v["hit"]) for v in r), 11)
         self.assertEqual(r[7]["form"]["preview"]["paint"], r[8]["form"]["preview"]["paint"])
         self.assertNotEqual(r[6]["form"]["preview"]["paint"], r[7]["form"]["preview"]["paint"])
         self.assertIsNone(r[12]["form"]["preview"])
         self.assertEqual(r[-1]["form"]["preview"]["frames"], 5546)
+        self.assertEqual(r[-1]["form"]["preview"], r[14]["form"]["preview"])
+        self.assertNotEqual(r[16]["form"]["preview"]["paint"], r[14]["form"]["preview"]["paint"])
 
     def test_missing_reordered_extra_and_wrong_device_receipts_do_not_pass(self):
         data = events(rows())
@@ -82,7 +85,9 @@ class SilentEffect(unittest.TestCase):
         for i, key, bad in ((6, "index", 1), (7, "pinned", True), (8, "pinned", False),
                             (8, "seed", 426496267), (8, "player", True), (8, "peak", float("nan")),
                             (9, "paint", None), (10, "frames", 3022), (11, "master", False),
-                            (14, "wave", "Square"), (14, "channels", 2)):
+                            (14, "wave", "Square"), (14, "channels", 2), (16, "mastered", False),
+                            (16, "peak", -3.), (17, "paint", rows()[14]["form"]["preview"]["paint"]),
+                            (18, "mastered", True)):
             changed = rows()
             changed[i]["form"]["preview"][key] = bad
             with self.subTest(step=i, key=key), self.assertRaises(ValueError):
