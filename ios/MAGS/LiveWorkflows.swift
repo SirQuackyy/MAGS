@@ -74,6 +74,7 @@ enum WorkflowVisibility:Equatable {
         }
     }
     func label(_ row:LiveRun)->String {
+        if self == .current,!row.active,let recovery=row.recovery {return recovery.title}
         let title=row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
         if self != .current && row.active {return "Last seen "+title.lowercased()}
         return title.prefix(1).uppercased()+String(title.dropFirst())
@@ -208,6 +209,9 @@ struct RunningStrip:View {
                                     let status=sources.visibility(progress.row)
                                     Text(studio.desktopName(progress.feed)+" · "+status.label(progress.row))
                                         .font(.caption).foregroundStyle(Color.quiet)
+                                    if status == .current,let hold=progress.row.recovery {
+                                        RecoveryNotice(hold:hold)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.quiet)
@@ -283,6 +287,7 @@ struct LiveWorkflows:View {
                         let status=sources.visibility(run)
                         Text(studio.originName(run.source)+" · "+status.label(run)+(status.hint.map{" · "+$0} ?? ""))
                             .font(.caption).foregroundStyle(status == .current ? Color.secondary:Color.orange)
+                        if status == .current,let hold=run.recovery { RecoveryNotice(hold:hold) }
                     }
                 }
             }
@@ -308,11 +313,16 @@ struct LiveRunView:View {
     @Environment(\.scenePhase) private var phase
     let initial:LiveRun
     var additional:AnyView? = nil
+    private var displayedRun:LiveRun { (run ?? initial).honoringPause(checkpoint?.workflow) }
     private var nodes:[LiveNode] {
         let saved=checkpoint?.workflow
-        if let actual=run, let list=actual.nodes, !list.isEmpty,actual.stamp >= (saved?.updated ?? 0) {return list}
-        if let saved,!saved.tasks.isEmpty {return saved.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}}
-        return run?.nodes ?? initial.nodes ?? []
+        let actual=run ?? initial
+        if let saved,!saved.tasks.isEmpty,
+           saved.updated>actual.stamp || (saved.updated==actual.stamp && saved.manualPause==true) {
+            return saved.liveNodes
+        }
+        if let list=actual.nodes,!list.isEmpty {return actual.visibleNodes(list)}
+        return actual.visibleNodes(saved?.liveNodes ?? initial.nodes ?? [])
     }
     private var displayed:[LiveMessage] {timeline.messages.filter{selected==nil || $0.task==selected}}
     private var checkpoint:(feed:String,workflow:DesktopActivity.Run)? {
@@ -330,11 +340,16 @@ struct LiveRunView:View {
         List {
             Section {
                 HStack {
-                    let row=run ?? initial
+                    let row=displayedRun
                     let visibility=studio.workflowSources.visibility(row)
                     StageLabel(title:timeline.unavailable ? "Unavailable":visibility.label(row))
                     Spacer()
                     Label(studio.originName(initial.source),systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
+                }
+                if !timeline.unavailable,let hold=displayedRun.recovery,
+                   studio.workflowSources.visibility(displayedRun) == .current,
+                   !nodes.contains(where:{$0.recovery==hold}) {
+                    RecoveryNotice(hold:hold)
                 }
                 EditorStrip(labels:["Graph","Timeline","Output"],index:$mode).listRowInsets(EdgeInsets())
                     .onChange(of:mode) {_,value in if value==1 {selected=nil} }
@@ -363,6 +378,14 @@ struct LiveRunView:View {
                 if mode==0 {
                     Section {
                         TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets())
+                        ForEach(nodes.filter{$0.recovery != nil}) { node in
+                            if let hold=node.recovery {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(node.title).font(.subheadline.weight(.medium))
+                                    RecoveryNotice(hold:hold)
+                                }
+                            }
+                        }
                         ForEach(nodes.filter{$0.status=="running" || $0.status=="failed"}) { node in
                             Button {selected=node.id;mode=2} label:{
                                 Label(node.title,systemImage:node.status=="running" ? "waveform":"exclamationmark.triangle").frame(minHeight:44,alignment:.leading)
@@ -373,7 +396,8 @@ struct LiveRunView:View {
                 }
                 if let node=nodes.first(where:{$0.id==selected}) {
                     Section(node.title){
-                        Text(node.role+" · "+node.status.capitalized)
+                        Text(node.role+" · "+node.displayStatus)
+                        if let hold=node.recovery {RecoveryNotice(hold:hold)}
                         if !node.deps.isEmpty { Text("Depends on "+node.deps.joined(separator:", ")) }
                         if let saved=checkpoint,let step=saved.workflow.tasks.first(where:{$0.id==node.id}) {
                             if let brief=step.brief,!brief.isEmpty {Text(brief).textSelection(.enabled)}
@@ -461,6 +485,15 @@ struct TaskReport: View {
     }
 }
 
+struct RecoveryNotice:View {
+    let hold:TaskRecovery
+    var body:some View {
+        Label(hold.message,systemImage:"clock.arrow.circlepath")
+            .font(.callout).foregroundStyle(Color.orange)
+            .fixedSize(horizontal:false,vertical:true)
+    }
+}
+
 struct StoredTaskGraph: View {
     let nodes: [LiveNode]
     @State private var selection: String?
@@ -469,7 +502,8 @@ struct StoredTaskGraph: View {
             TaskGraph(nodes: nodes, selection: $selection).listRowInsets(EdgeInsets())
             if let node = nodes.first(where: { $0.id == selection }) {
                 Text(node.title).font(.headline)
-                Text(node.role + " · " + node.status).font(.caption)
+                Text(node.role + " · " + node.displayStatus).font(.caption)
+                if let hold=node.recovery {RecoveryNotice(hold:hold)}
                 if !node.deps.isEmpty { Text("Depends on " + node.deps.joined(separator: ", ")) }
                 if let summary = node.summary, !summary.isEmpty { TaskReport(node:node) }
             }
@@ -525,13 +559,13 @@ struct TaskGraph:View {
         return Button {selection = active ? nil : node.id} label: {
             VStack(spacing:5) {
                 Text(node.title).font(.caption.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
-                StageLabel(title:node.status.replacingOccurrences(of:"_",with:" ").capitalized,tone:color(node.status))
+                StageLabel(title:node.recovery == nil ? node.displayStatus : "On hold",tone:node.recovery == nil ? color(node.status):.orange)
                     .lineLimit(1).minimumScaleFactor(0.7)
             }.padding(.horizontal,4).frame(width:width,height:height)
                 .background(active ? Color.blueAction.opacity(0.18):Color.panel,in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).stroke(active ? Color.linkBlue:Color.quiet.opacity(0.5),lineWidth:active ? 2:1))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(node.title+", "+node.role+", "+node.status)
+        }.buttonStyle(.plain).accessibilityLabel(node.title+", "+node.role+", "+(node.recovery?.message ?? node.displayStatus))
             .accessibilityAddTraits(active ? .isSelected:[])
     }
     var body: some View {

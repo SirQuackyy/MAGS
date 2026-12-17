@@ -857,16 +857,157 @@ struct ReviewIndex {
         } == true
     }
 }
+// Recovery is status, never permission to start, retry or pick up a task.
+// Only reviewed desktop phrases can appear in the compact feed. A diagnostic
+// with extra text (for example, a local path) is not a public status.
+struct TaskRecovery: Equatable {
+    let title:String
+    let message:String
+    init?(_ reason:String?) {
+        guard let reason,reason.utf8.count<=260 else {return nil}
+        switch reason {
+        case "Waiting for task registration. Verify the approved workflow on the original desktop.":
+            title="Waiting for registration"
+        case "A start was already accepted. Check the original desktop for progress.":
+            title="Start already accepted"
+        case "The service recorded completion. Sync the original result before continuing.",
+             "The service recorded cancellation. Sync the original workflow before continuing.",
+             "This task already finished or was cancelled. Its saved result is preserved.":
+            title="Waiting for sync"
+        case "Task history differs. Restore the original project journal and check its saved results.",
+             "Cannot verify the saved task admission. Restore the original project journal.",
+             "Could not verify the task journal. Check storage and reconnect before starting.":
+            title="Check task history"
+        case "The previous request was checked. A new start still needs approval.",
+             "The old request was blocked. A new start still needs approval.":
+            title="Waiting for authorization"
+        case "The previous start is unresolved. Check the original desktop and any provider receipts.",
+             "The last start may have executed. Check its activity and provider receipts before retrying.":
+            title="Start unconfirmed"
+        case "Checking the previous start with the service. No new attempt will run yet.",
+             "The service declined this start. Checking controls and the previous attempt.",
+             "The task changed. Checking the latest workflow and owner decisions.",
+             "Start was not confirmed. Waiting for the desktop receipt.",
+             "Waiting for the latest phone controls · automatic retry":
+            title="Checking task start"
+        case "Waiting for the service to confirm the previous task result.":
+            title="Confirming task result"
+        case "Project transfer in progress. Sending saved results only.":
+            title="Transferring project"
+        case "Cannot verify workflow admission · reconnect the original project account",
+             "Reconnect the original project account before starting this task.",
+             "Workflow authorization unavailable · reconnecting automatically",
+             "Desktop dispatch not authorized · verify the project connection",
+             "Waiting for a verified desktop control connection",
+             "Waiting for desktop reconnection":
+            title="Waiting for connection"
+        case "Low disk space · free at least 2 GiB for checkpoints":
+            title="Low disk space"
+        default:return nil
+        }
+        message=reason
+    }
+
+    static func standard(_ value:String?,deps:[String]?) -> String? {
+        guard let text=value,text.utf8.count<=260 else { return nil }
+        switch text {
+        case "Waiting for Codex usage to reset","Waiting for agent access","Waiting for budget approval",
+             "Waiting for the previous checkpoint to finish","Agent capacity recovering · automatic retry",
+             "Waiting for shared file access","Waiting for asset review",
+             "Waiting for updated prerequisite. Review the saved input revisions before continuing",
+             "Paused by owner","Ready · waiting for an agent","Ready · reserving an agent",
+             "Ready · waiting for an execution slot","Ready · next workflow turn reserved when current tasks finish":
+            return text
+        default:break
+        }
+        let forms=[
+            #"Ready · waiting for (?:(?:Verification|3D|Audio|Art and UI|Implementation|Planning) capacity|a workflow slot) · limit [0-9]{1,6}"#,
+            #"Ready · waiting for an agent · [0-9]{1,6} slots(?: under reduced capacity)?"#,
+            #"Agent capacity recovering · next check [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC"#,
+            #"Waiting for #[0-9]{1,19}(?:/[a-zA-Z0-9_-]{1,128}| \(project merge\))(?:, #[0-9]{1,19}/[a-zA-Z0-9_-]{1,128})*"#,
+            #"Waiting for (?:agent file capacity|Unity verification slot|Unity verification recovery|agent connection) · automatic retry"#,
+        ]
+        if forms.contains(where:{text.matches($0)}) {return text}
+        if let deps,text.hasPrefix("Waiting for "),
+           String(text.dropFirst(12)).components(separatedBy:", ").allSatisfy({$0.matches("[a-zA-Z0-9_-]{1,128}") && deps.contains($0)}) {
+            return text
+        }
+        return nil
+    }
+}
+
 struct LiveNode: Codable, Identifiable {
     let id,title,role,status:String
     let deps:[String]
     let summary:String?
+    var waitReason:String? = nil
+    var manualPause:Bool? = nil
+    var recovery:TaskRecovery? {
+        guard manualPause != true,["pending","ready"].contains(status) else{return nil}
+        return TaskRecovery(waitReason)
+    }
+    var displayStatus:String {
+        if manualPause==true && ["ready","pending"].contains(status) {return "Paused"}
+        return recovery?.title ?? status.replacingOccurrences(of:"_",with:" ").capitalized
+    }
 }
 struct LiveRun: Decodable, Identifiable {
     let id,title,state,source:String
     let stamp:Int64
-    let nodes:[LiveNode]?
+    var nodes:[LiveNode]?
+    var waitReason:String? = nil
+    var hasWaitProjection=false
     var active:Bool { ["running","checking merge"].contains(state.lowercased()) }
+    var pauseLabel:String? {
+        switch state.lowercased() {
+        case "pausing":return "Pausing"
+        case "paused":return "Paused"
+        default:return nil
+        }
+    }
+    func honoringPause(_ saved:DesktopActivity.Run?)->Self {
+        guard let saved,saved.manualPause==true,saved.updated>=stamp,acceptsRecovery,
+              id==source+"/"+saved.id else {return self}
+        return LiveRun(id:id,title:title,state:saved.baseStateLabel.lowercased(),
+                       source:source,stamp:saved.updated,nodes:saved.liveNodes)
+    }
+    var acceptsRecovery:Bool {
+        source.hasPrefix("mac-") && ["approved","pending","ready","queued","running",
+            "waiting for an agent","waiting for dependencies","waiting for codex"].contains(state.lowercased())
+    }
+    var recovery:TaskRecovery? {
+        guard acceptsRecovery else {return nil}
+        if hasWaitProjection || waitReason != nil {return TaskRecovery(waitReason)}
+        return nodes?.lazy.compactMap(\.recovery).first
+    }
+    func visibleNodes(_ rows:[LiveNode])->[LiveNode] {
+        // A compact status update has no task id. Never attach a new hold to
+        // an old task by guessing. Keep graph structure until details arrive.
+        if acceptsRecovery {
+            if !hasWaitProjection {return rows}
+            if let waitReason,rows.contains(where:{$0.recovery?.message==waitReason}) {return rows}
+        }
+        return Self.withoutHolds(rows)
+    }
+    static func withoutHolds(_ rows:[LiveNode])->[LiveNode] {
+        return rows.map {node in
+            var result=node
+            result.waitReason=nil
+            return result
+        }
+    }
+}
+
+extension LiveRun {
+    private enum CodingKeys: String,CodingKey { case id,title,state,source,stamp,nodes,waitReason }
+    init(from decoder:Decoder)throws {
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        self.init(id:try c.decode(String.self,forKey:.id),title:try c.decode(String.self,forKey:.title),
+            state:try c.decode(String.self,forKey:.state),source:try c.decode(String.self,forKey:.source),
+            stamp:try c.decode(Int64.self,forKey:.stamp),nodes:try c.decodeIfPresent([LiveNode].self,forKey:.nodes),
+            waitReason:TaskRecovery(try? c.decode(String.self,forKey:.waitReason))?.message,
+            hasWaitProjection:c.contains(.waitReason))
+    }
 }
 
 // A list page carries its own observed time and full source totals. A legacy
@@ -999,9 +1140,8 @@ struct DesktopProgress: Identifiable {
             let source="mac-"+device.feed
             for run in device.items {
                 let id=source+"/"+run.id
-                let status=run.failed ? "failed" : run.manualPause != true && run.usageRetryAt == nil && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
-                let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
-                let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
+                let status=run.baseStateLabel.lowercased()
+                let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:run.liveNodes)
                 byID[id]=DesktopProgress(feed:device.feed,row:row)
             }
         }
@@ -1014,14 +1154,37 @@ struct DesktopProgress: Identifiable {
                 // Merge checks can change independently of the latest task
                 // timestamp. The fresh typed status wins a tie on that channel.
                 let mergeTransition=["checking merge","merge blocked","ready to merge","merged","reverted","discarded"].contains(row.state)
-                if prior.row.stamp>row.stamp || (prior.row.stamp==row.stamp && !mergeTransition) {continue}
+                if prior.row.stamp>row.stamp {continue}
+                if prior.row.stamp==row.stamp && !mergeTransition {
+                    if row.pauseLabel != nil && prior.row.acceptsRecovery {
+                        // A pause-only heartbeat can share the last task stamp.
+                        var held=row
+                        held.nodes=LiveRun.withoutHolds(row.nodes ?? prior.row.nodes ?? [])
+                        byID[row.id]=DesktopProgress(feed:feed,row:held)
+                        continue
+                    }
+                    // Dispatch holds change without a task timestamp change.
+                    // Missing on legacy / not-yet-synced pages is not a clear.
+                    guard prior.row.acceptsRecovery,row.acceptsRecovery,
+                        row.hasWaitProjection || row.recovery != nil else {continue}
+                    var combined=prior.row
+                    combined.hasWaitProjection=true
+                    combined.waitReason=row.recovery?.message
+                    if let nodes=row.nodes,!nodes.isEmpty {
+                        combined.nodes=combined.visibleNodes(nodes)
+                    } else if let nodes=prior.row.nodes {
+                        combined.nodes=combined.visibleNodes(nodes)
+                    }
+                    byID[row.id]=DesktopProgress(feed:feed,row:combined)
+                    continue
+                }
                 // A recorded merge is final even if an old running sample was replayed.
                 if prior.row.state=="merged" && row.active {continue}
                 // A list update omits task details. Preserve the last graph
                 // until the detail response for this same Mac and run arrives.
                 if row.nodes?.isEmpty != false {
-                    let merged=LiveRun(id:row.id,title:row.title,state:row.state,source:row.source,
-                                       stamp:row.stamp,nodes:prior.row.nodes)
+                    var merged=row
+                    merged.nodes=prior.row.nodes.map(LiveRun.withoutHolds)
                     byID[row.id]=DesktopProgress(feed:feed,row:merged)
                     continue
                 }
@@ -1061,7 +1224,7 @@ struct DesktopActivity: Decodable, Identifiable {
         let updated: Int64
         let revision: String?
         let review: String?
-        let tasks: [Step]
+        var tasks: [Step]
         var activity:Activity? = nil
         var mergeState: String? = nil
         var mergeCommit: String? = nil
@@ -1071,15 +1234,41 @@ struct DesktopActivity: Decodable, Identifiable {
         var usageRetryAt: Int64? = nil
         var retryingPlan: Bool? = nil
         var transitions:[Transition]? = nil
-        var capacityWait: Bool { tasks.contains { $0.waitReason?.hasPrefix("Ready ·") == true } }
+        var capacityWait: Bool { tasks.contains { $0.publicWait?.hasPrefix("Ready ·") == true } }
+        var recovery:TaskRecovery? {
+            guard gate=="approved",manualPause != true,!failed else {return nil}
+            return tasks.lazy.compactMap(\.recovery).first
+        }
+        // Applies to display only. It cannot change a task state or its
+        // authority, approval, attempt, revision, or action eligibility.
+        func displaying(_ live:LiveRun?,feed:String) -> (run:Self,hold:TaskRecovery?) {
+            guard let live,live.id=="mac-"+feed+"/"+id,live.source=="mac-"+feed,
+                  live.stamp>=updated,gate=="approved",manualPause != true,!failed,!allDone,
+                  live.hasWaitProjection || live.pauseLabel != nil || live.stamp>updated else {return (self,recovery)}
+            var copy=self
+            if live.stamp>updated || live.recovery != recovery {
+                for i in tasks.indices where tasks[i].recovery != nil {
+                    copy.tasks[i].waitReason=nil
+                }
+            }
+            return (copy,live.recovery)
+        }
+        var liveNodes:[LiveNode] {
+            tasks.map{task in
+                LiveNode(id:task.id,title:task.title,role:task.role,status:task.status,deps:task.deps ?? [],summary:task.summary,
+                         waitReason:manualPause==true ? nil:task.recovery?.message,
+                         manualPause:manualPause==true || task.manualPause==true || task.pausing==true)
+            }
+        }
         var queueExplanation: String? {
+            if let recovery {return recovery.message}
             if let at=usageRetryAt, manualPause != true, !failed, gate != "cancelled" {
                 let next=Date(timeIntervalSince1970:Double(at)/1000).formatted(date:.abbreviated,time:.shortened)
                 return "MAGS will resume automatically when Codex usage resets. Retry scheduled for " + next + "."
             }
             guard gate=="approved",manualPause != true,!failed,!allDone,!tasks.contains(where:{$0.status=="running"}) else {return nil}
             let rows=tasks.filter { ["ready","pending"].contains($0.status) && $0.manualPause != true }
-            let reasons = rows.compactMap(\.waitReason)
+            let reasons = rows.compactMap(\.publicWait)
             return reasons.first(where: { $0.hasPrefix("Ready ·") })
                 ?? reasons.first(where: { $0.hasPrefix("Waiting for #") })
                 ?? reasons.first
@@ -1101,6 +1290,13 @@ struct DesktopActivity: Decodable, Identifiable {
         }
         var failed: Bool { gate=="planning-failed" || tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
+            let status=baseStateLabel
+            if let recovery,["Queued","Waiting for an agent","Waiting for dependencies","Waiting for Codex"].contains(status){
+                return recovery.title
+            }
+            return status
+        }
+        var baseStateLabel: String {
             if gate=="cancelled" {return "Cancelled"}
             if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
             if activity?.v==2,gate=="awaiting-approval",activity?.phase=="dependency" { return "Waiting for dependencies" }
@@ -1125,7 +1321,7 @@ struct DesktopActivity: Decodable, Identifiable {
             if tasks.contains(where:{$0.status=="awaiting-review"}) {return "Review assets"}
             if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {
                 if capacityWait { return "Waiting for an agent" }
-                if queueExplanation?.hasPrefix("Waiting for #") == true { return "Waiting for dependencies" }
+                if tasks.contains(where:{$0.publicWait?.hasPrefix("Waiting for #") == true}) {return "Waiting for dependencies"}
                 return "Queued"
             }
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
@@ -1149,6 +1345,14 @@ struct DesktopActivity: Decodable, Identifiable {
         }
         var execution: Execution? = nil
         var waitReason:String? = nil
+        var recovery:TaskRecovery? {
+            guard manualPause != true,pausing != true,["pending","ready"].contains(status) else{return nil}
+            return TaskRecovery(waitReason)
+        }
+        var publicWait:String? {
+            guard manualPause != true,pausing != true,["running","pending","ready"].contains(status) else{return nil}
+            return TaskRecovery.standard(waitReason,deps:deps)
+        }
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)

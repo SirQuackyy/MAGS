@@ -271,7 +271,10 @@ struct WorkflowBoard: View {
     }
     private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
         let latest=studio.verifiedReviews?.desktop.first(where: { $0.id == feed.id })?.items.first(where: { $0.id == initial.id })
-        let run=latest ?? initial
+        let update=studio.liveDesktop?.first{$0.id=="mac-"+feed.feed+"/"+initial.id}
+        let display=(latest ?? initial).displaying(update,feed:feed.feed)
+        let run=display.run
+        let pause=update.flatMap { $0.stamp>=run.updated && run.gate=="approved" && run.unfinished ? $0.pauseLabel:nil }
         let key=feed.id+"/"+run.id
         let showRetry=Binding<Bool>(get:{desktopRetry==key},set:{if !$0 {desktopRetry=nil}})
         return List {
@@ -279,10 +282,10 @@ struct WorkflowBoard: View {
                 WorkflowMergeChecks(run:run,feed:feed.id,scope:scope)
             }else{
                 Label(studio.desktopName(feed.id),systemImage:"desktopcomputer")
-                Text(run.stateLabel)
+                Text(pause ?? (run.baseStateLabel=="Running" ? nil:display.hold?.title) ?? run.stateLabel)
                 Text(progress(run)).font(.subheadline)
             }
-            if let reason=run.queueExplanation {
+            if pause==nil,let reason=display.hold?.message ?? run.queueExplanation {
                 Label(reason,systemImage:"clock.arrow.circlepath").font(.callout)
             }
             if studio.delayedHistory.contains(feed.id) {
@@ -351,10 +354,7 @@ struct WorkflowBoard: View {
             }
             FailureReport(nodes:run.tasks.map { LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }, retryable:run.canRetry)
             if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
-                let nodes=run.tasks.map { task in
-                    LiveNode(id: task.id, title: task.title, role: task.role, status: task.status,
-                             deps: task.deps ?? [], summary: task.summary)
-                }
+                let nodes=run.liveNodes
                 if run.showsMergeChecks {
                     DisclosureGroup("Task dependencies"){StoredTaskGraph(nodes:nodes)}
                 }else{StoredTaskGraph(nodes:nodes)}
@@ -456,13 +456,13 @@ private struct WorkflowLine:View {
     private var nodes:[LiveNode] {
         if let rows=item.row.nodes,!rows.isEmpty{return rows}
         guard let saved else{return []}
-        return saved.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}
+        return saved.liveNodes
     }
     var body:some View {
         let count=nodes.count
         let done=nodes.filter{["done","completed","passed"].contains($0.status)}.count
         let state=item.row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
-        let warning=state.contains("block") || state.contains("approval") || state.contains("pause")
+        let warning=state.contains("block") || state.contains("approval") || state.contains("pause") || item.row.recovery != nil
         let tint:Color=state.contains("fail") ? .red : warning ? .orange : item.running && online ? .signal : .linkBlue
         VStack(alignment:.leading,spacing:7){
             Text(item.row.title).font(.body.weight(.medium)).lineLimit(3).fixedSize(horizontal:false,vertical:true)
@@ -470,6 +470,7 @@ private struct WorkflowLine:View {
                 HStack {status(state,tint);Spacer();countLabel(done,count)}
                 VStack(alignment:.leading){status(state,tint);countLabel(done,count)}
             }.font(.subheadline)
+            if online,let hold=item.row.recovery { RecoveryNotice(hold:hold) }
             if count>0 { ProgressView(value:Double(done),total:Double(count)).tint(tint).accessibilityLabel("Completed tasks") }
             HStack(spacing:5){
                 Image(systemName:"desktopcomputer")
@@ -3352,8 +3353,10 @@ private struct DesktopTaskSummary:View {
     private var activity: String {
         if task.pausing == true { return "Pausing" }
         if task.manualPause == true { return "Paused" }
+        if run.manualPause==true && ["pending","ready"].contains(task.status) {return "Paused"}
+        if let hold=task.recovery {return hold.title}
         switch task.status {
-        case "running": return task.waitReason ?? "Working"
+        case "running": return task.publicWait ?? "Working"
         case "failed": return "Needs you · failed"
         case "awaiting-review": return "Needs you · review"
         case "done" where task.execution != nil: return "Output verified"
@@ -3367,7 +3370,7 @@ private struct DesktopTaskSummary:View {
         DisclosureGroup {
             VStack(alignment:.leading,spacing:9) {
                 Text(task.id).font(.caption.monospaced())
-                if let reason=task.waitReason {
+                if run.manualPause != true,let reason=task.publicWait {
                     Label(reason,systemImage:"clock").font(.callout).foregroundStyle(.secondary)
                 }
                 if let brief=task.brief,!brief.isEmpty {Text(brief)}
@@ -3400,6 +3403,7 @@ private struct DesktopTaskSummary:View {
             VStack(alignment:.leading,spacing:5) {
                 Text(task.title).font(.subheadline.weight(.medium))
                 Text(task.role+" · "+activity).font(.caption)
+                if run.manualPause != true,let hold=task.recovery {RecoveryNotice(hold:hold)}
             }
         }
     }

@@ -45,6 +45,7 @@ import Foundation
         }
         precondition(timeline.messages.count==2000 && timeline.messages.first?.seq==201 && timeline.after==2200)
         try conditionalBoard(scope)
+        try recoveryWire()
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
         print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
@@ -52,6 +53,52 @@ import Foundation
 }
 
 extension TimelineContract {
+    // Set MAGS_TEST_RECOVERY_WIRE to the same temporary file when running
+    // node --test integration/task-recovery-feed.test.mjs and this contract.
+    static func recoveryWire()throws {
+        guard let file=ProcessInfo.processInfo.environment["MAGS_TEST_RECOVERY_WIRE"] else{return}
+        let raw=try Data(contentsOf:URL(fileURLWithPath:file))
+        let data=try JSONSerialization.jsonObject(with:raw) as! [String:Any]
+        let scope=data["scope"] as! String
+        let desktop=try JSONDecoder().decode(DesktopActivity.self,from:JSONSerialization.data(withJSONObject:data["full"]!))
+        let page=try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:data["live"]!))
+        let first=try LiveIndex.parse(data["board"] as! [String:Any],scope:scope)
+        let changed=try LiveIndex.parse(data["changed"] as! [String:Any],scope:scope)
+        let cleared=try LiveIndex.parse(data["clearedBoard"] as! [String:Any],scope:scope)
+        let clearedLive=try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:data["clearedLive"]!))
+        let saved=desktop.items.first{$0.recovery != nil}!
+        let id="mac-"+desktop.feed+"/"+saved.id
+        let live=page.runs.first{$0.id==id}!
+        let row=first.runs.first{$0.id==id}!
+        let recovery=saved.recovery!
+        precondition(saved.queueExplanation==recovery.message && saved.capacityWait)
+        precondition(!saved.canRetry && row.recovery==recovery && live.recovery==recovery)
+        precondition(live.nodes?.contains(where:{$0.recovery==recovery})==true)
+        precondition(WorkflowVisibility.current.label(row)==recovery.title)
+        let next=cleared.runs.first{$0.id==id}!
+        precondition(next.hasWaitProjection && next.recovery==nil && row.stamp==next.stamp)
+        var window=LiveWorkflowWindow()
+        try window.receive(first)
+        try window.receive(changed)
+        let update=window.runs.first{$0.id==id}!
+        precondition(update.stamp==row.stamp && update.recovery?.title=="Start unconfirmed")
+        let merged=DesktopProgress.rows([desktop],live:[update]).first{$0.id==id}!.row
+        precondition(merged.recovery==update.recovery && merged.nodes?.contains(where:{$0.recovery==recovery})==false)
+        let detail=saved.displaying(update,feed:desktop.feed)
+        precondition(detail.hold==update.recovery && detail.run.tasks.allSatisfy{$0.recovery==nil})
+        precondition(saved.displaying(update,feed:"another").hold==recovery)
+        precondition(saved.displaying(next,feed:desktop.feed).hold==nil)
+        try window.receive(cleared)
+        precondition(window.runs.first{$0.id==id}?.recovery==nil)
+        precondition(DesktopProgress.rows([desktop],live:cleared.runs).first{$0.id==id}?.row.recovery==nil)
+        var timeline=LiveTimeline()
+        try timeline.apply(page,scope:scope,initial:row)
+        precondition(timeline.run?.recovery==recovery)
+        try timeline.apply(clearedLive,scope:scope,initial:row)
+        precondition(timeline.run?.recovery==nil && timeline.run?.nodes?.allSatisfy{$0.recovery==nil}==true)
+        print("Desktop checkpoint, live task detail and compact recovery/clear responses passed")
+    }
+
     static func checkWindows(_ scope:String,_ size:Int)throws {
         let feeds=["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]
         let sessions=feeds.map{_ in UUID().uuidString.lowercased()}
