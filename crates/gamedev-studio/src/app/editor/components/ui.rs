@@ -515,7 +515,7 @@ impl Cards<'_> {
                 if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
-                if tag == "component-add" {
+                if matches!(tag, "component-add" | "component-required") {
                     cx.stop_propagation();
                 }
                 if !s.editor_visible()
@@ -851,6 +851,26 @@ impl Cards<'_> {
                     cx,
                 )),
         );
+        if let Some(back) = self.app.editor.components.previous_catalog() {
+            let title = match text(&back, "query") {
+                "" => "All components",
+                query => query,
+            };
+            out = out.child(
+                self.control(
+                    "component-required-back",
+                    0,
+                    format!(
+                        "‹  {title}  ·  Page {}",
+                        back["page"].as_u64().unwrap_or(0) + 1
+                    ),
+                    "Backspace · Return to the previous component search",
+                    back,
+                    cx,
+                )
+                .justify_start(),
+            );
+        }
         if let Some(pager) = self.pages(
             data,
             ("catalog-prev", "catalog-next"),
@@ -867,7 +887,14 @@ impl Cards<'_> {
             }));
         }
         out = out.child(label(
-            "↑ ↓ select  ·  Enter reviews  ·  / search  ·  Esc closes",
+            if catalog::rows(data)
+                .iter()
+                .any(|item| catalog::find_required(item).is_some())
+            {
+                "↑ ↓ select  ·  Enter finds or reviews  ·  / search"
+            } else {
+                "↑ ↓ select  ·  Enter reviews  ·  / search  ·  Esc closes"
+            },
         ));
         for (index, item) in catalog::rows(data).iter().enumerate() {
             let name = text(item, "name");
@@ -906,6 +933,16 @@ impl Cards<'_> {
                     )
                     .flex_none()
                     .text_color(rgb(ACCENT)),
+                );
+            } else if let Some(request) = catalog::find_required(item) {
+                let hint = format!(
+                    "Find {} · This opens its catalog entry without adding it.",
+                    text(&request, "query")
+                );
+                entry = entry.child(
+                    self.control("component-required", index, "Find ›", hint, request, cx)
+                        .flex_none()
+                        .text_color(rgb(ACCENT)),
                 );
             }
             let entry = entry
@@ -1092,7 +1129,9 @@ impl Cards<'_> {
                 ("component-add", "Light") => Some("component-add-light"),
                 ("component-add", "Box Collider" | "BoxCollider") => Some("component-add-box"),
                 ("component-add", "Rigidbody" | "Rigid Body") => Some("component-add-rigidbody"),
-                ("property-edit", _) if _action["path"] == "m_Color" && _action["kind"] == "color" => {
+                ("property-edit", _)
+                    if _action["path"] == "m_Color" && _action["kind"] == "color" =>
+                {
                     Some("property-edit-color")
                 }
                 ("property-edit", _) if _action["path"] == "m_Intensity" => {

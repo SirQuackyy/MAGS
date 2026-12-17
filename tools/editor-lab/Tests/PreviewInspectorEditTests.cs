@@ -637,6 +637,56 @@ public class PreviewInspectorEditTests
     }
 
     [Test]
+    public void CatalogPrerequisiteNeverImplicitlyAddsTheJointOrReusesAnOldApproval()
+    {
+        var catalog=edit.Assembly.GetType("Studio.AgentBridge.InspectorCatalog",true);
+        JObject Entry(Type type)
+        {
+            var page=(JObject)Call(catalog,"Page",go,new JObject { ["query"]=type.FullName, ["page"]=0 });
+            var row=(JObject)page["items"][0];
+            Assert.AreEqual(type.AssemblyQualifiedName,(string)row["type"]);
+            Assert.AreEqual(Signature(go,""),(string)page["signature"]);
+            return row;
+        }
+        JObject Add(Type type)
+        {
+            var request=(JObject)Request(null,"add");
+            request["type"]=type.AssemblyQualifiedName;
+            return request;
+        }
+
+        var previous=Add(typeof(FixedJoint));
+        int baseline=Undo.GetCurrentGroup();
+        var blocked=Entry(typeof(FixedJoint));
+        Assert.IsNotEmpty((string)blocked["reason"]);
+        Assert.AreEqual(typeof(Rigidbody).AssemblyQualifiedName,(string)blocked["prerequisite"]);
+        Assert.AreEqual(typeof(Rigidbody2D).AssemblyQualifiedName,(string)Entry(typeof(FixedJoint2D))["prerequisite"]);
+        Assert.AreEqual(typeof(MeshFilter).AssemblyQualifiedName,(string)Entry(typeof(MeshRenderer))["prerequisite"]);
+        Assert.IsEmpty((string)Entry(typeof(Rigidbody))["reason"]);
+        Assert.AreEqual(baseline,Undo.GetCurrentGroup());
+        Rejected(()=>Apply(previous));
+        Assert.IsFalse(go.GetComponent<Rigidbody>());
+        Assert.IsFalse(go.GetComponent<FixedJoint>());
+
+        Apply(Add(typeof(Rigidbody)));
+        Assert.IsTrue(go.GetComponent<Rigidbody>());
+        Assert.IsFalse(go.GetComponent<FixedJoint>());
+        Rejected(()=>Apply(previous));
+        Assert.IsEmpty((string)Entry(typeof(FixedJoint))["reason"]);
+        Assert.IsNull(Entry(typeof(FixedJoint))["prerequisite"]);
+        // A conflicting 3D body prevents the 2D prerequisite from being offered.
+        Assert.IsNull(Entry(typeof(FixedJoint2D))["prerequisite"]);
+        Apply(Add(typeof(FixedJoint)));
+        Assert.IsTrue(go.GetComponent<FixedJoint>());
+        Undo.PerformUndo();
+        Assert.IsFalse(go.GetComponent<FixedJoint>());
+        Assert.IsTrue(go.GetComponent<Rigidbody>());
+        Undo.PerformUndo();
+        Assert.IsFalse(go.GetComponent<Rigidbody>());
+        Assert.IsTrue(box);
+    }
+
+    [Test]
     public void DependenciesTransformAndWrongTypesFailBeforeMutation()
     {
         Rejected(()=>Apply(Request(go.transform,"remove")));

@@ -84,8 +84,11 @@ namespace Studio.AgentBridge
             }
         }
 
-        internal static string AddIssue(GameObject go,Type type)
+        internal static string AddIssue(GameObject go,Type type) => DescribeAddIssue(go,type,out _);
+
+        internal static string DescribeAddIssue(GameObject go,Type type,out Type missing)
         {
+            missing=null;
             var issue=ObjectIssue(go);
             if (issue!="") return issue;
             if (type==null || !type.IsSubclassOf(typeof(Component)) || type==typeof(Behaviour) ||
@@ -118,7 +121,11 @@ namespace Studio.AgentBridge
                 return "Add this component with its URP data in Unity.";
 #endif
             foreach (var required in Dependencies(type))
-                if (!parts.Any(c=>required.IsInstanceOfType(c))) return $"Add {required.Name} first.";
+                if (!parts.Any(c=>required.IsInstanceOfType(c)))
+                {
+                    missing=required;
+                    return $"Add {required.Name} first.";
+                }
             return "";
         }
 
