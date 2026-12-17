@@ -2,7 +2,7 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 63 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 62 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -233,6 +233,8 @@ A live Scene matched the selected lantern silhouette to its camera projection in
 
 The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits. Filtering, sibling labels, additive scene headings, branch navigation and double-click Frame were added. Only the two-lantern path has live keyboard evidence. The hidden camera supports orbit, pan, dolly, look, fly and reset. Projected W, E and R handles and Inspector scrubbing show non-serialized mesh copies during the drag. Unsupported selections update on release.
 
+In an attached Editor, filtering the Hierarchy to two identically named lanterns, then Shift-selecting, compared exactly those instances. The Inspector marked X and Z as mixed. Ctrl and Cmd toggles and a separate Unity readback matched the selection. This covers comparison only.
+
 - [x] Compare a Light intensity override with its prefab source on the second of two lanterns. Cancel, confirm a single-field revert, then undo the revert and the original change separately. Recheck the ordered hierarchy, source files and clean scene.
 - [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
@@ -252,7 +254,7 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -429,6 +431,8 @@ The attached Timeline suite passed 102 EditMode cases after matching both fixtur
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
+A fixed camera rendered both sun settings over 42 meshes. The native divider, Apply and Restore matched nine independent Unity observations. A separate preset check verified the scene stayed clean after Save and that an unsaved Restore remained dirty. Linked prefab Undo needs its own proof.
+
 - [x] Read changed XYZ camera keys from Unity. Detect a second edit before confirmation, keep the draft untouched until review, then verify Undo, Redo, one save and reopen. Keep unsupported interpolation and hand-authored tracks intact.
 - [x] Open the second Music layer from the Inspector, view its three-second source waveform paused beside a saved Scene, and return to the same cue and layer with Escape. The two decoded stems and project hashes were checked in the Mac fixture at `b2bfdc8`.
 - [x] Inspect the loudest sample, first overloaded frame and overlapping voice cues. Jump to a selected region, invalidate a changed recording and reopen the mix through a silent output.
@@ -460,7 +464,7 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -485,6 +489,8 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 
 Transfer compares incoming and outgoing committed files against a shared Git base. It distinguishes divergence, missing upstream, dirty files and unknown Unity state. No fetch, pull, push, sync or restore was executed by this preview.
 
+The native transfer view compared 12 Git blob digests across four rows. A synthetic protocol-1 peer reported active scene, selected scene and unavailable scene scope independently. These were read-only previews.
+
 - [x] Check isolated Git and LFS previews, external helper refusal, replaced locks, lost save acknowledgements and an already staged index in disposable Git tests.
 - [x] Review a missing LFS object by its branch, commit, full digest, size and origin. Refuse changed targets, unsupported configuration, damaged download and cache replacement. Independently recheck the saved object.
 - [x] Open Git save point from Workspace or the palette. Inspect text and binary changes, cancel, refuse a changed file and confirm the new candidate. Check the actual parent, tree and committed LFS pointer with a private preview cache.
@@ -494,23 +500,23 @@ Transfer compares incoming and outgoing committed files against a shared Git bas
 
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
-**Evidence**  combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
 **Partial** · Depends on M18 · Reference pages 09
 
-Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. For supported text conflicts, Workspace can stage the reviewed local or incoming bytes after taking a private backup. The native tests left working files unchanged. Separate core checks terminated a child on both sides of the index rename and inspected the result twice without replay. After a competing index change and insertion of an earlier conflict, the desktop refused the stale operation, found the original file by path and reopened its updated versions. The full path for edited results is still under test.
+Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. For supported text conflicts, Workspace can stage the reviewed local or incoming bytes after taking a private backup. The native tests left working files unchanged. Separate core checks terminated a child on both sides of the index rename and inspected the result twice without replay. After a competing index change and insertion of an earlier conflict, the desktop refused the stale operation, found the original file by path and reopened its updated versions. Workspace can also preserve both versions privately or stage reviewed text. It verifies the saved result independently of the base and both sides. When the result was damaged, the three originals remained readable. Binary pairs remain reviewable without overwriting working files.
 
 - [x] Browse private recovery copies twice after a conflict clears. Detect changed and missing files, then restore the previous selection without staging.
 - [x] Compare the three Git stages and metadata. Export six verified versions privately, leave the index and HEAD unchanged and refuse stale metadata without creating a backup.
 - [x] Keep conflicts inside Workspace. Compare base, local and incoming hashes with text, binary and asset/meta previews.
-- [ ] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement.
+- [x] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement. Verified in disposable local Git repositories. Keep binary and asset metadata pairs intact.
 - [x] Make conditional writes. Reopen a stale conflict, simulate crashes and reconcile a lost acknowledgement without replay. Verified on local Git conflict stages. Remote sync recovery is tracked separately.
 
 **Acceptance**  Resolve text and binary races without data loss. Recover after a lost reply and crash. Stale base reopens the conflict.
 
-**Evidence**  pass100/reopen-e.log · impact54/studio100e-tests.log · pass100/native-d.log · pass100/review-d-comparison/input.log · pass100/review-d-pair/input.log · impact54/studio100d-tests.log · combined64/studio69c/recovery_history.log · combined64/studio68/recovery_save.log · combined64/studio68/recovery_stale.log · scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
+**Evidence**  pass100/archive-h2.log · pass100/native-f.log · pass100/reopen-e.log · impact54/studio100e-tests.log · pass100/native-d.log · pass100/review-d-comparison/input.log · pass100/review-d-pair/input.log · impact54/studio100d-tests.log · combined64/studio69c/recovery_history.log · combined64/studio68/recovery_save.log · combined64/studio68/recovery_stale.log · scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
 
 ### M20 · Service controls and cloud jobs
 
