@@ -2440,45 +2440,9 @@ private struct VerifiedMergeReview: View {
     }
     var body:some View {
         List {
-            if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
-            else if identity.pending(on:device) { PendingPhoneDecision(identity:identity,device:device) }
-            else if !current {
-                Label("This review expired or the owning desktop went offline. Refresh to load the latest verified changes.",systemImage:"clock").foregroundStyle(.orange)
-            }
-            if let problem {Text(problem).foregroundStyle(.orange)}
-            if !current || problem != nil || refreshing || receipt != nil {
-                Button {Task{await refresh()}} label:{
-                    if refreshing {ProgressView("Refreshing review…")}
-                    else {Label("Refresh review",systemImage:"arrow.clockwise")}
-                }.disabled(refreshing || sending)
-            }
+            requestStatus
             if let d=detail,current,checkedKey==reportKey {
-                Section {
-                    Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
-                    Text(d.title).font(.headline).textSelection(.enabled)
-                    VStack(alignment:.leading,spacing:6) {
-                        Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
-                        Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
-                    }.font(.caption.monospaced()).textSelection(.enabled)
-                    Text("\(d.files.count) changed files").font(.subheadline.weight(.semibold))
-                    HStack {
-                        Text("+\(d.files.reduce(0){$0+$1.insertions})").foregroundStyle(Color.signal)
-                        Text("−\(d.files.reduce(0){$0+$1.deletions})").foregroundStyle(.red)
-                        Spacer()
-                        Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
-                    }.font(.callout.monospacedDigit())
-                    if let first=d.qa.first,first.hasPrefix("Private desktop notes ·") || first.hasPrefix("Private assignments hidden") {
-                        Label(first.components(separatedBy:"\n\n")[0],systemImage:"lock.shield").font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
-                    }
-                    DisclosureGroup("Checks, QA and revisions") {
-                        if let rows=d.checks {MergeCheckRows(rows:rows)}
-                        else {Text("This desktop supplied a combined check result.").foregroundStyle(.secondary)}
-                        Text("Checked "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
-                        if d.qa.isEmpty {Text("No separate QA task.").foregroundStyle(.secondary)}
-                        ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
-                        Text("Current\n"+d.base+"\n\nProposed\n"+d.head).font(.caption.monospaced()).textSelection(.enabled)
-                    }
-                }
+                overview(d)
                 files(d)
                 if receipt==nil {
                     Section {
@@ -2506,6 +2470,53 @@ private struct VerifiedMergeReview: View {
             if let d=detail {
                 Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Mac")? This updates the local checkout. It won’t push to GitHub.")
             }
+        }
+    }
+    @ViewBuilder private var requestStatus:some View {
+        if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
+        else if identity.pending(on:device) { PendingPhoneDecision(identity:identity,device:device) }
+        else if !current {
+            Label("This review expired or the owning desktop went offline. Refresh to load the latest verified changes.",systemImage:"clock").foregroundStyle(.orange)
+        }
+        if let problem {Text(problem).foregroundStyle(.orange)}
+        if !current || problem != nil || refreshing || receipt != nil {
+            Button {Task{await refresh()}} label:{
+                if refreshing {ProgressView("Refreshing review…")}
+                else {Label("Refresh review",systemImage:"arrow.clockwise")}
+            }.disabled(refreshing || sending)
+        }
+    }
+    @ViewBuilder private func overview(_ d:MacMerge.Detail)->some View {
+        let insertions:Int=d.files.reduce(0){$0+$1.insertions}
+        let deletions:Int=d.files.reduce(0){$0+$1.deletions}
+        Section {
+            Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
+            Text(verbatim:d.title).font(.headline).textSelection(.enabled)
+            VStack(alignment:.leading,spacing:6) {
+                Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
+                Label(d.branch+" · "+String(d.base.prefix(8)),systemImage:"arrow.turn.down.right").foregroundStyle(Color.signal)
+            }.font(.caption.monospaced()).textSelection(.enabled)
+            Text("\(d.files.count) changed files").font(.subheadline.weight(.semibold))
+            HStack {
+                Text("+\(insertions)").foregroundStyle(Color.signal)
+                Text("−\(deletions)").foregroundStyle(.red)
+                Spacer()
+                Text("\(d.tasks) tasks complete").foregroundStyle(.secondary)
+            }.font(.callout.monospacedDigit())
+            if let first=d.qa.first,first.hasPrefix("Private desktop notes ·") || first.hasPrefix("Private assignments hidden") {
+                Label(first.components(separatedBy:"\n\n")[0],systemImage:"lock.shield").font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            checkDetails(d)
+        }
+    }
+    @ViewBuilder private func checkDetails(_ d:MacMerge.Detail)->some View {
+        DisclosureGroup("Checks, QA and revisions") {
+            if let rows=d.checks {MergeCheckRows(rows:rows)}
+            else {Text("This desktop supplied a combined check result.").foregroundStyle(.secondary)}
+            Text("Checked "+Date(timeIntervalSince1970:Double(d.checked)/1000).formatted(date:.abbreviated,time:.shortened))
+            if d.qa.isEmpty {Text("No separate QA task.").foregroundStyle(.secondary)}
+            ForEach(d.qa.indices,id:\.self){i in Text(verbatim:d.qa[i]).textSelection(.enabled)}
+            Text("Current\n"+d.base+"\n\nProposed\n"+d.head).font(.caption.monospaced()).textSelection(.enabled)
         }
     }
     @ViewBuilder private func files(_ d:MacMerge.Detail)->some View {

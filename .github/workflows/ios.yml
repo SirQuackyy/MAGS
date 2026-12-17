@@ -48,6 +48,8 @@ jobs:
           "$RUNNER_TEMP/trace-test"
           swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Activity.swift -o "$RUNNER_TEMP/activity"
           "$RUNNER_TEMP/activity"
+          swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Repair.swift -o "$RUNNER_TEMP/repair"
+          "$RUNNER_TEMP/repair"
           swiftc -D ACTIVITY_REDUCER_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/LiveWorkflows.swift Tests/LiveTimeline.swift -o "$RUNNER_TEMP/timeline"
           "$RUNNER_TEMP/timeline"
           swiftc -D STUDIO_LEDGER_TEST MAGS/SignIn.swift Tests/StudioLedger.swift -o "$RUNNER_TEMP/ledger"
