@@ -1,6 +1,6 @@
 //! A newer bridge can supplement a read-only summary with native coordinates.
-//! Keep the original summary for older peers or incomplete data. These rows
-//! never generate a field edit, even when they contain only simple numbers.
+//! An edit requires a separate per-field grant from Unity. Older peers,
+//! malformed rows and read-only child pages only expose their previews.
 use super::*;
 
 pub(super) struct Preview(Vec<(String, String)>);
@@ -64,6 +64,23 @@ fn layers(p: &Value, values: &[Value]) -> Option<Preview> {
     Some(Preview(rows))
 }
 
+pub(super) fn edit_kind(p: &Value) -> Option<&str> {
+    let kind = p["coordinateEdit"].as_str()?;
+    if !matches!(
+        kind,
+        "Vector2Int" | "Vector3Int" | "Rect" | "RectInt" | "Bounds" | "BoundsInt"
+    ) || p["value"] != kind
+        || p["depth"] != 0
+        || p["browseChildren"] == true
+        || text(p, "path").is_empty()
+        || text(p, "path").contains('.')
+    {
+        return None;
+    }
+    read(p)?;
+    Some(kind)
+}
+
 pub(super) fn read(p: &Value) -> Option<Preview> {
     if p["kind"] != "summary" || p["editable"] != false {
         return None;
@@ -88,10 +105,10 @@ pub(super) fn read(p: &Value) -> Option<Preview> {
         {
             return None;
         }
-    } else if !v
-        .iter()
-        .all(|n| n.as_f64().is_some_and(|x| (x as f32).is_finite()))
-    {
+    } else if !v.iter().all(|n| {
+        n.as_f64()
+            .is_some_and(|x| (x as f32).is_finite() && (x == 0.0 || x as f32 != 0.0))
+    }) {
         return None;
     }
     let part = |name: &str, axes: &str, offset: usize| {

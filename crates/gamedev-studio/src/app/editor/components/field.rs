@@ -55,13 +55,67 @@ fn parse(kind: &str, text: &str) -> Result<Value> {
             .parse::<f32>()
             .map_err(|_| anyhow::anyhow!("Enter a number."))?;
         ensure!(n.is_finite(), "Enter a finite number.");
+        ensure!(
+            n != 0.0
+                || !s
+                    .split(['e', 'E'])
+                    .next()
+                    .unwrap_or_default()
+                    .bytes()
+                    .any(|b| matches!(b, b'1'..=b'9')),
+            "Number is too small for a Unity float."
+        );
         Ok(json!(n))
     };
+    let whole = |text: &str| -> Result<Value> {
+        Ok(json!(text.trim().parse::<i32>().map_err(
+            |_| anyhow::anyhow!("Enter a whole number in the 32-bit range.")
+        )?))
+    };
     Ok(match kind {
-        "int" => json!(text
-            .trim()
-            .parse::<i32>()
-            .map_err(|_| anyhow::anyhow!("Enter a whole number in the 32-bit range."))?),
+        "int" => whole(text)?,
+        "Vector2Int" | "Vector3Int" | "Rect" | "RectInt" | "Bounds" | "BoundsInt" => {
+            let count = match kind {
+                "Vector2Int" => 2,
+                "Vector3Int" => 3,
+                "Rect" | "RectInt" => 4,
+                _ => 6,
+            };
+            let integer = kind.ends_with("Int");
+            let values = text
+                .split(',')
+                .map(|s| if integer { whole(s) } else { real(s) })
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(
+                values.len() == count,
+                "Enter {count} numbers separated by commas."
+            );
+            if count >= 4 {
+                let (start, size) = values.split_at(count / 2);
+                for (start, size) in start.iter().zip(size) {
+                    if integer {
+                        let (at, n) = (start.as_i64().unwrap(), size.as_i64().unwrap());
+                        ensure!(
+                            n >= 0 && i32::try_from(at + n).is_ok(),
+                            "Use non-negative sizes with ends in the 32-bit range."
+                        );
+                    } else {
+                        let (at, n) = (
+                            start.as_f64().unwrap() as f32,
+                            size.as_f64().unwrap() as f32,
+                        );
+                        let extent = if count == 6 { n * 0.5 } else { n };
+                        ensure!(
+                            n >= 0.
+                                && (at + extent).is_finite()
+                                && (count != 6 || ((at - extent).is_finite() && extent * 2. == n)),
+                            "Use non-negative sizes with finite, representable extents."
+                        );
+                    }
+                }
+            }
+            Value::Array(values)
+        }
         "float" => real(text)?,
         "string" => {
             ensure!(
@@ -263,6 +317,12 @@ impl StudioApp {
             "Search by name or category. Leave blank to browse all."
         } else {
             match draft.command["kind"].as_str() {
+                Some("Vector2Int") => "Whole numbers  ·  X, Y",
+                Some("Vector3Int") => "Whole numbers  ·  X, Y, Z",
+                Some("Rect") => "Origin X, Y, Width, Height",
+                Some("RectInt") => "Whole numbers  ·  X, Y, Width, Height",
+                Some("Bounds") => "Center X, Y, Z, Size X, Y, Z",
+                Some("BoundsInt") => "Integers  ·  Position X, Y, Z, Size X, Y, Z",
                 Some("vector2") => "X, Y",
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
@@ -333,6 +393,36 @@ impl StudioApp {
                 .items_start()
                 .child(panel),
         )
+    }
+}
+
+#[test]
+fn coordinate_inputs_round_trip_integer_limits_and_reject_unrepresentable_sizes() {
+    for (kind, value) in [
+        ("Vector2Int", json!([i32::MIN, i32::MAX])),
+        ("Vector3Int", json!([-3, 0, 2])),
+        ("Rect", json!([-0.25, 0.5, 0.75, 1.0])),
+        ("RectInt", json!([-2, 1, 5, 6])),
+        ("Bounds", json!([-0.25, 2.0, 3.0, 4.0, 0.0, 8.0])),
+        ("BoundsInt", json!([-4, 2, 3, 0, 1, 2])),
+    ] {
+        assert_eq!(parse(kind, &text_for(&value)).unwrap(), value, "{kind}");
+    }
+    for (kind, input) in [
+        ("Vector2Int", "1.0,2"),
+        ("Vector2Int", "2147483648,2"),
+        ("Vector3Int", "1,2"),
+        ("Rect", "0,1,2,-1"),
+        ("Rect", "3e38,0,3e38,1"),
+        ("RectInt", "2147483647,0,1,2"),
+        ("Bounds", "0,0,0,1e-48,2,3"),
+        ("Bounds", "0,0,0,1e-45,2,3"),
+        ("Bounds", "0,0,0,1e-1000,2,3"),
+        ("BoundsInt", "0,0,1,1,1,2147483647"),
+        ("BoundsInt", "0,0,1,1,1,1,1"),
+        ("Quaternion", "0,0,0,1"),
+    ] {
+        assert!(parse(kind, input).is_err(), "{kind} {input}");
     }
 }
 
