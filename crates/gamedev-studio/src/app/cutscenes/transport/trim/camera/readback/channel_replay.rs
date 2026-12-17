@@ -1,0 +1,234 @@
+//! Disconnected development fixture. Only the two read receipts and the delayed
+//! callback are injected. Never request a Unity read, install a draft or save.
+use super::*;
+use gpui::{AnyWindowHandle, AppContext, AsyncApp, WeakEntity};
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+enum Input {
+    Click(usize),
+    Compare,
+    Obsolete,
+    Mismatch,
+    Observe,
+}
+
+fn receipt(c: &Session) -> Option<CameraValues> {
+    let mut keys = c.frame.keys.clone();
+    if keys.len() != 3 || c.frame.interpolation != CameraInterpolation::Linear {
+        return None;
+    }
+    keys[0].offset[0] = 5.;
+    keys[1].offset[1] = -2.;
+    keys[1].t = 1.5;
+    keys[2].offset[2] = 12.;
+    Some(CameraValues {
+        epoch: "disconnected".into(),
+        revision: "a".repeat(64),
+        scene_path: "Offline fixture · simulated Unity reply".into(),
+        plan_sha256: cutscene::plan_digest(&c.original).ok()?,
+        shot: "approach".into(),
+        position_curve: CameraCurveRead::Hold,
+        keys,
+    })
+}
+
+struct Observation {
+    window: AnyWindowHandle,
+    point: gpui::Point<Pixels>,
+    token: Option<Arc<()>>,
+    state: serde_json::Value,
+    reply: Option<(Request, CameraValues)>,
+}
+
+fn observe(
+    app: &StudioApp,
+    step: &str,
+    input: Input,
+    previous: Option<&Arc<()>>,
+) -> Option<Observation> {
+    let (window, scene) = app.trim_lab_window()?;
+    app.story_lab_window(".mags-camera-channels")?;
+    let ui = &app.cutscene_ui;
+    let t = &ui.transport;
+    let (root, rel, plan) = t.source.as_ref()?;
+    let shot = plan.shots.first()?;
+    let doc = ui.revision.as_ref()?;
+    if !scene
+        || app.palette_open
+        || ui.busy.is_some()
+        || t.mix.open
+        || t.started.is_some()
+        || t.dragging
+        || root != &PathBuf::from(std::env::var_os("MAGS_EDITOR_LAB")?)
+        || root.canonicalize().ok()?.as_path() != root
+        || root.file_name()?.to_str()? != "Project"
+        || [".git", "ProjectSettings", ".mags-camera-test"]
+            .iter()
+            .any(|m| root.join(m).symlink_metadata().is_ok())
+        || [
+            ".mags-disposable",
+            ".mags-trim-test",
+            ".mags-camera-channels",
+        ]
+        .iter()
+        .any(|m| {
+            !root
+                .join(m)
+                .symlink_metadata()
+                .is_ok_and(|s| s.is_file() && s.len() == 0)
+        })
+        || rel != "Design/cutscenes/pier-lights.toml"
+        || !ui.current(doc)
+        || !doc.matches_disk()
+        || plan.name != "pier-lights"
+        || plan.shots.len() != 3
+        || shot.id != "approach"
+        || t.shot() != 0
+    {
+        return None;
+    }
+    let draft = t.draft.as_ref();
+    let c = draft.and_then(Draft::camera);
+    let review = c.and_then(|c| c.review.as_ref());
+    if draft.is_some_and(|d| d.stale)
+        || c.is_some() != draft.is_some()
+        || c.is_some() != !matches!(step, "open" | "finish")
+        || review.is_some() != !matches!(step, "open" | "seed" | "discard" | "finish")
+        || c.is_some_and(|c| {
+            c.index != 0
+                || c.exact.is_some()
+                || c.read_watch.is_some()
+                || c.frame.imported.is_some()
+                || c.modified(&c.frame)
+                || !c.redo.is_empty()
+                || !c.undo.is_empty()
+        })
+    {
+        return None;
+    }
+    let point = match input {
+        Input::Click(slot) => t.targets.get(slot)?.get()?.center(),
+        _ => point(px(0.), px(0.)),
+    };
+    let reply = match input {
+        Input::Compare => Some((Request::Compare, receipt(c?)?)),
+        Input::Mismatch => {
+            // The excluded X axis alone changes. Even the epoch and digest
+            // match, so only a comparison against the FULL source can reject it.
+            let mut fresh = receipt(c?)?;
+            let r = review?;
+            if r.frame.imported.as_deref() != Some(&fresh) || r.frame.keys[0].offset[0] != 0. {
+                return None;
+            }
+            fresh.keys[0].offset[0] = 9.;
+            Some((Request::Accept, fresh))
+        }
+        _ => None,
+    };
+    let state = serde_json::json!({
+        "before":step, "scene":scene, "shot":shot.id, "plan":shot.camera.keys,
+        "draft":c.map(|c|&c.frame.keys), "replaced":previous.is_some_and(|old|!t.current_camera(old)),
+        "notice":t.notice, "reply":reply.as_ref().map(|(_,s)|&s.keys),
+        "preview":review.map(|r|serde_json::json!({
+            "keys":r.frame.keys, "clip":r.projected, "curve":r.frame.interpolation.name(),
+            "raw":r.frame.imported.as_ref().map(|s|&s.keys), "partial":r.partial(),
+            "changes":r.changes, "at":r.at, "selected":r.frame.selected, "cursor":r.frame.cursor,
+            "sample":r.frame.sample(0.6)
+        }))
+    });
+    // The normal key panel reuses several slot numbers. A new panel must
+    // actually paint before an input can target any of those coordinates.
+    if matches!(input, Input::Compare | Input::Click(2)) {
+        for cell in &t.targets {
+            cell.set(None);
+        }
+    }
+    Some(Observation {
+        window,
+        point,
+        token: c.map(|c| c.revision.clone()),
+        state,
+        reply,
+    })
+}
+
+pub(in crate::app::cutscenes::transport::trim) async fn run(
+    this: WeakEntity<StudioApp>,
+    cx: &mut AsyncApp,
+) {
+    use Input::*;
+    let hold = std::env::var("MAGS_CAMERA_PREVIEW_SECONDS")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(3)
+        .clamp(1, 15);
+    let mut previous = None;
+    for (step, input) in [
+        ("open", Click(8)),
+        ("seed", Compare),
+        ("omit-x", Click(9)),
+        ("obsolete", Obsolete),
+        ("omit-y", Click(10)),
+        ("omit-z", Click(11)),
+        ("curve-only", Click(12)),
+        ("none-disabled", Click(13)),
+        ("all", Click(14)),
+        ("all-disabled", Click(14)),
+        ("keep-script-curve", Click(13)),
+        ("keep-script-time", Click(12)),
+        ("keep-script-x", Click(9)),
+        ("partial-preview", Observe),
+        ("next", Click(3)),
+        ("mismatch", Mismatch),
+        ("blocked", Click(9)),
+        ("back", Click(2)),
+        ("discard", Click(20)),
+        ("finish", Observe),
+    ] {
+        cx.background_executor()
+            .timer(Duration::from_millis(match step {
+                "open" => 2450,
+                "next" => hold * 1000,
+                _ => 630,
+            }))
+            .await;
+        let Ok(Some(o)) = this.update(cx, |app, _| observe(app, step, input, previous.as_ref()))
+        else {
+            eprintln!("MAGS_CAMERA_CHANNELS_ABORT {step} state");
+            return;
+        };
+        let action = cx.update_window(o.window, |_, w, cx| {
+            if !w.is_window_active() {
+                return None;
+            }
+            match input {
+                Click(_) => super::super::super::check::click(o.point, w, cx),
+                Observe => {}
+                Obsolete => {
+                    let old = previous.as_ref()?;
+                    if Arc::ptr_eq(old, o.token.as_ref()?) {
+                        return None;
+                    }
+                    this.update(cx, |app, cx| {
+                        app.timeline_read_click(old, Act::CameraChannel(Some(3)), w, cx)
+                    })
+                    .ok()?;
+                }
+                Compare | Mismatch => {
+                    let (request, reply) = o.reply?;
+                    this.update(cx, |app, cx| app.finish_camera_read(request, Ok(reply), cx))
+                        .ok()?;
+                }
+            }
+            Some(())
+        });
+        if !matches!(action, Ok(Some(()))) {
+            eprintln!("MAGS_CAMERA_CHANNELS_ABORT {step} input");
+            return;
+        }
+        previous = o.token;
+        println!("MAGS_CAMERA_CHANNELS {}", o.state);
+    }
+    println!("MAGS_CAMERA_CHANNELS_DONE");
+}

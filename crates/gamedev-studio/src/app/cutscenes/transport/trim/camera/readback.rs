@@ -1,5 +1,7 @@
 //! The first click only shows a comparison. Accepting and explicitly saving
 //! each obtain a fresh receipt. Neither operation writes to the Unity project.
+#[cfg(debug_assertions)]
+pub(in crate::app::cutscenes::transport::trim) mod channel_replay;
 mod channels;
 #[cfg(debug_assertions)]
 mod replay;

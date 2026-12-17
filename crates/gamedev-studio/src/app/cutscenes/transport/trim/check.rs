@@ -13,10 +13,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let camera_mode = std::env::var("MAGS_CAMERA_KEYS").as_deref() == Ok("1");
     if let Some(mode) = std::env::var_os("MAGS_CAMERA_CUES") {
         // Never fall through to the script-saving replay on a malformed flag.
-        if camera_mode && mode == "1" && std::env::var_os("MAGS_CAMERA_EXACT").is_none()
+        if camera_mode && std::env::var_os("MAGS_CAMERA_EXACT").is_none()
             && std::env::var_os("MAGS_CAMERA_CURVES").is_none()
         {
-            camera::cue_replay::run(this, cx).await;
+            if mode == "1" {
+                camera::cue_replay::run(this, cx).await;
+            } else if mode == "channels" {
+                camera::readback::channel_replay::run(this, cx).await;
+            }
         }
         cx.update(|app| app.quit());
         return;
