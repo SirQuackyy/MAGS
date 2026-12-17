@@ -1,6 +1,8 @@
 //! Explicit local read of the last player attempt, independent of signing,
 //! publishing, Run Last and the currently attached Unity session.
 use super::*;
+#[cfg(debug_assertions)]
+pub(super) mod replay;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Weak,
@@ -159,6 +161,17 @@ fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) 
 }
 
 impl StudioApp {
+    pub(super) fn build_log_owner(&self) -> Option<Arc<Studio>> {
+        if self.editor.lab.is_some() {
+            #[cfg(debug_assertions)]
+            if let Some(lab) = replay::owner(self) {
+                return Some(lab.studio.clone());
+            }
+            return None;
+        }
+        self.backend.studio()
+    }
+
     pub(super) fn build_log_review(
         &self,
         owner: &Arc<Studio>,
@@ -183,85 +196,96 @@ impl StudioApp {
         } else {
             "Inspect last build"
         };
-        panel = panel.child(
-            row().child(
-                choice("check-build-receipt", title, false).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        let Some(studio) = s.backend.studio() else {
-                            return;
-                        };
-                        if !expected.ptr_eq(&Arc::downgrade(&studio))
-                            || !w.is_window_active()
-                            || !s.owns_build_card(Some(&studio.paths.root), picker, w)
-                            || s.editor.lab.is_some()
-                            || s.ship.loaded_for.as_ref() != Some(&studio.paths.root)
-                            || s.editor.profile_check.detail != Detail::Summary
-                        {
-                            return;
-                        }
-                        let active = if picker {
-                            s.editor.profile_check.chooser.as_ref().map(|c| c.target)
-                        } else {
-                            s.ship.target
-                        };
-                        if active != Some(target) {
-                            return;
-                        }
-                        let check = s
-                            .editor
-                            .profile_check
-                            .build_log
-                            .as_ref()
-                            .filter(|c| c.current(&studio, target));
-                        if !diagnostics::current_control(
-                            &expected,
-                            &studio,
-                            prior.as_ref(),
-                            check.map(|c| (&c.token, c.result.is_some())),
-                        ) {
-                            return;
-                        }
-                        let token = Arc::new(());
-                        s.editor.profile_check.build_log = Some(Read {
-                            owner: expected.clone(),
-                            token: token.clone(),
-                            target,
-                            signal: signal(s),
-                            result: None,
-                            at: Instant::now(),
+        panel = panel.child(row().child(measured(
+            &self.editor,
+            "check-build-receipt",
+            choice("check-build-receipt", title, false).on_click(cx.listener(
+                move |s, _, w, cx| {
+                    let Some(studio) = s.build_log_owner() else {
+                        return;
+                    };
+                    if !expected.ptr_eq(&Arc::downgrade(&studio))
+                        || !w.is_window_active()
+                        || !s.owns_build_card(
+                            s.editor.lab.as_deref().or(Some(&studio.paths.root)),
+                            picker,
+                            w,
+                        )
+                        || s.ship.loaded_for.as_ref() != Some(&studio.paths.root)
+                        || s.editor.profile_check.detail != Detail::Summary
+                    {
+                        return;
+                    }
+                    let active = if picker {
+                        s.editor.profile_check.chooser.as_ref().map(|c| c.target)
+                    } else {
+                        s.ship.target
+                    };
+                    if active != Some(target) {
+                        return;
+                    }
+                    let check = s
+                        .editor
+                        .profile_check
+                        .build_log
+                        .as_ref()
+                        .filter(|c| c.current(&studio, target));
+                    if !diagnostics::current_control(
+                        &expected,
+                        &studio,
+                        prior.as_ref(),
+                        check.map(|c| (&c.token, c.result.is_some())),
+                    ) {
+                        return;
+                    }
+                    let token = Arc::new(());
+                    s.editor.profile_check.build_log = Some(Read {
+                        owner: expected.clone(),
+                        token: token.clone(),
+                        target,
+                        signal: signal(s),
+                        result: None,
+                        at: Instant::now(),
+                    });
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let read = cx
+                            .background_executor()
+                            .spawn(
+                                async move { build_log::inspect(&studio, target).map_err(|_| ()) },
+                            )
+                            .await;
+                        let _ = this.update(cx, |s, cx| {
+                            let owner = s.build_log_owner();
+                            let profile = &mut s.editor.profile_check;
+                            let Some(check) = profile
+                                .build_log
+                                .as_mut()
+                                .filter(|c| Arc::ptr_eq(&token, &c.token))
+                            else {
+                                return;
+                            };
+                            if owner.as_ref().is_some_and(|o| check.current(o, target)) {
+                                check.result = Some(read);
+                                check.at = Instant::now();
+                            } else {
+                                profile.build_log = None;
+                            }
+                            cx.notify();
                         });
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            let read = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    build_log::inspect(&studio, target).map_err(|_| ())
-                                })
-                                .await;
-                            let _ = this.update(cx, |s, cx| {
-                                let owner = s.backend.studio();
-                                let profile = &mut s.editor.profile_check;
-                                let Some(check) = profile
-                                    .build_log
-                                    .as_mut()
-                                    .filter(|c| Arc::ptr_eq(&token, &c.token))
-                                else {
-                                    return;
-                                };
-                                if owner.as_ref().is_some_and(|o| check.current(o, target)) {
-                                    check.result = Some(read);
-                                    check.at = Instant::now();
-                                } else {
-                                    profile.build_log = None;
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    },
-                )),
-            ),
-        );
+                    })
+                    .detach();
+                },
+            )),
+        )));
+        #[cfg(debug_assertions)]
+        if let Some(lab) = replay::owner(self) {
+            panel = lab.mark(
+                panel,
+                check,
+                self.editor.repo.as_ref().and_then(|r| r.head.as_deref()),
+            );
+        }
         let Some(check) = check else { return panel };
         if check.signal != signal(self) {
             return panel

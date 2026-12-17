@@ -142,6 +142,10 @@ impl StudioApp {
             self.check_run_last(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-log") {
+            self.check_build_log(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("build-settings") {
             self.check_build_settings(cx);
             return;

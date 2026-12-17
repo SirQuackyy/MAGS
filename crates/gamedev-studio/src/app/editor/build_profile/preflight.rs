@@ -135,6 +135,8 @@ pub(in crate::app::editor) struct Profile {
     pub(super) settings: Option<super::diagnostics::Check>,
     pub(super) build_log: Option<super::history::Read>,
     #[cfg(debug_assertions)]
+    pub(super) log_lab: Option<Arc<super::history::replay::Lab>>,
+    #[cfg(debug_assertions)]
     pub(super) settings_lab: Option<Arc<super::diagnostics::replay::Lab>>,
     pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,

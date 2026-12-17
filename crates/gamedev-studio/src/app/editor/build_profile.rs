@@ -481,8 +481,8 @@ impl StudioApp {
                     .child(field("Scene inclusion", included, 0xd5dce8))
                     .child(field("Build support", module.into(), 0xd5dce8))
                     .child(field("Git HEAD", revision, 0xadb8c9))
-                    .when_some(studio.as_ref().filter(|_| e.lab.is_none()), |panel, owner| {
-                        panel.child(self.build_log_review(owner, selected, picker, cx))
+                    .when_some(self.build_log_owner(), |panel, owner| {
+                        panel.child(self.build_log_review(&owner, selected, picker, cx))
                     })
             }
             Detail::Support => {

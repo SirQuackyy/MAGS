@@ -58,7 +58,7 @@ impl Editor {
     }
 }
 
-async fn fixture(lab: PathBuf) -> Result<(tempfile::TempDir, Arc<Studio>)> {
+pub(super) async fn fixture(lab: PathBuf) -> Result<(tempfile::TempDir, Arc<Studio>)> {
     let dir = tempfile::Builder::new()
         .prefix("run-last-")
         .tempdir_in(lab)?;
