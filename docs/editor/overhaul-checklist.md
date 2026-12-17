@@ -2,7 +2,7 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 62 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 61 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -145,11 +145,11 @@ Two identically named non-collider prefabs were picked separately. Fifty pointer
 
 - [x] Observe Unity menu Undo and Redo on the same saved ID in the inactive GPUI window. Save through the bridge, reopen and verify both prefab instances.
 - [ ] Repeat with a foreground GPUI pointer drag. Cover unsaved scenes, parent changes and reload during drag.
-- [ ] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed.
+- [x] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed. In attached Unity EditMode, cancellation preserved a competing Inspector edit. A new successful drag and the independent edit each required their own Undo and Redo. Retested with a pending record, a flushed record and a substituted revision.
 
 **Acceptance**  Selection matches. Exactly one Undo, correct redo, cancel, save, reopen, stale revision rejection and prefab override.
 
-**Evidence**  scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json · picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
+**Evidence**  pass100/north108/EditMode.json · pass100/north108/sources.sha256 · scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json · picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
 
 ### M04 · Real gameplay and transport decision
 
