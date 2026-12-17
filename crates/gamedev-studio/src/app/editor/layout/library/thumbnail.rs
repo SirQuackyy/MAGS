@@ -15,7 +15,10 @@ struct Tile(u32, f32, f32, f32, f32);
 
 impl Snapshot {
     fn docked(&self, group: Group) -> bool {
-        self.windows[group as usize].is_none()
+        match group.preview_index() {
+            Some(i) => self.previews[i].is_none(),
+            None => self.windows[group as usize].is_none(),
+        }
     }
 
     fn tiles(&self) -> Vec<Tile> {
@@ -157,7 +160,12 @@ impl Snapshot {
             (false, true) => "Left",
             (false, false) => "Beside",
         };
-        let floating = self.windows.iter().flatten().count();
+        let floating = self
+            .windows
+            .iter()
+            .chain(self.previews.iter())
+            .flatten()
+            .count();
         let mut text = format!("{:?} · {layout} · {orientation}", self.mode);
         if floating > 0 {
             text.push_str(&format!(" · {floating} floating"));
@@ -176,6 +184,8 @@ impl Snapshot {
             (Group::Hierarchy, "Hierarchy"),
             (Group::Inspector, "Inspector"),
             (Group::Assets, "Project and Console"),
+            (Group::ScenePreview, "Scene preview"),
+            (Group::GamePreview, "Game preview"),
         ]
         .into_iter()
         .filter_map(|(g, name)| (!self.docked(g)).then_some(name))
