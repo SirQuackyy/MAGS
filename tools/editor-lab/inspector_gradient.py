@@ -92,7 +92,7 @@ def verify(peer, log):
          "Incorrect Inspector read count")
     rows = observations(log, peer.signal)
     need(same(rows, expected()) and "MAGS_ENUM_FAILED" not in log, "Incomplete paint, selection or hover proof")
-    markers = [s for s in log.splitlines() if s.startswith(("MAGS_GRADIENT", "MAGS_CURVE", "MAGS_RECEIPT "))]
+    markers = [s for s in log.splitlines() if s.startswith(("MAGS_GRADIENT", "MAGS_CURVE", "MAGS_RENDERING", "MAGS_RECEIPT "))]
     need(len(markers) == 8 and markers[-1] == peer.signal + "_DONE"
          and re.fullmatch(r'MAGS_RECEIPT "inspect" ok=true ms=\d+', markers[2]),
          "Unexpected or reordered receipt")

@@ -13,6 +13,7 @@ mod curve;
 mod gradient;
 mod prefab;
 mod properties;
+mod rendering;
 
 pub(super) fn summary_edit(p: &Value) -> Option<&str> {
     if p["value"] == layers::KIND {
@@ -420,6 +421,11 @@ impl Cards<'_> {
                 "missing-reference-path",
                 "Open this project in Unity to repair the missing reference",
             ),
+            "field" => (
+                "property-preview-unity",
+                "property-preview-path",
+                "Switch to the attached Unity project. Copy path identifies the component slot and field.",
+            ),
             _ => (
                 "property-drawer-unity",
                 "property-drawer-path",
@@ -522,6 +528,8 @@ impl Cards<'_> {
                     };
                     let shown = &action["handoff"];
                     if !w.is_window_active()
+                        || w.pending_input().is_some()
+                        || s.active_inspector_window(cx) != Some(w.window_handle())
                         || !scene_dispatch::same_project(
                             &link.root,
                             s.editor.lab.as_deref(),
@@ -543,7 +551,26 @@ impl Cards<'_> {
                         }
                         cx.notify();
                     } else if action["op"] == "unity" {
-                        s.open_editor_project(cx);
+                        let ticket = token.clone();
+                        let session = session.clone();
+                        let shown = shown.clone();
+                        let (layout, context, tab) = (s.editor.mode, s.editor.dock.context, s.tab);
+                        let focus = handoff::HandoffFocus::new(w.window_handle());
+                        let watcher = focus.clone();
+                        let subscription =
+                            cx.observe_window_activation(w, move |_, _, _| watcher.retire());
+                        s.open_editor_project_checked(cx, move |app, cx, window| {
+                            // Retain the subscription until attachment finishes.
+                            let _keep_alive = &subscription;
+                            app.editor_visible()
+                                && app.editor_unobstructed()
+                                && app.editor.mode == layout
+                                && app.editor.dock.context == context
+                                && app.tab == tab
+                                && focus.owns(app.active_inspector_window(cx))
+                                && cx.active_window() == Some(window)
+                                && app.editor.accepts_handoff(&session, &ticket, &shown)
+                        });
                     }
                     return;
                 }

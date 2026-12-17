@@ -399,6 +399,83 @@ public sealed class PreviewInspectorReadTests
     }
 #endif
 
+#if UNITY_6000_0_OR_NEWER
+    public class RenderingMaskFields : ScriptableObject
+    {
+        public RenderingLayerMask effects = 0x80000001u;
+        public RenderingLayerMask[] lights = { 0u, uint.MaxValue };
+        public LayerMask ordinary = 1;
+        public uint m_RenderingLayerMask = 7u;
+    }
+
+    static void CheckRenderingMask(JToken row, uint expected)
+    {
+        Assert.That((string)row["kind"], Is.EqualTo("summary"));
+        Assert.That((bool)row["editable"], Is.False);
+        Assert.That(row["layerMaskEdit"], Is.Null);
+        Assert.That(row["layerTable"], Is.Null);
+        Assert.That(row["displayValues"], Is.Null);
+        Assert.That(row["numberEdit"], Is.Null);
+        var data = row["renderingMaskPreview"];
+        Assert.That((int)data["version"], Is.EqualTo(1));
+        Assert.That((uint)data["mask"], Is.EqualTo(expected));
+        var slots = data["slots"];
+        Assert.That(slots.Count(), Is.EqualTo(32));
+        string[] names = RenderingLayerMask.GetDefinedRenderingLayerNames();
+        int[] values = RenderingLayerMask.GetDefinedRenderingLayerValues();
+        for (int i = 0; i < 32; i++)
+        {
+            int slot = Array.IndexOf(values, 1 << i);
+            Assert.That((string)slots[i], Is.EqualTo(slot < 0 ? "" : names[slot]));
+        }
+    }
+
+    [Test]
+    public void RenderingLayerMasksUseUnsignedBitsAndTheRenderingTableEvenInCollections()
+    {
+        var sample = ScriptableObject.CreateInstance<RenderingMaskFields>();
+        try
+        {
+            using var so = new SerializedObject(sample);
+            using var p = so.FindProperty("effects");
+            var original = p.contentHash;
+            int undo = Undo.GetCurrentGroup();
+            var rows = Pages(so, false);
+            Assert.That(p.propertyType, Is.EqualTo(SerializedPropertyType.RenderingLayerMask));
+            CheckRenderingMask(rows["effects"], 0x80000001u);
+            var nested = Browse(so, BrowseRoute(so, "lights"))["properties"];
+            CheckRenderingMask(nested[0], 0u);
+            CheckRenderingMask(nested[1], uint.MaxValue);
+            Assert.That(rows["ordinary"]["renderingMaskPreview"], Is.Null);
+            Assert.That(rows["m_RenderingLayerMask"]["renderingMaskPreview"], Is.Null);
+            Assert.That(so.hasModifiedProperties, Is.False);
+            Assert.That(p.contentHash, Is.EqualTo(original));
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void NativeMeshRendererReportsItsActualRenderingMaskWithoutChangingTheComponent()
+    {
+        var renderer = go.AddComponent<MeshRenderer>();
+        var key = Key(renderer);
+        string signature = Signature(key);
+        bool wasDirty = preview.isDirty;
+        int undo = Undo.GetCurrentGroup();
+        using var so = new SerializedObject(renderer);
+        using var p = so.FindProperty("m_RenderingLayerMask");
+        Assert.That(p, Is.Not.Null);
+        Assert.That(p.uintValue, Is.EqualTo(renderer.renderingLayerMask));
+        var field = (JObject)Call("Property", p);
+        CheckRenderingMask(field, renderer.renderingLayerMask);
+        Assert.That(so.hasModifiedProperties, Is.False);
+        Assert.That(Signature(key), Is.EqualTo(signature));
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+    }
+#endif
+
     public class CurveFields : ScriptableObject
     {
         public AnimationCurve trajectory = new AnimationCurve();

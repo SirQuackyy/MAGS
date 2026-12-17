@@ -1,5 +1,5 @@
 //! Isolated synthetic read. Use the real component foldout, then move across
-//! the painted ramp or curve and require the malformed second row to stay text only.
+//! the painted ramp, curve or rendering layers and require the malformed second row to stay text only.
 use super::*;
 
 type Owner = (
@@ -8,23 +8,26 @@ type Owner = (
     async_channel::WeakSender<(Operation, Instant)>,
 );
 
-fn marked(root: &Path, nonce: &str, curve: bool) -> bool {
-    let (selected, other, name) = if curve {
-        (
-            "MAGS_CURVE_VIEW",
-            "MAGS_GRADIENT_VIEW",
-            ".mags-curve-fixture",
-        )
-    } else {
-        (
-            "MAGS_GRADIENT_VIEW",
-            "MAGS_CURVE_VIEW",
-            ".mags-gradient-fixture",
-        )
-    };
+const MODES: [&str; 3] = [
+    "MAGS_GRADIENT_VIEW",
+    "MAGS_CURVE_VIEW",
+    "MAGS_RENDERING_VIEW",
+];
+
+fn marked(root: &Path, nonce: &str, mode: usize) -> bool {
+    let selected = MODES[mode];
+    let name = [
+        ".mags-gradient-fixture",
+        ".mags-curve-fixture",
+        ".mags-rendering-fixture",
+    ][mode];
     let marker = root.join(name);
     std::env::var(selected).as_deref() == Ok("1")
-        && std::env::var_os(other).is_none()
+        && MODES
+            .iter()
+            .filter(|&&name| std::env::var_os(name).is_some())
+            .count()
+            == 1
         && std::env::var_os("MAGS_LAYER_MASK").is_none()
         && std::env::var_os("MAGS_ATTACHED_FILTERS").is_none()
         && marker.is_file()
@@ -40,8 +43,23 @@ pub(super) async fn run(
     (window, pane, channel): Owner,
     hold: u64,
 ) -> Result<()> {
-    let curve = std::env::var_os("MAGS_CURVE_VIEW").is_some();
-    let (signal, fixture, field, left_id, middle_id, right_id, invalid, hover) = if curve {
+    let mode = MODES
+        .iter()
+        .position(|name| std::env::var_os(name).is_some())
+        .ok_or_else(|| anyhow::anyhow!("Missing preview type"))?;
+    let curve = mode == 1;
+    let (signal, fixture, field, left_id, middle_id, right_id, invalid, hover) = if mode == 2 {
+        (
+            "MAGS_RENDERING",
+            "renderingFixture",
+            "effects",
+            "rendering-left",
+            "rendering-middle",
+            "rendering-right",
+            "rendering-unexpected",
+            "rendering-hover",
+        )
+    } else if curve {
         (
             "MAGS_CURVE",
             "curveFixture",
@@ -82,7 +100,7 @@ pub(super) async fn run(
             let ready=this.update(cx,|s,cx| -> Result<Option<_>> {
                 let e=&s.editor;
                 let c=&e.components;
-                ensure!(session(s,root,nonce) && marked(root,nonce,curve) &&
+                ensure!(session(s,root,nonce) && marked(root,nonce,mode) &&
                     s.active_inspector_window(cx)==Some(window) && e.windows.main==Some(window) &&
                     channel.upgrade().is_some_and(|tx|e.link.as_ref().is_some_and(|l|tx.same_channel(&l.send)))
                     && s.editor_unobstructed() && e.state[fixture]==true &&

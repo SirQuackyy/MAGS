@@ -175,6 +175,7 @@ async fn replay(
     );
     if std::env::var_os("MAGS_GRADIENT_VIEW").is_some()
         || std::env::var_os("MAGS_CURVE_VIEW").is_some()
+        || std::env::var_os("MAGS_RENDERING_VIEW").is_some()
     {
         return gradient::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
