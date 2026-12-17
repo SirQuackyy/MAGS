@@ -9,6 +9,8 @@ pub(super) struct Draft {
     pub(super) error: Option<String>,
     #[cfg(debug_assertions)]
     pub(super) enum_hit: Option<std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>>,
+    #[cfg(debug_assertions)]
+    pub(super) color_hits: Option<color::Paint>,
     option_scroll: Option<gpui::ScrollHandle>,
 }
 
@@ -262,8 +264,24 @@ impl StudioApp {
             f
         });
         if choice.is_some() || command["kind"] == layers::KIND || command["kind"] == "color" {
-            // Refresh local previews and choice markers as the user types or pastes.
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            // Clear a previous parse error only when the same live draft
+            // actually changes. A focus notification must not hide a refusal.
+            let mut color_text = (command["kind"] == "color").then(|| input.read(cx).text.clone());
+            cx.observe(&input, move |s, field, cx| {
+                if let Some(previous) = &mut color_text {
+                    let next = &field.read(cx).text;
+                    if previous != next {
+                        previous.clone_from(next);
+                        let panel = &mut s.editor.components;
+                        if panel.field.as_ref().is_some_and(|d| d.input == field && panel.accepts(&d.ticket)) {
+                            if let Some(d) = &mut panel.field {
+                                d.error = None;
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }).detach();
         }
         cx.subscribe(&input, |s, field, ev: &InputEvent, cx| match ev {
             InputEvent::Cancel => s.finish_component_field(&field, false, cx),
@@ -278,6 +296,12 @@ impl StudioApp {
             scroll
         });
         c.field = Some(Draft {
+            #[cfg(debug_assertions)]
+            color_hits: (command["kind"] == "color" && self.editor.lab.is_some()
+                && self.editor.state["colorFixture"] == true
+                && std::env::var("MAGS_COLOR_VIEW").as_deref() == Ok("1")
+                && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum"))
+                .then(Default::default),
             #[cfg(debug_assertions)]
             enum_hit: ((choice.is_some()
                 || (command["kind"] == layers::KIND
