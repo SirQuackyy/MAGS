@@ -187,6 +187,31 @@ class CompoundTests(unittest.TestCase):
                 record()
             self.assertEqual(peer.writes,sent)
 
+    def test_late_prefab_event_allows_only_an_identical_second_read(self):
+        for mode in ("once", "twice", "changed"):
+            peer,stored,record = self.fixture()
+            seen = 0
+            def event(op, state):
+                nonlocal seen
+                if not peer.dirty:
+                    return
+                if op == "status":
+                    seen += 1
+                if seen:
+                    state["treeRevision"] = 2 + int(mode == "twice" and seen > 1)
+                    if mode == "changed" and op == "snapshot":
+                        state["rows"][0]["name"] = "Other parent"
+            peer.change = event
+            with self.subTest(mode=mode):
+                if mode == "once":
+                    record()
+                    self.assertEqual(peer.writes, ["select", "begin", "commit", "save"])
+                else:
+                    with self.assertRaises(ValueError):
+                        record()
+                    self.assertEqual(peer.writes, ["select", "begin", "commit"])
+                    self.assertNotIn("after.unity", stored)
+
     def test_changed_owner_revision_or_selection_blocks_save(self):
         for mode in ("epoch","revision","sibling"):
             peer,stored,record = self.fixture()

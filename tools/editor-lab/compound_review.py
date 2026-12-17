@@ -242,7 +242,21 @@ class Attached:
                                    maxDepth=16, maxNodes=128), angles, dirty)
         status = self.obj("status", dirty)
         same(snap, status)
-        need(status["treeRevision"] == snap["treeRevision"], "Hierarchy changed while reading")
+        if status["treeRevision"] != snap["treeRevision"]:
+            # Unity can notify hierarchyChanged after our own prefab override.
+            # Compare a second complete read only. Never issue another gesture.
+            need(previous is not None and status["treeRevision"] > snap["treeRevision"],
+                 "Hierarchy changed before the reviewed gesture")
+            fresh = self.obj("snapshot", dirty)
+            same(status, fresh)
+            need(rows(fresh) == tree and fresh["treeRevision"] == status["treeRevision"],
+                 "Hierarchy did not settle")
+            current = graph(self.send("scene_graph", includeComponents=True, includeFields=True,
+                                      maxDepth=16, maxNodes=128), angles, dirty)
+            status = self.obj("status", dirty)
+            same(fresh, status)
+            need(verified == current and status["treeRevision"] == fresh["treeRevision"],
+                 "Hierarchy changed again during readback")
         return status, tree, verified
 
 
