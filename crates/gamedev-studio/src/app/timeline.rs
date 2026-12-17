@@ -36,6 +36,8 @@ pub struct TimelineUi {
     fork_turn: Option<String>,
     drafts: ForkDrafts,
     controls: Arc<()>,
+    requested_task: Option<(String, String)>,
+    task_anchor: Option<gpui::ScrollAnchor>,
 }
 
 impl TimelineUi {
@@ -55,6 +57,8 @@ impl TimelineUi {
             fork_turn: None,
             drafts: Default::default(),
             controls: Arc::new(()),
+            requested_task: None,
+            task_anchor: None,
         }
     }
 
@@ -162,6 +166,28 @@ fn body_view(e: &TimelineEvent) -> gpui::Div {
 }
 
 impl StudioApp {
+    pub(super) fn open_workflow_thread(
+        &mut self, studio: &Arc<studio_core::engine::Studio>, idea: &str, task: &str,
+        thread: &str, w: &mut gpui::Window, cx: &mut Context<Self>,
+    ) {
+        if self.model.selected_idea.as_deref() != Some(idea)
+            || !self.workspace_ui.owns_draft(studio)
+            || !self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, studio)) {
+            return;
+        }
+        let ui = &mut self.timeline_ui;
+        ui.close_fork(cx);
+        ui.open = true;
+        ui.idea = idea.to_owned();
+        ui.sel = None;
+        ui.requested_task = Some((task.to_owned(), thread.to_owned()));
+        ui.loaded = None;
+        if let Some(anchor) = &ui.task_anchor {
+            anchor.scroll_to(w, cx);
+        }
+        self.timeline_reload(idea, true, cx);
+    }
+
     fn timeline_reload(&mut self, idea: &str, force: bool, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s)) else { return };
         let t = &mut self.timeline_ui;
@@ -169,6 +195,7 @@ impl StudioApp {
         if t.idea != idea {
             t.close_fork(cx);
             t.idea = idea.to_owned();
+            t.requested_task = None;
             t.thread = None;
             t.sel = None;
             t.fork_turn = None;
@@ -176,7 +203,13 @@ impl StudioApp {
             return;
         }
         t.threads = s.timeline_threads(idea).unwrap_or_default();
-        let next = bookmark::thread_for(&t.threads, t.thread.as_deref());
+        let next = if let Some((task, thread)) = &t.requested_task {
+            let current = s.db.tasks(idea).ok().and_then(|rows| rows.into_iter()
+                .find(|(node, _, _)| &node.id == task).and_then(|(_, id, _)| id));
+            bookmark::task_thread(&t.threads, idea, task, thread, current.as_deref())
+        } else {
+            bookmark::thread_for(&t.threads, t.thread.as_deref())
+        };
         if next != t.thread {
             t.close_fork(cx);
             t.sel = None;
@@ -189,7 +222,9 @@ impl StudioApp {
     /// The TIMELINE section of a feature / Quick Edit card.
     pub(super) fn timeline_section(&mut self, idea: &str, cx: &mut Context<Self>) -> gpui::Div {
         let open = self.timeline_ui.open && self.timeline_ui.idea == idea;
-        let head = div()
+        let anchor = gpui::ScrollAnchor::for_handle(self.nav.sections.scroll.clone());
+        self.timeline_ui.task_anchor = Some(anchor.clone());
+        let head = div().id("workflow-timeline-anchor").anchor_scroll(Some(anchor))
             .flex()
             .items_center()
             .gap_2()
@@ -199,6 +234,7 @@ impl StudioApp {
                 cx.listener(move |this, _, _, cx| {
                     let now = !(this.timeline_ui.open && this.timeline_ui.idea == i);
                     this.timeline_ui.open = now;
+                    this.timeline_ui.requested_task = None;
                     if now {
                         this.timeline_reload(&i, true, cx);
                     }
@@ -210,6 +246,10 @@ impl StudioApp {
         }
         self.timeline_reload(idea, false, cx);
         let t = &self.timeline_ui;
+        if t.requested_task.is_some() && t.thread.is_none() {
+            return div().flex().flex_col().child(head).child(div().text_xs().text_color(rgb(WARN))
+                .child("The selected task’s thread changed or is unavailable. Reopen it from the task list."));
+        }
         if t.threads.is_empty() {
             return div().flex().flex_col().child(head).child(div().text_xs().text_color(rgb(MUTED)).child("No agent threads yet for this idea."));
         }
@@ -235,6 +275,7 @@ impl StudioApp {
             button(SharedString::from(format!("tl-th-{id}")), label, if on { th.role.color() } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.timeline_ui.threads.iter().any(|thread|thread.thread_id==id) {return;}
                 this.timeline_ui.close_fork(cx);
+                this.timeline_ui.requested_task = None;
                 this.timeline_ui.thread = Some(id.clone());
                 this.timeline_ui.sel = None;
                 this.timeline_ui.fork_turn = None;

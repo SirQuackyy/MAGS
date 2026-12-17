@@ -274,6 +274,7 @@ pub struct NavUi {
     pub filter: super::workflow::Filter,
     pub show_graph: bool,
     pub task_detail: Option<(String,String)>,
+    pub(super) workflow_inspector: super::studio::tasks::Inspector,
     pub film_anchor:String,
     pub film_length:usize,
     pub film_style:usize,

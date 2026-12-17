@@ -35,6 +35,26 @@ impl ForkDrafts {
     }
 }
 
+/// Unlike reopening the general timeline, a task link can only show its
+/// current, unambiguous thread. It must never fall through to another task.
+pub(super) fn task_thread(
+    threads: &[ThreadInfo],
+    idea: &str,
+    task: &str,
+    id: &str,
+    current: Option<&str>,
+) -> Option<String> {
+    if id.is_empty() || current != Some(id) {
+        return None;
+    }
+    let mut candidates = threads.iter().filter(|t| t.thread_id == id);
+    let target = candidates.next()?;
+    (candidates.next().is_none()
+        && target.idea.as_deref() == Some(idea)
+        && target.task.as_deref() == Some(task))
+    .then(|| id.to_owned())
+}
+
 pub(super) fn thread_for(threads: &[ThreadInfo], selected: Option<&str>) -> Option<String> {
     let restored = selected.and_then(|id| threads.iter().find(|t| t.thread_id == id));
     restored
@@ -58,6 +78,29 @@ mod tests {
             retired,
             handoff_from: None,
         }
+    }
+
+    #[test]
+    fn opening_a_task_never_falls_back_to_a_newer_or_reassigned_thread() {
+        let mut chosen = thread("selected", false);
+        chosen.task = Some("lamps".into());
+        let other = thread("newer", false);
+        let pair = vec![chosen.clone(), other];
+        let open =
+            |rows: &[ThreadInfo], current| task_thread(rows, "pier", "lamps", "selected", current);
+        assert_eq!(open(&pair, Some("selected")).as_deref(), Some("selected"));
+        assert_eq!(open(&pair, Some("newer")), None);
+        assert_eq!(open(&pair[1..], Some("selected")), None);
+        assert_eq!(
+            open(&[chosen.clone(), chosen.clone()], Some("selected")),
+            None
+        );
+        chosen.idea = Some("another".into());
+        assert_eq!(open(&[chosen], Some("selected")), None);
+        assert_eq!(
+            task_thread(&pair, "pier", "other", "selected", Some("selected")),
+            None
+        );
     }
 
     #[test]
