@@ -17,4 +17,10 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     public ulong[] identifiers = { 7UL };
     [HideInInspector] public ulong hidden = 7;
     public int untouched = 43;
+
+    public enum Route { Start = 3, First = 8, Second = 21, Last = 144 }
+    [System.Flags] public enum Audience { None = 0, Local = 1, Remote = 4, High = int.MinValue }
+    public Route route = Route.Start;
+    public Audience audience = Audience.Local;
+    public Audience audiencePair = Audience.Local | Audience.High;
 }

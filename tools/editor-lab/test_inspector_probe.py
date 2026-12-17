@@ -69,7 +69,7 @@ class Probe(unittest.TestCase):
         result = check.run(self.root, 37)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
-        self.assertEqual(result["passed"], 11)
+        self.assertEqual(result["passed"], 14)
         self.assertNotIn(str(self.root), json.dumps(result))
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
@@ -151,6 +151,14 @@ class Probe(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertNotIn("sensitive", (self.root / check.RECORD / "tests.json").read_text())
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_pre_enum_fixture_count_cannot_pass(self):
+        self.result.update(passed=11)
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests.count("run_tests"), 1)
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_skipped_or_incomplete_runs_cannot_pass(self):
