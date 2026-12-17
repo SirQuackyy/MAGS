@@ -175,16 +175,16 @@ class CameraFixture(unittest.TestCase):
 
 class CameraTrace(unittest.TestCase):
     @staticmethod
-    def trace():
+    def trace(cue=False):
         lines = ["untrusted /secret/place"]
-        for step, action in driver.STEPS:
+        for step, action in (driver.CUE_STEPS if cue else driver.STEPS):
             hit = dict(step=step, key=action) if isinstance(action,str) else dict(
                 step=step, slot=action, x=50, y=40, viewport=[0,0,100,80])
             lines.append("MAGS_CAMERA_READ_INPUT " + json.dumps(hit))
-            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps(driver.expected(step, "a"*64, "b"*64)))
+            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_cue if cue else driver.expected)(step, "a"*64, "b"*64)))
         return "\n".join([*lines, "MAGS_CAMERA_READ_DONE", ""])
 
-    def run_trace(self, trace, early=False):
+    def run_trace(self, trace, early=False, cue=False):
         advanced = []
         saved = []
         log = io.StringIO()
@@ -199,10 +199,30 @@ class CameraTrace(unittest.TestCase):
             self.assertFalse(saved)
             self.assertIn('"step": "blocked-save"', log.getvalue())
             advanced.append(True)
-        result = driver.verify(stream(), log, advance, lambda:driver.SAVED if early or saved else fixture.SOURCE)
+        before, after = (fixture.CUE_SOURCE, driver.CUE_SAVED) if cue else (fixture.SOURCE, driver.SAVED)
+        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue)
         self.assertNotIn("secret",log.getvalue())
         self.assertEqual(saved,[True])
         return result
+
+    def test_cue_trace_requires_both_lanes_real_controls_and_one_verified_save(self):
+        trace = self.trace(cue=True)
+        result = self.run_trace(trace, cue=True)
+        self.assertEqual((result["observations"],result["clicks"],result["observedSaves"]), (14,10,1))
+        for old,new in [
+            ('"slot": 30', '"slot": 8'), ('"slot": 27', '"slot": 26'), ('"selected": "reply"', '"selected": null'),
+            ('"voice": 0.875','"voice": 0.3'), ('"line": 0.875','"line": 0.3'),
+            ('"clip": 0.625','"clip": 0.875'), ('"marker": 0.3','"marker": 0.875'),
+            ('"start": 0.875','"start": 0.625'), ('"offset": 0.875','"offset": 0.625'),
+            ('"stale": true','"stale": false'), ('"undo": 1','"undo": 2'),
+            ('"redo": 1','"redo": 0'), ('"b' + 'b'*63 + '"', '"'+ 'a'*64 + '"'),
+        ]:
+            with self.subTest(old=old), self.assertRaises(driver.Refusal):
+                self.run_trace(trace.replace(old,new,1),cue=True)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(trace, early=True, cue=True)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(self.trace(), cue=True)
 
     def test_thirteen_states_one_import_and_no_save_in_comparison(self):
         result = self.run_trace(self.trace())

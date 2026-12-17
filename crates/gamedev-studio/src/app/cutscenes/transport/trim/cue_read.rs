@@ -6,7 +6,7 @@ use camera::readback::{report, Request};
 use cutscene::CueValues;
 
 pub(super) const CHECKING: &str = "Checking the saved Unity cue…";
-const CHANGED: &str = "Unity changed. Go back and read the cue again.";
+pub(super) const CHANGED: &str = "Unity changed. Go back and read the cue again.";
 
 impl Timing {
     pub(super) fn modified(&self) -> bool {
