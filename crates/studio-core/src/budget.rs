@@ -683,6 +683,16 @@ impl BudgetRuntime {
     }
 
     /// Why the autopilot must not launch new items, if it must not.
+    /// Serialize the last, nonblocking SQLite admission with a plan change.
+    /// Never hold this guard around an await or while waiting for another worker.
+    pub(crate) fn admit(&self, idea: &str, claim: impl FnOnce() -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+        let state = self.state.lock();
+        if state.plan.blocks(idea) { return Ok(false); }
+        let result = claim();
+        drop(state);
+        result
+    }
+
     pub fn autopilot_block(&self) -> Option<String> {
         self.state.lock().plan.stop_autopilot.clone()
     }

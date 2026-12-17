@@ -8,6 +8,7 @@ impl Studio {
         estimate(dag, &self.db.timing_history().unwrap_or_default())
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch_order(
         &self,
         idea: &str,
@@ -15,6 +16,19 @@ impl Studio {
         ready: Vec<String>,
         assets: &BTreeSet<String>,
         budget: bool,
+    ) -> Vec<String> {
+        let view = self.db.scheduler_view(idea).expect("workflow eligibility snapshot");
+        self.dispatch_view(idea, dag, ready, assets, budget, &view)
+    }
+
+    pub(super) fn dispatch_view(
+        &self,
+        idea: &str,
+        dag: &Dag,
+        ready: Vec<String>,
+        assets: &BTreeSet<String>,
+        budget: bool,
+        view: &crate::db::scheduler::View,
     ) -> Vec<String> {
         let (max, limits) = {
             let cfg = self.cfg.read();
@@ -25,6 +39,11 @@ impl Studio {
         };
         let now = crate::db::now_ms();
         let mut eligible = Vec::new();
+        let ready: HashSet<&str> = ready.iter().map(String::as_str).collect();
+        let session_ready = self.session_ready();
+        let storage_low = self.storage_low.load(std::sync::atomic::Ordering::Acquire);
+        let gate_open = matches!(self.gate.status(),crate::resilience::GateStatus::Open);
+        let capacity_waiting = self.capacity_waiting();
         let mut reasons = BTreeMap::new();
         for n in dag
             .nodes()
@@ -44,22 +63,26 @@ impl Studio {
                 .collect::<Vec<_>>();
             let reason = if budget {
                 "Waiting for budget approval".into()
-            } else if self.db.manually_paused(idea, Some(&n.id)).unwrap_or(true) {
+            } else if storage_low {
+                "Low disk space · free at least 2 GiB for checkpoints".into()
+            } else if !session_ready {
+                "Waiting for desktop reconnection".into()
+            } else if view.held {
                 "Paused by owner".into()
             } else if !deps.is_empty() {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {
                 format!("Waiting for asset review · {}", missing.join(", "))
-            } else if let Some(reason)=self.input_wait(idea,&n.id) {
+            } else if let Some(reason)=(view.has_links || view.pinned.contains(&n.id)).then(|| self.input_wait(idea,&n.id)).flatten() {
                 reason
-            } else if !matches!(self.gate.status(),crate::resilience::GateStatus::Open) {
+            } else if !gate_open {
                 "Waiting for agent access".into()
-            } else if self.capacity_waiting() {
+            } else if capacity_waiting {
                 "Agent capacity recovering · automatic retry".into()
-            } else if !ready.contains(&n.id) {
+            } else if !ready.contains(n.id.as_str()) {
                 "Waiting for the previous checkpoint to finish".into()
-            } else if let Ok(Some((r, at))) = self.db.worker_resource(idea, &n.id) {
-                if now < at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
+            } else if let Some((r, at)) = view.waits.get(&n.id) {
+                if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
                     format!("Waiting for {r} · automatic retry")
                 } else {
                     eligible.push(n.id.clone());
@@ -71,26 +94,16 @@ impl Studio {
             };
             reasons.insert(n.id.clone(), reason);
         }
-        let priority = self
-            .db
-            .with(|c| {
-                c.query_row(
-                    "SELECT coalesce(min(priority),3) FROM backlog WHERE idea_id=?",
-                    [idea],
-                    |r| r.get::<_, i64>(0),
-                )
-            })
-            .unwrap_or(3);
-        let mut stats = self.simulate_workflow(dag);
+        let mut stats=view.weights.clone();
         if let Ok(impact) = self.db.project_impact(idea) {
             for (task, workflows) in impact.focus {
-                *stats.impacted.entry(task).or_default() += workflows.min(10) * 3;
+                *Arc::make_mut(&mut stats).impacted.entry(task).or_default() += workflows.min(10) * 3;
             }
         }
         let (winners, waits) = {
             let mut queue = self.admission.lock();
             queue.set_pool_limits(&limits);
-            queue.offer(idea, dag, &eligible, &stats, priority, now);
+            queue.offer(idea, dag, &eligible, &stats, view.priority, now);
             queue.order(now, max)
         };
         for ((i, t), why) in waits {
@@ -151,8 +164,8 @@ impl Studio {
         }
         if let Ok(Some(raw))=self.db.meta_get(&format!("preflight-v1:{idea}")){
             if let Ok(v)=serde_json::from_str::<serde_json::Value>(&raw){
-                if v["validation"].is_string() || v["conflicts"].as_object().is_some_and(|x|!x.is_empty()){
-                    upstream.push(format!("Earlier integration preview. Untrusted hints only, verify current inputs. Conflicts {}. References {}",v["conflicts"],v["validation"]).chars().take(1600).collect());
+                if v["validation"].is_string() || v["conflicts"].as_object().is_some_and(|x|!x.is_empty()) || v["groups"].as_array().is_some_and(|g| !g.is_empty()){
+                    upstream.push(format!("Earlier integration preview. Untrusted hints only, verify current inputs. Conflicts {}. References {}. Shared writes {}",v["conflicts"],v["validation"],v["groups"]).chars().take(1600).collect());
                 }
             }
         }

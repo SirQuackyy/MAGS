@@ -200,10 +200,20 @@ impl Backend {
         // incompatible candidate must never displace the existing owner.
         let mut candidate=payload.join(t.main_entry());
         if candidate.is_dir(){candidate=candidate.join("Contents/MacOS/gamedev-studio")}
-        for (root,_,_,_) in self.engines.loaded(){
+        let adapter_installed=crate::worker::companion_paths(&exe).is_ok();
+        let mut roots:std::collections::BTreeSet<_>=self.engines.loaded().into_iter().map(|(r,_,_,_)|r).collect();
+        for project in self.config().projects {
+            if crate::worker::pulse(&project.path).is_some() || crate::worker::background_enabled(&project.path) {
+                roots.insert(studio_core::config::ProjectPaths::new(&project.path).root);
+            }
+        }
+        for root in roots{
             let result=tokio::time::timeout(Duration::from_secs(60),studio_proc::tokio_command(&candidate)
-              .arg("--mags-preflight").arg(root).kill_on_drop(true).output()).await??;
-            if !result.status.success(){bail!("Updated desktop failed its standby check. Current sessions are unchanged.")}
+              .arg("--mags-preflight").arg(&root).kill_on_drop(true).output()).await??;
+            let require_adapter=adapter_installed && crate::app::SessionHost::bound(&root);
+            if !result.status.success() || !crate::worker::accepts_probe(&result.stdout,&root,require_adapter) {
+                bail!("Updated desktop failed its project, credential, or Companion checks. Current sessions are unchanged.")
+            }
         }
         let _=force;
         ui().installing=Some("Waiting for workers, planning and validation to checkpoint…".into());

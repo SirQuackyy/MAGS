@@ -43,6 +43,9 @@ impl Studio {
         Ok(())
     }
     pub(super) fn can_automate(&self) -> Result<AutopilotConfig> {
+        ensure!(self.session_ready(), "Waiting for desktop reconnection");
+        ensure!(!self.storage_low.load(std::sync::atomic::Ordering::Acquire),
+            "Low disk space. Free at least 2 GiB before starting more work.");
         let p = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
         ensure!(
             p.enabled && !self.draining()

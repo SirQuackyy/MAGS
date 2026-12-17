@@ -9,6 +9,7 @@ pub(crate) struct Meter {
     system: System,
     disks: Disks,
     consecutive: u8,
+    pub(crate) storage_low: bool,
 }
 #[cfg(not(test))]
 impl Meter {
@@ -19,6 +20,7 @@ impl Meter {
             system,
             disks: Disks::new_with_refreshed_list(),
             consecutive: 0,
+            storage_low: false,
         }
     }
     pub(crate) fn overloaded(&mut self, root: &Path,agent:Option<u32>,wait_ms:u128) -> bool {
@@ -52,6 +54,7 @@ impl Meter {
                     && disk.total_space() > 0
                     && disk.available_space() < 2 * 1024 * 1024 * 1024
             });
+        self.storage_low=low;
         let memory = self.system.total_memory() > 0
             && self.system.available_memory() < self.system.total_memory() / 16;
         sustained(

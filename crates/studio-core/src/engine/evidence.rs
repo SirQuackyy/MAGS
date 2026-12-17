@@ -15,6 +15,13 @@ pub(super) struct Inputs {
     tools: String,
     sources: String,
 }
+impl Inputs {
+    fn acceptance_scope(&self)->Result<String>{
+        // Green advances once after validation. The authorized project target,
+        // policy, toolchain and producer receipts must remain identical.
+        planning::digest(&(&self.branch, &self.base, &self.policy, &self.tools, &self.sources))
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Proof {
     pub inputs: Inputs,
@@ -23,6 +30,8 @@ pub(super) struct Proof {
     pub checked: i64,
     pub checks: Vec<merge_checks::Check>,
     pub runs: Vec<verification::Run>,
+    #[serde(default)]
+    acceptance: String,
 }
 fn rev(repo: &Repository, branch: &str) -> Result<String> {
     Ok(repo
@@ -254,6 +263,7 @@ impl Studio {
         runs: Vec<verification::Run>,
     ) -> Result<(i64, String)> {
         self.verify_tool(id, &runs, &initial.base, head)?;
+        let acceptance=self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true)?;
         let _project = self.write_guard("project")?;
         ensure!(
             self.inspect_candidate(id, c, initial)? == head,
@@ -314,6 +324,7 @@ impl Studio {
             checked,
             runs,
             checks: checks.to_vec(),
+            acceptance,
         };
         self.db.record_merge_checks(
             id,
@@ -353,6 +364,10 @@ impl Studio {
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
         self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
+        ensure!(
+            self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)? == proof.acceptance,
+            "QA receipt changed. Recheck this candidate before approval."
+        );
         Ok(proof)
     }
 }

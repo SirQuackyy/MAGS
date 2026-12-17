@@ -26,10 +26,19 @@ struct WorkflowBoard: View {
         }
     }
     @State private var search=""
+    private var desktopByID:[String:(DesktopActivity,DesktopActivity.Run)] {
+        var rows=[String:(DesktopActivity,DesktopActivity.Run)]()
+        for source in desktop {
+            let prefix="mac-"+source.feed+"/"
+            for row in source.items {rows[prefix+row.id]=(source,row)}
+        }
+        return rows
+    }
     private var matches:[DesktopProgress] {
-        studio.desktopProgress.filter { item in
-            let saved=desktop.first{$0.feed==item.feed}?.items.first{item.id==item.row.source+"/"+$0.id}
-            let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
+        let byID=desktopByID
+        let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
+        return studio.desktopProgress.filter { item in
+            let saved=byID[item.id]?.1
             if !query.isEmpty && !item.row.title.localizedCaseInsensitiveContains(query) &&
                 !studio.desktopName(item.feed).localizedCaseInsensitiveContains(query) {return false}
             let state=item.row.state.lowercased().replacingOccurrences(of:"-",with:" ")
@@ -68,6 +77,12 @@ struct WorkflowBoard: View {
     @State private var working = false
     @State private var message: String?
     private var current: Bool { filter == .backlog ? checkpoint != nil && checkpoint == studio.space?.head : studio.verifiedReviews != nil }
+    private var showEmptyState:Bool {
+        guard current,filter != .all,filter != .backlog,shownFlows.isEmpty,shownJobs.isEmpty,
+              matches.isEmpty,search.isEmpty,let count=studio.confirmedDesktopCount,studio.liveIndex?.next==nil else{return false}
+        if filter == .active && count != 0 {return false}
+        return filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})
+    }
 
     var body: some View {
         List {
@@ -86,6 +101,9 @@ struct WorkflowBoard: View {
                         NavigationLink {InterruptedTasks(source:nil)} label:{Label("Recover interrupted tasks",systemImage:"icloud.and.arrow.up")}
                     }
                 }
+                if filter == .all || filter == .failed || filter == .active {
+                    JobRecoveryLink()
+                }
                 if filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
             }
             if filter != .all && !shownJobs.isEmpty {
@@ -103,14 +121,15 @@ struct WorkflowBoard: View {
                     }
                 }
             }
-            if current && filter != .all && filter != .backlog && shownFlows.isEmpty && shownJobs.isEmpty &&
-                matches.isEmpty &&
-                (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
+            if showEmptyState {
                 ContentUnavailableView(filter == .review ? "No pending decisions" : filter == .active ? "No active workflows" : filter == .history ? "No finished workflows" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
                     description:Text("Pull down to refresh this project."))
             }
             desktopList
+            if filter != .backlog,studio.liveIndex?.next != nil {
+                NavigationLink {LiveWorkflows()} label:{Label("Browse full workflow history",systemImage:"clock.arrow.circlepath")}
+            }
             if !shownFlows.isEmpty { Section("Cloud workflows") {
                 ForEach(shownFlows) { flow in
                     NavigationLink {
@@ -207,17 +226,18 @@ struct WorkflowBoard: View {
                 Section {
                     HStack {
                         Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
-                        TextField("Find a desktop workflow or Mac",text:$search).autocorrectionDisabled()
+                        TextField("Find a workflow or desktop",text:$search).autocorrectionDisabled()
                         if !search.isEmpty { Button {search=""} label:{Image(systemName:"xmark.circle.fill").frame(width:44,height:44)}.accessibilityLabel("Clear search") }
                     }.frame(minHeight:44)
                 }.listRowBackground(Color.panel)
             }
             let rows=matches
             if !rows.isEmpty {
-                Section("On desktop · "+String(rows.count)) {
+                let byID=desktopByID
+                Section((studio.liveIndex?.next==nil ? "On desktop · ":"Desktop results shown · ")+String(rows.count)) {
                     ForEach(rows) { item in
-                        let source=desktop.first{$0.feed==item.feed}
-                        let saved=source?.items.first{item.row.source+"/"+$0.id==item.id}
+                        let source=byID[item.id]?.0
+                        let saved=byID[item.id]?.1
                         NavigationLink {
                             LiveRunView(initial:item.row,additional: {
                                 if let saved,let source {return AnyView(desktopDetail(saved,feed:source))}
@@ -1178,7 +1198,7 @@ struct DesktopControlSection: View {
                             HStack {
                                 Text(account.title(item.project))
                                 Spacer()
-                                Text(item.auto==true ? "Auto" : (item.running ?? 0)>0 ? "Running" : "Ready").font(.caption).foregroundStyle(Color.quiet)
+                                Text(item.running.map { $0 > 0 ? "\($0) running" : item.auto==true ? "Auto" : "Ready" } ?? "Status unavailable").font(.caption).foregroundStyle(Color.quiet)
                             }
                             if let owner=account.owner {
                                 AutomationHold(machine:machine.id,project:item.project,owner:owner)

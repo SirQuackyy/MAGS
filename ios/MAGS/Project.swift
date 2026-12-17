@@ -854,6 +854,72 @@ struct LiveRun: Decodable, Identifiable {
     let id,title,state,source:String
     let stamp:Int64
     let nodes:[LiveNode]?
+    var active:Bool { ["running","checking merge"].contains(state.lowercased()) }
+}
+
+// A list page carries its own observed time and full source totals. A legacy
+// page still renders, but it cannot establish that no work is running.
+struct LiveIndex: Decodable {
+    struct Source: Decodable {
+        let source:String
+        let running,total:Int
+        let observed:Int64?
+        let session:String?
+    }
+    struct Cursor: Codable,Equatable {
+        let scope,revision,id:String
+        let stamp:Int64
+        let active:Int
+        var query:[String:Any] { ["scope":scope,"revision":revision,"id":id,"stamp":stamp,"active":active] }
+    }
+    let runs:[LiveRun]
+    let total:Int?
+    let sources:[Source]?
+    let revision:String?
+    let observed:Int64?
+    let hasMore,reset:Bool?
+    let next:Cursor?
+
+    static func parse(_ response:[String:Any],scope:String,after:Cursor?=nil) throws -> LiveIndex {
+        let page=try JSONDecoder().decode(LiveIndex.self,from:JSONSerialization.data(withJSONObject:response))
+        if page.reset==true { throw Issue.stale }
+        guard page.runs.count<=250,Set(page.runs.map(\.id)).count==page.runs.count,
+              page.runs.allSatisfy({$0.id.hasPrefix($0.source+"/") && $0.id.count<=330 && $0.stamp>0}) else {throw Issue.invalid}
+        if page.revision==nil && page.total==nil && page.sources==nil && page.next==nil && after==nil {return page}
+        guard let revision=page.revision,revision=="0" || revision.matches("[a-f0-9]{32}"),
+              let observed=page.observed, observed>0,let sources=page.sources,sources.count<=10000,
+              Set(sources.map(\.source)).count==sources.count,let total=page.total,
+              sources.allSatisfy({(0...10000000).contains($0.total) && (0...$0.total).contains($0.running)}),
+              sources.reduce(0,{$0+$1.total})==total,total>=page.runs.count,
+              page.hasMore==(page.next != nil) else {throw Issue.invalid}
+        let ids=Set(sources.map(\.source))
+        guard page.runs.allSatisfy({ids.contains($0.source)}) else {throw Issue.invalid}
+        if let after {
+            guard after.scope==scope,after.revision==revision else {throw Issue.stale}
+        } else {
+            let running=sources.reduce(0,{$0+$1.running})
+            guard page.runs.count==min(250,total),page.runs.filter({$0.active}).count==min(250,running),
+                  page.hasMore==(total>250) else {throw Issue.invalid}
+        }
+        if let cursor=page.next {
+            guard let row=page.runs.last,page.runs.count==250,cursor.scope==scope,
+                  cursor.revision==revision,cursor.id==row.id,cursor.stamp==row.stamp,
+                  cursor.active==(row.active ? 1:0),cursor != after else {throw Issue.invalid}
+        }
+        return page
+    }
+
+    func active(devices:[DesktopDevice],elapsed:TimeInterval) -> Int? {
+        guard let observed,let sources,elapsed>=0,elapsed<75 else{return nil}
+        let inventory=Dictionary(uniqueKeysWithValues:sources.map{($0.source,$0)})
+        var count=0
+        for device in devices where device.online {
+            guard let session=device.session,let row=inventory["mac-"+device.feed],row.session==session,
+                  let at=row.observed,at>0,at<=observed,Double(observed-at)/1000+elapsed<75 else{return nil}
+            count+=row.running
+        }
+        return count
+    }
 }
 
 // The live stream and file checkpoint may reach the phone in either order.
@@ -862,7 +928,7 @@ struct DesktopProgress: Identifiable {
     let feed:String
     let row:LiveRun
     var id:String { row.id }
-    var running:Bool { ["running","checking merge"].contains(row.state.lowercased()) }
+    var running:Bool { row.active }
     static func activeCount(_ rows:[DesktopProgress],online:Set<String>)->Int {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
@@ -885,10 +951,12 @@ struct DesktopProgress: Identifiable {
             let feed=String(row.source.dropFirst(4))
             guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
             if let prior=byID[row.id] {
-                let state=row.state.replacingOccurrences(of:"-",with:" ").lowercased()
-                if prior.row.stamp>=row.stamp {continue}
+                // Merge checks can change independently of the latest task
+                // timestamp. The fresh typed status wins a tie on that channel.
+                let mergeTransition=["checking merge","merge blocked","ready to merge","merged","reverted","discarded"].contains(row.state)
+                if prior.row.stamp>row.stamp || (prior.row.stamp==row.stamp && !mergeTransition) {continue}
                 // A recorded merge is final even if an old running sample was replayed.
-                if prior.row.state=="merged" && state=="running" {continue}
+                if prior.row.state=="merged" && row.active {continue}
                 // A list update omits task details. Preserve the last graph
                 // until the detail response for this same Mac and run arrives.
                 if row.nodes?.isEmpty != false {
@@ -1390,6 +1458,7 @@ struct Pickup:Decodable {
 
 struct DesktopDevice: Decodable, Identifiable {
     var pauseVersion:Int? = nil
+    var stepContractVersion:Int? = nil
     static let workflowOps=["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"]
     struct Transfer:Decodable {let source,id:String}
     var desktopFirst:Bool? = nil

@@ -69,9 +69,11 @@ impl Studio {
         let nodes = self.db.tasks(id)?.into_iter().map(|t| t.0).collect();
         let dag = Dag::from_nodes(nodes)?;
         let mut tips = vec![];
+        let mut footprints = vec![];
         for task in dag.topo_order() {
             if dag.get(&task).is_some_and(|n| n.status == TaskStatus::Done) {
                 if let Some(d) = self.delivery(id, &task)? {
+                    footprints.push((task.clone(), self.overlap_footprint(&repo,&d)?));
                     tips.push((task, d.commit.parse()?))
                 }
             }
@@ -98,7 +100,10 @@ impl Studio {
         } else {
             repo.reference(&name, head, false, "first integration preview")?;
         }
-        let status = json!({"preview":head.to_string(),"base":plan.base,"inputs":pins,"conflicts":conflicts,"validation":issues});
+        let groups=overlap::groups(&footprints);
+        let ordered=tips.iter().map(|(task,id)|(task,id.to_string())).collect::<Vec<_>>();
+        let fingerprint=planning::digest(&("comparison-v1",&plan,&ordered,&conflicts,&groups,self.validation_version()?,self.config().unity))?;
+        let status = json!({"fingerprint":fingerprint,"groups":groups,"preview":head.to_string(),"base":plan.base,"inputs":pins,"conflicts":conflicts,"validation":issues});
         self.db
             .meta_set(&format!("preflight-v1:{id}"), &status.to_string())?;
         if !conflicts.is_empty() || issues.is_some() {

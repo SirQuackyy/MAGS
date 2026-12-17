@@ -52,6 +52,7 @@ pub struct Backend {
     admin: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
     /// One engine per open project (multi-project workspace); `studio` mirrors the active one.
     pub engines: studio_core::workspace::Engines,
+    pub(crate) sessions: crate::app::SessionPool,
     /// The workspace daily cap paused every project (so it is announced once).
     pub workspace_capped: std::sync::atomic::AtomicBool,
     open_generation: std::sync::atomic::AtomicU64,
@@ -69,6 +70,7 @@ impl Backend {
         let backend = Arc::new(Self {
             rt,
             engines,
+            sessions: Default::default(),
             workspace_capped: Default::default(),
             open_generation: Default::default(),
             tx,
@@ -83,6 +85,7 @@ impl Backend {
             admin: Default::default(),
         });
         backend.start_workspace_monitor();
+        crate::app::SessionPool::start(&backend);
         Ok(backend)
     }
 
@@ -336,6 +339,9 @@ impl Backend {
             // Wait outside Engines::activate so opening a different project can supersede
             // this request without closing or pausing the current workspace.
             let mut announced = false;
+            let unattended=std::env::args_os().any(|s|s=="--mags-worker");
+            let pinned=crate::app::SessionHost::identity(&root);
+            let mut takeover=None;
             let lease = loop {
                 if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
                 if this.engines.get(&root).is_some() { break None; }
@@ -343,22 +349,24 @@ impl Backend {
                     break Some(lease);
                 }
                 if !announced {
-                    if !std::env::args_os().any(|s|s=="--mags-worker") {
-                        let _=crate::worker::request_return(&root);
-                    }
-                    this.log(Level::Info, "project", format!(
-                        "Another MAGS session is running {}. Waiting for it to release the project. Other projects are available.",
-                        root.display()
-                    ));
+                    this.log(Level::Info,"project","Another session owns this project. Verifying this window before requesting a checkpoint.");
                     announced = true;
-                    // A second desktop may validate its own account but never open
-                    // another scheduler's database or launch the retired pairing agent.
-                    if crate::app::SessionHost::bound(&root) {
+                    if !unattended {
                         let path=root.clone();
-                        if matches!(tokio::task::spawn_blocking(move||crate::app::SessionHost::preflight(&path)).await,Ok(Ok(()))) {
-                            tracing::info!("Build 68 authenticated standby for PID {}",std::process::id());
-                        }
+                        tokio::time::timeout(Duration::from_secs(45),tokio::task::spawn_blocking(move||{
+                            crate::worker::verify_store(&path)?;
+                            crate::app::SessionHost::preflight(&path)
+                        })).await???;
+                        crate::worker::probe_companion(&root).await?;
+                        if this.open_generation.load(Ordering::Acquire)!=generation {return Ok(())}
+                        anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project binding changed. The current host remains in control.");
                     }
+                }
+                // A freshly acquired owner can take a moment to publish its
+                // identity. Wait for that marker instead of losing a request.
+                if !unattended && takeover.is_none() {
+                    anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project binding changed during transfer.");
+                    takeover=crate::worker::request_verified_return(&root)?;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             };
@@ -368,7 +376,8 @@ impl Backend {
                     .map_err(|_|anyhow::anyhow!("Sign in with the account connected to this folder, then open it from Projects."))?;
                 if this.open_generation.load(Ordering::Acquire)!=generation{return Ok(())}
             }
-            let unattended = std::env::args_os().any(|s|s=="--mags-worker");
+            drop(takeover);
+            anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project changed while waiting for control.");
             let status = this.scan(Some(&root));
             if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
             // A background worker must not rewrite the UI's selected project,
@@ -395,6 +404,7 @@ impl Backend {
             }).await?;
             // A provider Keychain prompt may stay open indefinitely. Publish the
             // engine before looking up tool secrets so paired sync can start.
+            if !sw.reused && pinned.is_some() {studio.set_session_ready(false);}
             *this.studio.lock().unwrap() = Some(studio.clone());
             let _ = this.tx.try_send(StudioEvent::SetupChanged);
             let resumed = if sw.reused {

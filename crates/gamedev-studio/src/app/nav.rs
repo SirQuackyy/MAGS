@@ -340,28 +340,38 @@ pub(super) fn symbol(t: Tab) -> (Icon, u32) {
 impl StudioApp {
     pub(super) fn path_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut row = div().flex().items_center().gap_2().flex_wrap();
-        for (i, &t) in self.nav.modules.steps().iter().enumerate() {
+        for (i, &step) in self.nav.modules.steps().iter().enumerate() {
+            let t=step.tab;
+            let id=step.id;
             let (icon, color) = symbol(t);
-            let suffix = if super::path::handoff(t).is_some() { " · Manual" } else { "" };
+            let manual=super::path::handoff(t).is_some();
             row = row.child(div().flex().items_center().gap_1().rounded_md().bg(rgb(PANEL2)).px_2().py_1()
                 .child(icon.draw(color, 15.))
                 .child(div().id(("edit-step", i as u64)).cursor_pointer().text_xs()
                     .hover(|d| d.text_color(rgb(ACCENT)))
-                    .child(format!("{}  {}{suffix}", i + 1, meta(t).label))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.go_tab(t); cx.notify(); })))
+                    .child(format!("{}  {}", i + 1, meta(t).label))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.focus(id);this.go_tab(t); cx.notify(); })))
+                .when(manual, |d|d.child(div().text_xs().text_color(rgb(WARN)).child("Manual review")))
+                .when(!manual, |d|d.child(crate::widgets::button(("step-mode",i as u64),step.mode.label(),ACCENT)
+                    .on_click(cx.listener(move|this,_,_,cx|{this.nav.modules.mode(id);cx.notify();}))))
+                .when(step.mode==studio_core::module_path::Intent::RequiredMethod,|d|d.child(crate::widgets::button(("required-tool",i as u64),super::path::tools(t).and_then(|a|a.get(step.method)).copied().unwrap_or("Choose method"),ACCENT)
+                    .on_click(cx.listener(move|this,_,_,cx|{this.nav.modules.next_method(id);cx.notify();}))))
+                .when(i>0, |d|d.child(crate::widgets::button(("order-step",i as u64),if step.after {"After previous"}else{"Auto order"},if step.after{ACCENT}else{MUTED})
+                    .on_click(cx.listener(move|this,_,_,cx|{this.nav.modules.order(id);cx.notify();}))))
                 .when(i > 0, |d| d.child(crate::widgets::button(("earlier", i as u64), "←", MUTED)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.earlier(t); cx.notify(); }))))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.move_up(id); cx.notify(); }))))
                 .child(crate::widgets::button(("remove-step", i as u64), "×", MUTED)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.toggle_module(t); cx.notify(); }))));
+                    .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.remove(id);this.nav.notes.remove(&id);cx.notify(); }))));
         }
         row
     }
 
     fn module_toggle(&self, t: Tab, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let selected = self.nav.modules.steps().contains(&t);
+        let count=self.nav.modules.steps().len();
+        let selected = self.nav.modules.focused(t).is_some();
         crate::widgets::button(SharedString::from(format!("add-module-{}", meta(t).id)),
-            if selected && self.tab == Tab::Tools { "Remove" } else if selected { "Remove step" } else if self.tab != Tab::Tools { "Add to workflow" } else if super::path::handoff(t).is_some() { "+ Manual" } else { "+ Add" }, if selected { ACCENT } else { MUTED })
-            .on_click(cx.listener(move |this, _, _, cx| { this.toggle_module(t); cx.notify(); }))
+            if count>=128 {"128 step limit"} else if selected {"Add another"} else if self.tab != Tab::Tools { "Add to workflow" } else if super::path::handoff(t).is_some() { "+ Manual" } else { "+ Add" }, if selected { ACCENT } else { MUTED })
+            .on_click(cx.listener(move |this, _, _, cx| { this.nav.modules.add(t); cx.notify(); }))
     }
 
     /// Persist the sidebar / onboarding prefs into the machine config.
@@ -525,7 +535,7 @@ impl StudioApp {
                 }))
         }).collect::<Vec<_>>();
         let mut out = div().flex().flex_col().gap_2()
-            .child(div().text_sm().text_color(rgb(MUTED)).child("Open a module directly or add it to your AI workflow. Manual steps stay with you."))
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Add a step as often as needed. Click its name for instructions or its mode to change the requirement. Auto order runs independent steps together."))
             .when(!self.nav.modules.steps().is_empty(), |d| d.child(self.path_controls(cx)))
             .child(div().flex().flex_wrap().gap_2().children(filters));
         for (group, tabs, collapsed) in model.groups {

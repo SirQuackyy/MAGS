@@ -17,10 +17,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Derive the build identity from the checked-in project
+        run: |
+          set -euo pipefail
+          build=$(awk '/CURRENT_PROJECT_VERSION =/{gsub(/;/,"",$3);print $3}' MAGSCompanion.xcodeproj/project.pbxproj | sort -u)
+          version=$(awk '/MARKETING_VERSION =/{gsub(/;/,"",$3);print $3}' MAGSCompanion.xcodeproj/project.pbxproj | sort -u)
+          [[ "$build" =~ ^[1-9][0-9]*$ && "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          echo "MAGS_BUILD=$build" >> "$GITHUB_ENV"
+          echo "MAGS_VERSION=$version" >> "$GITHUB_ENV"
       - name: Export portable Xcode source with the matching shared engine
         run: |
-          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source-b6.zip" HEAD ios crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
-          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source-b6.zip" -d "$RUNNER_TEMP"
+          git -C .. archive --format=zip --prefix=MAGS-iOS/ -o "$RUNNER_TEMP/MAGS-iOS-Source-b${MAGS_BUILD}.zip" HEAD ios crates/gamedev-studio/src/app/editor/tool-map.tsv crates/studio-core/src/levelgen rust-toolchain.toml LICENSE NOTICE
+          unzip -qq "$RUNNER_TEMP/MAGS-iOS-Source-b${MAGS_BUILD}.zip" -d "$RUNNER_TEMP"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGSCompanion.xcodeproj/project.pbxproj"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/MAGS/Assets.xcassets/AppIcon.appiconset/Contents.json"
           test -s "$RUNNER_TEMP/MAGS-iOS/ios/Engine/Cargo.lock"
@@ -36,6 +44,12 @@ jobs:
         run: |
           swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/contract"
           "$RUNNER_TEMP/contract"
+          swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Activity.swift -o "$RUNNER_TEMP/activity"
+          "$RUNNER_TEMP/activity"
+          swiftc -D STUDIO_LEDGER_TEST MAGS/SignIn.swift Tests/StudioLedger.swift -o "$RUNNER_TEMP/ledger"
+          "$RUNNER_TEMP/ledger"
+          swiftc -D JOB_RECOVERY_TEST MAGS/JobRecovery.swift Tests/RecoveryContract.swift -o "$RUNNER_TEMP/recovery"
+          "$RUNNER_TEMP/recovery"
           swiftc -D COMPANION_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Studio.swift Tests/Sync.swift -o "$RUNNER_TEMP/sync"
           "$RUNNER_TEMP/sync"
       - name: Build the device app without signing
@@ -47,16 +61,16 @@ jobs:
           app=build/Build/Products/Release-iphoneos/MAGSCompanion.app
           binary="$app/MAGSCompanion"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.mags.companion
-          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = 6
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 0.4.0
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$MAGS_BUILD"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$MAGS_VERSION"
           xcrun lipo "$binary" -verify_arch arm64
           xcrun vtool -arch arm64 -show-build "$binary" > "$RUNNER_TEMP/platform.txt"
           grep -Eq 'platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/platform.txt"
           {
-            echo "studio.mags.companion 0.4.0 (6) unsigned arm64 device build at $GITHUB_SHA"
+            echo "studio.mags.companion $MAGS_VERSION ($MAGS_BUILD) unsigned arm64 device build at $GITHUB_SHA"
             xcodebuild -version
             cat "$RUNNER_TEMP/platform.txt"
-            shasum -a 256 "$binary" "$RUNNER_TEMP/MAGS-iOS-Source-b6.zip"
+            shasum -a 256 "$binary" "$RUNNER_TEMP/MAGS-iOS-Source-b${MAGS_BUILD}.zip"
           } | tee "$RUNNER_TEMP/device-build.txt"
       - name: Package verified device app for local signing
         run: |
@@ -111,13 +125,13 @@ jobs:
           print("Verified 73 live moves from spawn to goal")
           PY
           xcrun simctl io "$id" screenshot "$RUNNER_TEMP/goal.png"
-          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator-b6.zip"
+          ditto -ck --keepParent "$app" "$RUNNER_TEMP/MAGS-iPhone-Simulator-b${MAGS_BUILD}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: MAGS-iPhone-Simulator
           path: |
-            ${{ runner.temp }}/MAGS-iOS-Source-b6.zip
-            ${{ runner.temp }}/MAGS-iPhone-Simulator-b6.zip
+            ${{ runner.temp }}/MAGS-iOS-Source-b${{ env.MAGS_BUILD }}.zip
+            ${{ runner.temp }}/MAGS-iPhone-Simulator-b${{ env.MAGS_BUILD }}.zip
             ${{ runner.temp }}/device-build.txt
             ${{ runner.temp }}/launch.png
             ${{ runner.temp }}/layout.png

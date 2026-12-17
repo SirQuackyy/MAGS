@@ -361,6 +361,12 @@ private struct PanelPlan:View {
             } header:{Text(panel.title)} footer:{
                 Text("Draft a blueprint for review. Tool access, budgets and approvals still apply. This does not run a tool.")
             }
+            Section {
+                NavigationLink {
+                    WorkflowStepsView(scope:scope,panel:panel,tool:tool,goal:goal)
+                } label:{ Label("Add to workflow",systemImage:"plus.rectangle.on.rectangle") }
+                .disabled(!current || editor.sending)
+            } footer:{Text("Build a plan with separate inputs and review requirements for each step. Requires a desktop that supports task contracts.")}
             if let brief {
                 Section("Plan request") {Text(brief).textSelection(.enabled)}
             } else if !goal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -384,5 +390,88 @@ private struct PanelPlan:View {
         }.navigationTitle("Plan work").navigationBarTitleDisplayMode(.inline)
             .onAppear{if initialHead==nil,studio.space?.scope==scope{initialHead=studio.space?.head}}
             .scrollContentBackground(.hidden).background(Color.ink)
+    }
+}
+
+private struct WorkflowStepsView:View{
+    @EnvironmentObject private var studio:Studio
+    @EnvironmentObject private var editor:EditorSession
+    let scope:String
+    @State private var goal:String
+    @State private var steps:[WorkflowDraftStep]
+    @State private var head:Pointer?
+    @State private var profile:Profile?
+    @State private var selected:String?
+    init(scope:String,panel:StudioPanel,tool:String?,goal:String){
+        self.scope=scope
+        _goal=State(initialValue:goal)
+        _steps=State(initialValue:[WorkflowDraftStep(panel:panel,tool:tool)])
+    }
+    private var desktops:[DesktopDevice]{studio.devices.filter{$0.ready && $0.stepContractVersion==1}}
+    private var candidate:DesktopDevice?{desktops.first{$0.feed==selected}}
+    private var brief:String?{try? WorkflowDraftStep.brief(goal:goal,steps:steps)}
+    private var current:Bool{studio.space?.scope==scope && head != nil && head==studio.space?.head && profile != nil && profile==studio.profile}
+    private var canWrite:Bool{current && !editor.sending && editor.draft.isEmpty && editor.attachment==nil && candidate != nil}
+    var body:some View {
+        Form {
+            Section("Workflow goal"){
+                TextField("Describe the outcome",text:$goal,axis:.vertical).lineLimit(2...5)
+            }
+            ForEach($steps){ $step in
+                Section(step.panel.title){
+                    TextField("Instructions for this step",text:$step.notes,axis:.vertical).lineLimit(1...5)
+                    if !step.panel.tools.isEmpty {
+                        Picker("Requirement",selection:$step.intent){
+                            ForEach(WorkflowDraftStep.Intent.allCases){kind in Text(kind.label).tag(kind)}
+                        }
+                        if step.intent == .method || step.intent == .preferred {
+                            Picker("Tool",selection:$step.method){
+                                ForEach(step.panel.tools,id:\.self){name in Text(name).tag(name)}
+                            }
+                        }
+                    } else {Label("Manual review",systemImage:"person.badge.shield.checkmark")}
+                    if steps.first?.id != step.id {Toggle("Wait for the previous step",isOn:$step.afterPrevious)}
+                    if steps.count>1 {
+                        Button("Remove step",role:.destructive){
+                            if let i=steps.firstIndex(where:{$0.id==step.id}){
+                                steps.remove(at:i)
+                                if i<steps.count{steps[i].afterPrevious=false}
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
+                Menu("Add another step",systemImage:"plus.circle") {
+                    ForEach(StudioPanel.bundled){item in
+                        Button(item.title){steps.append(WorkflowDraftStep(panel:item))}
+                    }
+                }.disabled(steps.count>=128)
+            } footer:{Text("Independent tasks can run together. Required outputs need a verified artifact. Required methods need a saved tool receipt. Manual review keeps the final merge for you.")}
+            Section("Execution desktop"){
+                if !current {Text("The project or checkpoint changed. Reopen Tools to review the current version.")}
+                else if desktops.isEmpty {Text("Connect a desktop with workflow step support. Your draft stays here.")}
+                else {
+                    Picker("Desktop",selection:$selected){
+                        Text("Choose desktop").tag(String?.none)
+                        ForEach(desktops){desktop in Text(desktop.name).tag(Optional(desktop.feed))}
+                    }
+                }
+                if !editor.draft.isEmpty || editor.attachment != nil {Text("The composer already has a draft. Finish it before sending another.")}
+                if brief==nil && !goal.isEmpty {Text("Shorten this request or remove any approval instructions.").foregroundStyle(.orange)}
+                Button("Review in composer"){
+                    guard canWrite,let candidate,let brief else{return}
+                    editor.feed=candidate.feed
+                    editor.draft=brief
+                    editor.compose(plan:true)
+                }.disabled(!canWrite || brief==nil)
+            }
+        }.navigationTitle("Workflow steps").navigationBarTitleDisplayMode(.inline)
+        .onAppear{
+            guard head==nil,studio.space?.scope==scope else{return}
+            head=studio.space?.head
+            profile=studio.profile
+            if desktops.count==1 {selected=desktops[0].feed}
+        }
     }
 }

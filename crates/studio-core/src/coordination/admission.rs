@@ -151,8 +151,16 @@ impl Queue {
         priority: i64,
         now: i64,
     ) {
-        self.waiting
-            .retain(|(i, t), b| now - b.seen < 10_000 && (i != idea || eligible.contains(t)));
+        let offered: std::collections::HashSet<&str> = eligible.iter().map(String::as_str).collect();
+        self.waiting.retain(|(i, t), b| {
+            // Rebase the wait on a backward clock step. Future timestamps
+            // must not keep stale offers in the queue indefinitely.
+            if now < b.seen {
+                b.first = now.saturating_sub(b.seen.saturating_sub(b.first));
+                b.seen = now;
+            }
+            now.saturating_sub(b.seen) < 10_000 && (i != idea || offered.contains(t.as_str()))
+        });
         for id in eligible {
             let Some(n) = dag.get(id) else { continue };
             let key = (idea.to_owned(), id.clone());
@@ -167,7 +175,7 @@ impl Queue {
                 first: now,
                 seen: now,
                 score,
-                files: claims(n),
+                files: BTreeSet::new(),
                 pool: pool(n),
             });
             bid.seen = now;

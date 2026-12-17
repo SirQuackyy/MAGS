@@ -35,12 +35,10 @@ fn revision(c: &Connection, idea: &str) -> rusqlite::Result<String> {
         )
         .optional()?
         .unwrap_or_default();
-    Ok(
-        Sha256::digest(format!("{state}\n{stamp}\n{version}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    Ok(activity_digest(&state,&stamp,&version))
+}
+fn activity_digest(state:&str, stamp:&str, version:&str) -> String {
+    Sha256::digest(format!("{state}\n{stamp}\n{version}").as_bytes()).iter().map(|v|format!("{v:02x}")).collect()
 }
 fn park(c: &Connection, idea: &str, id: &str) -> rusqlite::Result<()> {
     let n=c.execute("UPDATE tasks SET status='paused',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('ready','pending','running')",params![idea,id,now_ms()])?;
@@ -146,15 +144,39 @@ impl Db {
     }
 
     /// Claim and manual pause serialize even if a stale DAG was read a moment ago.
+    #[cfg(test)]
     pub(crate) fn reserve_task(&self, idea: &str, id: &str) -> Result<bool> {
-        self.with(|c|c.execute("UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')
-            AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?4,?5,'mags-cancelled:'||?1,'mags-deleted:'||?1))
+        let view=self.scheduler_view(idea)?;
+        self.claim_checked(idea,id,&view.version,false)
+    }
+
+    pub(crate) fn reserve_version(&self, idea: &str, id: &str, version: &scheduler::Version) -> Result<bool> {
+        self.claim_checked(idea,id,version,true)
+    }
+
+    fn claim_checked(&self, idea: &str, id: &str, version: &scheduler::Version, approved: bool) -> Result<bool> {
+        // Admission is optional work. Back off immediately if the writer is
+        // busy rather than delaying a cancellation or checkpoint behind it.
+        let Some(c)=self.conn.try_lock() else { return Ok(false) };
+        c.busy_timeout(std::time::Duration::ZERO)?;
+        let result=c.execute("UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')
+            AND EXISTS (SELECT 1 FROM scheduler_versions WHERE idea=?1 AND shape=?6 AND cursor=?7)
+            AND (SELECT policy FROM scheduler_epoch WHERE singleton=1)=?8
+            AND (SELECT schema_version FROM pragma_schema_version)=?9
+            AND (?10=0 OR EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved'))
+            AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?4,?5,'mags-cancelled:'||?1,'mags-deleted:'||?1,
+                'mags-drain:'||?1||'/'||?2,'discarded:'||?1,'service-drain-v2'))
             AND NOT EXISTS (SELECT 1 FROM resource_wait WHERE idea_id=?1 AND task_id=?2 AND ready_ms>?3)
             AND NOT EXISTS (SELECT 1 FROM task_links l LEFT JOIN tasks p ON p.idea_id=l.idea AND p.task_id=l.producer WHERE l.idea=?1 AND l.consumer=?2 AND COALESCE(p.status,'missing')<>'done')
             AND (thread_id IS NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task-tree:'||?1||':'||?2)
                 OR NOT EXISTS (SELECT 1 FROM tasks peer WHERE peer.idea_id=?1 AND peer.status='running' AND peer.role=tasks.role AND peer.thread_id IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task-tree:'||?1||':'||peer.task_id)))",
-            params![idea,id,now_ms(),key(idea,None),key(idea,Some(id))]).map(|n|n==1))
+            params![idea,id,now_ms(),key(idea,None),key(idea,Some(id)),version.shape,version.cursor,version.policy,version.schema,approved]);
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        match result {
+            Err(e) if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => Ok(false),
+            r => Ok(r? == 1),
+        }
     }
 
     /// Settle an interrupted worker once, including a quit during Pause or
@@ -306,6 +328,31 @@ mod tests {
             .status
     }
     #[test]
+    fn account_activity_retains_oldest_running_and_exact_pause_digests() {
+        let (_dir,db,id)=fixture();
+        db.with(|c| {
+            c.execute("UPDATE tasks SET status='running' WHERE idea_id=? AND task_id='t1'",[&id])?;
+            c.execute("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1001)
+                INSERT INTO ideas(id,seq,title,prompt,kind,gate,created_ms,updated_ms)
+                SELECT 'other-'||n,n,'Archived','','feature','approved',0,9223372036854775000 FROM ids",[])?;
+            c.execute("INSERT INTO meta VALUES('mags-deleted:other-1001','yes')",[])?;
+            Ok(())
+        }).unwrap();
+        let rows=db.account_activity().unwrap();
+        assert_eq!(rows.len(),1001);
+        assert_eq!(rows[0]["idea"],id);
+        assert_eq!(rows.iter().filter(|r|r["running"]==1).count(),1);
+        for row in [&rows[0],&rows[999]] {
+            let digest=db.with(|c|revision(c,row["idea"].as_str().unwrap())).unwrap();
+            assert_eq!(row["stamp"],digest);
+        }
+        let receipt="test:auto:received";
+        assert_eq!(db.account_auto_request(receipt,true).unwrap(),"started");
+        assert_eq!(db.account_auto_request("test:auto:resume",false).unwrap(),"started");
+        assert_eq!(db.account_auto_request(receipt,true).unwrap(),"started");
+        assert_eq!(db.meta_get("account-auto-hold").unwrap().as_deref(),Some("no"));
+    }
+    #[test]
     fn account_pause_receipts_only_apply_at_the_displayed_revision() {
         let (_dir,db,id)=fixture();
         let before=db.account_activity().unwrap();
@@ -438,36 +485,57 @@ mod tests {
 }
 
 impl Db {
-    /// Produce counts and the exact digest used by change_pause under one read transaction.
-    /// No prompts, event text, local paths, credentials or worktree contents leave Studio.
+    /// Produce all visible workflow counters and pause digests in one SQLite
+    /// snapshot. Pages are a transport boundary, never a limit on the work set.
     pub fn account_activity(&self) -> Result<Vec<serde_json::Value>> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let mut runs = Vec::new();
-        {
-            let mut query = tx.prepare(
-                "SELECT i.id, i.title, i.gate, COUNT(t.task_id),
-                 COALESCE(SUM(t.status='done'),0), COALESCE(SUM(t.status='running'),0),
-                 COALESCE(SUM(t.status IN ('ready','pending','running')),0)
+        self.with(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT i.id,i.title,i.gate,COUNT(t.task_id),
+                  COALESCE(SUM(t.status='done'),0),COALESCE(SUM(t.status='running'),0),
+                  COALESCE(SUM(t.status IN ('ready','pending','running')),0),
+                  EXISTS(SELECT 1 FROM meta WHERE key='mags-pause:'||i.id),
+                  COALESCE(group_concat(t.task_id||'.'||t.status||'.'||t.attempts||'.'||t.updated_ms,
+                                        '|' ORDER BY t.task_id),''),
+                  COALESCE((SELECT value FROM meta WHERE key='mags-control:'||i.id),''),
+                  i.gate||'.'||i.updated_ms
                  FROM ideas i LEFT JOIN tasks t ON t.idea_id=i.id
                  WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='mags-deleted:'||i.id)
-                 GROUP BY i.id ORDER BY i.updated_ms DESC, i.id LIMIT 200")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
+                 GROUP BY i.id ORDER BY (COALESCE(SUM(t.status='running'),0)>0) DESC,i.id")?;
+            let rows = q.query_map([], |row| {
                 let idea:String = row.get(0)?;
                 let title:String = row.get(1)?;
                 let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 let title:String = title.chars().filter(|c| !c.is_control() && !matches!(*c,'\u{200b}'..='\u{200f}'|'\u{feff}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}')).take(120).collect();
-                let paused = has(&tx,&key(&idea,None))?;
+                let paused:bool = row.get(7)?;
                 let available = row.get::<_,String>(2)?=="approved" && (paused || row.get::<_,i64>(6)?>0);
-                runs.push(serde_json::json!({
+                let state:String=row.get(8)?;
+                let stamp:String=row.get(9)?;
+                let version:String=row.get(10)?;
+                Ok(serde_json::json!({
                     "title": if title.trim().is_empty() { &idea } else { &title },
-                    "stamp":revision(&tx,&idea)?, "idea":idea, "paused":paused, "controllable":available,
-                    "total":row.get::<_,i64>(3)?, "done":row.get::<_,i64>(4)?, "running":row.get::<_,i64>(5)?
-                }));
-            }
+                    "stamp":activity_digest(&state,&stamp,&version),"idea":idea,"paused":paused,"controllable":available,
+                    "total":row.get::<_,i64>(3)?,"done":row.get::<_,i64>(4)?,"running":row.get::<_,i64>(5)?
+                }))
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Apply the desired state and its idempotency receipt together. A retry
+    /// must never undo a subsequent change made on this desktop.
+    pub fn account_auto_request(&self, ticket: &str, pause: bool) -> Result<String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(saved) = tx.query_row("SELECT value FROM meta WHERE key=?", [ticket], |r| r.get::<_,String>(0)).optional()? {
+            return Ok(saved);
         }
+        let held=tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='account-auto-hold' AND value='yes')", [], |r|r.get::<_,bool>(0))?;
+        let state = if held==pause { "stale" } else { "started" };
+        if held!=pause {
+            tx.execute("INSERT OR REPLACE INTO meta VALUES('account-auto-hold',?)", [if pause {"yes"} else {"no"}])?;
+        }
+        tx.execute("INSERT INTO meta VALUES(?,?)",params![ticket,state])?;
         tx.commit()?;
-        Ok(runs)
+        Ok(state.to_owned())
     }
 }

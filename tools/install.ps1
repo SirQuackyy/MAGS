@@ -70,6 +70,13 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 foreach ($exe in 'gamedev-studio.exe', 'gamedev-studio-mcp.exe') {
   Copy-Item (Join-Path $repo "target\release\$exe") (Join-Path $dest $exe) -Force
 }
+$adapter = Join-Path $repo 'target\release\AccountSync'
+$node = Join-Path $repo 'target\release\mags-node.exe'
+if ((Test-Path $adapter) -or (Test-Path $node)) {
+  if (!(Test-Path (Join-Path $adapter 'manifest.json')) -or !(Test-Path $node)) { throw 'Incomplete MAGS Companion package.' }
+  Copy-Item $node -Destination $dest -Force
+  Copy-Item $adapter -Destination $dest -Recurse -Force
+}
 Copy-Item (Join-Path $repo 'README.md') $dest -Force
 Copy-Item (Join-Path $repo 'docs\SETUP.md') $dest -Force -ErrorAction SilentlyContinue
 

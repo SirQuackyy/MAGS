@@ -84,8 +84,8 @@ impl StudioApp {
                 .child(command("choose-path", "+ Add modules", Cmd::Tab(Tab::Tools), cx)))
             .when(manual, |d| d.child(self.path_controls(cx))
                 .children(self.nav.modules.steps().iter().filter_map(|t| {
-                    let meta = nav::meta(*t);
-                    let note = self.nav.notes.get(meta.id)?.read(cx).text.trim();
+                    let meta = nav::meta(t.tab);
+                    let note = self.nav.notes.get(&t.id)?.read(cx).text.trim();
                     (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
                 })))
             .child(self.prompt.clone());

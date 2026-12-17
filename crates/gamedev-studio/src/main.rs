@@ -57,6 +57,7 @@ fn main() -> anyhow::Result<()> {
         if !check { tray::install(b2.clone(), cx); }
         cx.activate(true);
     });
+    if !check {worker::finish_ui(&backend);}
     backend.shutdown();
     Ok(())
 }

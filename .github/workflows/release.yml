@@ -142,6 +142,13 @@ jobs:
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item target/release/gamedev-studio.exe, target/release/gamedev-studio-mcp.exe, README.md, LICENSE, NOTICE, docs/SETUP.md $out
           Copy-Item -Recurse target/release/semantic $out
+          if ((Test-Path target/release/AccountSync) -or (Test-Path target/release/mags-node.exe)) {
+            if (!(Test-Path target/release/AccountSync/manifest.json) -or !(Test-Path target/release/mags-node.exe)) {
+              throw "Incomplete Windows Companion package."
+            }
+            Copy-Item -Recurse target/release/AccountSync $out
+            Copy-Item target/release/mags-node.exe $out
+          }
           Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
       - uses: actions/upload-artifact@v4
         with:

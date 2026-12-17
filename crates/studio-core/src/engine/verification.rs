@@ -2,7 +2,10 @@
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
 mod suite;
-pub(super) const POLICY: &str = "unity-verified-v4";
+mod acceptance;
+mod context;
+mod progress;
+pub(super) const POLICY: &str = "unity-verified-v5";
 use anyhow::ensure;
 use git2::Repository;
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,8 @@ pub(super) struct Run {
     archive: String,
     log: String,
     xml: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    context: Option<String>,
     pub(super) result: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) deferred: usize,
@@ -32,6 +37,7 @@ fn is_zero(n: &usize) -> bool {
 #[derive(Default)]
 struct Required {
     external: BTreeSet<String>,
+    attested: BTreeSet<(String, String)>,
     stages: BTreeSet<String>,
     names: BTreeMap<String, BTreeSet<String>>,
 }
@@ -311,11 +317,26 @@ impl Studio {
             for spec in bp.tasks.iter().filter(|t| task.is_none_or(|k| k == t.id)) {
                 qa |= spec.role == Role::QaTelemetry;
                 for c in &spec.contract.checks {
-                    required.add(c)?;
+                    match c.as_str() {
+                        "owner-review" => continue,
+                        "independent-peers" | "console" | "rendering" => {
+                            required.attested.insert((c.clone(), spec.id.clone()));
+                            required.add("compile")?;
+                        }
+                        _ => required.add(c)?,
+                    }
                 }
             }
             if task.is_none() || qa {
                 for t in &bp.test_plan {
+                    if matches!(t.kind.as_str(), "independent-peers" | "console" | "rendering" | "owner-review") {
+                        ensure!(!t.name.trim().is_empty(), "Unnamed acceptance check");
+                        if t.kind != "owner-review" {
+                            required.attested.insert((t.kind.clone(), t.name.clone()));
+                            required.add("compile")?;
+                        }
+                        continue;
+                    }
                     // These blueprint scenarios have no direct NUnit binding.
                     // Keep them visible without pretending a batch run executed them.
                     if matches!(t.kind.as_str(), "input-replay" | "profiler") {
@@ -505,6 +526,7 @@ impl Studio {
                 .arg(dir.path())
                 .arg("-logFile")
                 .arg(&log);
+            let capture=key=="compile" && context::enable(&mut cmd,dir.path());
             if key == "compile" {
                 cmd.arg("-quit");
             } else {
@@ -519,7 +541,8 @@ impl Studio {
                     .env("MAGS_FIXTURE_LOG", &log)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
-            let status = cmd.status().await?;
+            let mut child=cmd.spawn()?;
+            let status=self.await_unity_stage(&mut child,&log,id,stage).await?;
             if !status.success() {
                 let issue = fs::read_to_string(&xml)
                     .ok()
@@ -555,6 +578,19 @@ impl Studio {
                 )
             };
             unchanged(dir.path(), &hashes)?;
+            let compiler_context = if capture {
+                let (hash,graph)=context::capture(dir.path(),&logs)?;
+                if task.is_none(){
+                    if let Some(report)=crate::code_health::guardrails::gate::check_context(&self.paths.root,base,head,&graph)? {
+                        self.db.meta_set(&format!("architecture-context:{id}"),&serde_json::to_string(&report)?)?;
+                        if report.inconclusive_symbols>0{
+                            self.log(Level::Warn,"architecture",format!("{id} · {} symbol checks inconclusive. The original findings remain in effect.",report.inconclusive_symbols));
+                        }
+                        ensure!(report.blocking.is_empty(),"Unity target context revealed an architecture violation. {}",report.summary());
+                    }
+                }
+                Some(hash)
+            } else {None};
             self.log(
                 if deferred.is_empty() {
                     Level::Info
@@ -589,6 +625,7 @@ impl Studio {
                     .context("Invalid verification directory")?
                     .to_owned(),
                 log: review::sha256_file(&log)?,
+                context: compiler_context,
                 xml,
             });
         }
@@ -641,6 +678,10 @@ impl Studio {
                 review::sha256_file(&log).is_ok_and(|h| h == run.log),
                 "Missing or changed {name} log. Recheck the merge."
             );
+            if let Some(expected)=&run.context {
+                ensure!(key=="compile" && review::sha256_file(&dir.join("CompilerContext.json")).is_ok_and(|h|h==*expected),
+                    "Missing or changed Unity compiler context");
+            }
             if key == "compile" {
                 ensure!(
                     run.result == required.compile_summary()
@@ -874,6 +915,8 @@ mod tests {
                 [2, 0, 1]
             );
             assert_eq!(set[2].result, "1 passed · 1 deferred");
+            let rejected=s.acceptance(&id,set,&head,&head,"fixture",true).unwrap_err().to_string();
+            assert!(rejected.contains("Peer") && rejected.contains("Skipped"),"{rejected}");
         }
         let cached = s.verify_runs(&id, None, &head, &head).await?;
         assert_eq!(cached[0].archive, runs[0].archive);

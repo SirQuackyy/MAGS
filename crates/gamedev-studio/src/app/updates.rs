@@ -86,7 +86,7 @@ impl StudioApp {
                 cx.spawn(async move |_,cx|{
                     if rx.await.unwrap_or(false){cx.update(|cx|cx.quit());}
                 }).detach();
-            }))).child(muted("Keep the project running after the window closes. Reopen MAGS to take control at a safe checkpoint.".to_owned()));
+            }))).child(muted("Run this session in the background. Reopen Workspace to monitor it or take control at a safe checkpoint.".to_owned()));
         }
         let busy = st.checking || st.installing.is_some();
         let check_label = if st.checking { "Checking…" } else { "Check now" };

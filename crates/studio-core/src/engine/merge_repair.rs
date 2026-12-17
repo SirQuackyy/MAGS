@@ -2,6 +2,7 @@
 //! of role edits and retry the normal gates, but never approve or replay work.
 pub(super) mod automatic;
 mod integration;
+mod diagnostics;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -341,6 +342,10 @@ impl Studio {
             .meta_get(&format!("merge-blocked:{id}"))?
             .context("No blocked merge")?;
         let (kind, role) = reason(&msg);
+        let mut validation=Vec::new();
+        if !matches!(kind,"conflict"|"edits") {
+            if let Some(line)=diagnostics::explain(&msg) {validation.push(line.to_owned());}
+        }
         let qa = super::qa_hold::require_clear(&nodes).is_err();
         let binding = digest(&serde_json::to_string(&(
             id,
@@ -367,7 +372,7 @@ impl Studio {
             task: String::new(),
             draft: None,
             composer: true,
-            validation: vec![],
+            validation,
             batch: None,
         })
     }
@@ -440,6 +445,19 @@ impl Studio {
         }
         Ok(tips)
     }
+    fn repair_policy(&self,id:&str)->Result<String>{
+        let cfg=self.config();
+        let mut files=Vec::new();
+        for path in [".gitattributes",".gamedev-agent/GLOBAL_RULES.md",".gamedev-agent/project.toml","Packages/packages-lock.json","ProjectSettings/ProjectVersion.txt"]{
+            let source=self.paths.root.join(path);
+            files.push((path,if source.try_exists()?{Some(crate::review::sha256_file(&source)?)}else{None}));
+        }
+        let blueprint=self.db.idea(id)?.context("Missing workflow")?.blueprint;
+        planning::digest(&("repair-v3",self.validation_version()?,super::verification::POLICY,
+            git(&self.paths.root,&["--version"])?,&cfg.unity,&cfg.harness,&cfg.autopilot,
+            self.team_settings(),files,blueprint,self.db.meta_get(&format!("blueprint-inputs:{id}"))?))
+    }
+
     fn scan_repair(&self,id:&str)->Result<RepairView>{
         match self.scan_supported(id){
             Ok(v)=>Ok(v),
@@ -461,11 +479,28 @@ impl Studio {
                 v.composer=false;v.agent="desktop".into();
                 v.validation.push(why.into());
                 if let Ok(files)=self.read_only_conflicts(id){v.files=files;}
+                diagnostics::note_assets(&mut v);
                 v.snapshot=digest(&serde_json::to_string(&(&v.binding,self.phone_pin(id).ok(),self.reviewed_heads(id).ok(),&v.files,"desktop"))?);
                 v.mark("manual");
                 Ok(v)
             }
         }
+    }
+
+    // Compare exactly the same policy, refs and original file set before
+    // review and after archiving. A draft can expand the displayed file set.
+    fn repair_snapshot(
+        &self,
+        view: &RepairView,
+        heads: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String> {
+        Ok(digest(&serde_json::to_string(&(
+            &view.binding,
+            self.repair_policy(&view.id)?,
+            self.phone_pin(&view.id)?,
+            heads,
+            view.original_files(),
+        ))?))
     }
 
     fn scan_supported(&self, id: &str) -> Result<RepairView> {
@@ -513,12 +548,8 @@ impl Studio {
             ensure!(!heads.is_empty(), "Missing task branches");
             v.files = inspected(&root, &branch, &v.role, &heads)?;
         }
-        v.snapshot = digest(&serde_json::to_string(&(
-            &v.binding,
-            self.phone_pin(id)?,
-            tips,
-            &v.files,
-        ))?);
+        diagnostics::note_assets(&mut v);
+        v.snapshot = self.repair_snapshot(&v, &tips)?;
         v.mark("inspected");
         Ok(v)
     }
@@ -1138,6 +1169,43 @@ mod tests {
         assert_eq!(s.repair_view(&id).unwrap().stage, "interrupted");
         s.db.meta_set(&format!("mags-pause:{id}"), "yes").unwrap();
         assert!(s.repair_view(&id).is_err());
+    }
+    #[tokio::test]
+    async fn binary_conflict_surfaces_both_object_ids_without_text_or_approval() -> Result<()> {
+        let (_dir,s,id,role,task)=fixture().await;
+        const IMG:&str="Assets/_Project/Scripts/Reward.PNG";
+        fs::write(role.join(IMG),b"\0left")?;
+        fs::write(task.join(IMG),b"\0right")?;
+        commit_all(&role,"local")?;
+        commit_all(&task,"incoming")?;
+        let before=git(&role,&["rev-parse","HEAD"])?;
+        let right=git(&task,&["rev-parse","HEAD"])?;
+        let files=conflicted(&role,right.trim(),"unity-systems",None)?;
+        let entry=files.iter().find(|f|f.path==IMG).context("Binary missing from review")?;
+        assert!(entry.local.is_some() && entry.committed.is_some() && entry.local!=entry.committed);
+        let mut view=s.repair_seed(&id)?;
+        view.reason="conflict".into();
+        view.files=files;
+        diagnostics::note_assets(&mut view);
+        assert!(view.validation.iter().any(|s|s.contains("whole-file")));
+        assert!(conflicted(&role,right.trim(),"unity-systems",Some(&vec!["task".to_owned();view.files.len()])).is_err());
+        assert_eq!(before,git(&role,&["rev-parse","HEAD"])?);
+        assert_eq!(fs::read(role.join(IMG))?,b"\0left");
+        s.shutdown().await;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn repair_snapshot_binds_project_rules_and_tool_configuration()->Result<()>{
+        let (dir,s,id,_,_)=fixture().await;
+        let first=s.scan_repair(&id)?;
+        let cfg=dir.path().join(".gamedev-agent/GLOBAL_RULES.md");
+        fs::create_dir_all(cfg.parent().unwrap())?;
+        fs::write(cfg,"Updated project rules")?;
+        let changed=s.scan_repair(&id)?;
+        assert_ne!(first.snapshot,changed.snapshot);
+        assert_eq!(first.files.len(),changed.files.len());
+        s.shutdown().await;
+        Ok(())
     }
     #[tokio::test]
     async fn conflict_resolution_keeps_both_parents_and_the_reviewed_blob() {

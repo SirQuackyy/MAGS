@@ -1,70 +1,170 @@
-//! Ordered module choices are per-project draft state, never global tool permissions.
+//! A draft step gets a stable identity independent of tab, position and label.
 use super::nav::{meta, Tab};
-use studio_core::module_path::{MANUAL, PREFIX, STEPS};
-
+use studio_core::module_path::{Intent, Step, MANIFEST, MANUAL, PREFIX, STEPS};
+use uuid::Uuid;
+#[derive(Debug, Copy, Clone)]
+pub(super) struct Entry {
+    pub tab: Tab,
+    pub id: Uuid,
+    pub mode: Intent,
+    pub after: bool,
+    pub method: usize,
+}
+impl PartialEq<Tab> for Entry {
+    fn eq(&self, rhs: &Tab) -> bool {
+        self.tab == *rhs
+    }
+}
 #[derive(Default)]
-pub(super) struct ModulePath(Vec<Tab>);
-
+pub(super) struct ModulePath {
+    rows: Vec<Entry>,
+    selected: Option<Uuid>,
+}
 impl ModulePath {
-    pub fn steps(&self) -> &[Tab] {
-        &self.0
+    pub fn steps(&self) -> &[Entry] {
+        &self.rows
     }
-
+    pub fn focused(&self, tab: Tab) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|s| s.tab == tab && Some(s.id) == self.selected)
+            .or_else(|| self.rows.iter().rposition(|s| s.tab == tab))
+    }
+    pub fn focus(&mut self, id: Uuid) {
+        self.selected = Some(id);
+    }
+    pub fn add(&mut self, tab: Tab) {
+        if available(tab) && self.rows.len() < 128 {
+            let id = Uuid::new_v4();
+            self.rows.push(Entry {
+                tab,
+                id,
+                mode: if handoff(tab).is_some() {
+                    Intent::ManualReview
+                } else {
+                    Intent::PreferredMethod
+                },
+                after: false,
+                method: 0,
+            });
+            self.selected = Some(id);
+        }
+    }
+    pub fn remove(&mut self, id: Uuid) {
+        if let Some(i) = self.rows.iter().position(|t| t.id == id) {
+            self.rows.remove(i);
+            if let Some(s) = self.rows.get_mut(i) {
+                s.after = false
+            }
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
+        }
+    }
+    // Used by the existing render fixtures to select a tab exactly once.
     pub fn toggle(&mut self, tab: Tab) {
-        if let Some(i) = self.0.iter().position(|t| *t == tab) {
-            self.0.remove(i);
-        } else if available(tab) {
-            self.0.push(tab);
+        if let Some(i) = self.focused(tab) {
+            self.remove(self.rows[i].id)
+        } else {
+            self.add(tab)
         }
     }
-
-    pub fn earlier(&mut self, tab: Tab) {
-        if let Some(i) = self.0.iter().position(|t| *t == tab).filter(|&i| i > 0) {
-            self.0.swap(i, i - 1);
+    pub fn move_up(&mut self, id: Uuid) {
+        if let Some(i) = self.rows.iter().position(|t| t.id == id).filter(|&i| i > 0) {
+            self.rows.swap(i, i - 1);
+            if i == 1 {
+                self.rows[0].after = false
+            }
         }
     }
-
+    pub fn mode(&mut self, id: Uuid) {
+        if let Some(s) = self
+            .rows
+            .iter_mut()
+            .find(|s| s.id == id && handoff(s.tab).is_none())
+        {
+            s.mode = match s.mode {
+                Intent::PreferredMethod => Intent::RequiredOutput,
+                Intent::RequiredOutput => Intent::ManualReview,
+                Intent::ManualReview => Intent::RequiredMethod,
+                Intent::RequiredMethod => Intent::PreferredMethod,
+            }
+        }
+    }
+    pub fn next_method(&mut self, id: Uuid) {
+        if let Some(s) = self.rows.iter_mut().find(|e| e.id == id) {
+            let count = tools(s.tab).unwrap_or_default().len();
+            if count > 0 {
+                s.method = (s.method + 1) % count;
+            }
+        }
+    }
+    pub fn order(&mut self, id: Uuid) {
+        if let Some(s) = self.rows.iter_mut().skip(1).find(|s| s.id == id) {
+            s.after = !s.after
+        }
+    }
+    #[cfg(test)]
+    fn earlier(&mut self, tab: Tab) {
+        if let Some(i) = self.focused(tab) {
+            self.move_up(self.rows[i].id)
+        }
+    }
     #[cfg(test)]
     pub fn request(&self, goal: &str) -> String {
         self.with_notes(goal, |_| String::new())
     }
-
-    pub fn with_notes(&self, goal: &str, note: impl Fn(Tab) -> String) -> String {
-        if self.0.is_empty() {
+    #[cfg(test)]
+    fn with_notes(&self, goal: &str, note: impl Fn(Tab) -> String) -> String {
+        self.draft(goal, |entry| note(entry.tab))
+    }
+    pub fn draft(&self, goal: &str, note: impl Fn(Entry) -> String) -> String {
+        if self.rows.is_empty() {
             return goal.to_owned();
         }
-        // Keep the authoritative module list last. Notes and the goal can both
-        // contain a pasted earlier workflow with its own STEPS marker.
         let mut result = format!("{PREFIX}{goal}\n");
-        for tab in &self.0 {
-            let value = note(*tab);
+        for &entry in &self.rows {
+            let value = note(entry);
             if !value.trim().is_empty() {
                 result.push_str(&format!(
-                    "\n{} instructions: {}\n",
-                    meta(*tab).label,
+                    "\nStep {} · {} instructions: {}\n",
+                    entry.id,
+                    meta(entry.tab).label,
                     value.trim()
                 ));
             }
         }
-        result.push_str(&format!(
-            "\nPlan these modules in order. Tag the relevant task details with each exact module name in square brackets, e.g. [Lighting]. Link each step to the previous output using task dependencies. For each, assign a permitted role, name the output and pass it to the next dependent task. Use the listed tools where applicable. Report missing prerequisites or unsupported steps. Keep all approvals and human-only actions with the user.{STEPS}"
-        ));
-        for (i, t) in self.0.iter().enumerate() {
-            if let Some(help) = handoff(*t) {
-                result.push_str(&format!(
-                    "{}. {} — {MANUAL}{help}.\n",
-                    i + 1,
-                    meta(*t).label
-                ));
-            } else if let Some(names) = tools(*t) {
-                result.push_str(&format!(
-                    "{}. {} — {}\n",
-                    i + 1,
-                    meta(*t).label,
-                    names.join(", ")
-                ));
-            }
+        result.push_str(&format!("\nPlan independent steps in parallel. Never infer dependencies from display order. Preserve explicit after edges as direct task dependencies. Map each unique id to exactly one task in contract.steps. For required-output, produce a typed contract.outputs entry or specialist producesAssets entry whose id equals the step UUID. For required-method, assign the single selected registered tool in contract.methods to a permitted role. Use separate tasks for repeated required invocations. For preferred-method, prefer the listed tools where permitted or supply a verified alternative. For manual-review, add owner-review to checks and describe the exact handoff. Never perform a user action or infer payment or approval. Keep all role, project, budget and platform limits.{STEPS}"));
+        let mut rows = Vec::new();
+        for (i, entry) in self.rows.iter().enumerate() {
+            let tab = entry.tab;
+            let all = tools(tab).unwrap_or_default();
+            let names = if entry.mode == Intent::RequiredMethod {
+                &all[entry.method..entry.method + 1]
+            } else {
+                all
+            };
+            let action = handoff(tab)
+                .map(|help| format!("{MANUAL}{help}."))
+                .unwrap_or_else(|| names.join(", "));
+            result.push_str(&format!("{}. {} — {}\n", i + 1, meta(tab).label, action));
+            rows.push(Step {
+                id: entry.id,
+                module: meta(tab).id.to_owned(),
+                tools: names.iter().map(|v| v.to_string()).collect(),
+                intent: entry.mode,
+                after: if entry.after && i > 0 {
+                    Some(self.rows[i - 1].id)
+                } else {
+                    None
+                },
+            });
         }
+        result.push_str(MANIFEST);
+        result.push_str(
+            &serde_json::to_string(&rows).expect("workflow steps contain only UUIDs and strings"),
+        );
+        result.push('\n');
         result
     }
 }
@@ -161,6 +261,33 @@ pub(super) fn tools(t: Tab) -> Option<&'static [&'static str]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_steps_keep_their_notes_order_and_intent() {
+        let mut path = ModulePath::default();
+        path.add(Tab::Levels);
+        path.add(Tab::Levels);
+        let ids = [path.steps()[0].id, path.steps()[1].id];
+        assert_ne!(ids[0], ids[1]);
+        path.mode(ids[0]);
+        path.order(ids[1]);
+        let text = path.draft("Build two rooms", |s| {
+            if s.id == ids[0] {
+                "seed 77".into()
+            } else {
+                "seed 44".into()
+            }
+        });
+        let parsed = studio_core::module_path::parse(&text).unwrap();
+        assert_eq!(parsed[1].after, Some(ids[0]));
+        assert_eq!(parsed[0].intent, Intent::RequiredOutput);
+        assert!(text.contains(&format!("{} · Levels instructions: seed 77", ids[0])));
+        assert!(text.contains(&format!("{} · Levels instructions: seed 44", ids[1])));
+        path.remove(ids[0]);
+        let parsed = studio_core::module_path::parse(&path.request("Build one")).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, ids[1]);
+        assert!(parsed[0].after.is_none());
+    }
     #[test]
     fn registered_tools_and_direct_only_actions() {
         for &t in super::super::nav::ALL {

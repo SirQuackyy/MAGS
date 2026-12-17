@@ -26,6 +26,7 @@ pub struct WorkspaceUi {
     share_status: String,
     sharing: bool,
     statuses: Vec<ProjectStatus>,
+    supervisors: std::collections::HashMap<PathBuf,(bool,bool,Option<crate::worker::HostPulse>)>,
     drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String, super::path::ModulePath, super::desk::Notes)>,
     totals: Totals,
     shared: Vec<SharedAsset>,
@@ -76,6 +77,9 @@ impl StudioApp {
         self.workspace_ui.loaded_ms = now;
         let b = &self.backend;
         self.workspace_ui.statuses = b.workspace_status();
+        self.workspace_ui.supervisors=self.workspace_ui.statuses.iter().filter(|st|st.exists)
+            .map(|st|(st.root.clone(),(super::SessionHost::bound(&st.root),crate::worker::background_enabled(&st.root),
+                (!st.loaded).then(||crate::worker::pulse(&st.root)).flatten()))).collect();
         self.workspace_ui.totals = studio_core::workspace::totals(&self.workspace_ui.statuses);
         self.workspace_ui.shared = b.shared_assets();
         self.workspace_ui.kits = b.shared_kits();
@@ -302,6 +306,8 @@ impl StudioApp {
         for (i, st) in ui.statuses.iter().enumerate() {
             let root = st.root.clone();
             let (r2, r3) = (root.clone(), root.clone());
+            let (bound,background,host)=ui.supervisors.get(&root).cloned().unwrap_or_default();
+            let target=root.clone();
             let confirm = ui.confirm_remove.as_ref() == Some(&root);
             let card = div()
                 .flex()
@@ -310,6 +316,17 @@ impl StudioApp {
                 .p_2()
                 .rounded_md()
                 .bg(rgb(if st.active { BORDER } else { PANEL2 }))
+                .when(st.exists && bound,|d|{
+                    d.child(div().flex().items_center().gap_2()
+                      .child(button(("ws-host",i as u64),if background {"Stop background execution"}else{"Keep running after quit"},if background {WARN}else{ACCENT})
+                        .on_click(cx.listener(move|this,_,_,cx|{
+                            crate::worker::preference(this.backend.clone(),target.clone(),!background);
+                            this.workspace_ui.loaded_ms=0;cx.notify();
+                        })))
+                      .child(div().text_xs().text_color(rgb(MUTED)).child(if background {
+                         "This desktop can work while signed in, even when the window is closed."
+                      }else{"Applies to this folder and account on this desktop."})))
+                })
                 .child(
                     div()
                         .flex()
@@ -317,11 +334,12 @@ impl StudioApp {
                         .gap_2()
                         .child(div().text_sm().text_color(rgb(if st.active { ACCENT } else { TEXT })).child(st.name.clone()))
                         .when(st.active, |d| d.child(chip("active", ACCENT)))
+                        .when_some(host.as_ref(),|d,h|d.child(chip(if h.draining {"Finishing active tasks"}else if h.connected {"Background host · connected"}else{"Background host · reconnecting"},if h.connected {OK}else{WARN})))
                         .when(st.loaded && !st.active, |d| d.child(chip("open in background", OK)))
                         .when(!st.exists, |d| d.child(chip("folder missing", ERR)))
                         .child(div().flex_1())
                         .when(!st.active && st.exists, |d| {
-                            d.child(primary(("ws-open", i as u64), "Switch", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
+                            d.child(primary(("ws-open", i as u64), if host.is_some() {"Take control"}else{"Switch"}, ACCENT).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
                         })
                         .when(st.loaded && !st.active, |d| {
                             d.child(button(("ws-close", i as u64), "Close", MUTED).on_click(cx.listener(move |this, _, _, cx| {
@@ -330,7 +348,7 @@ impl StudioApp {
                                 cx.notify();
                             })))
                         })
-                        .when(!st.active, |d| {
+                        .when(!st.active && host.is_none(), |d| {
                             let r4 = root.clone();
                             d.child(button(("ws-rm", i as u64), if confirm { "Really remove?" } else { "Remove" }, if confirm { ERR } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                                 if this.workspace_ui.confirm_remove.as_ref() == Some(&r4) {

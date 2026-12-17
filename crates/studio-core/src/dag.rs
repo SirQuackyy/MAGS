@@ -183,6 +183,14 @@ impl Dag {
         self.order.iter().map(|id| &self.nodes[id])
     }
 
+    /// Apply a committed transition without rebuilding unrelated edges.
+    pub(crate) fn replay(&mut self, id: &str, status: TaskStatus, attempts: u32) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else { return false };
+        node.attempts = attempts;
+        self.set_status(id, status);
+        true
+    }
+
     pub fn set_status(&mut self, id: &str, s: TaskStatus) {
         let Some(n) = self.nodes.get_mut(id) else { return };
         let old = std::mem::replace(&mut n.status, s);
@@ -224,6 +232,14 @@ impl Dag {
     pub(crate) fn ready_workers(&self, accepted: &BTreeSet<String>, running: &std::collections::HashSet<String>) -> Vec<String> {
         self.ready(accepted).into_iter().filter(|id| !running.contains(id) &&
             self.nodes[id].deps.iter().all(|dep| !running.contains(dep))).collect()
+    }
+
+    /// Revalidate one permit without allocating a second full ready list.
+    pub(crate) fn ready_worker(&self, id: &str, accepted: &BTreeSet<String>, running: &std::collections::HashSet<String>) -> bool {
+        self.indices.get(id).is_some_and(|i| self.frontier.contains(i))
+            && !running.contains(id)
+            && self.nodes[id].consumes_assets.iter().all(|asset| accepted.contains(asset))
+            && self.nodes[id].deps.iter().all(|dep| !running.contains(dep))
     }
 
     /// Isolate only roles with incomparable tasks. Sequential graphs keep

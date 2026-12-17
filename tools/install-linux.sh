@@ -25,6 +25,9 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 APP_DIR="$DATA/gamedev-studio/app"
 DESKTOP="$DATA/applications/gamedev-studio.desktop"
 LINK="${XDG_BIN_HOME:-$HOME/.local/bin}/gamedev-studio"
+if [ "$UNINSTALL" = 0 ] && [ ! -x /usr/bin/secret-tool ]; then
+  echo "Account sync needs Secret Service and /usr/bin/secret-tool (libsecret-tools on Debian or Ubuntu). Local projects are available offline."
+fi
 step() { printf '\n==> %s\n' "$1"; }
 
 if [ "$UNINSTALL" = 1 ]; then
@@ -93,6 +96,12 @@ else
   if [ -d "$SRC/semantic" ] && [ "$SRC" != "$APP_DIR" ]; then
     mkdir -p "$APP_DIR/semantic"
     cp -R "$SRC/semantic/." "$APP_DIR/semantic/"
+  fi
+  if [ -f "$SRC/AccountSync/manifest.json" ] && [ -x "$SRC/mags-node" ]; then
+    install -m 0755 "$SRC/mags-node" "$APP_DIR/.mags-node.new"
+    mv -f "$APP_DIR/.mags-node.new" "$APP_DIR/mags-node"
+    mkdir -p "$APP_DIR/AccountSync"
+    cp -R "$SRC/AccountSync/." "$APP_DIR/AccountSync/"
   fi
   install -m 0755 "$0" "$APP_DIR/install.sh"
 fi

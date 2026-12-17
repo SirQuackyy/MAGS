@@ -33,7 +33,8 @@ fn test_summary(text:&str)->Result<super::super::verification::Assessment> {
 }
 impl Studio {
     pub(in crate::engine) fn qa_allows_automatic_merge(&self, idea: &str) -> bool {
-        self.db.tasks(idea).is_ok_and(|tasks| {
+        self.needs_owner_review(idea).is_ok_and(|needed| !needed)
+            && self.db.tasks(idea).is_ok_and(|tasks| {
             tasks
                 .iter()
                 .filter(|(t, _, _)| t.role == Role::QaTelemetry)
@@ -143,7 +144,7 @@ impl Studio {
                 self.phone_pin(idea)?,
                 self.reviewed_heads(idea)?,
                 &before.files,
-                self.validation_version()?,
+                self.repair_policy(idea)?,
             ))?);
             if self.db.meta_get(&key)?.as_deref() == Some(&fingerprint) {
                 before.validation.push("These versions were already checked. Review the files or give the agent new context.".into());
@@ -301,7 +302,8 @@ impl Studio {
                 cmd.args(["-runTests", "-testPlatform", stage, "-testResults"])
                     .arg(&result);
             }
-            let status = cmd.status().await?;
+            let mut child=cmd.spawn()?;
+            let status=self.await_unity_stage(&mut child,&logs.join(format!("{stage}.log")),&v.id,stage).await?;
             if stage != "Compile" {
                 if let Ok(text) = std::fs::read_to_string(&result) {
                     if test_summary(&text).is_err() {

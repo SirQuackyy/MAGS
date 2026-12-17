@@ -561,15 +561,22 @@ def eleven(plan,work,key,voice):
     script='\n\n'.join(map(performance,plan['beats']))
     if not script or len(script)>1600:raise ValueError('script length')
     body=json.dumps({'text':script,'model_id':MODEL,'voice_settings':SETTINGS},sort_keys=True).encode()
-    req=urllib.request.Request('https://api.elevenlabs.io/v1/text-to-speech/'+voice+'/with-timestamps?output_format=mp3_44100_128',
+    api='https://api.elevenlabs.io'
+    if key.startswith('mags-session-'):
+        port=os.environ.get('MAGS_PROVIDER_PORT','')
+        if not re.fullmatch('mags-session-[a-f0-9]{64}',key) or not re.fullmatch('[1-9][0-9]{0,4}',port) or int(port)>65535:
+            raise ValueError('unavailable narration session')
+        api='http://127.0.0.1:'+port
+    req=urllib.request.Request(api+'/v1/text-to-speech/'+voice+'/with-timestamps?output_format=mp3_44100_128',
         data=body,headers={'xi-api-key':key,'Content-Type':'application/json'})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*a,**kw):return None
     ctx=ssl.create_default_context()
     if sys.platform=='darwin' and Path('/etc/ssl/cert.pem').is_file():ctx.load_verify_locations('/etc/ssl/cert.pem')
-    op=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ctx))
+    op=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ctx),
+        urllib.request.ProxyHandler({}) if key.startswith('mags-session-') else urllib.request.ProxyHandler())
     response=work.parent/'voice-timing.json'
-    fingerprint=sha(req.full_url.encode()+b'\0'+body)
+    fingerprint=sha(('https://api.elevenlabs.io'+req.selector).encode()+b'\0'+body)
     if response.exists():
         receipt=json.loads(response.read_bytes())
         if receipt.get('request')!=fingerprint:raise ValueError('unrelated voice receipt')

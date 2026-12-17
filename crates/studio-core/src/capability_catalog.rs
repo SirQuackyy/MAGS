@@ -111,7 +111,7 @@ pub fn markdown() -> String {
          3D modeling, ANIM animation, UI 2D/UI, SFX audio, QA). Use studio_job / backlog to queue studio work \
          (replays, golden runs, soak, builds, translations, devlogs, GDD checks).\n",
     );
-    s += "Plan only relevant modules. For an explicit Studio workflow, account for every requested step in order, including user handoffs. Name each output and connect its consumers through task dependencies. If a prerequisite is missing, explain the blocker instead of claiming success. Never treat a planned user step as approval.\n";
+    s += "Plan only relevant modules. For an explicit Studio workflow, account for every requested step, including user handoffs. Independent steps may overlap. Preserve explicit order and all required inputs. Name each output and connect its consumers through task dependencies. If a prerequisite is missing, explain the blocker instead of claiming success. Never treat a planned user step as approval.\n";
     for (area, what, tools) in AREAS {
         let mut groups: Vec<(String, Vec<&str>)> = vec![];
         for t in *tools {

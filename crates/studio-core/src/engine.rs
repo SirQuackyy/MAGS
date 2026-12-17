@@ -98,9 +98,28 @@ pub use ownership::ProjectLease;
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
 
+#[derive(Default)]
+enum AdmissionSession {
+    #[default]
+    Local,
+    Disconnected,
+    Verified(i64),
+}
+impl AdmissionSession {
+    fn current(&self, now: i64) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Disconnected => false,
+            Self::Verified(at) => (0..90_000).contains(&now.saturating_sub(*at)),
+        }
+    }
+}
+
 pub struct Studio {
     _project_lease: ProjectLease,
     draining: std::sync::atomic::AtomicBool,
+    session_ready: RwLock<AdmissionSession>,
+    storage_low: std::sync::atomic::AtomicBool,
     shutting_down: std::sync::atomic::AtomicBool,
     pub paths: ProjectPaths,
     cfg: RwLock<StudioConfig>,
@@ -220,6 +239,8 @@ impl Studio {
         let studio = Arc::new(Self {
             _project_lease: lease,
             draining: Default::default(),
+            session_ready: Default::default(),
+            storage_low: Default::default(),
             shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
             paths,
@@ -467,6 +488,9 @@ impl Studio {
                     }).await else{break};
                     meter=sample;
                     let Some(studio)=owner.upgrade() else{break};
+                    if studio.storage_low.swap(meter.storage_low, std::sync::atomic::Ordering::AcqRel)!=meter.storage_low {
+                        studio.wake.notify_waiters();
+                    }
                     if high{
                         let max=studio.cfg.read().harness.max_parallel_agents.max(1);
                         studio.admission.lock().pressure(crate::db::now_ms(),max);
@@ -1615,7 +1639,7 @@ impl Studio {
         self.plan_checked(idea,c,false).await
     }
 
-    async fn draft(&self, orch: &mut AgentSession, prompt: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
+    async fn draft(&self, orch: &mut AgentSession, prompt: &str, request: &str, ctl: &TurnControl) -> Result<FeatureBlueprint> {
         // plugin roles the orchestrator may assign tasks to (no-op without plugins)
         let personas = self.plugin_personas();
         let mut text = format!("{prompt}{}", crate::plugins::planner_hint(&personas));
@@ -1631,6 +1655,7 @@ impl Studio {
                 .and_then(|mut bp| {
                     crate::plugins::normalize_blueprint(&personas, &mut bp);
                     bp.prepare_assignments()?;
+                    crate::module_path::validate_steps(request,&bp)?;
                     Ok(bp)
                 });
             match parsed {
@@ -1745,6 +1770,7 @@ impl Studio {
                     self.log(Level::Warn, "gate", format!("{dirty} uncommitted change(s) in the main project are NOT visible to agents (they work from your last commit)"));
                 }
                 let bp = row.blueprint.context("no blueprint to approve")?;
+                crate::module_path::validate_steps(&row.prompt,&bp)?;
                 let dag = bp.to_dag()?;
                 let nodes: Vec<_> = dag.nodes().cloned().collect();
                 if let Some((_, expected)) = approval {
@@ -1806,6 +1832,26 @@ impl Studio {
 
     // ------------------------------------------------------------ scheduler
 
+    /// For account-backed hosts only. Losing a session pauses admission,
+    /// without cancelling active workers or touching their checkpoints.
+    pub fn set_session_ready(&self, ready: bool) {
+        let now = crate::db::now_ms();
+        let latest = if ready { AdmissionSession::Verified(now) } else { AdmissionSession::Disconnected };
+        let prior = std::mem::replace(&mut *self.session_ready.write(), latest);
+        if prior.current(now) != ready { self.wake.notify_waiters(); }
+    }
+
+    /// Only an explicit unlink can convert an account-backed host to local.
+    pub fn use_local_session(&self) {
+        *self.session_ready.write() = AdmissionSession::Local;
+        self.wake.notify_waiters();
+    }
+
+    pub fn session_ready(&self) -> bool {
+        self.session_ready.read().current(crate::db::now_ms())
+    }
+
+
     fn load_dag(&self, idea: &str) -> Result<Dag> {
         let prefix=format!("mags-pause:{idea}/");
         let holds=self.db.meta_prefixed(&prefix)?;
@@ -1826,6 +1872,17 @@ impl Studio {
             }
         }
         Ok((all,waived))
+    }
+
+    fn scheduler_assets(&self, idea: &str, view: &crate::db::scheduler::View) -> Result<BTreeSet<String>> {
+        let mut accepted = BTreeSet::new();
+        for (asset, verdict) in &view.verdicts {
+            if matches!(verdict, ReviewStatus::Accepted | ReviewStatus::Imported)
+                || (*verdict == ReviewStatus::Rejected && self.waived(idea, asset)?) {
+                accepted.insert(asset.clone());
+            }
+        }
+        Ok(accepted)
     }
 
     /// Explicit recovery for an approved workflow after its retry budget ran out.
@@ -1857,24 +1914,29 @@ impl Studio {
         }
         let _execution=self.executing_reservation(&idea);
         let mut warned_deadlock = false;
+        let mut emitted = None;
         loop {
             if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let dag = match self.load_dag(&idea) {
+            let view = match self.db.scheduler_view(&idea) {
                 Ok(d) => d,
                 Err(e) => {
                     self.log(Level::Error, "scheduler", format!("{idea}: {e:#}"));
                     break;
                 }
             };
-            self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
-            if self.db.meta_get(&format!("mags-cancelled:{idea}")).ok().flatten().is_some() {
+            let dag=&view.dag;
+            if emitted.as_ref()!=Some(&view.version) {
+                self.emit(StudioEvent::Dag { idea: idea.clone(), nodes: dag.nodes().cloned().collect() });
+                emitted=Some(view.version.clone());
+            }
+            if view.cancelled || !view.approved {
                 self.wake.notify_waiters();
                 return;
             }
             // A workflow hold also fences a last-second automatic merge.
-            if self.db.manually_paused(&idea,None).unwrap_or(true) {
+            if view.held {
                 self.admission.lock().withdraw(&idea);
                 tokio::select! {
                     _ = self.wake.notified() => {}
@@ -1889,7 +1951,7 @@ impl Studio {
                 }
                 break;
             }
-            let (satisfied, _) = self.satisfied_assets(&idea).unwrap_or_default();
+            let satisfied = self.scheduler_assets(&idea,&view).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
             let budget_blocked = self.budget.blocks_idea(&idea);
             // Every worker has a distinct session. Reserve actual capacity
@@ -1907,7 +1969,12 @@ impl Studio {
                     Err(_) => {}
                 }
             }
-            let ready=self.dispatch_order(&idea,&dag,ready,&satisfied,budget_blocked);
+            let ready=self.dispatch_view(&idea,dag,ready,&satisfied,budget_blocked,&view);
+            let shape=view.version.shape.clone();
+            let reconcile=view.reconcile_after(crate::db::now_ms());
+            // Do not pin a graph snapshot over an await. The next worker
+            // can now apply a small transition without cloning the graph.
+            drop(view);
             for t in ready {
                 match self.resource_ready(&idea,&t) {
                     Ok(true) => {}
@@ -1921,7 +1988,7 @@ impl Studio {
                     break;
                 }
                 warned_deadlock = false;
-                let permit=match self.wait_worker(&idea,&t).await{
+                let (permit,version)=match self.wait_worker(&idea,&t,&shape).await{
                     Ok(Some(permit))=>permit,Ok(None)=>continue,
                     Err(e)=>{self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
                 };
@@ -1942,7 +2009,14 @@ impl Studio {
                 }
                 let claimed = {
                     let mut signals = self.pause_signals.lock();
-                    let result = self.db.reserve_task(&idea, &t);
+                    let connected=self.session_ready.read();
+                    let result = if !connected.current(crate::db::now_ms()) || self.storage_low.load(std::sync::atomic::Ordering::Acquire)
+                        || self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                        || !matches!(self.gate.status(),crate::resilience::GateStatus::Open) {
+                        Ok(false)
+                    } else {
+                        self.budget.admit(&idea, || self.db.reserve_version(&idea,&t,&version))
+                    };
                     if matches!(result,Ok(true)) {
                         signals.insert((idea.clone(),t.clone()),watch::channel(false).0);
                     }
@@ -1978,14 +2052,15 @@ impl Studio {
             }
             tokio::select! {
                 _ = self.wake.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = tokio::time::sleep(reconcile) => {}
             }
         }
         self.admission.lock().withdraw(&idea);
         // Stay in `executing` until the merge queue is through, so observers (the
         // autopilot) never see "all done, not merged, not executing" mid-merge.
-        if let Ok(dag) = self.load_dag(&idea) {
-            let (done, total) = dag.progress();
+        if let Ok(view) = self.db.scheduler_view(&idea) {
+            if view.cancelled || view.held || !view.approved { return; }
+            let (done, total) = view.dag.progress();
             if done == total && total > 0 {
                 self.clone().merge_queue(&idea, true).await;
                 // Keep ownership until the entire repair and recheck have settled.
@@ -2749,8 +2824,19 @@ impl Studio {
                     let (checked,pin)=match self.publish_candidate(idea,&candidate,&inputs,&matched.unwrap(),&checks,runs){
                         Ok(record)=>record,
                         Err(err)=>{
-                            checks.push(Check::blocked(Gate::Recording));
-                            self.blocked_checks(idea,format!("Could not publish the checked candidate. {err:#}"),checks,None);
+                            let failure=format!("{err:#}");
+                            let gate=if failure.starts_with("Required QA evidence missing") {
+                                // A completed test process is not proof of all required cases.
+                                // Do not poll a known veto until the evidence changes.
+                                let _=self.db.meta_set(&format!("unity-verifier:{idea}"),verification::POLICY);
+                                Gate::Integration
+                            } else if failure.contains("output") || failure.contains("artifact") {
+                                Gate::Tasks
+                            } else if failure.contains("changed") || failure.contains("moved") {
+                                Gate::Revisions
+                            } else {Gate::Recording};
+                            checks.push(Check::blocked(gate));
+                            self.blocked_checks(idea,format!("Could not publish the checked candidate. {failure}"),checks,None);
                             return;
                         }
                     };

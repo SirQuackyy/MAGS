@@ -87,6 +87,9 @@ import SwiftUI
     var reviewCount:Int { reviewSummary.total }
     @Published private(set) var liveDesktop:[LiveRun]?
     @Published private(set) var liveDelayed=false
+    @Published private(set) var liveFailure:String?
+    @Published private(set) var liveChecked:Date?
+    @Published private(set) var liveIndex:LiveIndex?
     private var liveProbe=UUID()
     var desktopProgress:[DesktopProgress] {
         DesktopProgress.rows(verifiedReviews?.desktop ?? [],live:liveDesktop ?? [])
@@ -94,8 +97,22 @@ import SwiftUI
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
     var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
-    var activeDesktopCount:Int { DesktopProgress.activeCount(runningDesktops,online:onlineFeeds) }
+    var confirmedDesktopCount:Int? {
+        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex,
+              (0..<75).contains(Date().timeIntervalSince(deviceCheck)),
+              let active=liveIndex.active(devices:devices,elapsed:Date().timeIntervalSince(liveChecked)) else{return nil}
+        // A newer checkpoint may already contain a transition absent from
+        // the live snapshot. Avoid an exact zero until the channels converge.
+        if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
+        return active
+    }
+    var activeDesktopCount:Int { confirmedDesktopCount ?? DesktopProgress.activeCount(runningDesktops,online:onlineFeeds) }
     var runningTotal:Int { activeDesktopCount + cloudRunning }
+    var runningBadge:String {
+        let value=runningTotal
+        if value>99 {return "99+"}
+        return String(value)+(confirmedDesktopCount==nil ? "+":"")
+    }
     func desktopName(_ id:String)->String {
         devices.first{$0.id==id}?.name ?? "Desktop · "+String(id.prefix(4)).uppercased()
     }
@@ -108,13 +125,23 @@ import SwiftUI
         liveProbe=probe
         do {
             let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
-            guard let runs=raw["runs"] as? [[String:Any]],runs.count<=250 else {throw Issue.invalid}
-            let rows=try JSONDecoder().decode([LiveRun].self,from:JSONSerialization.data(withJSONObject:runs))
+            let page=try LiveIndex.parse(raw,scope:scope)
             guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
-            liveDesktop=rows.filter{$0.source.hasPrefix("mac-")}
+            liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
+            liveIndex=page
+            liveChecked=Date()
             liveDelayed=false
+            liveFailure=nil
         } catch {
-            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {liveDelayed=true;reportLimit(error)}
+            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {
+                liveDelayed=true
+                switch error {
+                case Issue.account, Issue.server(401): liveFailure="Sign in to refresh desktop status"
+                case Issue.server(403): liveFailure="Desktop access unavailable"
+                default: liveFailure="Desktop sync unavailable"
+                }
+                reportLimit(error)
+            }
         }
     }
     func monitorWorkflows() async {
@@ -130,6 +157,9 @@ import SwiftUI
         repairRequests.removeAll()
         liveProbe=UUID()
         liveDesktop=nil
+        liveIndex=nil
+        liveChecked=nil
+        liveFailure=nil
         liveDelayed=false
         deviceProbe=UUID()
         devices=[]

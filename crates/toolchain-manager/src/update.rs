@@ -634,7 +634,7 @@ pub fn stage_update(archive: &Path, target: UpdateTarget, staging: &Path) -> Res
     #[cfg(unix)]
     if target != UpdateTarget::MacosArm64 {
         use std::os::unix::fs::PermissionsExt;
-        for exe in ["gamedev-studio", "gamedev-studio-mcp"] {
+        for exe in ["gamedev-studio", "gamedev-studio-mcp", "mags-node"] {
             let p = root.join(exe);
             if p.is_file() {
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;

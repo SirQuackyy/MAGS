@@ -15,6 +15,13 @@ if [[ -d "$BIN/semantic" ]]; then cp -R "$BIN/semantic" "$STAGE/"; fi
 install -m 0755 "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$STAGE/"
 install -m 0644 "$ROOT/tools/linux/gamedev-studio.desktop" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/docs/SETUP.md" "$STAGE/"
 install -m 0755 "$ROOT/tools/install-linux.sh" "$STAGE/install.sh"
+if [[ -e "$BIN/AccountSync" || -e "$BIN/mags-node" ]]; then
+    test -x "$BIN/mags-node"
+    test -f "$BIN/AccountSync/manifest.json"
+    test -f "$BIN/AccountSync/clients/account-companion.mjs"
+    install -m 0755 "$BIN/mags-node" "$STAGE/"
+    cp -R "$BIN/AccountSync" "$STAGE/"
+fi
 # Exercise the shipped binaries in a temporary profile. GPUI headless drives
 # layout and paint without requiring an X server or GPU on the Linux runner.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then

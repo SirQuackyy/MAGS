@@ -14,6 +14,9 @@ impl Studio {
         match crate::code_health::guardrails::gate::check_integration(&self.paths.root, base, &branch) {
             Ok(Some(g)) => {
                 findings.0 = Some(g.introduced.len());
+                if g.inconclusive_symbols>0 {
+                    self.log(Level::Warn,"architecture",format!("{idea} · {} symbol checks inconclusive. The original findings remain in effect.",g.inconclusive_symbols));
+                }
                 let _ = self.db.meta_set(&format!("architecture-gate:{idea}"), &serde_json::to_string(&g).unwrap_or_default());
                 if !g.introduced.is_empty() {
                     self.log(if g.blocking.is_empty() { Level::Warn } else { Level::Error }, "architecture", format!("{idea}: {}", g.summary()));
@@ -77,9 +80,8 @@ impl Studio {
         for p in platforms {
             let args = opencover::measure_args(&root, *p, &run, &run.join(format!("{}-results.xml", p.arg())), &run.join(format!("{}.log", p.arg())), &assemblies);
             self.log(Level::Info, "coverage", format!("measuring {} line coverage (Unity batch mode)…", p.arg()));
-            let status = tokio::time::timeout(Duration::from_secs(3600), studio_proc::tokio_command(&exe).args(&args).status())
-                .await
-                .map_err(|_| anyhow::anyhow!("the {} coverage run did not finish within an hour", p.arg()))??;
+            let mut child=studio_proc::tokio_command(&exe).args(&args).kill_on_drop(true).spawn()?;
+            let status=self.await_unity_stage(&mut child,&run.join(format!("{}.log",p.arg())), "coverage",p.arg()).await?;
             // Unity exits 2 when tests fail — coverage is still written
             if !status.success() && status.code() != Some(2) {
                 bail!("Unity exited with {status} during the {} run; see {}", p.arg(), run.join(format!("{}.log", p.arg())).display());

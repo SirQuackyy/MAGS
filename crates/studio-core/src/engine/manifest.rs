@@ -1,6 +1,8 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod overlap;
+mod typed;
 use super::*;
 use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
@@ -333,6 +335,8 @@ impl Studio {
                     node.id
                 );
             }
+            d.input.scope.verify_methods(&self.db,id,&node.id)?;
+            typed::verify(&repo, d.input.snapshot.parse()?, rev, d.input.scope.typed_outputs())?;
             for p in &d.input.scope.required_files {
                 blob(&repo, rev, p)?;
             }
@@ -686,6 +690,8 @@ impl Studio {
             );
         }
         ensure!(!input.scope.read_only || (changes.is_empty() && assets.is_empty()), "Read-only handoff review changed its inputs");
+        input.scope.verify_methods(&self.db,id,&n.id)?;
+        typed::verify(&r, base.id(), head.id(), input.scope.typed_outputs())?;
         for path in &input.scope.required_files {
             blob(&r, head.id(), path)?;
         }

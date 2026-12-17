@@ -12,13 +12,59 @@ pub(in crate::engine) struct Assessment {
 }
 
 fn matches_name(case: Node<'_, '_>, test: &str) -> bool {
-    ["name", "fullname", "methodname"]
-        .iter()
-        .any(|k| case.attribute(*k) == Some(test))
-        || test.rsplit_once('.').is_some_and(|(class, method)| {
-            case.attribute("classname") == Some(class)
-                && case.attribute("methodname") == Some(method)
-        })
+    // A display name is not a qualified identity. NUnit parameterized methods
+    // carry an invocation suffix in fullname and an exact class/method pair.
+    if let Some((class, method)) = test.rsplit_once('.') {
+        return case.attribute("fullname") == Some(test)
+            || (case.attribute("classname") == Some(class)
+                && case.attribute("methodname") == Some(method))
+            || (case.attribute("fullname").is_none()
+                && case.attribute("classname").is_none()
+                && case.attribute("name") == Some(test));
+    }
+    case.attribute("name") == Some(test)
+        || case.attribute("fullname") == Some(test)
+        || case.attribute("methodname") == Some(test)
+}
+
+/// Assessing a test run records deferrals for the task log. Releasing a
+/// candidate additionally requires real execution of every named case.
+pub(super) fn require_passes(text: &str, names: Option<&BTreeSet<String>>) -> Result<()> {
+    let doc = roxmltree::Document::parse(text)?;
+    let cases = doc.descendants().filter(|n| n.has_tag_name("test-case"));
+    ensure!(
+        cases
+            .clone()
+            .any(|c| c.attribute("result") == Some("Passed")),
+        "No Unity test executed successfully. All observed cases were deferred."
+    );
+    for name in names.into_iter().flatten() {
+        let mut identities = BTreeSet::new();
+        let mut found = false;
+        for case in cases.clone().filter(|&c| matches_name(c, name)) {
+            found = true;
+            let class = case
+                .attribute("classname")
+                .or_else(|| {
+                    case.attribute("fullname")
+                        .and_then(|v| v.rsplit_once('.').map(|p| p.0))
+                })
+                .unwrap_or_default();
+            identities.insert((class, case.attribute("methodname").unwrap_or(name)));
+            ensure!(
+                case.attribute("result") == Some("Passed"),
+                "Required test '{name}' was {}. {}",
+                case.attribute("result").unwrap_or("missing"),
+                describe(case)
+            );
+        }
+        ensure!(found, "Required test '{name}' was not observed in the run");
+        ensure!(
+            identities.len() == 1,
+            "Ambiguous required test '{name}'. Bind its fully qualified name."
+        );
+    }
+    Ok(())
 }
 
 fn message<'a>(case: Node<'a, '_>) -> &'a str {
@@ -362,5 +408,20 @@ mod tests {
         ] {
             assert!(assess(&xml, None).is_err(), "{xml}");
         }
+    }
+    #[test]
+    fn release_never_uses_skips_ambiguous_names_or_display_name_spoofing() {
+        let named = |s: &str| BTreeSet::from([s.to_owned()]);
+        assert!(require_passes(PEER, Some(&named("Local"))).is_ok());
+        assert!(require_passes(PEER, Some(&named("Game.Peer")))
+            .unwrap_err()
+            .to_string()
+            .contains("Skipped"));
+        let ambiguous = r#"<test-run><test-case fullname="A.Case" methodname="Case" classname="A" result="Passed"/><test-case name="Other.Case" fullname="B.Case" methodname="Case" classname="B" result="Passed"/></test-run>"#;
+        assert!(require_passes(ambiguous, Some(&named("Case"))).is_err());
+        assert!(require_passes(ambiguous, Some(&named("B.Case"))).is_ok());
+        assert!(require_passes(ambiguous, Some(&named("Other.Case"))).is_err());
+        let skipped = PEER.replace("Passed", "Skipped");
+        assert!(require_passes(&skipped, None).is_err());
     }
 }

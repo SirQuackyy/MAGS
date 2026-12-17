@@ -154,11 +154,30 @@ impl ApiClient {
         }
     }
 
+    /// Only the one-use session format is accepted by an isolated worker's
+    /// local adapter. Real API credentials always stay on the HTTPS agent.
+    fn transport(&self, url: &str, auth: &Auth) -> Result<(ureq::Agent, String)> {
+        if !auth.secret().starts_with("mags-session-") {
+            return Ok((self.agent.clone(), url.to_owned()));
+        }
+        let port = std::env::var("MAGS_PROVIDER_PORT").context("missing provider adapter")?;
+        let target = provider_target(url, auth.secret(), &port)?;
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(900)))
+            .build();
+        Ok((agent.into(), target))
+    }
+
     /// POST a JSON body.
     pub fn post_json(&self, url: &str, auth: &Auth, body: &Value, accept: &str) -> Result<ApiResponse> {
         check_api_url(url)?;
         let bytes = serde_json::to_vec(body)?;
-        let rb = Self::with_auth(self.agent.post(url), auth).header("Accept", accept).header("Content-Type", "application/json");
+        let (agent, target) = self.transport(url, auth)?;
+        let rb = Self::with_auth(agent.post(target.as_str()), auth).header("Accept", accept).header("Content-Type", "application/json");
         let resp = rb.send(&bytes[..]).map_err(|e| anyhow!("POST {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
         self.finish(&strip_query(url), auth, resp)
     }
@@ -166,7 +185,8 @@ impl ApiClient {
     /// GET (JSON APIs).
     pub fn get(&self, url: &str, auth: &Auth) -> Result<ApiResponse> {
         check_api_url(url)?;
-        let rb = Self::with_auth(self.agent.get(url), auth).header("Accept", "application/json");
+        let (agent, target) = self.transport(url, auth)?;
+        let rb = Self::with_auth(agent.get(target.as_str()), auth).header("Accept", "application/json");
         let resp = rb.call().map_err(|e| anyhow!("GET {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
         self.finish(&strip_query(url), auth, resp)
     }
@@ -176,7 +196,8 @@ impl ApiClient {
         check_api_url(url)?;
         let boundary = format!("gds-{:016x}", nonce());
         let body = multipart_file_body(&boundary, field, filename, content_type, data)?;
-        let rb = Self::with_auth(self.agent.post(url), auth)
+        let (agent, target) = self.transport(url, auth)?;
+        let rb = Self::with_auth(agent.post(target.as_str()), auth)
             .header("Accept", "application/json")
             .header("Content-Type", format!("multipart/form-data; boundary={boundary}"));
         let resp = rb.send(&body[..]).map_err(|e| anyhow!("POST {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
@@ -249,6 +270,21 @@ pub fn host_within(host: &str, domain: &str) -> bool {
     h == domain || h.ends_with(&format!(".{domain}"))
 }
 
+fn provider_target(url: &str, session: &str, port: &str) -> Result<String> {
+    check_api_url(url)?;
+    let token = session.strip_prefix("mags-session-").context("invalid session")?;
+    let port = port.parse::<u16>()?;
+    if port == 0 || token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("invalid provider adapter");
+    }
+    let uri: ureq::http::Uri = url.parse()?;
+    if !matches!(uri.host(), Some("api.elevenlabs.io" | "openapi.tripo3d.ai")) {
+        bail!("invalid provider host");
+    }
+    let route = uri.path_and_query().context("missing provider route")?;
+    Ok(format!("http://127.0.0.1:{port}{route}"))
+}
+
 fn resolve_location(base: &str, loc: &str) -> Result<String> {
     if loc.starts_with("https://") || loc.starts_with("http://") {
         return Ok(loc.to_owned());
@@ -267,7 +303,8 @@ impl ApiClient {
     pub fn post_multipart(&self, url: &str, auth: &Auth, fields: &[(&str, String)], files: &[(&str, &str, &str, &[u8])], accept: &str) -> Result<ApiResponse> {
         check_api_url(url)?;
         let (content_type, body) = multipart_body(fields, files)?;
-        let rb = Self::with_auth(self.agent.post(url), auth).header("Accept", accept).header("Content-Type", content_type);
+        let (agent, target) = self.transport(url, auth)?;
+        let rb = Self::with_auth(agent.post(target.as_str()), auth).header("Accept", accept).header("Content-Type", content_type);
         let resp = rb.send(&body[..]).map_err(|e| anyhow!("POST {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
         self.finish(&strip_query(url), auth, resp)
     }
@@ -275,7 +312,8 @@ impl ApiClient {
     /// GET a binary resource (e.g. a dubbed audio file) with an explicit `Accept`.
     pub fn get_bytes(&self, url: &str, auth: &Auth, accept: &str) -> Result<ApiResponse> {
         check_api_url(url)?;
-        let rb = Self::with_auth(self.agent.get(url), auth).header("Accept", accept);
+        let (agent, target) = self.transport(url, auth)?;
+        let rb = Self::with_auth(agent.get(target.as_str()), auth).header("Accept", accept);
         let resp = rb.call().map_err(|e| anyhow!("GET {}: {}", strip_query(url), redact(&e.to_string(), auth.secret())))?;
         self.finish(&strip_query(url), auth, resp)
     }
@@ -433,5 +471,22 @@ mod tests {
     fn missing_key_is_explained_not_echoed() {
         let e = api_key("GDS_TEST_UNSET_KEY_FOR_GENAPI").unwrap_err().to_string();
         assert!(e.contains("GDS_TEST_UNSET_KEY_FOR_GENAPI is not set") && e.contains("Settings"));
+    }
+}
+
+#[cfg(test)]
+mod scoped_transport_tests {
+    use super::*;
+
+    #[test]
+    fn provider_route_is_bound_to_session_and_loopback() {
+        let session = format!("mags-session-{}", "a".repeat(64));
+        let url = "https://api.elevenlabs.io/v2/voices?page_size=8";
+        assert_eq!(provider_target(url, &session, "54321").unwrap(), "http://127.0.0.1:54321/v2/voices?page_size=8");
+        assert!(provider_target(url, "real-key", "54321").is_err());
+        for port in ["0", "65536", "1@other.example", "127.0.0.1:90"] {
+            assert!(provider_target(url, &session, port).is_err());
+        }
+        assert!(provider_target("https://example.org/show", &session, "8888").is_err());
     }
 }

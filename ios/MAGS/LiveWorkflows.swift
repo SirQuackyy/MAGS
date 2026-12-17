@@ -28,17 +28,24 @@ struct RunningStrip:View {
                 Label(limit,systemImage:"icloud.slash").font(.footnote).foregroundStyle(.orange)
             }
             if !loaded {
-                Label(studio.liveDelayed ? "Desktop status unavailable" : "Checking desktop workflows…",systemImage:"desktopcomputer")
+                Label(studio.liveFailure ?? "Checking desktop workflows…",systemImage:"desktopcomputer")
                     .foregroundStyle(Color.quiet)
             } else {
-                let delayed=studio.liveDelayed || studio.deviceError || studio.deviceCheck==nil || studio.limitMessage != nil
-                let active=studio.activeDesktopCount
-                let offline=runs.count-active
+                let confirmed=studio.confirmedDesktopCount
+                let delayed=confirmed==nil
+                let offline=runs.filter{!studio.onlineFeeds.contains($0.feed)}.count
                 HStack {
-                    Label(delayed ? "Last synced" : "Running",systemImage:delayed ? "clock" : "waveform")
+                    Label(delayed ? "Last known" : "Running",systemImage:delayed ? "clock" : "waveform")
                         .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
                     Spacer()
-                    Text("\(delayed ? runs.count : active) on Mac · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
+                    Text((confirmed.map{"\($0) on desktop"} ?? (runs.isEmpty ? "Desktop pending" : "\(runs.count) last seen"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
+                }
+                if delayed {
+                    Text(studio.liveFailure ?? (studio.deviceError ? "Desktop connection unavailable" : "Waiting for current desktop status"))
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                if let confirmed,confirmed>runs.count-offline {
+                    NavigationLink("See all \(confirmed) running workflows") { LiveWorkflows() }.font(.caption)
                 }
                 if offline>0 && !delayed {
                     Text("\(offline) last seen running on offline desktops").font(.caption).foregroundStyle(Color.quiet)
@@ -52,7 +59,7 @@ struct RunningStrip:View {
                                     Text(progress.row.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                     let device=studio.devices.first{$0.id==progress.feed}
                                     let label=device?.name ?? "Desktop · "+String(progress.feed.prefix(4)).uppercased()
-                                    Text(label+(device?.online==true && !studio.liveDelayed ? " · Running" : " · Last seen running"))
+                                    Text(label+(device?.online==true && !delayed ? (progress.row.state=="checking merge" ? " · Checking merge":" · Running") : " · Last seen running"))
                                         .font(.caption).foregroundStyle(Color.quiet)
                                 }
                                 Spacer()
@@ -72,10 +79,58 @@ struct LiveWorkflows:View {
     @State private var runs:[LiveRun]=[]
     @State private var note:String?
     @State private var loaded=false
+    @State private var next:LiveIndex.Cursor?
+    @State private var revision:String?
+    @State private var loading=false
+    @State private var generation=UUID()
+
+    private func show(_ page:LiveIndex) {
+        if loaded,let key=page.revision,key==revision {return}
+        generation=UUID()
+        loading=false
+        runs=page.runs
+        loaded=true
+        revision=page.revision
+        next=page.next
+        note=nil
+    }
+
+    private func more() async {
+        guard let cursor=next,let scope=studio.space?.scope,cursor.scope==scope,!loading else{return}
+        let token=generation
+        loading=true
+        defer {if token==generation {loading=false}}
+        do {
+            let raw=try await studio.client().repository(scope:scope,query:["action":"live","cursor":cursor.query])
+            let page=try LiveIndex.parse(raw,scope:scope,after:cursor)
+            guard !Task.isCancelled,studio.space?.scope==scope,generation==token,next==cursor else{return}
+            let combined=runs+page.runs
+            guard Set(combined.map(\.id)).count==combined.count,
+                  let total=page.total,combined.count<=total,(combined.count<total)==(page.next != nil)
+                  else {throw Issue.invalid}
+            runs=combined
+            next=page.next
+            note=nil
+        } catch Issue.stale {
+            if generation==token,studio.space?.scope==scope {
+                note="Activity changed. Refreshing the list…"
+                await studio.pollWorkflows()
+            }
+        } catch {
+            if generation==token {note=error.localizedDescription}
+        }
+    }
     var body:some View {
         List {
-            if let note { Text(note).foregroundStyle(.orange) }
-            if loaded && runs.isEmpty { ContentUnavailableView("No activity yet",systemImage:"point.3.connected.trianglepath.dotted",description:Text("Start a Codex task or connect a desktop with workflows.")) }
+            if let note=note ?? studio.liveFailure { Text(note).foregroundStyle(.orange) }
+            if !loaded && studio.liveFailure==nil {ProgressView("Checking workflows…")}
+            if loaded && runs.isEmpty {
+                if studio.confirmedDesktopCount==0 {
+                    ContentUnavailableView("No activity yet",systemImage:"point.3.connected.trianglepath.dotted",description:Text("Start a task or connect a desktop with workflows."))
+                } else {
+                    Label("Waiting for current desktop activity",systemImage:"clock").foregroundStyle(.secondary)
+                }
+            }
             ForEach(runs.filter { row in
                 !(studio.verifiedReviews?.desktop.contains(where:{ feed in
                     feed.removed?.contains(where:{"mac-"+feed.feed+"/"+$0==row.id})==true
@@ -88,17 +143,20 @@ struct LiveWorkflows:View {
                     }
                 }
             }
+            if next != nil {
+                Button {Task {await more()}} label:{
+                    if loading {ProgressView()} else {Label("Load older workflows",systemImage:"arrow.down.circle")}
+                }.disabled(loading)
+            }
         }.navigationTitle("Live workflows")
+        .onReceive(studio.$liveIndex) {page in
+            if let page {show(page)}
+            else {generation=UUID();runs=[];loaded=false;revision=nil;next=nil;note=nil;loading=false}
+        }
+        .refreshable {await studio.pollWorkflows()}
         .task(id:(studio.space?.scope ?? "")+String(phase == .active)){
-            guard let scope=studio.space?.scope,phase == .active else { return }
-            repeat {
-                do {
-                    let value=try await feed(studio,scope)
-                    try Task.checkCancellation()
-                    runs=value.runs;loaded=true;note=nil
-                } catch { if !Task.isCancelled { note=error.localizedDescription } }
-                try? await Task.sleep(for:.seconds(3))
-            } while !Task.isCancelled
+            guard studio.space != nil,phase == .active,studio.liveIndex==nil else {return}
+            await studio.pollWorkflows()
         }
     }
 }
@@ -259,7 +317,7 @@ struct TaskReport: View {
             } else if node.isJournalConflict && ["failed","blocked"].contains(node.status) {
                 Label("Project notes need review",systemImage:"doc.on.doc").font(.headline)
                 Text("Two branches added or changed notes in the same journal. Both branches are safe. The worker stopped before starting this step.")
-                Text("The Mac checks whether it can keep both sets of notes. If it cannot, review the conflicting entries on that Mac before retrying.").foregroundStyle(.secondary)
+                Text("The desktop checks whether it can keep both sets of notes. If it cannot, review the conflicting entries on that desktop before retrying.").foregroundStyle(.secondary)
                 DisclosureGroup("Full diagnostic") { Text(text).textSelection(.enabled) }
             } else {
                 Text(text).textSelection(.enabled)

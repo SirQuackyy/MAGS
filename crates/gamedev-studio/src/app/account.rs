@@ -335,16 +335,39 @@ pub enum Action {
     Retry(String, String),
     SaveModel(&'static str, String, u64, String),
 }
+#[cfg(any(target_os = "linux", test))]
+#[path = "credential_linux.rs"]
+mod credential_linux;
+#[cfg(target_os = "linux")]
+use credential_linux as keyring;
+
+static ACCOUNT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) fn epoch() -> u64 { ACCOUNT_EPOCH.load(std::sync::atomic::Ordering::Acquire) }
 static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static ACCESS: std::sync::Mutex<Option<(String, String, Instant)>> = std::sync::Mutex::new(None);
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
     // The UI and independent project workers share one rotating Keychain
     // session. Hold an OS lock across the complete read, refresh and replace.
     let dir=studio_core::config::studio_config_dir().context("configuration unavailable")?;
     std::fs::create_dir_all(&dir)?;
     let guard=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("account-refresh.lock"))?;
-    guard.lock()?;
+    let started=Instant::now();
+    loop {
+        match guard.try_lock() {
+            Ok(())=>break,
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed()<Duration::from_secs(22) => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => bail!("Another project is refreshing the account. Retrying shortly."),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    // Invalidate outstanding commands while holding the cross-process credential
+    // lock. A caller after this point cannot obtain an old cached grant.
+    if flow.is_some() || logout {
+        ACCOUNT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
     let key = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?;
     let mut cache = ACCESS.lock().map_err(|_| anyhow::anyhow!("locked"))?;
     let saved = if flow.is_none() {
@@ -421,7 +444,7 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
     Ok((token, digest))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn perform(action: Action) -> Result<Overview> {
     let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
     let logout = matches!(&action, Action::Logout);
@@ -440,7 +463,7 @@ pub fn perform(action: Action) -> Result<Overview> {
         .as_str()
         .context("missing subject")?
         .to_owned();
-    call(access, "devices", Some(json!({"name":"MAGS desktop"})))?;
+    call(access, "devices", Some(json!({"name":desktop_label()})))?;
     let link = call(access, "github", None)?;
     let github = link["login"]
         .as_str()
@@ -540,7 +563,7 @@ pub fn perform(action: Action) -> Result<Overview> {
         devices: names("devices"),
     })
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn perform(_: Action) -> Result<Overview> {
     bail!("secure credential store unavailable")
 }
@@ -599,25 +622,25 @@ fn check_project(me: &Value, a: &str, p: &str) -> Result<()> {
         .any(|row| row.id == p && row.status == "READY"));
     Ok(())
 }
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn verify(root: &Path) -> Result<()> {
-    let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+    let session_epoch = epoch();
     let (a, p) = binding(root).context("Select a project on the Projects page")?;
     let (token, _) = authorize(None, false)?;
     check_project(&call(&token, "me", None)?, &a, &p)?;
     let state = call(&token, &format!("projects/{p}/studio"), None)?;
-    ensure!(state["projectId"] == p);
+    ensure!(state["projectId"] == p && epoch()==session_epoch && binding(root)==Some((a,p)));
     Ok(())
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn verify(_: &Path) -> Result<()> {
     bail!("unsupported platform")
 }
 // Only the signed companion adapter receives an access token, over a private
 // pipe. Do not pass refresh tokens, environment secrets or user-selected URLs.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result<Value> {
-    let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+    let session_epoch = epoch();
     ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
     let (token, _)=authorize(None,false)?;
     let me=call(&token, "me",None)?;
@@ -628,16 +651,51 @@ pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result
     ensure!(super::valid_workspace(name));
     ensure!(me["devices"].as_array().context("devices")?.iter().any(|d|d["current"]==true));
     ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
+    ensure!(session_epoch == epoch());
     Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token}))
 }
-#[cfg(any(windows, target_os = "macos"))]
+fn activity_page_digest(rows: &[Value]) -> Result<String> {
+    use std::collections::BTreeMap;
+    // Python uses sorted field names and raw UTF-8. Do not rely on the
+    // preserve_order feature of whichever serde_json the binary links.
+    let canonical = rows.iter().map(|v| -> Result<BTreeMap<_,_>> {
+        Ok(v.as_object().context("invalid activity row")?.iter().collect())
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(Sha256::digest(serde_json::to_vec(&canonical)?).iter().map(|v|format!("{v:02x}")).collect())
+}
+
+fn active_rows<F>(state:&Value, mut get:F) -> Result<Vec<(u64,Value)>>
+where F:FnMut(u64)->Result<Value> {
+    let first=state["runs"].as_array().context("missing workflows")?;
+    ensure!(state["complete"]!=false && (state["protocol"]==2 || first.len()<200),
+        "A desktop needs to sync the complete activity list");
+    let expected=state["active"].as_u64();
+    let pages=state["pagesCount"].as_u64().unwrap_or_default();
+    ensure!(pages<=1024);
+    let mut result=vec![];
+    for page in 0..=pages {
+        let data=if page==0 {state.clone()} else {get(page)?};
+        ensure!(data["projectId"]==state["projectId"] && data["target"]==state["target"]
+            && data["snapshot"]==state["snapshot"] && (page==0 || data["page"]==page));
+        for row in data["runs"].as_array().context("missing workflow page")? {
+            if row["paused"]==false && row["running"].as_u64().context("running count")?>0 {
+                result.push((page,row.clone()));
+            }
+        }
+        if expected==Some(result.len() as u64) {break;}
+    }
+    ensure!(expected.is_none() || expected==Some(result.len() as u64),"Desktop activity changed");
+    Ok(result)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
-    let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+    let session_epoch = epoch();
     let root = &engine.paths.root;
     let (a, p) = binding(root).context("no project")?;
     let (token, _) = authorize(None, false)?;
     let session = || -> Result<()> {
-        ensure!(!engine.draining() && binding(root) == Some((a.clone(), p.clone())));
+        ensure!(epoch()==session_epoch && !engine.draining() && binding(root) == Some((a.clone(), p.clone())));
         Ok(())
     };
     let mut me = call(&token, "me", None)?;
@@ -648,7 +706,8 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
         .iter()
         .any(|d| d["current"] == true)
     {
-        call(&token, "devices", Some(json!({"name":"MAGS desktop"})))?;
+        session()?;
+        call(&token, "devices", Some(json!({"name":desktop_label()})))?;
         me = call(&token,"me",None)?;
         check_project(&me,&a,&p)?;
     }
@@ -667,53 +726,103 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     let configured=engine.project_auto_enabled();
     let automatic=||engine.db.meta_get("account-auto-hold").map(|v|configured && v.as_deref()!=Some("yes"));
     let mut body = json!({"op":"publish","target":target,"revision":state["revision"],"auto":automatic()?,"autoCapable":configured});
-    let req = &state["request"];
     let held = studio_core::config::account_migration_held(root);
-    if !held && state["current"] == true && state["online"] == true && req["state"] == "waiting" {
-        let take = |key: &str| -> Result<String> {
-            Ok(req[key].as_str().context("invalid command")?.into())
-        };
-        let id = take("id")?;
-        let op = take("op")?;
-        let idea = take("idea")?;
-        let stamp = take("stamp")?;
-        ensure!(
-            Uuid::parse_str(&id)?.to_string() == id
-                && matches!(op.as_str(), "pause-workflow" | "resume-workflow" | "pause-auto" | "resume-auto")
-        );
-        ensure!(req["expires"].as_i64().unwrap_or(0) > studio_core::db::now_ms() / 1000);
-        session()?;
-        if matches!(op.as_str(),"pause-auto"|"resume-auto"){
-            ensure!(idea=="automation" && configured);
-            engine.db.meta_set("account-auto-hold", if op=="pause-auto" {"yes"} else {"no"})?;
-            body["receipt"]=json!(id);
-            body["state"]=json!("started");
+    let modern = state["protocol"] == 2;
+    let mut receipts = vec![];
+    if !held && state["current"] == true && state["online"] == true {
+        let mut grant_deadline=None;
+        let requests = if modern {
+            let ids: Vec<_> = state["commands"].as_array().context("commands")?.iter()
+                .map(|r|r["id"].clone()).take(16).collect();
+            if ids.is_empty() { vec![] } else {
+                session()?;
+                let asked=Instant::now();
+                let auth=call(&token,&path,Some(json!({"op":"authorize","target":target,
+                    "revision":state["revision"],"ids":ids})))?;
+                ensure!(auth["projectId"]==p && auth["target"]==target && auth["revision"]==state["revision"]);
+                let commands=auth["commands"].as_array().context("invalid commands")?;
+                if !commands.is_empty() {
+                    let clock=auth["serverTime"].as_u64().context("server time")?;
+                    let until=auth["authorizedUntil"].as_u64().context("authorization expiry")?;
+                    ensure!(until>clock && until-clock<=20);
+                    // Include request transit time. A slow response cannot extend authority.
+                    grant_deadline=Some(asked + Duration::from_secs(until-clock));
+                }
+                commands.clone()
+            }
+        } else if state["request"]["state"]=="waiting" {
+            vec![state["request"].clone()]
+        } else { vec![] };
+        for req in requests {
+            let id=field(&req,"id")?;
+            let op=field(&req,"op")?;
+            let idea=field(&req,"idea")?;
+            let stamp=field(&req,"stamp")?;
+            ensure!(Uuid::parse_str(&id)?.to_string()==id && req["state"]=="waiting"
+                && matches!(op.as_str(),"pause-workflow"|"resume-workflow"|"pause-auto"|"resume-auto"));
+            if let Some(limit)=grant_deadline {
+                if Instant::now()>=limit {break;}
+            } else if req["expires"].as_i64().unwrap_or(0)<=studio_core::db::now_ms()/1000 { continue; }
+            session()?;
+            ensure!(!studio_core::config::account_migration_held(root));
+            let local = if req["scoped"]==true {
+                ensure!(req["writer"]==target);
+                let hash=Sha256::digest(format!("studio-v2/{a}/{p}/{target}/{id}").as_bytes());
+                Uuid::from_slice(&hash[..16])?.to_string()
+            } else {id.clone()};
+            let ticket=format!("mags-desktop-run:{local}");
+            let result=if matches!(op.as_str(),"pause-auto"|"resume-auto") {
+                ensure!(idea=="automation");
+                if !configured {"stale".into()} else {engine.db.account_auto_request(&ticket,op=="pause-auto")?}
+            } else {
+                let apply=rt.block_on(engine.clone().companion_request(local,op,String::new(),idea,stamp));
+                // A recorded failure must be acknowledged as well. Database
+                // failures before a receipt exists remain retryable.
+                if let Some(status)=engine.db.meta_get(&ticket)? {status} else {
+                    apply?;
+                    "failed".to_owned()
+                }
+            };
+            ensure!(matches!(result.as_str(),"started"|"stale"|"failed"));
+            receipts.push(json!({"id":id,"state":result}));
+        }
+        if !receipts.is_empty() {
             body["auto"]=json!(automatic()?);
-        }else{
-        rt.block_on(
-            engine
-                .clone()
-                .companion_request(id.clone(), op, String::new(), idea, stamp),
-        )?;
-        body["receipt"] = json!(id);
-        body["state"] = json!(engine
-            .db
-            .meta_get(&format!("mags-desktop-run:{id}"))?
-            .unwrap_or_else(|| "failed".into()));
+            if modern {body["receipts"]=json!(receipts);}
+            else {
+                body["receipt"]=receipts[0]["id"].clone();
+                body["state"]=receipts[0]["state"].clone();
+            }
         }
     }
     let mut rows = engine.db.account_activity()?;
     if held {
-        for row in &mut rows {
-            row["controllable"] = json!(false);
-        }
+        for row in &mut rows { row["controllable"] = json!(false); }
     }
-    let runs = json!(rows);
+    // A bounded legacy page still leads with active workflows. Upgraded
+    // services stage unchanged archive pages once and atomically swap the head.
+    let page_size=if modern {100} else {200};
+    let runs=json!(&rows[..rows.len().min(page_size)]);
+    if modern {
+        let mut pages=vec![];
+        for chunk in rows.chunks(page_size).skip(1) {
+            let digest=activity_page_digest(chunk)?;
+            let exists=state["pages"].as_array().is_some_and(|p|p.iter().any(|h|*h==digest));
+            if state["refreshPages"]==true || !exists {
+                session()?;
+                let answer=call(&token,&path,Some(json!({"op":"stage","target":target,"runs":chunk})))?;
+                ensure!(answer["digest"]==digest,"Mismatched activity page");
+            }
+            pages.push(digest);
+        }
+        body["pages"]=json!(pages);
+    }
     if state["current"] == true
         && state["online"] == true
         && state["auto"]==body["auto"] && state["autoCapable"]==body["autoCapable"]
         && state["runs"] == runs
-        && body.get("receipt").is_none()
+        && (!modern || (state["pages"]==body["pages"] && state["refreshPages"]!=true))
+        && receipts.is_empty()
         && state["saved"].as_i64().unwrap_or(0) > studio_core::db::now_ms() / 1000 - 38
     {
         return Ok(());
@@ -722,15 +831,30 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     session()?;
     let result = call(&token, &path, Some(body))?;
     ensure!(result["current"] == true && result["projectId"] == p);
+    if modern {
+        ensure!(result["target"]==target && result["total"].as_u64()==Some(rows.len() as u64));
+    }
     Ok(())
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn sync(_: Engine, _: tokio::runtime::Handle) -> Result<()> {
     bail!("unsupported platform")
 }
 #[cfg(test)]
 mod project_tests {
     use super::*;
+    #[test]
+    fn compact_pagination_checks_digests_and_scope(){
+        let page=json!([{"title":"Dôme ▸ studio","idea":"m-27","paused":false,"total":4}]);
+        assert_eq!(activity_page_digest(page.as_array().unwrap()).unwrap(),"e449dbaaf489656c41dfc9c24a8b503da08240e8ee87060957aa0b2e490a941d");
+        let base=json!({"protocol":2,"active":1,"complete":true,"runs":[],"pagesCount":1,"projectId":"a","target":"t","snapshot":"x"});
+        let server=json!({"projectId":"a","target":"t","snapshot":"x","page":1,"runs":[{"running":1,"paused":false}]});
+        let rows=active_rows(&base, |_| Ok(server.clone())).unwrap();
+        assert_eq!(rows.len(),1);
+        let mut other=server.clone();other["target"]=json!("stale");
+        assert!(active_rows(&base, |_| Ok(other.clone())).is_err());
+    }
+
     #[test]
     fn selected_project_uses_subject_and_id_not_name() {
         let id = Uuid::new_v4().to_string();
@@ -746,9 +870,9 @@ mod project_tests {
     }
 }
 
-#[cfg(target_os="macos")]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn inventory(roots:&[std::path::PathBuf])->Result<Vec<std::path::PathBuf>>{
-    let _guard=GUARD.lock().map_err(|_|anyhow::anyhow!("locked"))?;
+    let session_epoch = epoch();
     let (token,_)=authorize(None,false)?;
     let me=call(&token,"me",None)?;
     let owner=me["accountId"].as_str().context("account")?;
@@ -762,11 +886,22 @@ pub(super) fn inventory(roots:&[std::path::PathBuf])->Result<Vec<std::path::Path
         ids.push(p);
         local.push(root.clone());
     }
-    let label=std::process::Command::new("/usr/sbin/scutil").args(["--get","ComputerName"]).output().ok()
-        .filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).trim().chars().take(80).collect::<String>())
-        .filter(|s|!s.is_empty()).unwrap_or_else(||"Mac".into());
+    ensure!(session_epoch == epoch());
+    let label=desktop_label();
     call(&token,"devices",Some(json!({"name":label,"localProjects":ids})))?;
     Ok(local)
+}
+
+fn desktop_label() -> String {
+    #[cfg(target_os="macos")]
+    let candidate=std::process::Command::new("/usr/sbin/scutil").args(["--get","ComputerName"]).output().ok()
+        .filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).into_owned());
+    #[cfg(windows)]
+    let candidate=std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(any(windows, target_os="macos")))]
+    let candidate=std::fs::read_to_string("/etc/hostname").ok();
+    candidate.map(|s|s.trim().chars().filter(|c|!c.is_control()).take(80).collect::<String>())
+        .filter(|s|!s.is_empty()).unwrap_or_else(||format!("MAGS {}",std::env::consts::OS))
 }
 
 #[derive(Clone)]
@@ -775,9 +910,10 @@ pub struct OtherRun {
     pub project: String,
     pub target: String,
     pub task: Option<(String, String)>,
+    page: u64,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn competing_work(
     current: &(String, String),
     siblings: &[String],
@@ -785,6 +921,7 @@ pub fn competing_work(
 ) -> Result<Vec<OtherRun>> {
     // Release the credential lock before waiting. Another scheduler may be
     // running on this very process and needs the same lock to acknowledge.
+    let session_epoch=epoch();
     let token = {
         let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
         authorize(None, false)?.0
@@ -806,7 +943,9 @@ pub fn competing_work(
             request["op"] = json!("pause-workflow");
             request["idea"] = json!(id);
             request["stamp"] = json!(stamp);
+            request["page"]=json!(other.page);
         }
+        ensure!(epoch()==session_epoch);
         let mut reply = call(&token, &format!("projects/{}/studio",other.project),Some(request))?;
         let start = Instant::now();
         loop {
@@ -815,7 +954,9 @@ pub fn competing_work(
             if receipt["state"] == "started" { break; }
             ensure!(receipt["state"] == "waiting");
             std::thread::sleep(Duration::from_secs(2));
-            reply = inspect(&other.project)?;
+            ensure!(epoch()==session_epoch);
+            reply=call(&token,&format!("projects/{}/studio",other.project),
+                Some(json!({"op":"inspect","target":target,"requestId":ticket})))?;
         }
     }
     let mut out = Vec::new();
@@ -829,17 +970,24 @@ pub fn competing_work(
             continue;
         }
         ensure!(state["current"] == true && state["projectId"] == p.id);
-        let describe = |name, task| OtherRun {name, project:p.id.clone(), target:target.into(), task};
-        if state["auto"] == true { out.push(describe(format!("{} · Auto",p.name),None)); }
-        for r in state["runs"].as_array().context("runs")? {
-            if r["paused"] == true || r["running"].as_u64().unwrap_or(0)==0 { continue; }
-            out.push(describe(format!("{} · {}",p.name,field(r,"title")?),Some((field(r,"idea")?,field(r,"stamp")?))));
+        ensure!(epoch()==session_epoch);
+        let describe = |name, task, page| OtherRun {name, project:p.id.clone(), target:target.into(), task, page};
+        if state["auto"] == true { out.push(describe(format!("{} · Auto",p.name),None,0)); }
+        let rows=active_rows(&state,|page| {
+            ensure!(epoch()==session_epoch);
+            call(&token,&format!("projects/{}/studio",p.id),Some(json!({
+                "op":"page","target":target,"snapshot":state["snapshot"],"page":page
+            })))
+        })?;
+        for (page,r) in rows {
+            out.push(describe(format!("{} · {}",p.name,field(&r,"title")?),Some((field(&r,"idea")?,field(&r,"stamp")?)),page));
         }
     }
+    ensure!(epoch()==session_epoch);
     Ok(out)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn competing_work(_: &(String,String), _: &[String], _: &[OtherRun]) -> Result<Vec<OtherRun>> {
     bail!("unsupported platform")
 }

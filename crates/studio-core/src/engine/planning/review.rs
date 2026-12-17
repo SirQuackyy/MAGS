@@ -258,7 +258,7 @@ impl Studio {
                     session = Some(self.new_session(spec).await?);
                 }
                 let prompt=format!("{}\n{context}\nPreserve the requested scope, prerequisite IDs, verification obligations and constraints. Resolve actionable feedback in the plan. Do not relabel, remove tests or move requirements to bypass a gate.",blueprint::drafting_prompt(&row.prompt,c.kind,&suggested,&row.constraints,previous.as_ref()));
-                match crate::codex::agent::with_capacity(permit,self.draft(session.as_mut().unwrap(), &prompt, &ctl)).await {
+                match crate::codex::agent::with_capacity(permit,self.draft(session.as_mut().unwrap(), &prompt, &row.prompt, &ctl)).await {
                     Ok(bp) => bp,
                     Err(e) if best.is_some() => {
                         self.log(Level::Warn, "blueprint", format!("Revision stopped: {e:#}"));

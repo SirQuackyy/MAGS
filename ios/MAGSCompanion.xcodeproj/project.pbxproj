@@ -24,6 +24,7 @@
 		949997FEFC2863E95BD30ED9 /* Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72F84C66C53DA157364F54E /* Review.swift */; };
 		A198F4BDDEAFE92FC6F252D0 /* CodeChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47EB5C8FD12F686F3A84BBCE /* CodeChanges.swift */; };
 		A5E94225E3DA2CBDBCB252D9 /* LiveWorkflows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */; };
+		79C3BEDCEDE046EE92A0816D /* JobRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DB622BB28448E48F803779 /* JobRecovery.swift */; };
 		ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7080A54D93F8B757192AC6B0 /* Transport.swift */; };
 		B06709C09B063094FCC6A40D /* LevelLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4441B88015CC39D7DD238B8E /* LevelLab.swift */; };
 		BBA58014629AD95339195927 /* EditorChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E683FFB0C547D9797AD9416 /* EditorChrome.swift */; };
@@ -43,6 +44,7 @@
 /* Begin PBXFileReference section */
 		0A3D133FCD674071C8E24ADC /* CodeDiff.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = CodeDiff.html; sourceTree = "<group>"; };
 		0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWorkflows.swift; sourceTree = "<group>"; };
+		C7DB622BB28448E48F803779 /* JobRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobRecovery.swift; sourceTree = "<group>"; };
 		15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLibrary.swift; sourceTree = "<group>"; };
 		1FF92D5114DE905323668C58 /* ArtifactPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactPreview.swift; sourceTree = "<group>"; };
 		2265C2F75C9B27D699A3B8B3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -96,6 +98,7 @@
 				5417498ACE7E7D80027DBAB4 /* Level.swift */,
 				4441B88015CC39D7DD238B8E /* LevelLab.swift */,
 				0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */,
+				C7DB622BB28448E48F803779 /* JobRecovery.swift */,
 				87AB219C52713AEA7DD61E41 /* Notifications.swift */,
 				9B407F5842AE663F33B7EC00 /* Playtest.swift */,
 				40310AD0AFF98F62ADF05192 /* Project.swift */,
@@ -253,6 +256,7 @@
 				112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */,
 				B06709C09B063094FCC6A40D /* LevelLab.swift in Sources */,
 				A5E94225E3DA2CBDBCB252D9 /* LiveWorkflows.swift in Sources */,
+				79C3BEDCEDE046EE92A0816D /* JobRecovery.swift in Sources */,
 				1C48A0F1E3D7A759F25CFEE6 /* Notifications.swift in Sources */,
 				4A4F961903B82279E00C08B0 /* Playtest.swift in Sources */,
 				33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */,

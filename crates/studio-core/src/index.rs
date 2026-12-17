@@ -3,6 +3,7 @@
 //! Stored in `.gamedev-studio/index.db`, rebuilt incrementally by mtime.
 
 mod bindings;
+pub(crate) mod context;
 pub use bindings::Binding;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};

@@ -96,7 +96,8 @@ impl Studio {
         &self,
         id: &str,
         task: &str,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        shape: &str,
+    ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit,crate::db::scheduler::Version)>> {
         let permit = self.parallel.clone().acquire_owned();
         tokio::pin!(permit);
         loop {
@@ -105,7 +106,8 @@ impl Studio {
                 _=self.wake.notified()=>None,
                 _=tokio::time::sleep(Duration::from_secs(2))=>None,
             };
-            if self
+            let view = if ready.is_some() { Some(self.db.scheduler_view(id)?) } else { None };
+            if !self.session_ready() || self.storage_low.load(std::sync::atomic::Ordering::Acquire) || self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)
                 || self.draining()
@@ -120,9 +122,11 @@ impl Studio {
             {
                 return Ok(None);
             }
-            if let Some(lease) = ready {
-                let dag = self.load_dag(id)?;
-                let (satisfied, _) = self.satisfied_assets(id)?;
+            if let (Some(lease), Some(view)) = (ready,view) {
+                // A structurally changed node must be offered to admission
+                // again with current resource claims, even if its ID survived.
+                if view.version.shape != shape || view.held || view.cancelled || !view.approved { return Ok(None); }
+                let satisfied = self.scheduler_assets(id, &view)?;
                 let running = self
                     .running
                     .lock()
@@ -130,12 +134,8 @@ impl Studio {
                     .filter(|(idea, _)| idea == id)
                     .map(|(_, key)| key.clone())
                     .collect();
-                if dag
-                    .ready_workers(&satisfied, &running)
-                    .iter()
-                    .any(|key| key == task)
-                {
-                    return Ok(Some(lease));
+                if view.dag.ready_worker(task,&satisfied,&running) {
+                    return Ok(Some((lease,view.version)));
                 }
                 return Ok(None);
             }
@@ -182,6 +182,45 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::worktree::tests::init_repo;
+    #[test]
+    fn scheduler_claim_fences_idle_sessions_on_wake_and_clock_rollback() {
+        let state=AdmissionSession::Verified(120_000);
+        assert!(state.current(120_000));
+        assert!(state.current(209_999));
+        for now in [119_999,210_000,i64::MAX] { assert!(!state.current(now)); }
+        assert!(!AdmissionSession::Disconnected.current(120_001));
+        assert!(AdmissionSession::Local.current(i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn scheduler_disconnection_and_low_disk_park_only_new_claims() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id=s.db.create_idea("gate","fixture","feature",None)?;
+        s.db.set_gate(&id,GateState::Approved)?;
+        let mut n=blueprint::quick_edit_blueprint("edit").to_dag()?.nodes().next().unwrap().clone();
+        n.deps.clear();
+        s.db.upsert_tasks(&id,&[n.clone()])?;
+        let view=s.db.scheduler_view(&id)?;
+        let try_claim=||s.wait_worker(&id,&n.id,&view.version.shape);
+        s.set_session_ready(false);
+        assert!(try_claim().await?.is_none());
+        s.set_session_ready(true);
+        s.storage_low.store(true,std::sync::atomic::Ordering::Release);
+        assert!(try_claim().await?.is_none());
+        s.storage_low.store(false,std::sync::atomic::Ordering::Release);
+        s.use_local_session();
+        let (permit,current)=try_claim().await?.expect("verified opportunity");
+        s.db.meta_set(&format!("mags-pause:{id}/{}",n.id),"1")?;
+        assert!(!s.db.reserve_version(&id,&n.id,&current)?);
+        drop(permit);
+        let after=s.db.tasks(&id)?;
+        assert_eq!(after[0].0.status,n.status);
+        assert_eq!(after[0].0.attempts,n.attempts);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn asset_holds_and_resource_backoff_yield_the_workflow_slot() -> Result<()> {
         let dir = init_repo();

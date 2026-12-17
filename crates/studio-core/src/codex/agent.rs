@@ -129,6 +129,7 @@ impl AgentSpec {
                 key("env"),
                 json!({
                     "STUDIO_AGENT_ROLE": self.role.dir(),
+                    "STUDIO_TASK_ID": self.task.clone().unwrap_or_default(),
                     "STUDIO_IDEA_ID": self.idea.clone().unwrap_or_default(),
                     "STUDIO_WORKTREE": self.cwd,
                     "STUDIO_PROJECT_ROOT": m.project_root,

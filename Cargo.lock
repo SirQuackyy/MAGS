@@ -6280,6 +6280,7 @@ dependencies = [
  "libc",
  "parking_lot 0.13.0",
  "regex",
+ "ring",
  "roxmltree",
  "rusqlite",
  "rustls",

@@ -318,9 +318,7 @@ private struct AgentConfirmation: View {
             else {throw Issue.stale}
             var entries=[RunnerConflict]()
             for copy in runner.copies where copy.project != request.profile.projectID && copy.live {
-                let status=try await account.projectRequest(copy.project,owner,"studio",["target":runner.id,"op":"inspect"])
-                if status["online"] as? Bool != true {continue}
-                let runs=(status["runs"] as? [[String:Any]] ?? []).filter{($0["running"] as? Int ?? 0)>0 && $0["paused"] as? Bool != true}
+                let (status,runs)=try await account.studioActivity(copy.project,owner,runner.id)
                 if status["auto"] as? Bool==true || !runs.isEmpty {
                     entries.append(RunnerConflict(project:copy.project,owner:owner,target:runner.id,auto:status["auto"] as? Bool==true,runs:runs))
                 }
@@ -338,7 +336,9 @@ private struct AgentConfirmation: View {
                 for run in row.runs {try await row.change(account,"pause-workflow",run)}
             }
             await check()
-        } catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
+        } catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
+          catch Issue.conflict {issue="A workflow changed on the desktop. Check again before pausing it."}
+          catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
     }
 
     let request: AgentRequest
@@ -453,24 +453,7 @@ private struct RunnerConflict:Identifiable {
     let runs:[[String:Any]]
     var id:String {project}
     @MainActor func change(_ account:AccountCloud,_ op:String,_ run:[String:Any]?=nil) async throws {
-        let ticket=UUID().uuidString.lowercased()
-        let info=["op":"inspect","target":target]
-        let view=try await account.projectRequest(project,owner,"studio",info)
-        guard view["online"] as? Bool==true,let revision=view["revision"] as? Int else{throw Issue.stale}
-        var request:[String:Any]=["op":op,"target":target,"revision":revision,"requestId":ticket]
-        if let run {
-            guard let id=run["idea"] as? String,let hash=run["stamp"] as? String,run["controllable"] as? Bool==true else{throw Issue.stale}
-            request["idea"]=id;request["stamp"]=hash
-        }
-        var answer=try await account.projectRequest(project,owner,"studio",request)
-        for _ in 0..<30 {
-            guard let receipt=answer["request"] as? [String:Any],receipt["id"] as? String==ticket else{throw Issue.stale}
-            if receipt["state"] as? String=="started" {return}
-            guard receipt["state"] as? String=="waiting" else{throw Issue.stale}
-            try await Task.sleep(for:.seconds(2))
-            answer=try await account.projectRequest(project,owner,"studio",info)
-        }
-        throw Issue.stale
+        try await account.studioChange(project,owner,target,op,run)
     }
 }
 struct AutomationHold:View {

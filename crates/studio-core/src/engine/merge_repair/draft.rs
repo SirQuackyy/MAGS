@@ -784,12 +784,8 @@ impl Studio {
         // The accepted backup has changed the status of the checkout. Bind
         // the original file set to the current task, role and project refs.
         let pins = || -> Result<()> {
-            let value = digest(&serde_json::to_string(&(
-                &plan.binding,
-                self.phone_pin(idea)?,
-                self.reviewed_heads(idea)?,
-                plan.original_files(),
-            ))?);
+            ensure!(plan.id == idea, "Repair belongs to a different workflow");
+            let value = self.repair_snapshot(&plan, &self.reviewed_heads(idea)?)?;
             ensure!(
                 plan.snapshot == value,
                 "Project or task branches changed during review"
@@ -980,6 +976,14 @@ mod tests {
         s.executing.lock().insert(id.clone());
         assert!(s.authorize_auto(&plan).is_err());
         s.cfg.write().autopilot.auto_resolve_conflicts = true;
+        // Changing consent invalidates the old proposal. It cannot be
+        // applied automatically without rechecking the current policy.
+        let mut current = s.scan_repair(&id).unwrap();
+        assert_ne!(current.snapshot, plan.snapshot);
+        assert!(s.clone().perform_repair(&plan, "repair-apply", None, "", true).await.is_err());
+        s.materialize(&mut current, decision(false), vec![]).unwrap();
+        s.save_repair(&current).unwrap();
+        let mut plan = current;
         s.authorize_auto(&plan).unwrap();
         std::fs::create_dir_all(s.paths.root.join("ProjectSettings")).unwrap();
         assert!(s.authorize_auto(&plan).is_err());

@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-pub(super) type Notes = BTreeMap<&'static str, Entity<TextInput>>;
+pub(super) type Notes = BTreeMap<uuid::Uuid, Entity<TextInput>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Sections {
@@ -182,17 +182,9 @@ pub(super) fn related(t: Tab) -> Option<[Tab; 2]> {
 }
 
 impl StudioApp {
-    pub(super) fn toggle_module(&mut self, t: Tab) {
-        // Keep a removed step's instructions until the draft is sent or queued.
-        // Only selected steps contribute to draft_request.
-        self.nav.modules.toggle(t);
-    }
-
     pub(super) fn draft_request(&self, goal: &str, cx: &Context<Self>) -> String {
-        self.nav.modules.with_notes(goal, |tab| {
-            self.nav
-                .notes
-                .get(meta(tab).id)
+        self.nav.modules.draft(goal, |entry| {
+            self.nav.notes.get(&entry.id)
                 .map(|field| field.read(cx).text.clone())
                 .unwrap_or_default()
         })
@@ -257,7 +249,7 @@ impl StudioApp {
         let t = self.tab;
         let related = related(t)?;
         let steps = self.nav.modules.steps();
-        let position = steps.iter().position(|step| *step == t);
+        let position = self.nav.modules.focused(t);
         let mut links = div().flex().items_center().flex_wrap().gap_2();
         let jump = |target: Tab, label: String, cx: &mut Context<Self>| {
             button(
@@ -284,6 +276,7 @@ impl StudioApp {
             .border_color(rgb(BORDER))
             .bg(rgb(RAIL));
         if let Some(i) = position {
+            let id=steps[i].id;
             links = links.child(div().text_xs().text_color(rgb(ACCENT)).child(format!(
                 "Step {} of {}",
                 i + 1,
@@ -291,13 +284,13 @@ impl StudioApp {
             )));
             if i > 0 {
                 links = links.child(jump(
-                    steps[i - 1],
-                    format!("‹  {}", meta(steps[i - 1]).label),
+                    steps[i - 1].tab,
+                    format!("‹  {}", meta(steps[i - 1].tab).label),
                     cx,
                 ));
             }
             if let Some(next) = steps.get(i + 1) {
-                links = links.child(jump(*next, format!("{}  ›", meta(*next).label), cx));
+                links = links.child(jump(next.tab, format!("{}  ›", meta(next.tab).label), cx));
             }
             links = links.child(jump(Tab::Tools, "Edit steps".into(), cx));
             if let Some(action) = path::handoff(t) {
@@ -312,7 +305,7 @@ impl StudioApp {
                 links = links.child(
                     button("desk-attach", "Copy settings to step", MUTED).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            if let Some(field) = this.nav.notes.get(meta(t).id) {
+                            if let Some(field) = this.nav.notes.get(&id) {
                                 field.update(cx, |input, cx| {
                                     if !input.text.ends_with(&snapshot) {
                                         if !input.text.is_empty() {
@@ -330,7 +323,7 @@ impl StudioApp {
             let input = self
                 .nav
                 .notes
-                .entry(meta(t).id)
+                .entry(id)
                 .or_insert_with(|| {
                     cx.new(|cx| {
                         TextInput::new(

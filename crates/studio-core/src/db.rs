@@ -3,6 +3,7 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod pause;
+pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;
 pub use reconcile::Reconciliation;
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     label TEXT NOT NULL, worktree TEXT NOT NULL, ref_name TEXT NOT NULL, commit_oid TEXT NOT NULL,
     thread_id TEXT, next_turn_id TEXT, state TEXT NOT NULL, created_ms INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS checkpoint_history ON checkpoints(idea_id,task_id,step DESC);
 CREATE TABLE IF NOT EXISTS review_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id TEXT NOT NULL, asset_id TEXT, kind TEXT NOT NULL,
     role TEXT NOT NULL, worktree TEXT NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL,
@@ -68,6 +70,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, task_id TEXT, role TEXT,
     kind TEXT NOT NULL, value REAL, data TEXT
 );
+CREATE INDEX IF NOT EXISTS telemetry_by_kind_time ON telemetry(kind,ts_ms,value);
 CREATE TABLE IF NOT EXISTS progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, role TEXT NOT NULL, idea_id TEXT,
     message TEXT NOT NULL, percent INTEGER
@@ -121,6 +124,8 @@ CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    pub(crate) retrieval: Arc<crate::coordination::knowledge::Cache>,
+    pub(crate) scheduler: Arc<Mutex<scheduler::Cache>>,
     path: PathBuf,
 }
 
@@ -271,6 +276,22 @@ fn json_parse<T: for<'de> Deserialize<'de>>(s: &str) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
 }
 
+fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskNode> {
+    let role: String = r.get(1)?;
+    Ok(TaskNode {
+        id: r.get(0)?,
+        role: role.parse().map_err(|e: String| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
+        })?,
+        title: r.get(2)?,
+        detail: r.get(3)?,
+        deps: json_parse(&r.get::<_, String>(4)?)?,
+        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
+        status: enum_parse(&r.get::<_, String>(6)?)?,
+        attempts: r.get(7)?,
+    })
+}
+
 impl Db {
     /// Open (or create) `<project>/.gamedev-studio/studio.db` in WAL mode.
     pub fn open(path: &Path) -> Result<Self> {
@@ -284,14 +305,32 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
+        conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
+    }
+
+    /// Inspect a project owned by another process without provisioning,
+    /// migrating, checkpointing or changing its journal mode.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("opening existing project {}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_millis(150))?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        conn.pragma_update(None, "trusted_schema", "OFF")?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            retrieval: Arc::default(),
+            scheduler: Arc::default(),
+            path: path.to_path_buf(),
+        })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: PathBuf::from(":memory:") })
+        conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
     pub fn path(&self) -> &Path {
@@ -610,20 +649,8 @@ impl Db {
                 "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
             )?;
             let rows = st.query_map([idea], |r| {
-                let role: String = r.get(1)?;
                 Ok((
-                    TaskNode {
-                        id: r.get(0)?,
-                        role: role.parse().map_err(|e: String| {
-                            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
-                        })?,
-                        title: r.get(2)?,
-                        detail: r.get(3)?,
-                        deps: json_parse(&r.get::<_, String>(4)?)?,
-                        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
-                        status: enum_parse(&r.get::<_, String>(6)?)?,
-                        attempts: r.get(7)?,
-                    },
+                    task_from_row(r)?,
                     r.get(8)?,
                     r.get(9)?,
                 ))

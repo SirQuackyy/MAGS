@@ -406,6 +406,7 @@ struct Account:View {
                 Section("Connection"){
                     LabeledContent("Workspace",value:s.projectName)
                     WorkspaceSwitcherButton()
+                    JobRecoveryLink()
                     NavigationLink { List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices") } label:{ DesktopStatusLine() }
                     if let base=s.space {
                         NavigationLink { RepositoryPanel(scope:base.scope) } label:{Label("Repository and branches",systemImage:"arrow.triangle.branch")}

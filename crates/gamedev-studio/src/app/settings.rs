@@ -23,11 +23,18 @@ struct Connection {
     cloud_edit: Option<serde_json::Value>,
     cloud_error: bool,
     connected: bool,
+    adapter_unavailable: bool,
     resume_checked: bool,
     watch_open: bool,
-    #[cfg(target_os="macos")]
+    verification: Option<std::time::SystemTime>,
+    owner: Option<(String,String)>,
+    owner_epoch: u64,
+    probe: Option<uuid::Uuid>,
+    adapter_id: Option<uuid::Uuid>,
+    last_tick: Option<std::time::SystemTime>,
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
     companion_open: bool,
-    #[cfg(target_os="macos")]
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
     companion_retry: Option<std::time::Instant>,
     disconnected: bool,
     retry_at: Option<std::time::SystemTime>,
@@ -87,7 +94,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_FIRST_PAIR" => warn("Pairing stopped before file transfer. Open a new empty project folder for this cloud workspace, or pair this folder with a new workspace of its own."),
         "MAGS_LOCKED" => warn("The project’s pairing file belongs to a different workspace or could not be verified. Open the folder linked to the intended workspace."),
         "MAGS_INVALID_PAIR" => warn("Check the saved folder, account and branch before reconnecting."),
-        "MAGS_RESUME_UNAVAILABLE" => warn("Unlock the Mac Keychain to keep this project signed in after relaunch."),
+        "MAGS_RESUME_UNAVAILABLE" => warn("Unlock your desktop credential store to reconnect after relaunch."),
         "MAGS_MISMATCH" => warn("This folder already has a different pairing. Use its original name."),
         "MAGS_STORAGE_UNAVAILABLE" => warn("Signed in. Git storage for this workspace is unavailable. Check the gateway’s GitHub connection, then retry pairing."),
         "MAGS_SIGNIN_FAILED" => warn("Sign-in did not finish. Retry and complete the browser sign-in for this service account."),
@@ -157,7 +164,7 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 }
 
 impl SettingsForm {
-    pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
+    pub fn new(cfg: &StudioConfig, sessions: &SessionPool, cx: &mut Context<StudioApp>) -> Self {
         Self {
             email:input(cx,"Email",String::new()),
             password:cx.new(|cx|TextInput::new(cx,"Password",false).masked()),
@@ -168,7 +175,7 @@ impl SettingsForm {
             cloud_model: input(cx, "Cloud model ID", String::new()),
             local_model: input(cx, "Local model ID or default", String::new()),
             synced: crate::backend::preferences::values(cfg),
-            connections: Default::default(),
+            connections: sessions.0.clone(),
             unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
             parallel: input(cx, "Max agents running at once", cfg.harness.max_parallel_agents.to_string()),
@@ -208,12 +215,7 @@ impl StudioApp {
             self.settings.attempted=true;
             if std::env::var_os("MAGS_CHECK_DRAW").is_none(){self.account_action(account::Action::Resume,cx);}
         }
-        if !self.settings.account.signed_in || self.settings.account_busy{return}
-        let host=SessionHost{backend:self.backend.clone(),connections:self.settings.connections.clone()};
-        // A tab switch must never disconnect another loaded project.
-        for (root, studio, _, _) in self.backend.engines.loaded(){
-            if !studio.draining(){host.tick(&root)}
-        }
+        // The host owns synchronization, including when no window renders.
     }
     pub(super) fn sync_label(&self)->String{
         if !self.settings.account.signed_in{return "Sign in".into()}
@@ -223,6 +225,7 @@ impl StudioApp {
             let map=self.settings.connections.lock().unwrap();
             let state=map.get(&studio.paths.root);
             if state.is_some_and(|s|s.retry_at.is_some()&&!s.connected){return "Offline · retrying".into()}
+            if state.is_some_and(|s|s.connected && s.adapter_unavailable){return "Status only · adapter unavailable".into()}
             if state.is_some_and(|s|s.connected){
                 if let Some(p)=self.settings.account.projects.iter().find(|p|p.id==id){return format!("Synced · {}",p.name.chars().take(20).collect::<String>())}
             }
@@ -280,6 +283,9 @@ impl StudioApp {
                 let s=&mut app.settings;
                 s.account_busy=false;
                 if signing_out {
+                    for (root,engine,_,_) in app.backend.engines.loaded(){
+                        if account::has_binding(&root){engine.set_session_ready(false);}
+                    }
                     s.account=Default::default();s.pending_create=None;s.connections.lock().unwrap().clear();
                     for field in [&s.cloud_model,&s.local_model,&s.account_name] {
                         field.update(cx,|t,cx|{t.text.clear();cx.notify()});
@@ -345,7 +351,12 @@ impl StudioApp {
                             row=row.child(button(("account-bind",i as u64),caption,if linked{MUTED}else{ACCENT}).on_click(cx.listener(move |this,_,_,cx|{
                                 if this.settings.account_busy || this.settings.account.owner!=owner || this.settings.account.selected.as_ref()!=Some(&id) || !this.backend.studio().is_some_and(|s|s.paths.root==root){return}
                                 let result=if linked{account::unbind(&root,&owner,&id)}else{account::bind(&root,&owner,&id)};
-                                this.settings.connections.lock().unwrap().remove(&root);
+                                if result.is_ok(){
+                                    this.settings.connections.lock().unwrap().remove(&root);
+                                    if let Some(engine)=this.backend.engines.get(&root){
+                                        if linked {engine.use_local_session();} else {engine.set_session_ready(false);}
+                                    }
+                                }
                                 this.settings.account_note=if result.is_err(){"Could not change this folder connection. Refresh first."}else if linked{"Disconnected. Local files are unchanged."}else{"Connecting your workflow history…"}.into();
                                 cx.notify()
                             })));
@@ -679,20 +690,46 @@ impl StudioApp {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SessionPool(Connections);
+impl SessionPool {
+    pub(crate) fn connected(&self,root:&std::path::Path)->bool {
+        self.0.lock().is_ok_and(|map|map.get(root).is_some_and(|v|v.connected))
+    }
+    pub(crate) fn start(backend:&std::sync::Arc<crate::backend::Backend>){
+        let weak=std::sync::Arc::downgrade(backend);
+        backend.rt.spawn(async move {
+            loop {
+                {
+                    let Some(b)=weak.upgrade() else {return};
+                    let host=SessionHost{backend:b.clone(),connections:b.sessions.0.clone()};
+                    let loaded=b.engines.loaded();
+                    for (root,studio,_,_) in &loaded {
+                        if !studio.draining() {host.tick(root);}
+                    }
+                    if let Ok(mut state)=host.connections.lock(){
+                        state.retain(|root,_|loaded.iter().any(|(p,_,_,_)|p==root));
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+    }
+}
+
 /// Both foreground and background owners use the same verified project.
 pub(crate) struct SessionHost {
     backend:std::sync::Arc<crate::backend::Backend>,
     connections:Connections,
 }
 impl SessionHost {
-    pub(crate) fn new(backend:std::sync::Arc<crate::backend::Backend>)->Self{Self{backend,connections:Default::default()}}
-    #[cfg(target_os="macos")]
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
     pub(crate) fn inventory(paths:&[std::path::PathBuf])->anyhow::Result<Vec<std::path::PathBuf>>{
         account::inventory(paths)
     }
     pub(crate) fn identity(root:&std::path::Path)->Option<(String,String)>{account::binding(root)}
     pub(crate) fn bound(root:&std::path::Path)->bool{account::has_binding(root)}
-    #[cfg(target_os="macos")]
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
     pub(crate) fn connect(root:&std::path::Path,expected:&str,project:&str)->anyhow::Result<()> {
         use anyhow::ensure;
         ensure!(root.is_absolute() && root.join(".gamedev-studio/studio.db").is_file());
@@ -713,43 +750,76 @@ impl SessionHost {
     }
     pub(crate) fn tick(&self,root:&std::path::Path){
         let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
-        if account::binding(root).is_none(){return}
-        #[cfg(target_os="macos")]
-        if !studio_core::config::account_migration_held(root) {
-            self.companion(root);
-        }
+        let Some(identity)=account::binding(root) else {
+            if account::has_binding(root) || self.connections.lock().unwrap().remove(root).is_some() {
+                // A missing binding file is not permission to fall back to
+                // offline execution. Explicit disconnect resets local policy.
+                studio.set_session_ready(false);
+            }
+            return
+        };
+        let now=std::time::SystemTime::now();
+        let epoch=account::epoch();
         let mut map=self.connections.lock().unwrap();
         let view=map.entry(root.to_owned()).or_default();
-        let now=std::time::SystemTime::now();
-        if view.watch_open || view.retry_at.is_some_and(|t|t>now){return}
-        view.watch_open=true;
+        let reset=view.owner.as_ref()!=Some(&identity) || view.owner_epoch!=epoch
+            || view.last_tick.is_some_and(|stamp|crate::worker::needs_recheck(stamp,now));
+        if reset {
+            *view=Connection{owner:Some(identity.clone()),owner_epoch:epoch,..Default::default()};
+            studio.set_session_ready(false);
+        }
+        view.last_tick=Some(now);
+        if view.disconnected || studio_core::config::account_migration_held(root) {
+            studio.set_session_ready(false);
+            view.connected=false;
+            return;
+        }
+        if view.verification.is_some_and(|t|!now.duration_since(t).is_ok_and(|d|d<std::time::Duration::from_secs(90))) {
+            studio.set_session_ready(false);
+            view.connected=false;
+        }
+        let start=!view.watch_open && !view.retry_at.is_some_and(|t|t>now);
+        let probe=uuid::Uuid::new_v4();
+        if start {view.watch_open=true;view.probe=Some(probe);}
         drop(map);
+        #[cfg(any(target_os="macos",target_os="linux",windows))]
+        self.companion(root);
+        if !start {return}
         let path=root.to_owned();
         let state=self.connections.clone();
         let handle=self.backend.rt.handle().clone();
         self.backend.rt.spawn_blocking(move||{
-            let ok=account::sync(studio,handle).is_ok();
-            if let Some(v)=state.lock().unwrap().get_mut(&path){
+            let ok=account::sync(studio.clone(),handle).is_ok()
+                && account::epoch()==epoch && account::binding(&path).as_ref()==Some(&identity)
+                && !studio_core::config::account_migration_held(&path) && !studio.draining();
+            if let Some(v)=state.lock().unwrap().get_mut(&path).filter(|v|v.probe==Some(probe)
+                && v.owner_epoch==epoch && v.owner.as_ref()==Some(&identity)){
                 v.watch_open=false;
-                v.connected=ok;
+                v.connected=ok && !v.disconnected;
                 let now=std::time::SystemTime::now();
-                if ok {v.failures=0;v.retry_at=Some(now+std::time::Duration::from_secs(12));}
-                else {v.retry_later(now);}
+                studio.set_session_ready(v.connected);
+                if v.connected {
+                    v.verification=Some(now);v.failures=0;
+                    v.retry_at=Some(now+std::time::Duration::from_secs(12));
+                }else {v.retry_later(now);}
             }
         });
     }
 }
 
-#[cfg(target_os="macos")]
+#[cfg(any(target_os="macos",target_os="linux",windows))]
 impl SessionHost {
     fn companion(&self,root:&std::path::Path) {
         let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
         let Some(expected)=account::binding(root) else{return};
         let Ok(exe)=std::env::current_exe() else{return};
-        let Some(contents)=exe.parent().and_then(|p|p.parent()) else{return};
-        let adapter=contents.join("Resources/AccountSync/clients/account-companion.mjs");
-        let node=contents.join("MacOS/mags-node");
-        if ![&adapter,&node].iter().all(|p|std::fs::symlink_metadata(p).is_ok_and(|m|m.is_file())){return}
+        let Ok((node,adapter))=crate::worker::companion_paths(&exe) else{
+            if let Some(view)=self.connections.lock().unwrap().get_mut(root) {view.adapter_unavailable=true;}
+            return
+        };
+        let Some(config)=studio_core::config::studio_config_dir() else{return};
+        let epoch=account::epoch();
+        let adapter_id=uuid::Uuid::new_v4();
         let state=self.connections.clone();
         let root=root.to_owned();
         {
@@ -757,18 +827,23 @@ impl SessionHost {
             let view=map.entry(root.clone()).or_default();
             if !view.connected || view.companion_open || view.companion_retry.is_some_and(|t|t>std::time::Instant::now()) {return}
             view.companion_open=true;
+            view.adapter_id=Some(adapter_id);
         }
         let b=self.backend.clone();
         self.backend.spawn("account companion",async move{
             use std::process::Stdio;
             use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
             let result:anyhow::Result<()>=async {
+                let (runtime,script)=(node.clone(),adapter.clone());
+                let verified=tokio::task::spawn_blocking(move||crate::worker::verify_companion(&runtime,&script)).await?;
+                if let Some(view)=state.lock().unwrap().get_mut(&root){view.adapter_unavailable=verified.is_err();}
+                verified?;
                 let mut child=studio_proc::tokio_command(&node)
                     .arg(&adapter).arg(&root).current_dir(adapter.parent().unwrap())
-                    .env_clear().env("HOME",std::env::var_os("HOME").ok_or_else(||anyhow::anyhow!("missing home"))?)
-                    .env("PATH","/usr/bin:/bin:/usr/sbin:/sbin")
+                    .env_clear().envs(crate::worker::companion_env()?)
+                    .env("MAGS_CONFIG_DIR",config)
                     .env("MAGS_ELEVEN_V4","1").env("MAGS_COMPOSER_V2","1")
-                    .env("MAGS_DEVLOG_V1","1").env("MAGS_PAUSE_V1","1").env("MAGS_HANDOFF_V1","1")
+                    .env("MAGS_DEVLOG_V1","1").env("MAGS_PAUSE_V1","1").env("MAGS_STEP_CONTRACT_V1","1").env("MAGS_HANDOFF_V1","1")
                     .env("MAGS_DESKTOP_REVIEW_V2","1").env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1")
                     .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
                 let mut watching=false;
@@ -779,10 +854,10 @@ impl SessionHost {
                 let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
                 loop {
                     let line=tokio::time::timeout(std::time::Duration::from_secs(3),lines.next_line()).await;
-                    anyhow::ensure!(account::binding(&root).as_ref()==Some(&expected)
+                    anyhow::ensure!(account::epoch()==epoch && account::binding(&root).as_ref()==Some(&expected)
                         && !studio_core::config::account_migration_held(&root)
                         && b.engines.get(&root).is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
-                        && state.lock().unwrap().get(&root).is_some_and(|v|v.companion_open&&v.connected));
+                        && state.lock().unwrap().get(&root).is_some_and(|v|v.adapter_id==Some(adapter_id)&&v.companion_open&&v.connected));
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){
@@ -790,6 +865,8 @@ impl SessionHost {
                         let key=expected.clone();
                         let folder=root.clone();
                         let mut grant=tokio::task::spawn_blocking(move||account::companion_grant(&folder,&key)).await??;
+                        anyhow::ensure!(account::epoch()==epoch && studio.session_ready() && !studio.draining()
+                            && state.lock().unwrap().get(&root).is_some_and(|v|v.adapter_id==Some(adapter_id)));
                         grant["request"]=serde_json::Value::String(nonce.into());
                         let mut bytes=serde_json::to_vec(&grant)?;
                         bytes.push(b'\n');
@@ -965,7 +1042,7 @@ impl SessionHost {
                 anyhow::ensure!(child.wait().await?.success());
                 Ok(())
             }.await;
-            if let Some(v)=state.lock().unwrap().get_mut(&root) {
+            if let Some(v)=state.lock().unwrap().get_mut(&root).filter(|v|v.owner_epoch==epoch && v.owner.as_ref()==Some(&expected) && v.adapter_id==Some(adapter_id)) {
                 v.companion_open=false;
                 v.companion_retry=Some(std::time::Instant::now()+std::time::Duration::from_secs(12));
             }

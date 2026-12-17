@@ -1,7 +1,11 @@
 //! Explicit, per-project background operation. A child cannot touch a live
 //! engine until its predecessor releases the canonical project lock.
+mod adapter;
+mod lifecycle;
 use crate::{app::SessionHost, backend::Backend};
-use anyhow::{ensure, Context, Result};
+pub(crate) use adapter::{companion_env, companion_paths, verify as verify_companion};
+use anyhow::{Context, Result, ensure};
+pub(crate) use lifecycle::{needs_recheck,Pulse as HostPulse};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, Write},
@@ -26,21 +30,134 @@ fn marker(root: &Path) -> Result<PathBuf> {
 }
 pub fn request_return(root: &Path) -> Result<()> {
     let f = marker(root)?;
-    let Ok(bytes) = std::fs::read(&f) else { return Ok(()) };
+    let Ok(bytes) = std::fs::read(&f) else {
+        return Ok(());
+    };
     ensure!(
         bytes.len() == 64 && bytes.iter().all(|c| c.is_ascii_hexdigit()),
         "Invalid service identity"
     );
-    let flag = f.with_extension("drain");
-    if flag.exists() {
-        std::fs::remove_file(&flag)?;
+    lifecycle::replace(&f.with_extension("drain"), &bytes)
+}
+
+fn binding_hash(root: &Path) -> Result<String> {
+    let id = SessionHost::identity(root);
+    ensure!(
+        id.is_some() || !SessionHost::bound(root),
+        "Invalid account binding"
+    );
+    Ok(hex(&Sha256::digest(serde_json::to_vec(&id)?)))
+}
+
+pub(crate) fn background_enabled(root: &Path) -> bool {
+    marker(root)
+        .and_then(|f| {
+            Ok(lifecycle::allowed(
+                &f,
+                &binding_hash(root)?,
+                supervisor_active()
+                    && std::fs::read(supervisor_file()?.with_extension("mode"))
+                        .is_ok_and(|b| b == b"registered"),
+            ))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn pulse(root: &Path) -> Option<lifecycle::Pulse> {
+    lifecycle::current(
+        &marker(root).ok()?,
+        &binding_hash(root).ok()?,
+        std::time::SystemTime::now(),
+    )
+}
+
+pub(crate) fn supervisor_active() -> bool {
+    supervisor_file()
+        .is_ok_and(|path| path.exists() && matches!(lifecycle::exclusive(&path), Ok(None)))
+}
+
+fn supervisor_file() -> Result<PathBuf> {
+    Ok(studio_core::config::studio_config_dir()
+        .context("Missing configuration")?
+        .join("host-supervisor.lock"))
+}
+
+pub(crate) fn start_supervisor() -> Result<()> {
+    if supervisor_active() {
+        return Ok(());
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(flag)?
-        .write_all(&bytes)?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000200);
+    }
+    let mut child = cmd
+        .arg("--mags-host")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Reap a duplicate launcher if an installed supervisor wins the race.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
+}
+
+pub(crate) fn preference(backend: Arc<Backend>, root: PathBuf, enabled: bool) {
+    let b = backend.clone();
+    backend.spawn("background", async move {
+        let before = binding_hash(&root)?;
+        if enabled {
+            ensure!(
+                SessionHost::bound(&root),
+                "Connect a project before enabling background execution."
+            );
+            preflight(&b, &root).await?;
+            probe_companion(&root).await?;
+            ensure!(
+                before == binding_hash(&root)?,
+                "Account changed during verification"
+            );
+        }
+        lifecycle::set_policy(&marker(&root)?, before, enabled)?;
+        if enabled {
+            start_supervisor()?;
+            b.log(
+                Level::Info,
+                "background",
+                "Background execution enabled for this project.",
+            );
+        } else {
+            b.log(
+                Level::Info,
+                "background",
+                "Background execution disabled. The host will finish active operations.",
+            );
+        }
+        let _ =
+            b.tx.try_send(studio_core::events::StudioEvent::SetupChanged);
+        Ok(())
+    });
+}
+
+pub(crate) fn request_verified_return(root: &Path) -> Result<Option<lifecycle::Takeover>> {
+    let f = marker(root)?;
+    if !f.try_exists()? {
+        return Ok(None);
+    }
+    if f.with_extension("pulse").exists() {
+        return Ok(Some(lifecycle::Takeover::acquire(&f)?));
+    }
+    // Compatibility with an installed pre-host build.
+    request_return(root)?;
+    Ok(None)
 }
 pub struct Drain(Vec<Arc<Studio>>, bool);
 impl Drop for Drain {
@@ -57,6 +174,14 @@ impl Drain {
         self.1 = true;
     }
     pub async fn wait(b: &Backend) -> Result<Self> {
+        Self::wait_while(b, || true)
+            .await?
+            .context("Handoff cancelled")
+    }
+    async fn wait_while(
+        b: &Backend,
+        mut continue_waiting: impl FnMut() -> bool,
+    ) -> Result<Option<Self>> {
         let mut guard = Self(vec![], false);
         for (_, s, _, _) in b.engines.loaded() {
             s.start_drain()?;
@@ -65,12 +190,15 @@ impl Drain {
         let mut quiet = 0;
         while quiet < 3 {
             tokio::time::sleep(Duration::from_millis(500)).await;
+            if !continue_waiting() {
+                return Ok(None);
+            }
             ensure!(
                 b.engines.loaded().len() == guard.0.len()
-                    && guard
-                        .0
-                        .iter()
-                        .all(|s| b.engines.get(&s.paths.root).is_some_and(|t| Arc::ptr_eq(s, &t))),
+                    && guard.0.iter().all(|s| b
+                        .engines
+                        .get(&s.paths.root)
+                        .is_some_and(|t| Arc::ptr_eq(s, &t))),
                 "Open projects changed during transfer"
             );
             if guard.0.iter().all(|s| s.drained()) {
@@ -79,7 +207,7 @@ impl Drain {
                 quiet = 0
             }
         }
-        Ok(guard)
+        Ok(Some(guard))
     }
 }
 async fn preflight(b: &Backend, root: &Path) -> Result<()> {
@@ -91,31 +219,118 @@ async fn preflight(b: &Backend, root: &Path) -> Result<()> {
         "Only a registered local project can run unattended"
     );
     ensure!(
-        ProjectPaths::new(root).db_path().symlink_metadata()?.is_file(),
+        ProjectPaths::new(root)
+            .db_path()
+            .symlink_metadata()?
+            .is_file(),
         "Missing project database"
     );
-    let path=root.to_owned();
-    tokio::time::timeout(Duration::from_secs(45),tokio::task::spawn_blocking(move||SessionHost::preflight(&path))).await???;
+    let path = root.to_owned();
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        tokio::task::spawn_blocking(move || {
+            verify_store(&path)?;
+            SessionHost::preflight(&path)
+        }),
+    )
+    .await???;
     Ok(())
 }
+/// Probe the packaged adapter in an isolated mode. No grant, refresh token or
+/// job is passed to it. The old host remains authoritative on every error.
+pub(crate) async fn probe_companion(root:&Path)->Result<()>{
+    let Some(identity)=SessionHost::identity(root) else {
+        ensure!(!SessionHost::bound(root),"Missing project binding"); return Ok(())
+    };
+    let (node,adapter)=tokio::task::spawn_blocking(||->Result<_>{
+        let (node,adapter)=companion_paths(&std::env::current_exe()?)?;
+        verify_companion(&node,&adapter)?;
+        Ok((node,adapter))
+    }).await??;
+    let mut child=studio_proc::tokio_command(node).arg(&adapter).arg("--standby").arg(root)
+        .current_dir(adapter.parent().context("Adapter directory")?)
+        .env_clear().envs(companion_env()?)
+        .env("MAGS_CONFIG_DIR",studio_core::config::studio_config_dir().context("Configuration unavailable")?)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+    let mut pipe=child.stdin.take().context("Adapter probe unavailable")?;
+    pipe.write_all(&serde_json::to_vec(&identity)?).await?;
+    drop(pipe);
+    let reply=tokio::time::timeout(Duration::from_secs(12),child.wait_with_output()).await??;
+    ensure!(reply.status.success() && reply.stdout.len()<=128 &&
+        serde_json::from_slice::<serde_json::Value>(&reply.stdout)?==serde_json::json!({"bridge":2,"readOnly":true,"verified":true})
+        && SessionHost::identity(root).as_ref()==Some(&identity),"Companion readiness failed");
+    Ok(())
+}
+
+pub(crate) fn verify_store(root: &Path) -> Result<()> {
+    let path = ProjectPaths::new(root).db_path();
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "A verified project database is required"
+    );
+    let db = studio_core::db::Db::open_read_only(&path)?;
+    db.with(|c| {
+        // Exercise the exact columns the recovery reader needs. No writes,
+        // migrations, schema creation, checkpoints or calls to resume_incomplete.
+        c.prepare("SELECT idea_id,task_id,status,attempts FROM tasks LIMIT 0")?;
+        c.prepare("SELECT id,gate FROM ideas LIMIT 0")?;
+        c.query_row(
+            "SELECT count(*) FROM meta WHERE key='service-drain-v2'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    })?;
+    Ok(())
+}
+
+pub(crate) fn accepts_probe(report: &[u8], root: &Path, need_adapter: bool) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(report) else {
+        return false;
+    };
+    let Ok(binding) = binding_hash(root) else {
+        return false;
+    };
+    value["hostProtocol"] == 2
+        && value["project"] == hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()))
+        && value["binding"] == binding
+        && value["database"] == true
+        && (!need_adapter || value["companion"] == true)
+}
+
 pub fn command() -> Result<bool> {
     let mut args = std::env::args_os().skip(1);
-    let Some(action) = args.next() else { return Ok(false) };
-    #[cfg(target_os="macos")]
-    if action=="--mags-runner" {
+    let Some(action) = args.next() else {
+        return Ok(false);
+    };
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if action == "--mags-runner" || action == "--mags-host" {
         ensure!(args.next().is_none());
-        return supervise();
+        return supervise(action == "--mags-runner");
     }
-    #[cfg(target_os="macos")]
-    if action=="--mags-account-connect" {
-        let root=PathBuf::from(args.next().context("Project required")?).canonicalize()?;
-        let expected=args.next().context("Account required")?;
-        let project=args.next().context("Project ID required")?;
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if action == "--mags-account-connect" {
+        let root = PathBuf::from(args.next().context("Project required")?).canonicalize()?;
+        let expected = args.next().context("Account required")?;
+        let project = args.next().context("Project ID required")?;
         ensure!(args.next().is_none());
-        let cfg=studio_core::config::StudioConfig::load(&studio_core::config::StudioConfig::default_path().context("Config unavailable")?)?;
-        ensure!(cfg.projects.iter().any(|p|ProjectPaths::new(&p.path).root==root));
-        SessionHost::connect(&root,expected.to_str().context("Invalid account")?,project.to_str().context("Invalid project")?)
-            .map_err(|_|anyhow::anyhow!("Could not verify account, GitHub, session or project. No scheduler was started."))?;
+        let cfg = studio_core::config::StudioConfig::load(
+            &studio_core::config::StudioConfig::default_path().context("Config unavailable")?,
+        )?;
+        ensure!(
+            cfg.projects
+                .iter()
+                .any(|p| ProjectPaths::new(&p.path).root == root)
+        );
+        SessionHost::connect(
+            &root,
+            expected.to_str().context("Invalid account")?,
+            project.to_str().context("Invalid project")?,
+        )
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Could not verify account, GitHub, session or project. No scheduler was started."
+            )
+        })?;
         return Ok(true);
     }
     if action != "--mags-import-decision"
@@ -140,55 +355,104 @@ pub fn command() -> Result<bool> {
             "Unknown project"
         );
         let fields = args
-            .map(|a| a.into_string().map_err(|_| anyhow::anyhow!("Invalid decision field")))
+            .map(|a| {
+                a.into_string()
+                    .map_err(|_| anyhow::anyhow!("Invalid decision field"))
+            })
             .collect::<Result<Vec<_>>>()?;
         let [idea, task, revision, reference, relative, digest] = fields.as_slice() else {
-            anyhow::bail!("Expected workflow, task, card hash, reference, evidence path and evidence hash")
+            anyhow::bail!(
+                "Expected workflow, task, card hash, reference, evidence path and evidence hash"
+            )
         };
         let path = Path::new(relative);
         ensure!(
-            path.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+            path.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
                 && path.extension().is_some_and(|e| e == "md"),
             "Provide a relative Markdown decision record"
         );
         let doc = root.join(path);
         ensure!(
-            doc.canonicalize()? == doc && doc.symlink_metadata()?.is_file() && doc.metadata()?.len() <= 1_048_576,
+            doc.canonicalize()? == doc
+                && doc.symlink_metadata()?.is_file()
+                && doc.metadata()?.len() <= 1_048_576,
             "Invalid owner document"
         );
         let bytes = std::fs::read(&doc)?;
         ensure!(
-            hex(&Sha256::digest(&bytes)) == *digest && std::str::from_utf8(&bytes)?.contains(reference),
+            hex(&Sha256::digest(&bytes)) == *digest
+                && std::str::from_utf8(&bytes)?.contains(reference),
             "Owner document or scope changed"
         );
         let _lease = studio_core::engine::ProjectLease::try_acquire(&root)?
             .context("Project is active. Import only after a safe handoff.")?;
         let dbpath = ProjectPaths::new(&root).db_path();
-        ensure!(dbpath.symlink_metadata()?.is_file(), "Project database unavailable");
-        studio_core::db::Db::open(&dbpath)?.record_document(idea, task, revision, reference, relative, digest)?;
+        ensure!(
+            dbpath.symlink_metadata()?.is_file(),
+            "Project database unavailable"
+        );
+        studio_core::db::Db::open(&dbpath)?
+            .record_document(idea, task, revision, reference, relative, digest)?;
         return Ok(true);
     }
     let pinned = SessionHost::identity(&root);
     b.rt.block_on(preflight(&b, &root))?;
+    b.rt.block_on(probe_companion(&root))?;
     if action == "--mags-preflight" {
+        ensure!(args.next().is_none() && SessionHost::identity(&root) == pinned);
+        let companion = pinned.is_some();
+        println!(
+            "{}",
+            serde_json::json!({"hostProtocol":2,"project":hex(&Sha256::digest(root.as_os_str().as_encoded_bytes())),
+            "binding":binding_hash(&root)?,"database":true,"companion":companion})
+        );
         return Ok(true);
     }
-    if args.next().is_some_and(|a| a == "--standby") {
+    let mode = args.next();
+    let supervised = mode
+        .as_deref()
+        .is_some_and(|v| v == "--supervised" || v == "--inherited");
+    ensure!(
+        args.next().is_none()
+            && (supervised || mode.is_none() || mode.as_deref().is_some_and(|v| v == "--standby")),
+        "Invalid worker mode"
+    );
+    let inherited = mode.as_deref().is_some_and(|v| v == "--inherited");
+    if mode.as_deref().is_some_and(|v| v == "--standby") {
         println!("MAGS_WORKER_READY");
         std::io::stdout().flush()?;
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line)?;
+        ensure!(line.trim() == "RECHECK", "Uncommitted transfer");
+        // The first check may now be hours old if Unity was running.
+        b.rt.block_on(preflight(&b, &root))?;
+        b.rt.block_on(probe_companion(&root))?;
+        ensure!(SessionHost::identity(&root)==pinned,"Project changed while draining");
+        println!("MAGS_WORKER_VERIFIED");
+        std::io::stdout().flush()?;
+        line.clear();
+        std::io::stdin().lock().read_line(&mut line)?;
         ensure!(line.trim() == "TRANSFER", "Uncommitted transfer");
     }
-    ensure!(SessionHost::identity(&root) == pinned, "Project binding changed during handoff");
+    ensure!(
+        SessionHost::identity(&root) == pinned,
+        "Project binding changed during handoff"
+    );
     let f = marker(&root)?;
+    let binding = binding_hash(&root)?;
+    ensure!(
+        !supervised || (lifecycle::allowed(&f, &binding, inherited) && !lifecycle::reopening(&f)),
+        "Background execution was withdrawn"
+    );
     let token = hex(&Sha256::digest(format!(
         "{}-{:?}",
         std::process::id(),
         std::time::SystemTime::now()
     )));
     b.open_project(&root);
-    let host = SessionHost::new(b.clone());
+    let mut reported = None;
+    let mut last_pulse = std::time::Instant::now();
     b.rt.block_on(async {
         let mut announced = false;
         let started = std::time::Instant::now();
@@ -197,34 +461,67 @@ pub fn command() -> Result<bool> {
         loop {
             // An abandoned handoff or failed engine open must not leave a
             // sleeping process preventing the supervisor from retrying.
-            if !announced && started.elapsed() > Duration::from_secs(120) { break; }
+            if !announced && started.elapsed() > Duration::from_secs(120) {
+                break;
+            }
             while b.rx.try_recv().is_ok() {}
             if let Some(s) = b.studio() {
                 if !announced {
-                    if f.exists() {
-                        std::fs::remove_file(&f)?
-                    }
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&f)?
-                        .write_all(token.as_bytes())?;
+                    lifecycle::replace(&f, token.as_bytes())?;
                     announced = true;
                 }
+                let status = (s.running_count(), b.sessions.connected(&root), s.draining());
+                if reported != Some(status) || last_pulse.elapsed() >= Duration::from_secs(6) {
+                    if lifecycle::write_pulse(
+                        &f,
+                        &token,
+                        &binding,
+                        status.0,
+                        status.1,
+                        status.2,
+                        std::time::SystemTime::now(),
+                    )
+                    .is_ok()
+                    {
+                        reported = Some(status);
+                        last_pulse = std::time::Instant::now();
+                    }
+                }
                 let mut retire = SessionHost::identity(&root) != pinned
-                    || studio_core::config::account_migration_held(&root);
+                    || studio_core::config::account_migration_held(&root)
+                    || (supervised && !lifecycle::allowed(&f, &binding, inherited));
                 if pinned.is_some() && !retire && std::time::Instant::now() >= next_check {
-                    next_check=std::time::Instant::now()+Duration::from_secs(40);
-                    if preflight(&b,&root).await.is_ok() {verified=std::time::Instant::now();}
+                    next_check = std::time::Instant::now() + Duration::from_secs(40);
+                    if preflight(&b, &root).await.is_ok() {
+                        verified = std::time::Instant::now();
+                    }
                     retire = verified.elapsed() >= Duration::from_secs(120);
                 }
-                if retire || std::fs::read(f.with_extension("drain")).ok().as_deref() == Some(token.as_bytes()) {
-                    let drain = Drain::wait(&b).await?;
-                    drain.commit();
-                    break;
-                }
-                if !s.draining() {
-                    host.tick(&root)
+                let transfer = || lifecycle::takeover_pending(&f, &token);
+                let retiring = retire
+                    || std::fs::read(f.with_extension("drain")).ok().as_deref()
+                        == Some(token.as_bytes());
+                if retiring || transfer() {
+                    let drain = Drain::wait_while(&b, || {
+                        if last_pulse.elapsed() >= Duration::from_secs(5) {
+                            let _ = lifecycle::write_pulse(
+                                &f,
+                                &token,
+                                &binding,
+                                s.running_count(),
+                                false,
+                                true,
+                                std::time::SystemTime::now(),
+                            );
+                            last_pulse = std::time::Instant::now();
+                        }
+                        retiring || transfer()
+                    })
+                    .await?;
+                    if let Some(gate) = drain {
+                        gate.commit();
+                        break;
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -234,10 +531,49 @@ pub fn command() -> Result<bool> {
     if std::fs::read(&f).ok().as_deref() == Some(token.as_bytes()) {
         let _ = std::fs::remove_file(&f);
         let _ = std::fs::remove_file(f.with_extension("drain"));
+        let _ = std::fs::remove_file(f.with_extension("pulse"));
     }
     b.shutdown();
     Ok(true)
 }
+/// On an ordinary UI quit, keep the runtime alive until opted-in operations
+/// have durable checkpoints. The supervisor cannot claim while this process
+/// retains the project lease. No timeout is imposed on healthy Unity work.
+pub(crate) fn finish_ui(backend: &Arc<Backend>) {
+    let selected: Vec<_> = backend
+        .engines
+        .loaded()
+        .into_iter()
+        .filter(|(root, s, _, _)| !s.draining() && background_enabled(root))
+        .collect();
+    if selected.is_empty() {
+        return;
+    }
+    if let Err(e) = start_supervisor() {
+        tracing::warn!("Could not start background supervisor: {e}");
+    }
+    backend.rt.block_on(async {
+        for (_, s, _, _) in &selected {
+            if let Err(e) = s.start_drain() {
+                tracing::warn!("Background admission gate: {e}");
+            }
+        }
+        let mut quiet = 0;
+        while quiet < 3 {
+            while backend.rx.try_recv().is_ok() {}
+            let mut ready = true;
+            for (_, s, _, _) in &selected {
+                if !s.draining() {
+                    let _ = s.start_drain();
+                }
+                ready &= s.drained();
+            }
+            quiet = if ready { quiet + 1 } else { 0 };
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+}
+
 pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let b = backend.clone();
@@ -269,7 +605,14 @@ pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
             b.studio().is_some_and(|o| Arc::ptr_eq(&o, &s)) && child.try_wait()?.is_none(),
             "Worker or open project changed"
         );
-        child.stdin.take().unwrap().write_all(b"TRANSFER\n").await?;
+        let mut pipe=child.stdin.take().context("Worker closed its handoff pipe")?;
+        pipe.write_all(b"RECHECK\n").await?;
+        let verified=tokio::time::timeout(Duration::from_secs(75),lines.next_line()).await??;
+        ensure!(verified.as_deref()==Some("MAGS_WORKER_VERIFIED")
+            && b.studio().is_some_and(|o|Arc::ptr_eq(&o,&s)) && b.engines.loaded().len()==1
+            && s.drained() && child.try_wait()?.is_none(),
+            "Worker could not renew its credentials. The desktop is resuming.");
+        pipe.write_all(b"TRANSFER\n").await?;
         gate.commit();
         let _ = tx.send(true);
         Ok(())
@@ -279,34 +622,110 @@ pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
 
 /// One process per registered, verified checkout. The OS scheduler lease
 /// remains authoritative through GUI handoffs, retries and supervisor restarts.
-#[cfg(target_os="macos")]
-fn supervise() -> Result<bool> {
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn supervise(inherited: bool) -> Result<bool> {
     use std::collections::HashMap;
     use studio_core::config::StudioConfig;
-    let config=StudioConfig::default_path().context("configuration unavailable")?;
-    let exe=std::env::current_exe()?;
-    let mut children=HashMap::<PathBuf,std::process::Child>::new();
+    let config = StudioConfig::default_path().context("configuration unavailable")?;
+    let exe = std::env::current_exe()?;
+    std::fs::create_dir_all(config.parent().context("Missing config folder")?)?;
+    let Some(_supervisor) = lifecycle::exclusive(&supervisor_file()?)? else {
+        return Ok(true);
+    };
+    lifecycle::replace(
+        &supervisor_file()?.with_extension("mode"),
+        if inherited {
+            b"registered"
+        } else {
+            b"selected"
+        },
+    )?;
+    let mut children = HashMap::<PathBuf, std::process::Child>::new();
     loop {
-        children.retain(|_,child|matches!(child.try_wait(),Ok(None)));
-        if let Ok(cfg)=StudioConfig::load(&config) {
-            let roots:Vec<_>=cfg.projects.iter().filter_map(|p|p.path.canonicalize().ok()).collect();
-            if let Ok(eligible)=SessionHost::inventory(&roots) {
+        children.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+        if let Ok(cfg) = StudioConfig::load(&config) {
+            let roots: Vec<_> = cfg
+                .projects
+                .iter()
+                .filter_map(|p| p.path.canonicalize().ok())
+                .collect();
+            let roots: Vec<_> = roots
+                .into_iter()
+                .filter(|r| {
+                    marker(r)
+                        .and_then(|f| Ok(lifecycle::allowed(&f, &binding_hash(r)?, inherited)))
+                        .unwrap_or(false)
+                })
+                .collect();
+            if !inherited && roots.is_empty() && children.is_empty() {
+                return Ok(true);
+            }
+            if let Ok(eligible) = SessionHost::inventory(&roots) {
                 for root in children.keys().filter(|r| !eligible.contains(r)) {
                     let _ = request_return(root);
                 }
                 for root in eligible {
-                    if children.contains_key(&root) {continue}
-                    match studio_core::engine::ProjectLease::try_acquire(&root) {
-                        Ok(Some(lease))=>drop(lease),
-                        _=>continue,
+                    if children.contains_key(&root)
+                        || marker(&root).map_or(true, |f| lifecycle::reopening(&f))
+                    {
+                        continue;
                     }
-                    if let Ok(child)=std::process::Command::new(&exe).arg("--mags-worker")
-                        .arg(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
-                        children.insert(root,child);
+                    match studio_core::engine::ProjectLease::try_acquire(&root) {
+                        Ok(Some(lease)) => drop(lease),
+                        _ => continue,
+                    }
+                    if let Ok(child) = std::process::Command::new(&exe)
+                        .arg("--mags-worker")
+                        .arg(&root)
+                        .arg(if inherited {
+                            "--inherited"
+                        } else {
+                            "--supervised"
+                        })
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        children.insert(root, child);
                     }
                 }
             }
         }
         std::thread::sleep(Duration::from_secs(18));
+    }
+}
+
+#[cfg(test)]
+mod standby_tests {
+    use super::*;
+    #[test]
+    fn failed_standby_cannot_release_owner_or_create_a_database() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let db = ProjectPaths::new(&root).db_path();
+        assert!(verify_store(&root).is_err());
+        assert!(!db.exists());
+        let _owner = studio_core::engine::ProjectLease::try_acquire(&root)
+            .unwrap()
+            .unwrap();
+        let store = studio_core::db::Db::open(&db).unwrap();
+        store.meta_set("durable-receipt", "approved-id").unwrap();
+        verify_store(&root).unwrap();
+        let binding = binding_hash(&root).unwrap();
+        let sample = serde_json::json!({"hostProtocol":2,"project":hex(&Sha256::digest(root.as_os_str().as_encoded_bytes())),
+            "binding":binding,"database":true,"companion":false});
+        assert!(!accepts_probe(b"{}", &root, false));
+        assert!(!accepts_probe(sample.to_string().as_bytes(), &root, true));
+        assert!(accepts_probe(sample.to_string().as_bytes(), &root, false));
+        assert!(
+            studio_core::engine::ProjectLease::try_acquire(&root)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.meta_get("durable-receipt").unwrap().as_deref(),
+            Some("approved-id")
+        );
     }
 }
