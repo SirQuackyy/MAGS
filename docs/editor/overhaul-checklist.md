@@ -629,7 +629,7 @@ A GLB in Asset Review can switch between the model and its UV sets. Isolate coll
 
 Material review displayed two UV sets and the normal, metallic and roughness channels. The local model test compared four exact channel buffers and returned to the previous orbit. No import occurred.
 
-A drag from a selected, verified Project tile onto a visible folder now proposes the same filename there. It cannot send a plan or commit on drop. The existing native synthetic move and importer drift checks passed. The new folder drag still needs its own native input run.
+A drag from a selected, verified Project tile onto a visible folder proposes the same filename there. A native fixture captured the proposed path and source thumbnail and cancelled with Escape. No plan or move was sent. A separate attached replay verified keyboard review and material move, then tracked the same material through an external move after restart. The referenced prefab moved out and back with Unity identity and scene hashes intact. See pass100/project-folder-cg-preview/verified.json and pass100/project-move-live-cg/verified.json.
 
 The native dock now keeps the camera while switching complete named detail levels. The source lantern rendered 224 or 12 triangles. A separate painted-image check verified the bottom-left sprite pivot at (0.25, 0.75) on a non-square image. No importer write or runtime distance change is implied.
 
