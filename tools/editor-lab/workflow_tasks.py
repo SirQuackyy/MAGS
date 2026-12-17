@@ -1,0 +1,271 @@
+"""Inspect a real Git input merge in synthetic offline Workflow fixtures on macOS."""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import zlib
+
+from review_inputs import need
+
+
+IDEA = "idea-0001-pier-lighting-offline-review"
+QA = "Final QA · 1 of 2 prerequisites complete · Pending"
+MARKERS = (".mags-disposable", ".mags-workflow-test")
+TASKS = [("base", "unity-systems", "done", [], "other-thread"),
+         ("light", "unity-systems", "paused", ["base"], "light-thread"),
+         ("qa", "qa-telemetry", "pending", ["base", "light"], None)]
+KEYS = [("shift-down", "light"), ("down", "qa"), ("left", "light"), ("right", "qa"),
+        ("end", "base"), ("up", "qa"), ("home", "light"), ("escape", ""),
+        ("enter", "light"), ("down", "qa")]
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unique(pairs):
+    data = dict(pairs)
+    need(len(data) == len(pairs), "Duplicate JSON field")
+    return data
+
+
+def parse(data):
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def exact(actual, expected):
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(
+        expected, sort_keys=True, allow_nan=False)
+
+
+def state(step, selected, graph=False):
+    return ("STATE", dict(step=step, selected=selected, graph=graph,
+                          timeline=step == "timeline", qa=QA if selected else None))
+
+
+def script(seed):
+    rows = [state("start", ""), ("CLICK", "cursor"), state("cursor", "light")]
+    for key, selected in KEYS:
+        rows.extend([("KEY", key), state(key, selected)])
+    rows.extend([
+        ("CLICK", "inputs"), ("AUDIT", dict(task="qa", missing=True)), state("missing", "qa"),
+        ("CLICK", "graph"), state("graph", "qa", True),
+        ("CLICK", "graph-base"), state("graph-select", "base", True),
+        ("CLICK", "graph"), state("table", "base"), ("CLICK", "row-light"), state("row", "light"),
+        ("GUARD", "changed-selection"), ("CLICK", "inputs"),
+        ("AUDIT", dict(task="light", lines=[
+            "Plan base · " + seed["base"], "Input snapshot · " + seed["snapshot"],
+            f"base · {seed['output']} merged as {seed['snapshot']}"])),
+        state("verified", "light"), ("CLICK", "timeline"), state("timeline", "light"), ("DONE", "")
+    ])
+    return rows
+
+
+def trace(log):
+    for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
+        need(pattern not in log, "Unexpected command, failed replay or panic")
+    events = []
+    for line in log.splitlines():
+        if "MAGS_FLOW" not in line:
+            continue
+        need(line.startswith("MAGS_FLOW_"), "Ambiguous evidence line")
+        tag, _, value = line[10:].partition(" ")
+        events.append((tag, parse(value) if tag in {"SEED", "STATE", "AUDIT"} else value))
+    need(events and events[0][0] == "SEED", "Missing fixture identity")
+    seed = events[0][1]
+    need(set(seed) == {"id", "synthetic", "base", "output", "snapshot", "plan"}
+         and seed["id"] == IDEA and seed["synthetic"] is True, "Wrong workflow identity")
+    hashes = [seed[k] for k in ("base", "output", "snapshot")]
+    need(len(set(hashes)) == 3 and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{40}", x)
+                                      and x != "0" * 40 for x in hashes)
+         and re.fullmatch("[a-f0-9]{64}", seed["plan"]), "Invalid Git or plan identity")
+    need(exact(events[1:], script(seed)), "Wrong key, selected task, graph, receipt or activation")
+    return dict(fixture=seed, states=[v for k, v in events if k == "STATE"],
+                clicks=[v for k, v in events if k == "CLICK"],
+                keys=[v for k, v in events if k == "KEY"],
+                audits=[v for k, v in events if k == "AUDIT"],
+                staleSelection="refused by the app-level owner check")
+
+
+def fixture(out):
+    out.mkdir(mode=0o700)
+    roots = [out / "TaskLab", out / "Pier"]
+    for root in roots:
+        (root / "Assets").mkdir(parents=True)
+        for marker in MARKERS:
+            (root / marker).touch(exist_ok=False)
+    return roots, identities(roots)
+
+
+def identities(roots):
+    result = []
+    for root in roots:
+        for path in (root, root / "Assets", *(root / name for name in MARKERS)):
+            need(path.resolve(strict=True) == path, "Fixture redirected")
+            st = path.stat()
+            if path.name in MARKERS:
+                need(path.is_file() and st.st_size == 0 and st.st_nlink == 1, "Expected empty fixture markers")
+                result.append((st.st_dev, st.st_ino, st.st_ctime_ns))
+            else:
+                need(path.is_dir(), "Lost fixture directory")
+                result.append((st.st_dev, st.st_ino))
+        need(not any((root / "Assets").iterdir()) and not any(os.path.lexists(root / path) for path in (
+            "ProjectSettings", "Library/AgentBridge/heartbeat.json", ".mags-workspace.json", "worktrees")),
+            "Unexpected asset or project activity")
+        inbox = root / "Library/AgentBridge/chat/inbox"
+        if os.path.lexists(inbox):
+            need(inbox.resolve(strict=True) == inbox and not any(inbox.iterdir()), "Chat dispatched")
+    return result
+
+
+def checked(path):
+    need(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
+         "Invalid artifact")
+    return path
+
+
+def read(path):
+    need(checked(path).stat().st_size < 65536, "Oversized artifact")
+    return path.read_bytes()
+
+
+def git_object(git, oid, kind):
+    # The new tiny fixture has only loose objects. Never ask the checkout to run
+    # a Git command, checkout filter, fetch, hook or external helper for evidence.
+    need(re.fullmatch("[a-f0-9]{40}", oid), "Invalid Git object identity")
+    compressed = read(git / "objects" / oid[:2] / oid[2:])
+    state = zlib.decompressobj()
+    raw = state.decompress(compressed, 65536)
+    need(state.eof and not state.unused_data and hashlib.sha1(raw).hexdigest() == oid,
+         "Object digest or compressed length mismatch")
+    header, sep, content = raw.partition(b"\0")
+    need(sep and header == f"{kind} {len(content)}".encode(), "Wrong object kind or length")
+    return content
+
+
+def git_proof(root, seed):
+    git = root / ".git"
+    base, out, snap = (seed[key] for key in ("base", "output", "snapshot"))
+    name = sha(compact([IDEA, "base", out]))
+    refs = {"heads/main": out, "mags/fixture-input": snap, "mags/outputs/" + name: out}
+    need(read(git / "HEAD") == b"ref: refs/heads/main\n", "Unexpected branch")
+    actual = {str(p.relative_to(git / "refs")): read(p) for p in (git / "refs").rglob("*")
+              if p.is_file() or p.is_symlink()}
+    need(actual == {k: (v + "\n").encode() for k, v in refs.items()}, "Refs changed or a new ref appeared")
+    for path in ("packed-refs", "objects/info/alternates", "info/grafts", "index.lock", "MERGE_HEAD"):
+        need(not os.path.lexists(git / path), "Unexpected repository state")
+    evidence = {}
+    for oid, parents, content in [(base, [], b"Unlit\n"), (out, [base], b"Lantern lit\n"),
+                                  (snap, [base, out], b"Lantern lit\n")]:
+        header = git_object(git, oid, "commit").split(b"\n\n", 1)[0].decode().splitlines()
+        need([line[7:] for line in header if line.startswith("parent ")] == parents,
+             "Wrong ordered input parents")
+        trees = [line[5:] for line in header if line.startswith("tree ")]
+        need(len(trees) == 1, "Expected one tree")
+        tree = git_object(git, trees[0], "tree")
+        entry, sep, identity = tree.partition(b"\0")
+        need(entry == b"100644 Task-note.txt" and sep and len(identity) == 20, "Unexpected task tree")
+        need(git_object(git, identity.hex(), "blob") == content, "Wrong task bytes")
+        evidence[oid] = (trees[0], identity.hex())
+    need(evidence[out] == evidence[snap] and read(root / "Task-note.txt") == b"Lantern lit\n",
+         "Input tree or source changed")
+    return evidence[out]
+
+
+def database(root, seed, tree, blob):
+    db = checked(root / ".gamedev-studio/studio.db")
+    for suffix in ("-wal", "-journal", "-shm"):
+        sidecar = db.with_name(db.name + suffix)
+        if os.path.lexists(sidecar):
+            checked(sidecar)
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA trusted_schema=OFF")
+        ideas = conn.execute("SELECT id,gate,kind,blueprint FROM ideas").fetchall()
+        need(len(ideas) == 1 and ideas[0][:3] == (IDEA, "approved", "Full-Feature")
+             and sha(ideas[0][3].encode()) == seed["plan"], "Plan or fixture approval changed")
+        plan = parse(ideas[0][3])
+        need([(n["id"], n["role"], n["deps"]) for n in plan["tasks"]] ==
+             [(i, role, deps) for i, role, _, deps, _ in TASKS], "Wrong approved dependency graph")
+        rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
+        need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
+             [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in TASKS], "Tasks changed or restarted")
+        need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
+             == [(IDEA, "light", "light-thread", "unity-systems", 0),
+                 (IDEA, "base", "other-thread", "unity-systems", 0)], "Wrong task thread ownership")
+        metadata = dict(conn.execute("SELECT key,value FROM meta WHERE instr(key,?) > 0", (IDEA,)))
+        bound = dict(base=seed["base"], revision=seed["plan"], fallbacks={})
+        def task_input(id_, oid, parents):
+            return dict(plan=bound, task=id_, role="unity-systems", predecessors=parents,
+                        assets={}, snapshot=oid, scope=dict(targets=[], requiredFiles=[], checks=[]), outputs=[])
+        first = task_input("base", seed["base"], {})
+        second = task_input("light", seed["snapshot"], {"base": seed["output"]})
+        receipt = dict(input=first, commit=seed["output"], tree=tree, changes={"Task-note.txt": blob},
+                       assets={}, result=sha(compact("Ready")), runs=[])
+        expected = {f"plan-v1:{IDEA}": bound, f"inputs-v1:{IDEA}:base": first,
+                    f"inputs-v1:{IDEA}:light": second, f"output-v1:{IDEA}:base": receipt}
+        need(set(expected) <= set(metadata) and all(exact(parse(metadata[k]), v) for k, v in expected.items()),
+             "Input receipt differs from saved parents, commit, plan or role")
+        need(not any(k.startswith(("plan-v1:", "inputs-v1:", "output-v1:", "main-merge:", "merge-done:",
+                                   "mags-pause:", "mags-drain:", "mags-cancelled:", "effect-v1:", "verified-v1:"))
+                     and k not in expected for k in metadata), "Unexpected task or workflow action")
+        for table in ("backlog", "checkpoints", "token_usage", "token_ledger", "thread_events", "turn_commits"):
+            need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, "Unexpected execution evidence")
+
+
+def run(binary, out, hold_ms):
+    need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
+    binary = binary.resolve(strict=True)
+    need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
+    with binary.open("rb") as stream:
+        need(stream.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+             "Expected a Mach-O desktop")
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for marker in (b"MAGS_FLOW_DONE", b"MAGS_FLOW_GUARD", b".mags-workflow-test"):
+                need(data.find(marker) >= 0, "Missing debug replay")
+            binary_hash = hashlib.sha256(data).hexdigest()
+    out = out.resolve()
+    roots, identity = fixture(out)
+    env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(out),
+               XDG_CONFIG_HOME=str(out / "prefs"), XDG_DATA_HOME=str(out / "data"),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="Offline fixture",
+               GIT_AUTHOR_EMAIL="fixture@localhost", GIT_COMMITTER_NAME="Offline fixture",
+               GIT_COMMITTER_EMAIL="fixture@localhost", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(roots[0]),
+               MAGS_CHECK_DRAW="1", MAGS_CHECK_INPUT="workflow-tasks", MAGS_DISABLE_STREAM="1",
+               MAGS_WORKFLOW_HOLD_MS=str(hold_ms))
+    log = out / "input.log"
+    with log.open("x") as stream:
+        subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                       check=True, timeout=95)
+    result = trace(checked(log).read_text())
+    need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
+         "Replaced fixture, marker or repository")
+    tree, blob = git_proof(roots[1], result["fixture"])
+    database(roots[1], result["fixture"], tree, blob)
+    result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
+                  recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
+    with (out / "verified.json").open("x") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--hold-ms", type=int, default=0)
+    args = parser.parse_args()
+    run(args.binary, args.out, args.hold_ms)

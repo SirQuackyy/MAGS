@@ -1,0 +1,172 @@
+"""No desktop, Git command, Editor or service. All objects live under TemporaryDirectory."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+import zlib
+
+import workflow_tasks as lab
+
+
+def trace(seed):
+    script = [("SEED", seed)] + lab.script(seed)
+    return "\n".join("MAGS_FLOW_" + event + ((" " + json.dumps(value)) if isinstance(value, dict)
+                     else " " + value if value else "") for event, value in script)
+
+
+class TraceTests(unittest.TestCase):
+    def setUp(self):
+        self.seed = dict(id=lab.IDEA, synthetic=True, base="1"*40, output="2"*40, snapshot="3"*40, plan="4"*64)
+        self.log = trace(self.seed)
+
+    def test_complete(self):
+        verified = lab.trace(self.log)
+        self.assertEqual((len(verified["states"]), len(verified["keys"]), len(verified["clicks"])), (19, 10, 8))
+        self.assertTrue(verified["states"][-1]["timeline"])
+
+    def test_wrong_keys_selection_qa_or_unverified_receipt(self):
+        for old, new in [('KEY shift-down', 'KEY down'), ('CLICK graph-base', 'CLICK row-base'),
+                         ('"selected": "qa"', '"selected": "light"'), ("1 of 2", "2 of 2"),
+                         ('"timeline": true', '"timeline": false'), ('"synthetic": true', '"synthetic": 1'),
+                         ('"missing": true', '"missing": false'), ('"task": "light"', '"task": "base"'),
+                         ("merged as " + self.seed["snapshot"], "merged as " + self.seed["base"]),
+                         ('"graph": true', '"graph": 1'), ('"graph": true', '"graph": 0, "graph": true')]:
+            with self.subTest(old=old):
+                self.assertIn(old, self.log)
+                with self.assertRaises(ValueError):
+                    lab.trace(self.log.replace(old, new, 1))
+
+    def test_failure_duplicate_and_omission(self):
+        for extra in ("MAGS_FLOW_DONE", "MAGS_FLOW_CLICK inputs", "MAGS_FLOW_FAILED", "MAGS_RECEIPT {}"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                lab.trace(self.log + "\n" + extra)
+        for missing in ("GUARD", "CLICK graph-base", "KEY up", "AUDIT"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                lab.trace("\n".join(line for line in self.log.splitlines() if missing not in line))
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+class DiskTests(unittest.TestCase):
+    def object(self, kind, data):
+        raw = f"{kind} {len(data)}".encode() + b"\0" + data
+        oid = hashlib.sha1(raw).hexdigest()
+        put(self.git / "objects" / oid[:2] / oid[2:], zlib.compress(raw))
+        return oid
+
+    def commit(self, content, parents):
+        blob = self.object("blob", content)
+        tree = self.object("tree", b"100644 Task-note.txt\0" + bytes.fromhex(blob))
+        header = "tree " + tree + "\n" + "".join("parent " + p + "\n" for p in parents)
+        body = header + "author T <t@localhost> 1600000000 +0000\ncommitter T <t@localhost> 1600000000 +0000\n\nFixture\n"
+        return self.object("commit", body.encode()), tree, blob
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name).resolve() / "fixture"
+        self.roots, self.baseline = lab.fixture(self.out)
+        self.project = self.roots[1]
+        self.git = self.project / ".git"
+        base, _, _ = self.commit(b"Unlit\n", [])
+        output, self.tree, self.blob = self.commit(b"Lantern lit\n", [base])
+        snapshot, _, _ = self.commit(b"Lantern lit\n", [base, output])
+        put(self.git / "HEAD", b"ref: refs/heads/main\n")
+        key = lab.sha(lab.compact([lab.IDEA, "base", output]))
+        for ref, oid in [("heads/main", output), ("mags/outputs/"+key, output), ("mags/fixture-input", snapshot)]:
+            put(self.git / "refs" / ref, (oid + "\n").encode())
+        put(self.project / "Task-note.txt", b"Lantern lit\n")
+        bp = lab.compact(dict(tasks=[dict(id=i, role=r, deps=d) for i, r, _, d, _ in lab.TASKS]))
+        self.seed = dict(id=lab.IDEA, synthetic=True, base=base, output=output, snapshot=snapshot, plan=lab.sha(bp))
+        db = self.project / ".gamedev-studio/studio.db"
+        db.parent.mkdir()
+        self.conn = sqlite3.connect(db)
+        self.addCleanup(self.conn.close)
+        src = Path(__file__).resolve().parents[2] / "crates/studio-core/src/db.rs"
+        schema = src.read_text().split('const SCHEMA: &str = r#"', 1)[1].split('"#;', 1)[0]
+        self.conn.executescript(schema)
+        self.conn.execute("""INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,created_ms,updated_ms)
+                            VALUES(?,1,'test','test','Full-Feature','approved',?,1,1)""", (lab.IDEA, bp.decode()))
+        for id_, role, status, deps, thread in lab.TASKS:
+            self.conn.execute("""INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,thread_id,updated_ms)
+                                VALUES(?,?,?,'','',?,'[]',?,?,1)""", (lab.IDEA, id_, role, json.dumps(deps), status, thread))
+            if thread:
+                self.conn.execute("""INSERT INTO threads(thread_id,idea_id,task_id,role,cwd,started_ms,last_activity_ms)
+                                    VALUES(?,?,?,?,'',1,1)""", (thread, lab.IDEA, id_, role))
+        plan = dict(base=base, revision=self.seed["plan"], fallbacks={})
+        common = dict(plan=plan, role="unity-systems", assets={}, outputs=[],
+                      scope=dict(targets=[], requiredFiles=[], checks=[]))
+        first = dict(common, task="base", snapshot=base, predecessors={})
+        second = dict(common, task="light", snapshot=snapshot, predecessors=dict(base=output))
+        receipt = dict(input=first, commit=output, tree=self.tree, changes={"Task-note.txt": self.blob},
+                       assets={}, result=lab.sha(lab.compact("Ready")), runs=[])
+        for key, val in [(f"plan-v1:{lab.IDEA}", plan), (f"inputs-v1:{lab.IDEA}:base", first),
+                         (f"inputs-v1:{lab.IDEA}:light", second), (f"output-v1:{lab.IDEA}:base", receipt)]:
+            self.conn.execute("INSERT INTO meta(key,value) VALUES(?,?)", (key, json.dumps(val)))
+        self.conn.commit()
+
+    def verify(self):
+        self.assertEqual(self.baseline, lab.identities(self.roots))
+        tree, blob = lab.git_proof(self.project, self.seed)
+        lab.database(self.project, self.seed, tree, blob)
+
+    def test_three_independent_commits_and_database(self):
+        self.verify()
+        with self.assertRaises(FileExistsError):
+            lab.fixture(self.out)
+
+    def test_reversed_real_parents_rejected_even_when_trace_agrees(self):
+        oid, _, _ = self.commit(b"Lantern lit\n", [self.seed["output"], self.seed["base"]])
+        self.seed["snapshot"] = oid
+        put(self.git / "refs/mags/fixture-input", (oid + "\n").encode())
+        lab.trace(trace(self.seed))
+        with self.assertRaisesRegex(ValueError, "ordered input parents"):
+            self.verify()
+
+    def test_replaced_git_object_or_extra_ref(self):
+        extra = self.git / "refs/heads/retargeted"
+        put(extra, (self.seed["output"] + "\n").encode())
+        with self.assertRaises(ValueError):
+            self.verify()
+        extra.unlink()
+        put(self.git / "objects" / self.blob[:2] / self.blob[2:], zlib.compress(b"blob 1\0x"))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_source_change_or_marker_redirect(self):
+        path = self.project / "Task-note.txt"
+        put(path, b"Changed\n")
+        with self.assertRaises(ValueError):
+            self.verify()
+        put(path, b"Lantern lit\n")
+        marker = self.project / lab.MARKERS[1]
+        marker.unlink()
+        marker.symlink_to(self.roots[0] / lab.MARKERS[1])
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_metadata_exchange(self):
+        self.conn.execute("UPDATE meta SET value='{}' WHERE key LIKE 'output-v1:%'")
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_no_new_work_or_wrong_thread(self):
+        self.conn.execute("UPDATE tasks SET attempts=1 WHERE task_id='light'")
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.conn.execute("UPDATE tasks SET attempts=0")
+        self.conn.execute("UPDATE threads SET task_id='base' WHERE thread_id='light-thread'")
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()
