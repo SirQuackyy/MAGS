@@ -1044,6 +1044,13 @@ extension Reconnect {
             DesktopControlStore(journal:journal,owner:route.owner,project:route.project,scope:route.scope,feed:route.feed,idea:"idea",task:"work")
         }
         let intent=try DesktopControlIntent.make("pause-task",route:route,run:run,task:"work",device:device)
+        // Match both the room and the desktop pause/resume adapter before saving a ticket.
+        for task in ["qa.1","..","qa/work","qa\n",String(repeating:"a",count:129)] {
+            var fields=intent.body;fields["task"]=task
+            precondition(!DesktopControlIntent(route:route,body:fields).valid)
+        }
+        var boundary=intent.body;boundary["task"]="QA-1_"+String(repeating:"x",count:123)
+        precondition(DesktopControlIntent(route:route,body:boundary).valid)
         try store(route).reserve(intent)
         var sends=0,probes=0
         let transport=Transport(profile:profile,token:"offline"){req in

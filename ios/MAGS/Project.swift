@@ -1253,7 +1253,8 @@ struct MergeCheck:Decodable,Identifiable {
         var suggestion:String {
             switch self {
             case .tasks:return "Compare local edits with the completed task branches."
-            case .integration,.conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
+            case .integration:return "A check on the combined branches failed. Review the reported issue before checking again."
+            case .conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
             case .plugins:return "Review failing project plugins on the paired desktop, then run checks again."
             case .rules:return "Check which role owns the changed files and whether save data needs a migration."
             case .codeHealth,.architecture:return "Review new code violations with the task owner before checking again."
@@ -1996,7 +1997,7 @@ struct DesktopControlIntent:Codable,Equatable {
               body["idea"]?.matches("[a-zA-Z0-9_-]{1,128}")==true else{return false}
         let needsTask=op.hasSuffix("-task")
         guard Set(body.keys)==(needsTask ? ["op","id","session","digest","idea","task"]:["op","id","session","digest","idea"]) else{return false}
-        return !needsTask || body["task"]?.matches("[a-zA-Z0-9_.-]{1,160}")==true
+        return !needsTask || body["task"]?.matches("[a-zA-Z0-9_-]{1,128}")==true
     }
     func matches(_ device:DesktopDevice,scope:String,project:String,phone:String,owner:String)->Bool {
         valid && route.owner==owner && route.project==project && route.phone==phone &&
@@ -2296,7 +2297,17 @@ struct RepairDetail:Decodable {
     let files:[File]
     let advice:[String]
     var different:Int {files.filter{$0.change != "same"}.count}
+    // The desktop reports missing QA inputs, plugin failures and enforced
+    // rules as checks, even when the workflow's broad state is "merge blocked".
+    // Only a conflict or local-edit report can offer file operations.
+    var checksOnly:Bool {reason != "conflict" && reason != "edits"}
+    var diagnostic:String? {
+        guard checksOnly else{return nil}
+        return validation?.first{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty} ?? explanation
+    }
+    var showsRepairOptions:Bool {!checksOnly}
     var primaryAction:String {
+        if checksOnly {return "repair-recheck"}
         if stage=="review" {return "review"}
         if canChooseSides {return "choose"}
         if missingConflictDetails {return "repair-inspect"}
@@ -2309,14 +2320,15 @@ struct RepairDetail:Decodable {
     }
     var explanation:String{
         if missingConflictDetails {return "There are no current file choices. Refresh the branch status before rechecking. Completed tasks stay saved."}
-        if agent=="desktop" {return "Both versions are saved. Resolve the reported issue on the owning desktop before rechecking."}
+        if !checksOnly && agent=="desktop" {return "Both versions are saved. Resolve the reported issue on the owning desktop before rechecking."}
         if integrationConflict && task=="project-base" {return "The current project and the completed workflow changed the same files. The agent prepares a combined version in the integration checkout."}
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
-        case "rules":return "Project rules stopped integration. Review the desktop log for the affected files."
+        case "rules":return "A required project check failed. Review its findings on the owning desktop before checking again."
+        case "qa":return "Review the failed QA check on the owning desktop and restore any missing test inputs."
         default:return "The merge queue stopped. Review the desktop log for the cause."
         }
     }

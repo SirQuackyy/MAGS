@@ -68,6 +68,21 @@ import Foundation
         try await choices(raw,entry,proposal,host:host,space:space,profile:profile)
         staleReport()
         if CommandLine.arguments.count==2 {try await serviceWire(CommandLine.arguments[1])}
+        for reason in ["rules","plugins","qa","queue"] {
+            var blocked=integration
+            blocked["stage"]="blocked";blocked["reason"]=reason
+            let message="Restore the required test input on the owning desktop."
+            blocked["validation"]=[message]
+            let checks=try verify(blocked,stage:"blocked")
+            precondition(checks.primaryAction=="repair-recheck" && !checks.showsRepairOptions)
+            precondition(checks.diagnostic==message && !checks.missingConflictDetails)
+            blocked["stage"]="interrupted";blocked["agent"]="desktop";blocked["validation"]=[]
+            let prior=try verify(blocked,stage:"interrupted")
+            precondition(!prior.showsRepairOptions && prior.primaryAction=="repair-recheck" && prior.diagnostic==prior.explanation)
+        }
+        precondition(empty.showsRepairOptions && empty.diagnostic==nil)
+        precondition(!MergeCheck.Gate.integration.suggestion.contains("conflicting"))
+        print("PASS non-file checks keep their diagnosis, offer recheck and suppress conflict actions")
         let edits=try verify(patch,stage:"review")
         precondition(edits.primaryAction=="review" && edits.approvalTitle=="Accept edits and recheck" && edits.draft?.rows.count==1)
         proposal["rows"]=[];patch["draft"]=proposal
@@ -212,7 +227,10 @@ extension RecoveryContract {
                 precondition(check.state == .blocked && check.firstBlock?.gate == .conflicts)
                 precondition(repair?.canChooseSides==true && repair?.wholeFiles==[0] && repair?.selection([0:"L"])=="L")
             case "qa":
-                precondition(check.state == .blocked && repair?.validation?.contains(where:{$0.hasPrefix("A required test fixture is missing")})==true)
+                guard let repair else{throw Issue.invalid}
+                precondition(check.state == .blocked && repair.files.isEmpty && repair.diagnostic?.hasPrefix("A required test fixture is missing")==true)
+                precondition(repair.primaryAction=="repair-recheck" && !repair.showsRepairOptions && !repair.missingConflictDetails)
+                precondition(check.firstBlock?.gate.suggestion.contains("conflicting") != true)
             default:throw Issue.invalid
             }
             print("PASS Rust desktop → service → Swift merge case",name)

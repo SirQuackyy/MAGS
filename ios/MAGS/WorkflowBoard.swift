@@ -1856,6 +1856,7 @@ private struct MergeRecovery:View {
     @State private var unchanged=false
     @State private var reload=0
     @State private var selections=[Int:String]()
+    @State private var priorCheck:(ticket:UUID,message:String)?
     let refreshNumber:Int
     private var host:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first{$0.feed==feed}:nil
@@ -1885,20 +1886,15 @@ private struct MergeRecovery:View {
                 Label("Waiting for the owning desktop to reconnect. Your work is saved.",systemImage:"desktopcomputer.trianglebadge.exclamationmark")
             } else if let request,request.pending {
                 progress(offer?.stage=="checking" ? (verified?.validation?.last ?? "Checking the merge…"):offer?.stage=="working" && request.receipt?.state != "started" ? "Review in progress…":request.progress, since:request.sent)
+                if let priorCheck,priorCheck.ticket==request.id,request.session==host?.session {
+                    Text("Previous check · "+priorCheck.message).font(.footnote).foregroundStyle(Color.quiet).textSelection(.enabled)
+                }
             } else if submitting {
                 progress("Sending to cloud…")
             } else if let o=offer,o.busy || o.stage=="passed" {
                 progress(verified?.validation?.last ?? o.inboxLabel)
             } else if let v=verified,let o=offer {
-                summary(v)
-                if let error=request?.error,request?.original==o.digest {Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)}
-                if host?.ready != true {progress("Waiting for the desktop to finish its last request…")}
-                if !status.isEmpty {Text(status).font(.footnote)}
-                if !advice.isEmpty {Text(advice).font(.footnote)}
-                if v.composer==true && !v.files.isEmpty && !["archive","owner","resolve"].contains(v.agent) {
-                    askAgent(v)
-                }
-                controls(v,o)
+                verifiedActions(v,o)
             } else if offer != nil && loaded != revision {
                 progress("Reading the comparison…")
             } else if offer != nil {
@@ -1913,6 +1909,33 @@ private struct MergeRecovery:View {
             approval=nil;showApproval=false;showAll=false;search="";showOptions=false
             selections.removeAll();editingFeedback=false;destination=""
             if cloudJob.isEmpty { status="" }
+        }
+    }
+    @ViewBuilder private func verifiedActions(_ v:RepairDetail,_ o:RepairOffer)->some View {
+        if let reason=v.diagnostic {
+            VStack(alignment:.leading,spacing:6) {
+                Text(verbatim:reason).font(.subheadline).textSelection(.enabled)
+                ForEach((v.validation ?? []).filter{!$0.isEmpty && $0 != reason},id:\.self) {line in
+                    Text(verbatim:line).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        } else {summary(v)}
+        if let error=request?.error,request?.original==o.digest {Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)}
+        if host?.ready != true {progress("Waiting for the desktop to finish its last request…")}
+        if !status.isEmpty {Text(status).font(.footnote)}
+        if !advice.isEmpty {Text(advice).font(.footnote)}
+        if v.showsRepairOptions {
+            if v.composer==true && !v.files.isEmpty && !["archive","owner","resolve"].contains(v.agent) {
+                askAgent(v)
+            }
+            controls(v,o)
+        } else {
+            Button {send(v.primaryAction,expected:o)} label:{
+                Label("Recheck after resolving",systemImage:"arrow.triangle.2.circlepath")
+            }.buttonStyle(EditorButton(primary:true)).disabled(!canSend)
+            Text("Fix the reported issue on the owning desktop first. Rechecking keeps completed tasks and runs the merge checks again.")
+                .font(.caption).foregroundStyle(Color.quiet)
+            if let backup=v.backup {Text("Saved Git backup\n"+backup).font(.caption.monospaced()).textSelection(.enabled)}
         }
     }
     private func progress(_ message:String,since:Date?=nil)->some View {
@@ -2230,11 +2253,15 @@ private struct MergeRecovery:View {
         guard canSend,let device=host,let o=offer,let v=verified,let base=studio.space,base.scope==scope,
               expected==nil || expected==o,op != "repair-apply" || (expected==o && v.stage=="review"),
               op != "repair-choose" || (expected==o && v.selection(selections)==feedback),
+              !v.checksOnly || (op=="repair-recheck" && expected==o && feedback.isEmpty),
               let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{
             status="The review changed. Refresh before trying again.";return
         }
         showOptions=false;status=""
         studio.sendRepair(op,offer:o,owner:device,target:dest,base:base,feedback:feedback)
+        if op=="repair-recheck",let reason=v.diagnostic,let request,request.original==o.digest {
+            priorCheck=(request.id,reason)
+        }
     }
     private func cloud()async{
         guard !submitting,let draft=cloudDraft,cloudJob.isEmpty else{return}
