@@ -169,6 +169,9 @@ impl Connection {
         }
         let ticket = Arc::new(());
         self.manual.version = Arc::new(());
+        // If the parent watch closes before this child exits, its ticket is
+        // retired. Never let an earlier success reappear as this attempt.
+        self.manual.last = None;
         self.manual.running = Some(ticket.clone());
         Some(Attempt {
             ticket,
@@ -249,6 +252,21 @@ mod tests {
         assert!(v.manual.last.is_none());
         let old = v.reserve_sync().unwrap();
         let _ = old.finish(&mut v, false, true, true);
+        assert!(v.manual.last.is_none() && !v.manual.pending());
+    }
+
+    #[test]
+    fn interrupted_watch_cannot_expose_the_previous_receipt_as_the_latest_attempt() {
+        let mut v = Connection::default();
+        let mut old = v.reserve_sync().unwrap();
+        old.observe("MAGS_SYNCED");
+        let _ = old.finish(&mut v, true, true, true);
+        assert_eq!(v.manual.last.unwrap().0, Outcome::Confirmed);
+        let next = v.reserve_sync().unwrap();
+        // A stopped watch retires its report generation without changing
+        // either the local project path or the Studio handle.
+        v.reports = Default::default();
+        assert!(next.finish(&mut v, false, true, true).is_none());
         assert!(v.manual.last.is_none() && !v.manual.pending());
     }
 
