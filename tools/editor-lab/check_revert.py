@@ -13,6 +13,7 @@ import secrets
 import struct
 import subprocess
 import threading
+import time
 
 from check_components import SCENE, fingerprint, need
 from check_prefab import finite, lantern, verify_component
@@ -110,21 +111,50 @@ def verify_trace(log, before, capture=False):
     return states, times
 
 
-def verify_final(before, last, snapshot, read):
+def exact(left, right):
+    # Structural equality without Python's implicit True == 1 or 0 == 0.0.
+    def encode(v):
+        return json.dumps(v, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return encode(left) == encode(right)
+
+
+def verify_pair(before, last, snapshot, read):
     source, parent = lantern(before)
-    need(snapshot["rows"] == before["rows"] and snapshot["limited"] is False,
+    need(exact(snapshot["rows"], before["rows"]) and snapshot["limited"] is False,
          "Saved hierarchy membership changed")
+    # EditorObjects increments this cache counter on a deferred Unity
+    # hierarchyChanged event, independently of the guarded object revision.
+    # Only one increment after the final native observation can be reconciled.
+    start, a, b = before["treeRevision"], snapshot["treeRevision"], read["treeRevision"]
+    need(all(type(n) is int for n in (start, a, b, last["tree"]))
+         and start == last["tree"] and start <= a <= b <= start + 1,
+         "Unexpected hierarchy revision sequence")
     for s in (snapshot, read):
         sel = s["selection"]
-        need(s["revision"] == last["revision"] and s["treeRevision"] == before["treeRevision"]
+        need(type(s["revision"]) is int and s["revision"] == last["revision"]
              and s["epoch"] == before["epoch"] and s["activeScene"] == SCENE and s["playing"] is False
              and s["dirty"] is last["dirty"] and sel["id"] == source and sel["parent"] == parent
              and sel["scene"] == SCENE and sel["prefab"] is True and sel["name"] == "Pier Lantern"
              and sel["dirty"] is last["dirty"] and sel["position"][0] < 0,
              "Edited target, session, scene or revision changed")
+    def common(s):
+        return {k: v for k, v in s.items()
+                if k not in ("rows", "limited", "treeRevision", "inspector", "inspectorStamp")}
+    need(exact(common(read), common(snapshot)), "Selection or scene changed during final field read")
     verify_component(read, dict(type="UnityEngine.Light", key=last["key"], page=last["page"],
                                 path="m_Intensity", signature=last["signature"],
                                 origin="inherited", editable=True, value=3))
+    return b != start
+
+
+def verify_final(before, last, snapshot, read, rechecks=()):
+    advanced = verify_pair(before, last, snapshot, read)
+    need(len(rechecks) == (2 if advanced else 0), "Missing or unexpected independent hierarchy snapshots")
+    for checked in rechecks:
+        # Compare all fields, including the complete ordered rows, loaded
+        # scene scope, exact selected transform and the new counter itself.
+        need(exact(checked, dict(snapshot, treeRevision=read["treeRevision"])),
+             "Hierarchy, session or scene failed to settle at the verified revision")
 
 
 def capture_frame(helper, child, out, label, env):
@@ -258,7 +288,16 @@ def run(args):
         check = read("inspect", op="read", id=source, revision=last["revision"], page=0,
                      key=last["key"], propertyPage=last["page"])
         (out / "after-field.json").write_text(json.dumps(check, indent=2))
-        verify_final(before, last, snapshot, check)
+        rechecks = []
+        if verify_pair(before, last, snapshot, check):
+            # Observe two later update intervals. Never replay an input,
+            # overwrite an earlier observation or accept a second revision.
+            for i in (1, 2):
+                time.sleep(.2)
+                observed = read("snapshot")
+                (out / f"after-hierarchy-{i}.json").write_text(json.dumps(observed, indent=2))
+                rechecks.append(observed)
+        verify_final(before, last, snapshot, check, rechecks)
     finally:
         final = fingerprint(root)
         (out / "hashes.json").write_text(json.dumps({"before": original, "after": final}, indent=2))
@@ -266,7 +305,8 @@ def run(args):
     result = dict(verified="live local", source="Pier Lantern", twinOrdinal=2, field="m_Intensity",
                   edits=1, reviews=2, cancelled=1, reverted=1, undo=2, sameSignature=True, saved=False,
                   states=states, receiptsMs=times, dirty=last["dirty"], sourceUnchanged=True,
-                  captures=captures, captureErrors=failures)
+                  treeRevisionBefore=before["treeRevision"], treeRevisionAfter=check["treeRevision"],
+                  hierarchyRechecks=len(rechecks), captures=captures, captureErrors=failures)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({k: v for k, v in result.items() if k != "states"}))
     need(not helper or (captures == ["review", "reverted"] and not failures),

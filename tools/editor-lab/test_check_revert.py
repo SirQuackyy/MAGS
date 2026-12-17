@@ -92,6 +92,7 @@ class RevertTests(unittest.TestCase):
             log.replace("b"*64, "d"*64, 1),
             log.replace("GlobalObjectId_3", "GlobalObjectId_2"),
             log.replace('"revision": 14', '"revision": 11'),
+            log.replace('"tree": 20', '"tree": 21', 1),
             log.replace('"undo" ok=true', '"undo" ok=false'),
             log.replace('MAGS_RECEIPT "snapshot" ok=true ms=8\n', '', 1),
             log.replace('"snapshot" ok=true', '"snapshot" ok=false', 1),
@@ -117,6 +118,39 @@ class RevertTests(unittest.TestCase):
         actual["inspector"]["signature"] = "a" * 64
         with self.assertRaises(ValueError):
             verify_final(before, last, actual, actual)
+
+    def test_only_one_deferred_counter_advance_with_two_identical_complete_snapshots(self):
+        before, light, log = trace()
+        last = verify_trace(log, before)[0][-1]
+        state = dict(attached(before, light), activeScene=SCENE, playing=False, revision=19,
+                     dirty=True, sceneSet="after-dirty-round-trip")
+        state["selection"]["dirty"] = True
+        initial = {k: v for k, v in state.items() if k != "inspector"}
+        field = {k: v for k, v in state.items() if k not in ("rows", "limited")}
+        stable = dict(initial, treeRevision=21)
+        later = dict(field, treeRevision=21)
+        pair = [dict(stable), dict(stable)]
+        verify_final(before, last, initial, field)
+        verify_final(before, last, initial, later, pair)
+        verify_final(before, last, stable, later, pair)
+        for snapshot, read, repeats in [
+            (initial, field, pair), (initial, later, []), (initial, later, pair[:1]),
+            (stable, field, pair), (initial, dict(field, treeRevision=22), pair),
+            (dict(initial, treeRevision=19), later, pair),
+            (initial, dict(later, sceneSet="other"), pair),
+            (initial, dict(later, selection=dict(later["selection"], position=[-8, 0, 1])), pair),
+            (initial, later, [initial, stable]), (initial, later, [stable, dict(stable, treeRevision=22)]),
+        ]:
+            with self.assertRaises(ValueError):
+                verify_final(before, last, snapshot, read, repeats)
+        for k, change in [
+            ("rows", stable["rows"][:-1]), ("rows", stable["rows"][:2] + stable["rows"][:1:-1]),
+            ("limited", True), ("limited", 0), ("epoch", "other"), ("revision", 20),
+            ("selection", dict(stable["selection"], id=before["rows"][2]["id"])),
+            ("dirty", False), ("sceneSet", "other"), ("activeScene", "Assets/Other.unity"),
+        ]:
+            with self.subTest(field=k), self.assertRaises(ValueError):
+                verify_final(before, last, initial, later, [stable, dict(stable, **{k: change})])
 
     def test_capture_uses_explicit_child_pid_and_never_overwrites(self):
         def fake(argv, **kwargs):
