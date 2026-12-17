@@ -125,7 +125,7 @@ fn catalog_identity(ty: &str) -> String {
 
 // Resolve confirmation text from the reviewed, exact identity. Do not fall
 // back to a same-named neighbor if a page is absent or ambiguous.
-fn review_target<'a>(
+pub(super) fn review_target<'a>(
     action: &Value,
     data: &'a Value,
     catalog: &'a Value,
