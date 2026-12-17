@@ -4,7 +4,11 @@ use gpui::Div;
 use super::pages::{self, Pages, SIZE as PAGE};
 
 fn line(text: impl Into<SharedString>, color: u32) -> Div {
-    div().text_xs().text_color(rgb(color)).child(text.into())
+    div()
+        .text_xs()
+        .line_height(gpui::px(17.))
+        .text_color(rgb(color))
+        .child(text.into())
 }
 
 fn checkout(plan: &SyncImpact) -> String {
@@ -42,19 +46,19 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
     let mut panel = div()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(gpui::px(2.))
         .p_2()
         .rounded_md()
         .bg(rgb(0x181b20))
-        .child(line("Review two-way sync", ACCENT))
-        .child(line(format!("{route}  ·  {checkpoint}"), TEXT))
         .child(line(
             format!(
-                "{pairing}  ·  Checked {}s ago  ·  Valid for 2 min",
+                "Review two-way sync  ·  Checked {}s ago  ·  Valid for 2 min",
                 plan.age().as_secs()
             ),
-            MUTED,
+            ACCENT,
         ))
+        .child(line(format!("{route}  ·  {checkpoint}"), TEXT))
+        .child(line(pairing, MUTED))
         .child(line(checkout(plan), TEXT));
     if let Some(rows) = plan.review_rows() {
         let total = rows.len();
@@ -91,7 +95,7 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
         }
         if total > 0 {
             panel = panel.child(line(
-                "Checks changed files, permissions and staged versions again before sync. Ignored files and submodules are excluded.",
+                "Rechecks bytes, mode and index. Excludes ignored files and submodules.",
                 MUTED,
             ));
         }
@@ -102,9 +106,19 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
             WARN,
         ));
     }
-    panel.child(line("An incoming update may replace or remove files. Save your work first.",WARN))
-        .child(line("The adapter provides no file-by-file preview or accepted manifest digest here.",MUTED))
-        .child(line("This requests a checkpoint sync. It does not publish your Git branch or confirm device delivery.",MUTED))
+    panel
+        .child(line(
+            "Save first. Incoming changes can replace or delete files.",
+            WARN,
+        ))
+        .child(line(
+            "Remote file preview and accepted manifest digest unavailable.",
+            MUTED,
+        ))
+        .child(line(
+            "Checkpoint request only. Git stays local. Check device delivery separately.",
+            MUTED,
+        ))
         .child(controls)
 }
 
@@ -159,7 +173,7 @@ impl StudioApp {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .child(Self::sync_review_control(
                     "sync-cancel",
                     "Cancel",

@@ -48,7 +48,11 @@ impl Pages {
 
     pub fn buttons(&self, page: usize) -> [(&'static str, &'static str, Option<usize>); 5] {
         [
-            ("sync-page-first", "First", (page > 1).then_some(0)),
+            (
+                "sync-page-first",
+                "First",
+                (page > 0 && self.last > 1).then_some(0),
+            ),
             ("sync-page-back", "Previous", page.checked_sub(1)),
             (
                 "sync-page-next",
@@ -58,7 +62,7 @@ impl Pages {
             (
                 "sync-page-last",
                 "Last",
-                (page + 1 < self.last).then_some(self.last),
+                (page < self.last && self.last > 1).then_some(self.last),
             ),
             ("sync-page-risk", "Next risk", self.next_risk),
         ]
@@ -109,6 +113,27 @@ mod tests {
         assert_eq!(Pages::read(&rows, 20).next_risk, Some(21));
         assert_eq!(Pages::read(&rows, 21).next_risk, Some(20));
     }
+    #[test]
+    fn next_risk_leaves_first_and_last_available_on_adjacent_pages() {
+        let mut rows = vec![file(); 107];
+        rows[102].working = "Deleted";
+        let start = Pages::read(&rows, 0);
+        let risk = start.next_risk.unwrap();
+        assert_eq!(risk, 20);
+        let p = Pages::read(&rows, risk);
+        let end = p.buttons(risk)[3].2.unwrap();
+        assert_eq!(end, 21);
+        assert!(p.permits(risk, risk, end));
+        assert!(!p.permits(risk, 0, end));
+        assert_eq!(Pages::read(&rows, end).buttons(end)[0].2, Some(0));
+        assert_eq!(Pages::read(&rows, 1).buttons(1)[0].2, Some(0));
+        assert_eq!(Pages::read(&rows, 0).buttons(0)[0].2, None);
+        assert_eq!(Pages::read(&rows, end).buttons(end)[3].2, None);
+        // No duplicate endpoint controls in a two-page review.
+        assert_eq!(Pages::read(&rows[..6], 0).buttons(0)[3].2, None);
+        assert_eq!(Pages::read(&rows[..6], 1).buttons(1)[0].2, None);
+    }
+
     #[test]
     fn stale_page_or_unpainted_jump_cannot_replace_selection() {
         let rows = vec![file(); 45];
