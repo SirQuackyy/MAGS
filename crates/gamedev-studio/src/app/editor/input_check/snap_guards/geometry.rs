@@ -181,11 +181,12 @@ pub(super) async fn run(
             println!("MAGS_GEOMETRY_QUERY {}",json!({"kind":kind,"x":x,"y":y,"sequence":sequence,"hit":snap["hit"],"issue":snap["issue"],"point":snap["point"],"triangle":snap["triangle"],"vertex":snap["vertex"]}));
         }
         if plan {
+            let (source_x, source_y) = (0.552646, 0.395582);
             for (kind,x,y,expected) in [
                 ("targetVertex",0.196039,0.731181,"offAxis"),
                 ("surface",0.5495986482474646,0.6258030918702095,""),
             ] {
-                let source=h.projected(cx,&selected,sequence,json!({"kind":"sourceVertex","x":0.552646,"y":0.395582,"gesture":token})).await?;
+                let source=h.projected(cx,&selected,sequence,json!({"kind":"sourceVertex","x":source_x,"y":source_y,"gesture":token})).await?;
                 let src=&source["snap"];
                 ensure!(src["hit"]==true);
                 let from=src["sequence"].as_u64().context("Missing source frame")?;
@@ -199,7 +200,11 @@ pub(super) async fn run(
                     let p=&candidate["position"];
                     ensure!(near(&candidate["value"],-2.24) && near(&p[0],0.) && near(&p[1],-2.24) && near(&p[2],0.));
                 }
-                println!("MAGS_GEOMETRY_PLAN {}",json!({"source":src["point"],"target":dst["point"],"sequence":sequence,"kind":kind,"candidate":candidate}));
+                println!("MAGS_GEOMETRY_PLAN {}",json!({
+                    "source":src["point"], "target":dst["point"],
+                    "sourceSequence":from, "sourceX":source_x, "sourceY":source_y,
+                    "x":x, "y":y, "sequence":sequence,"kind":kind,"candidate":candidate
+                }));
             }
         }
         Ok(())
