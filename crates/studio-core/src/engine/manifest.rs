@@ -2,7 +2,7 @@
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
 mod continuity;
-pub(crate) use continuity::{can_reconcile, check_completion, is_bound};
+pub(crate) use continuity::{can_reconcile, capture_legacy_cards, check_completion, is_bound};
 pub(super) use continuity::HOLD as PLAN_HOLD;
 mod dispatch_context;
 pub(super) use dispatch_context::{DispatchHold, Frozen};

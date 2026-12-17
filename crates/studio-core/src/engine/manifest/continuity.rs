@@ -98,6 +98,145 @@ pub(super) fn bind(studio: &Studio, id: &str, plan: Plan) -> Result<()> {
     })?
 }
 
+// Earlier desktop builds already recorded autopilot approvals. In a database
+// upgraded from before the orchestration log, their task links and checkpoints
+// are backfilled, but there are no original task-insert or gate events. Never
+// infer age from a missing plan, an approval label, a clock or the idea name.
+pub(crate) fn capture_legacy_cards(c: &Connection) -> Result<()> {
+    let old: bool = c.query_row(
+        "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+           ('ideas','tasks','meta','workflow_events','artifacts','checkpoints','task_links'))=7
+          AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger'
+            AND name IN ('dispatch_insert','dispatch_gate','dispatch_checkpoint'))=3
+          AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name GLOB 'scheduler_*'
+            OR name IN ('dispatch_journal_v2','dispatch_binding_v2','dispatch_permit_v2'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if !old {
+        return Ok(());
+    }
+    let eligible: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='orchestration-v1' AND value='1')
+          AND NOT EXISTS(SELECT 1 FROM meta WHERE key='scheduler-v1'
+          OR key GLOB 'plan-v1:*' OR key GLOB 'plan-copy-v2:*' OR key GLOB 'legacy-card-v1:*'
+          OR key GLOB 'inputs-v1:*' OR key GLOB 'output-v1:*' OR key GLOB 'preflight-v1:*'
+          OR key GLOB 'prepared-input:*' OR key GLOB 'desktop-approved:*')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !eligible {
+        return Ok(());
+    }
+    let mut q = c.prepare(
+        "SELECT i.id,i.seq,i.created_ms,i.blueprint FROM ideas i
+         WHERE i.gate='approved' AND i.blueprint IS NOT NULL AND i.seq>0 AND i.created_ms>0
+         AND EXISTS(SELECT 1 FROM meta WHERE key>='autopilot-approved:'||i.id||':'
+                   AND key<'autopilot-approved:'||i.id||';')
+         AND EXISTS(SELECT 1 FROM task_links l WHERE l.idea=i.id)
+         AND EXISTS(SELECT 1 FROM artifacts a JOIN tasks t ON t.idea_id=a.idea AND t.task_id=a.task
+             JOIN checkpoints k ON k.idea_id=a.idea AND k.task_id=a.task AND k.step=a.step
+             AND k.commit_oid=a.revision AND k.created_ms=a.stamp WHERE a.idea=i.id AND t.status='done')
+         AND NOT EXISTS(SELECT 1 FROM workflow_events e WHERE e.idea=i.id
+            AND ((e.kind='task' AND e.prior IS NULL) OR (e.kind='gate' AND e.state='approved')))")?;
+    let mut rows = q.query([])?;
+    let mut origins = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (id, seq, created, raw): (String, i64, i64, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        let Ok(bp) = serde_json::from_str::<FeatureBlueprint>(&raw) else {
+            continue;
+        };
+        if bp.tasks.is_empty()
+            || bp
+                .tasks
+                .iter()
+                .any(|t| t.contract != blueprint::TaskContract::default())
+        {
+            continue;
+        }
+        let digest = crate::phone_assets::digest(&raw);
+        if approval(c, &id)?.as_deref() == Some(digest.as_str()) {
+            origins.push((
+                format!("legacy-card-v1:{id}"),
+                planning::digest(&("legacy-card-v1", &id, seq, created, digest))?,
+            ));
+        }
+    }
+    drop(rows);
+    for (key, origin) in origins {
+        c.execute(
+            "INSERT INTO meta(key,value) VALUES(?1,?2)",
+            params![key, origin],
+        )?;
+    }
+    Ok(())
+}
+
+fn approval(c: &Connection, id: &str) -> Result<Option<String>> {
+    let prefix = format!("autopilot-approved:{id}:");
+    let mut q = c.prepare("SELECT key,value FROM meta WHERE key>=?1 AND key<?2 LIMIT 2")?;
+    let mut rows = q.query(params![prefix, format!("autopilot-approved:{id};")])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let (key, value): (String, String) = (row.get(0)?, row.get(1)?);
+    let digest = &key[prefix.len()..];
+    // An invalid or second approval must never be mistaken for no approval.
+    if value != "started" || digest.len() != 64 || rows.next()?.is_some() {
+        return Ok(Some(String::new()));
+    }
+    Ok(Some(digest.to_owned()))
+}
+
+fn verify_origin(c: &Connection, id: &str, reviewing: bool) -> Result<()> {
+    let pin: Option<String> = c
+        .query_row(
+            "SELECT value FROM meta WHERE key='legacy-card-v1:'||?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let prior = approval(c, id)?;
+    if pin.is_none() && prior.is_none() {
+        return Ok(());
+    }
+    let approved = prior.context(HOLD)?;
+    let (seq, created, raw): (i64, i64, String) = c
+        .query_row(
+            "SELECT seq,created_ms,blueprint FROM ideas WHERE id=?1 AND gate='approved'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .context(HOLD)?;
+    ensure!(
+        pin.context(HOLD)? == planning::digest(&("legacy-card-v1", id, seq, created, &approved))?,
+        HOLD
+    );
+    let current = crate::phone_assets::digest(&raw);
+    if current == approved {
+        return Ok(());
+    }
+    // The only permitted successor is the exact staged-review CAS. Both its
+    // immutable before-card and its independently recorded decision must agree.
+    ensure!(!reviewing, HOLD);
+    let (revision, before): (String, String) = c
+        .query_row(
+            "SELECT d.revision,m.value FROM decision_v2 d JOIN meta m
+         ON m.key='prior-card-v2:'||d.idea||':'||d.revision WHERE d.idea=?1
+         AND d.task='plan' AND d.reference='staged-review' AND d.evidence=?2",
+            params![id, current],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context(HOLD)?;
+    ensure!(
+        crate::phone_assets::digest(&before) == approved
+            && crate::phone_assets::digest(&format!("{id}\n{before}\n{raw}")) == revision,
+        HOLD
+    );
+    Ok(())
+}
+
 // Rows from before execution plans have no input/output receipts or typed
 // handoff guarantees. An explicit legacy owner reconciliation can record an
 // asset producer. It cannot authorize a typed file or mandatory method.
@@ -107,13 +246,13 @@ fn legacy(c: &Connection, id: &str, reviewing_owners: bool) -> Result<()> {
         "SELECT EXISTS(SELECT 1 FROM meta WHERE
           (key>='inputs-v1:'||?1||':' AND key<'inputs-v1:'||?1||';') OR
           (key>='output-v1:'||?1||':' AND key<'output-v1:'||?1||';') OR
-          (key>='autopilot-approved:'||?1||':' AND key<'autopilot-approved:'||?1||';') OR
           (key>='desktop-approved:'||?1||':' AND key<'desktop-approved:'||?1||';') OR
           key IN ('preflight-v1:'||?1,'prepared-input:'||?1))",
         [id],
         |r| r.get(0),
     )?;
     ensure!(!modern, HOLD);
+    verify_origin(c, id, reviewing_owners)?;
     let row: Option<(String, Option<String>)> = c
         .query_row(
             "SELECT prompt,blueprint FROM ideas WHERE id=?1",

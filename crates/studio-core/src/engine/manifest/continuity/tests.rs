@@ -277,9 +277,7 @@ fn original_unbound_card_is_compatible_until_modern_evidence_appears() -> Result
     Ok(())
 }
 
-#[test]
-fn legacy_staged_owner_repair_never_authorizes_a_missing_modern_plan() -> Result<()> {
-    let db = crate::db::Db::open_in_memory()?;
+fn staged_fixture(db: &crate::db::Db) -> Result<String> {
     let id = db.create_idea("Legacy", "Continue", "Full-Feature", None)?;
     let mut bp = crate::blueprint::tests::sample();
     bp.tasks[1].produces_assets.push("hook-model".into());
@@ -298,6 +296,13 @@ fn legacy_staged_owner_repair_never_authorizes_a_missing_modern_plan() -> Result
         task.status = TaskStatus::Failed;
     }
     db.upsert_tasks(&id, &tasks)?;
+    Ok(id)
+}
+
+#[test]
+fn legacy_staged_owner_repair_never_authorizes_a_missing_modern_plan() -> Result<()> {
+    let db = crate::db::Db::open_in_memory()?;
+    let id = staged_fixture(&db)?;
     assert!(db.with(|c| Ok(is_bound(c, &id)))?.is_err());
     let proposal = db
         .propose_reconciliation(&id)?
@@ -337,5 +342,129 @@ async fn missing_metadata_cannot_downgrade_a_bound_plain_quick_edit() -> Result<
     assert!(s.execution_plan(&id).is_err());
     assert!(!s.db.with(|c| can_reconcile(c, &id))?);
     s.shutdown().await;
+    Ok(())
+}
+
+// Reproduce just the incoming journal layout, using a disposable database.
+// The old orchestration migration backfilled checkpoint and edge projections
+// without inventing task creation events for the pre-existing approved card.
+fn pre_event_fixture(
+    path: &std::path::Path,
+    keep_events: bool,
+) -> Result<(String, String, String)> {
+    let db = crate::db::Db::open(path)?;
+    let id = staged_fixture(&db)?;
+    let raw: String = db.with(|c| {
+        c.query_row("SELECT blueprint FROM ideas WHERE id=?1", [&id], |r| {
+            r.get(0)
+        })
+    })?;
+    let ticket = format!(
+        "autopilot-approved:{id}:{}",
+        crate::phone_assets::digest(&raw)
+    );
+    db.meta_set(&ticket, "started")?;
+    db.with(|c| {
+        c.execute("UPDATE tasks SET status='done',summary='preserve',attempts=2 WHERE task_id='core'",[])?;
+        c.execute("INSERT INTO checkpoints(idea_id,task_id,step,label,worktree,ref_name,commit_oid,state,created_ms)
+            VALUES(?1,'core',1,'after','old','pin',?2,'{}',17)",params![id,"a".repeat(40)])?;
+        if !keep_events { c.execute("DELETE FROM workflow_events",[])?; }
+        let mut q=c.prepare("SELECT 'DROP '||type||' '||name FROM sqlite_schema
+            WHERE (name GLOB 'scheduler_*' OR name GLOB 'durable_*_v2')
+            AND type IN ('trigger','index')")?;
+        let drop_sql=q.query_map([],|r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        for sql in drop_sql {c.execute_batch(&sql)?;}
+        c.execute_batch("DROP TABLE dispatch_journal_v2; DROP TABLE dispatch_binding_v2;
+            DROP TABLE dispatch_permit_v2; DROP TABLE dispatch_heartbeat;
+            DROP TABLE scheduler_versions; DROP TABLE scheduler_delta; DROP TABLE scheduler_epoch;
+            DELETE FROM meta WHERE key='scheduler-v1';")
+    })?;
+    Ok((id, ticket, raw))
+}
+
+#[test]
+fn pre_event_approval_survives_only_its_exact_owner_review_and_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pre-event.db");
+    let (id, ticket, raw) = pre_event_fixture(&path, false)?;
+    let db = crate::db::Db::open(&path)?;
+    assert!(db.meta_get(&format!("legacy-card-v1:{id}"))?.is_some());
+    assert!(db.with(|c| Ok(is_bound(c, &id)))?.is_err());
+    let review = db.propose_reconciliation(&id)?.context("owner review")?;
+    db.accept_reconciliation(&id, &review.revision)?;
+    drop(db);
+    let db = crate::db::Db::open(&path)?;
+    let read = || db.with(|c| Ok(is_bound(c, &id)))?;
+    assert!(!read()?);
+    let done = db
+        .tasks(&id)?
+        .into_iter()
+        .find(|(n, _, _)| n.id == "core")
+        .unwrap();
+    assert_eq!(
+        (done.0.status, done.0.attempts, done.2.as_deref()),
+        (TaskStatus::Done, 2, Some("preserve"))
+    );
+    let prior = format!("prior-card-v2:{id}:{}", review.revision);
+    assert_eq!(db.meta_get(&prior)?.as_deref(), Some(raw.as_str()));
+    db.meta_set(&prior, &format!("{raw} "))?;
+    assert!(read().is_err());
+    db.meta_set(&prior, &raw)?;
+    for key in [
+        format!("inputs-v1:{id}:submit"),
+        format!("autopilot-approved:{id}:{}", "f".repeat(64)),
+        format!("preflight-v1:{id}"),
+    ] {
+        db.meta_set(&key, "started")?;
+        assert!(read().is_err());
+        db.meta_delete(&key)?;
+    }
+    assert!(!read()?);
+    db.meta_delete(&ticket)?;
+    assert!(read().is_err());
+    db.meta_set(&ticket, "started")?;
+    db.with(|c| {
+        c.execute(
+            "UPDATE ideas SET created_ms=created_ms+1 WHERE id=?1",
+            [&id],
+        )
+    })?;
+    assert!(read().is_err());
+    Ok(())
+}
+
+#[test]
+fn upgrade_cannot_reclassify_modern_or_unproven_autopilot_approvals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for reason in ["created", "checkpoint", "mixed", "ticket"] {
+        let path = dir.path().join(reason);
+        let (id, ticket, _) = pre_event_fixture(&path, reason == "created")?;
+        {
+            let c = Connection::open(&path)?;
+            match reason {
+                "checkpoint" => {
+                    c.execute("UPDATE artifacts SET stamp=2", [])?;
+                }
+                "mixed" => {
+                    c.execute(
+                        "INSERT INTO meta VALUES('inputs-v1:other:task','retained')",
+                        [],
+                    )?;
+                }
+                "ticket" => {
+                    c.execute("UPDATE meta SET value='changed' WHERE key=?1", [ticket])?;
+                }
+                _ => {}
+            }
+        }
+        let db = crate::db::Db::open(&path)?;
+        assert!(
+            db.meta_get(&format!("legacy-card-v1:{id}"))?.is_none(),
+            "{reason}"
+        );
+        assert!(db.propose_reconciliation(&id)?.is_none(), "{reason}");
+        assert!(db.with(|c| Ok(is_bound(c, &id)))?.is_err());
+    }
     Ok(())
 }
