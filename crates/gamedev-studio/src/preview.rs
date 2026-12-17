@@ -38,6 +38,7 @@ pub struct MeshState {
     playing: bool,
     last_tick: Option<Instant>,
     drag_from: Option<gpui::Point<Pixels>>,
+    scrubbing: bool,
     render_ms: f32,
     rest_size_m: Option<[f32;3]>,
 }
@@ -134,6 +135,7 @@ impl AssetPreview {
             playing: false,
             last_tick: None,
             drag_from: None,
+            scrubbing: false,
             render_ms: 0.0,
             rest_size_m,
         }))
@@ -471,6 +473,7 @@ impl AssetPreview {
                         if m.uv.showing_map() || i >= m.scene.clips.len() { return; }
                         m.last_tick = None;
                         m.playing = false;
+                        m.scrubbing = false;
                         m.params.clip = Some(i);
                         m.params.time_s = 0.0;
                         m.dirty = true;
@@ -526,7 +529,7 @@ impl AssetPreview {
         }
         #[cfg(debug_assertions)]
         let (clip_buttons, transport) = m.probe.targets(clip_buttons, transport);
-        let scrub = Self::scrubber(p.time_s, dur, selected_clip, generation, cx);
+        let scrub = Self::scrubber(p.time_s, dur, selected_clip, generation, grid, cx);
         div()
             .flex()
             .flex_col()
@@ -540,12 +543,13 @@ impl AssetPreview {
                             .items_center()
                             .flex_wrap()
                             .gap_1()
-                            .children(transport)
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("t = {:.3}s / {dur:.2}s", p.time_s))),
+                            .children(transport),
                     )
                     .child(scrub)
-                    .when_some(grid, |d, grid| d.child(div().text_xs().text_color(rgb(MUTED))
-                        .child(grid.label(p.time_s))))
+                    .child(div().flex().items_center().flex_wrap().gap_1().text_xs()
+                        .child(div().text_color(rgb(TEXT)).child(format!("{:.3}s / {dur:.3}s", p.time_s)))
+                        .child(div().flex_1())
+                        .when_some(grid, |d, grid| d.child(div().text_color(rgb(MUTED)).child(grid.label(p.time_s)))))
             })
             .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
                 "Triangles {}  ·  Meshes {}  ·  Materials {}",
@@ -574,47 +578,60 @@ impl AssetPreview {
     }
 
     /// Click/drag-to-seek timeline drawn on a canvas.
-    fn scrubber(t: f32, dur: f32, clip: Option<usize>, generation: u64, cx: &mut Context<Self>) -> impl IntoElement {
+    fn scrubber(t: f32, dur: f32, clip: Option<usize>, generation: u64, grid: Option<clip_grid::Grid>, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         canvas(
-            |_, _, _| {},
-            move |bounds: Bounds<Pixels>, _, window, _cx| {
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |bounds: Bounds<Pixels>, hit, window, _cx| {
                 #[cfg(debug_assertions)]
                 if let Some(owner) = entity.upgrade() {
                     owner.read(_cx).scrub_hit(bounds, window);
                 }
                 window.paint_quad(fill(bounds, rgb(PANEL2)));
+                if let Some(grid) = grid {
+                    for mark in grid.marks(f32::from(bounds.size.width)) {
+                        let x = bounds.origin.x + bounds.size.width * mark;
+                        window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y + px(4.)),
+                            gpui::size(px(1.), px(6.))), rgb(MUTED)));
+                    }
+                }
                 if dur > 0.0 {
                     let x = bounds.origin.x + bounds.size.width * (t / dur).clamp(0.0, 1.0);
                     window.paint_quad(fill(Bounds::new(point(x - px(1.), bounds.origin.y), gpui::size(px(2.), bounds.size.height)), rgb(WARN)));
                 }
-                let seek = move |pos: gpui::Point<Pixels>, cx: &mut gpui::App| {
-                    if !bounds.contains(&pos) || dur <= 0.0 {
-                        return;
-                    }
-                    let f = ((pos.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+                let seek = move |pos: Option<gpui::Point<Pixels>>, start: bool, cx: &mut gpui::App| {
                     let _ = entity.update(cx, |this: &mut AssetPreview, cx| {
                         if this.generation != generation { return; }
-                        if let Content::Mesh(m) = &mut this.content {
-                            if m.params.clip != clip || m.uv.showing_map() { return; }
-                            m.last_tick = None;
-                            m.params.time_s = f * dur;
-                            m.playing = false;
-                            m.dirty = true;
-                            cx.notify();
-                        }
+                        let Content::Mesh(m) = &mut this.content else { return };
+                        if start || pos.is_none() { m.scrubbing = false; }
+                        let Some(pos) = pos else { return };
+                        if (!start && !m.scrubbing) || m.params.clip != clip || m.uv.showing_map()
+                            || m.drag_from.is_some() || !dur.is_finite() || dur <= 0.0 || bounds.size.width <= px(0.) { return; }
+                        m.scrubbing = true;
+                        let f = ((pos.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+                        m.last_tick = None;
+                        m.params.time_s = f * dur;
+                        m.playing = false;
+                        m.dirty = true;
+                        cx.notify();
                     });
                 };
-                let seek2 = seek.clone();
-                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _w, cx| {
+                let drag = seek.clone();
+                let release = seek.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, w, cx| {
                     if phase.bubble() && ev.button == MouseButton::Left {
-                        seek(ev.position, cx);
+                        let inside = w.is_window_active() && hit.is_hovered(w) && bounds.contains(&ev.position);
+                        seek(inside.then_some(ev.position), true, cx);
                     }
                 });
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _w, cx| {
-                    if phase.bubble() && ev.pressed_button == Some(MouseButton::Left) {
-                        seek2(ev.position, cx);
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, w, cx| {
+                    if phase.bubble() {
+                        let held = w.is_window_active() && ev.pressed_button == Some(MouseButton::Left);
+                        drag(held.then_some(ev.position), false, cx);
                     }
+                });
+                window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && ev.button == MouseButton::Left { release(None, false, cx); }
                 });
             },
         )
@@ -712,6 +729,7 @@ impl Render for AssetPreview {
                         .when_some(m.image.clone(), |d, im| d.child(img(im).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain)))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
                             if let Content::Mesh(m) = &mut this.content {
+                                m.scrubbing = false;
                                 m.drag_from = Some(ev.position);
                             }
                         }))

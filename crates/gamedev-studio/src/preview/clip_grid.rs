@@ -71,6 +71,16 @@ impl Grid {
         Some(self.at(next))
     }
 
+    /// Subsample the grid for display, keeping true spacing at a fractional
+    /// endpoint. Never allocate or enumerate all samples of a long recording.
+    pub(super) fn marks(self, width: f32) -> impl Iterator<Item = f32> {
+        let capacity = (width / 8.).clamp(1., 96.) as u32;
+        let stride = self.last.div_ceil(capacity.max(1)).max(1);
+        (stride..self.last)
+            .step_by(stride as usize)
+            .map(move |i| self.at(i) / self.duration)
+    }
+
     pub(super) fn label(self, time: f32) -> String {
         let index = self.lower(time);
         let at = if self.at(index) == time {
@@ -90,6 +100,20 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_ticks_preserve_fractional_ends_and_bound_the_paint_work() {
+        let grid = Grid::new(0.125, Some(20.)).unwrap();
+        assert_eq!(grid.marks(480.).collect::<Vec<_>>(), vec![0.4, 0.8]);
+        assert_eq!(grid.marks(0.).count(), 0);
+        let long = Grid::new(15_000., Some(240.)).unwrap();
+        for width in [63., 480., 40_000.] {
+            let ticks = long.marks(width).collect::<Vec<_>>();
+            assert!(ticks.len() <= 96 && ticks.len() as f32 <= width / 8.);
+            assert!(ticks.windows(2).all(|w| w[0] < w[1]));
+            assert!(ticks.iter().all(|t| *t > 0. && *t < 1.));
+        }
+    }
+
     #[test]
     fn partial_last_frame_and_exact_end_are_distinct_and_never_loop() {
         let g = Grid::new(0.125, Some(20.)).unwrap();

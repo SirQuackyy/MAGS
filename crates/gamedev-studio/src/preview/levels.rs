@@ -90,7 +90,10 @@ fn display_width(width: f32, height: f32, named: bool, animated: bool) -> f32 {
     // Padding, UV tabs, view toggles and four source lines. Allow room for a
     // wrapped line in a narrow dock. Preserve a useful pointer target if short.
     let rows = 188. + if named { 38. } else { 0. } + if animated { 96. } else { 0. };
-    let fit = ((height - rows).max(0.) * 512. / 400.).floor();
+    // Match the actual animated view's aspect ratio. Using the static camera's
+    // height here also squeezed the time controls into a second row.
+    let camera = if animated { 284. } else { 400. };
+    let fit = ((height - rows).max(0.) * 512. / camera).floor();
     available.min(fit.max(320.))
 }
 
@@ -114,7 +117,10 @@ mod tests {
         let width = display_width(695., 560., true, false);
         assert!(width >= 400. && width * 400. / 512. + 226. <= 560.);
         assert!(width < display_width(695., 560., false, false));
-        assert!(width > display_width(695., 560., true, true));
+        let animated = display_width(695., 560., true, true);
+        assert!(animated >= 425. && animated * 284. / 512. + 322. <= 560.);
+        assert_eq!(display_width(695., 570., false, true), 512.);
+        assert_eq!(display_width(455., 570., false, true), 429.);
         assert_eq!(display_width(695., 940., true, true), 512.);
     }
 
