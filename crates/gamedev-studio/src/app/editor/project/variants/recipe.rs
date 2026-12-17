@@ -30,11 +30,15 @@ pub(super) struct Take {
     pub bytes: usize,
     pub image: Arc<RenderImage>,
     pub channels: Option<channels::Channels>,
+    pub mips: Option<super::mips::Mips>,
 }
 impl Take {
     pub(super) fn release_images(&self, cx: &mut gpui::Context<StudioApp>) {
         if let Some(views) = &self.channels {
             views.release(cx);
+        }
+        if let Some(mips) = &self.mips {
+            mips.release(cx);
         }
         cx.drop_image(self.image.clone(), None);
     }
@@ -468,6 +472,7 @@ fn decode_family(
         std::fs::write(&path, &body)?;
         let info;
         let mut report = None;
+        let mut mips = None;
         let preview = match kind {
             AssetKind::Sprite => {
                 let pixels = png(&body)?;
@@ -481,9 +486,12 @@ fn decode_family(
                         pixels.width(),
                         pixels.height()
                     );
-                    image::DynamicImage::ImageRgba8(pixels)
-                        .thumbnail(1024, 768)
-                        .into_rgba8()
+                    let picture = image::DynamicImage::ImageRgba8(pixels);
+                    let preview = picture.thumbnail(1024, 768).into_rgba8();
+                    if !tiling {
+                        mips = super::mips::Mips::prepare(picture.into_rgba8());
+                    }
+                    preview
                 }
             }
             AssetKind::Model => {
@@ -573,6 +581,7 @@ fn decode_family(
             sha: forge::digest(&body),
             bytes: body.len(),
             channels: (kind == AssetKind::Sprite).then(|| channels::Channels::prepare(&preview)),
+            mips,
             image: image(preview),
         });
     }

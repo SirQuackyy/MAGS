@@ -15,6 +15,7 @@ mod geometry;
 #[cfg(debug_assertions)]
 mod input;
 mod inspect;
+mod mips;
 mod recipe;
 mod shelf;
 mod usage;
@@ -37,6 +38,7 @@ pub(in crate::app::editor) struct Variants {
     return_to: Option<usize>,
     fill: bool,
     plane: channels::Plane,
+    mip: usize,
     enlarged: bool,
     busy: Option<Arc<()>>,
     decision: Decision,
@@ -636,8 +638,8 @@ impl StudioApp {
                 img(if deciding_image {
                     selected.image.clone()
                 } else {
-                    selected.channels.as_ref()
-                        .and_then(|views| views.image(v.plane))
+                    selected.mips.as_ref().and_then(|mips| mips.image(v.mip, v.plane))
+                        .or_else(|| selected.channels.as_ref().and_then(|views| views.image(v.plane)))
                         .unwrap_or_else(|| selected.image.clone())
                 })
                     .absolute()
@@ -653,7 +655,7 @@ impl StudioApp {
             );
         }
         if selected.channels.is_some() && !deciding_image {
-            panel = panel.child(self.channel_controls(cx));
+            panel = panel.child(self.channel_controls(cx)).children(self.mip_controls(cx));
         }
         let mut caption = row().child(
             label(selected.info.clone())

@@ -373,6 +373,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "mip-preview" => &[
+            "image", "open", "mip-finer", "mip-coarser", "alpha", "mip-coarser",
+            "compare", "compare", "mip-finer", "mip-finer", "finish",
+        ],
         "channel-preview" => &[
             "image", "open", "red", "green", "blue", "alpha", "compare", "compare", "rgba", "finish",
         ],
@@ -535,7 +539,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let expected = match task.as_str() {
                 "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace" => Path::new(live_source()).file_name()?.to_str()?,
                 "audio" | "archive-audio" => "04  Pier chime.wav",
-                "archive-image" | "approve-image" | "image" | "channel-preview" | "tile-preview" | "tile-resume" | "tile-receipt" => "01  Pier before.png",
+                "archive-image" | "approve-image" | "image" | "channel-preview" | "mip-preview" | "tile-preview" | "tile-resume" | "tile-receipt" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
             let geometry=t.and_then(|t| t.report.as_ref()).map(|r|{
@@ -567,6 +571,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });
             trace["plane"] = json!(format!("{:?}",v.plane));
+            if task == "mip-preview" {
+                trace["mip"] = json!(t.and_then(|take| take.mips.as_ref()).map(|mips| {
+                    let level = mips.level(v.mip);
+                    (level, mips.size(level))
+                }));
+            }
             trace["planes_ready"] = json!(t.is_some_and(|take|take.channels.is_some()));
             trace["tile"] = json!(v.set.as_ref().is_some_and(|s|s.tiling));
             trace["tile_toggle"] = json!(targets.contains_key("tile-mode"));

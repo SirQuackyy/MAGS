@@ -356,6 +356,24 @@ def run(args):
         print("PASS", len(releases), "same-frame releases, one discard, one import, two staged")
         return
 
+    if args.mip_only:
+        rows = replay("mip-preview", 11)
+        mip_rows = rows[2:]
+        need([r["mip"][0] for r in mip_rows] == [0, 0, 1, 1, 2, 2, 2, 1, 0],
+             "Mip steps, bounds or A/B state changed")
+        need([r["plane"] for r in mip_rows] == ["Color"] * 3 + ["Alpha"] * 6,
+             "Mip selection changed the inspected channel")
+        w, h = mip_rows[0]["mip"][1]
+        for row in mip_rows:
+            level, size = row["mip"]
+            need(size == [max(1, w >> level), max(1, h >> level)] and not row["pending"],
+                 "Incorrect texture dimensions or preview staged")
+        need(mip_rows[3]["sha"] == mip_rows[6]["sha"] == mip_rows[-1]["sha"]
+             and mip_rows[5]["sha"] != mip_rows[6]["sha"] and head() == base,
+             "Mip preview changed asset bytes or did not switch variants")
+        print("PASS native Forge mip bounds, alpha, A/B and unchanged source files")
+        return
+
     if args.tile_only:
         planes = replay("channel-preview", 10)
         need([t["plane"] for t in planes[2:]] == [
@@ -726,6 +744,7 @@ if __name__ == "__main__":
                       help="Repeat original confirmation and staging page clicks before repaint")
     mode.add_argument("--texture-only", action="store_true")
     mode.add_argument("--tile-only", action="store_true")
+    mode.add_argument("--mip-only", action="store_true")
     mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")
     run(parser.parse_args())
