@@ -197,6 +197,33 @@ impl Peek {
     pub(super) fn loaded(&self) -> bool {
         self.preview.is_some()
     }
+    // The dock already checked for linked resources and hashed a private
+    // snapshot. The catalog must not synchronously reopen the selected file.
+    pub(super) fn audit_source(&self) -> std::result::Result<(&str, Weak<()>), &'static str> {
+        if !self
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            return Err("Select a static GLB in Project to audit it locally.");
+        }
+        let Some(preview) = &self.preview else {
+            return Err("Reading the selected GLB in Project…");
+        };
+        let Some(stamp) = &self.stamp else {
+            return Err("This GLB changed or moved. Refresh Project and select it again.");
+        };
+        match preview {
+            Preview::Pointer(_) => {
+                Err("Restore this GLB from Git LFS in Workspace, then select it again.")
+            }
+            _ if stamp.bytes > studio_core::review::forge::LIMIT => {
+                Err("Select a GLB of up to 32 MiB.")
+            }
+            Preview::Media(_, AssetKind::Model, sha) => Ok((sha, Arc::downgrade(&self.request))),
+            _ => Err("Preview unavailable. Select a self-contained GLB with embedded resources."),
+        }
+    }
     pub(super) fn model(&self, sha: &str) -> Option<&Entity<AssetPreview>> {
         match &self.preview {
             Some(Preview::Media(_, AssetKind::Model, digest)) if digest == sha => {
@@ -550,6 +577,73 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model_peek() -> Peek {
+        Peek {
+            path: PathBuf::from("Assets/Lantern.glb"),
+            request: Arc::new(()),
+            preview: None,
+            handoff: Default::default(),
+            viewer: None,
+            stamp: None,
+            guid: None,
+        }
+    }
+
+    #[test]
+    fn audit_explains_unavailable_glbs_without_opening_a_source() {
+        let mut peek = model_peek();
+        assert!(peek.audit_source().unwrap_err().contains("Reading"));
+        peek.path.set_extension("fbx");
+        assert!(peek.audit_source().unwrap_err().contains("static GLB"));
+        peek.path.set_extension("GLB");
+        peek.preview = Some(Preview::Note(String::new()));
+        assert!(peek.audit_source().unwrap_err().contains("Refresh Project"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        let file = root.join(&peek.path);
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 3000\n",
+            "a".repeat(64)
+        );
+        std::fs::write(&file, &pointer).unwrap();
+        peek.preview = Some(read(root, &peek.path, || true).unwrap());
+        peek.stamp = stamp(root, &peek.path);
+        assert!(peek.audit_source().unwrap_err().contains("Git LFS"));
+        peek.preview = Some(Preview::Note(String::new()));
+        assert!(peek.audit_source().unwrap_err().contains("self-contained"));
+        peek.stamp.as_mut().unwrap().bytes = studio_core::review::forge::LIMIT + 1;
+        assert!(peek.audit_source().unwrap_err().contains("32 MiB"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), pointer);
+    }
+
+    #[test]
+    fn audit_handoff_pins_the_selected_project_read_and_digest() {
+        use studio_core::review::forge;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        let mut peek = model_peek();
+        let file = root.join(&peek.path);
+        let doc = br#"{"asset":{"version":"2.0"}} "#;
+        let mut asset = b"glTF\x02\0\0\0".to_vec();
+        asset.extend(((20 + doc.len()) as u32).to_le_bytes());
+        asset.extend((doc.len() as u32).to_le_bytes());
+        asset.extend(b"JSON");
+        asset.extend(doc);
+        std::fs::write(&file, &asset).unwrap();
+        peek.preview = Some(read(root, &peek.path, || true).unwrap());
+        peek.stamp = stamp(root, &peek.path);
+        let (sha, token) = peek.audit_source().unwrap();
+        assert!(peek.current(&token));
+        assert!(!model_peek().current(&token));
+        assert_eq!(sha, forge::digest(&asset));
+        std::fs::write(&file, b"changed").unwrap();
+        assert_eq!(peek.audit_source().unwrap().0, sha);
+        assert_ne!(forge::digest(&std::fs::read(&file).unwrap()), sha);
+    }
 
     #[test]
     fn missing_or_replaced_files_do_not_reuse_a_preview() {

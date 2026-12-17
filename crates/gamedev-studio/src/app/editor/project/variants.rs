@@ -784,6 +784,8 @@ impl StudioApp {
         if set.kind == AssetKind::Model {
             let tier = self.default_audit_tier();
             if v.busy.is_none() && v.ready(cx) {
+                let shown = v.decision.controls.clone();
+                let closing = v.audit.is_some();
                 caption = caption.child(
                     measure(
                         self,
@@ -799,7 +801,14 @@ impl StudioApp {
                         ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if s.editor.variants.audit.take().is_none() {
+                        let v = &mut s.editor.variants;
+                        if s.tab != Tab::Forge
+                            || !v.audit_current(&shown)
+                            || closing != v.audit.is_some()
+                        {
+                            return;
+                        }
+                        if v.audit.take().is_none() {
                             s.audit_take(tier, cx);
                         }
                         cx.notify();

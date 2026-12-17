@@ -47,6 +47,14 @@ fn run(path: &Path, expected: &str, tier: AssetTier) -> Result<AuditReport> {
     Ok(report)
 }
 
+impl Variants {
+    // Every take selection, reload, audit and review decision retires
+    // the controls that were painted for the preceding selection.
+    pub(super) fn audit_current(&self, controls: &Arc<()>) -> bool {
+        self.busy.is_none() && Arc::ptr_eq(&self.decision.controls, controls)
+    }
+}
+
 impl StudioApp {
     pub(in crate::app::editor) fn audit_take(&mut self, tier: AssetTier, cx: &mut Context<Self>) {
         let root = self.output_root();
@@ -98,34 +106,86 @@ impl StudioApp {
         .detach();
     }
     pub(in crate::app::editor) fn audit_link(&self, cx: &mut Context<Self>) -> Div {
+        let Some(root) = self.output_root() else {
+            return label("Open a project to inspect its models.").text_xs();
+        };
         let variants = &self.editor.variants;
+        if variants.busy.is_some() {
+            return label("Wait for the current Forge operation to finish.").text_xs();
+        }
+        let controls = variants.decision.controls.clone();
+        let current = move |app: &StudioApp| {
+            app.tab == Tab::Forge
+                && app.editor.tool_detail == Some((Tab::Forge, "mesh_budget_and_rig_auditor"))
+                && app.output_root().as_ref() == Some(&root)
+                && app.editor.variants.audit_current(&controls)
+        };
         if let Some(set) = variants.set.as_ref().filter(|s| s.kind == AssetKind::Model) {
             let tier = variants
                 .audit
                 .as_ref()
                 .map_or_else(|| self.default_audit_tier(), |a| a.tier);
-            let name = set.takes[variants.selected].title;
-            if variants.busy.is_some() || !variants.ready(cx) {
+            let take = &set.takes[variants.selected];
+            if !variants.ready(cx) {
                 return label("Wait for the selected GLB preview.").text_xs();
             }
-            return div().child(
-                button("audit-selected", format!("Audit {name} locally"), ACCENT)
-                    .on_click(cx.listener(move |s, _, _, cx| s.audit_take(tier, cx))),
-            );
+            return col()
+                .flex_none()
+                .gap_1()
+                .child(
+                    label(format!(
+                        "{tier:?} budget · {} · {}",
+                        short(&take.sha),
+                        name(&set.source)
+                    ))
+                    .text_xs()
+                    .truncate(),
+                )
+                .child(
+                    button(
+                        "audit-selected",
+                        format!("Audit {} locally", take.title),
+                        ACCENT,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if current(s) {
+                            s.audit_take(tier, cx)
+                        }
+                    })),
+                );
         }
-        if let Some(path) = self
-            .editor
-            .project
-            .selected()
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")))
-        {
-            let path = path.to_owned();
-            return div().child(
-                button("audit-open", "Open selected GLB in Forge", ACCENT)
-                    .on_click(cx.listener(move |s, _, _, cx| s.open_variants(path.clone(), cx))),
-            );
-        }
-        label("Choose a static GLB in Project, then open Variants to audit it locally.").text_xs()
+        let Some(peek) = self.editor.project.peek.as_ref() else {
+            return label("Choose a static GLB in Project to audit it locally.").text_xs();
+        };
+        let (sha, token) = match peek.audit_source() {
+            Ok((sha, token)) => (sha.to_owned(), token),
+            Err(reason) => return label(reason).text_xs(),
+        };
+        let path = peek.path.clone();
+        col()
+            .flex_none()
+            .gap_1()
+            .child(
+                label(format!("{} · {}", short(&sha), name(&path)))
+                    .text_xs()
+                    .truncate(),
+            )
+            .child(
+                button("audit-open", "Open selected GLB in Forge", ACCENT).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        if current(s)
+                            && s.editor.project.peek.as_ref().is_some_and(|p| {
+                                p.current(&token)
+                                    && p.path == path
+                                    && p.audit_source()
+                                        .is_ok_and(|(digest, _)| digest == sha.as_str())
+                            })
+                        {
+                            s.open_variant_family(path.clone(), None, Some(sha.clone()), cx);
+                        }
+                    },
+                )),
+            )
     }
 
     pub(super) fn default_audit_tier(&self) -> AssetTier {
@@ -139,13 +199,19 @@ impl StudioApp {
     pub(super) fn audit_panel(&self, a: &Audit, cx: &mut Context<Self>) -> Div {
         let mut tiers = row().flex_wrap().child(label("Budget").text_xs());
         for (tier, caption, tag) in TIERS {
+            let shown = self.editor.variants.decision.controls.clone();
             tiers = tiers.child(
                 measure(
                     self,
                     tag,
                     button(tag, caption, if tier == a.tier { ACCENT } else { MUTED }),
                 )
-                .on_click(cx.listener(move |s, _, _, cx| s.audit_take(tier, cx))),
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if s.editor.variants.audit_current(&shown) && s.editor.variants.audit.is_some()
+                    {
+                        s.audit_take(tier, cx)
+                    }
+                })),
             );
         }
         let mut panel = div()
@@ -240,6 +306,39 @@ mod tests {
         assert_eq!(counts(1, 2), "1 error  ·  2 warnings");
         assert_eq!(counts(0, 1), "0 errors  ·  1 warning");
     }
+    #[test]
+    fn audit_requires_the_same_idle_generation_even_when_the_name_is_unchanged() {
+        let mut v = Variants::default();
+        let controls = v.decision.controls.clone();
+        assert!(v.audit_current(&controls));
+        v.busy = Some(Arc::new(()));
+        assert!(!v.audit_current(&controls));
+        v.busy = None;
+        v.decision = Decision::default();
+        assert!(!v.audit_current(&controls));
+        assert!(v.audit_current(&v.decision.controls));
+    }
+
+    #[test]
+    fn changed_project_model_fails_before_variant_decode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = PathBuf::from("Assets/Lantern.glb");
+        std::fs::create_dir(tmp.path().join("Assets")).unwrap();
+        let file = tmp.path().join(&source);
+        std::fs::write(&file, b"changed").unwrap();
+        let err = recipe::build(
+            tmp.path(),
+            source,
+            &forge::History::default(),
+            None,
+            Some(&forge::digest(b"before!")),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("Source changed"));
+        assert_eq!(std::fs::read(file).unwrap(), b"changed");
+    }
+
     #[test]
     fn stale_take_never_reaches_the_decoder() {
         let tmp = tempfile::tempdir().unwrap();

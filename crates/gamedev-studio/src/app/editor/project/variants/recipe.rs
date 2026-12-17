@@ -336,7 +336,7 @@ pub(super) fn build(
             original
                 .as_ref()
                 .is_ok_and(|bytes| forge::digest(bytes) == sha),
-            "Source changed. Reopen the PNG before switching recipes."
+            "Source changed. Select it again in Project to refresh the preview."
         );
     }
     let uses_tiles = |origin: &forge::Origin| TILE_NAMES.contains(&origin.recipe.as_str());
