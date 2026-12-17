@@ -21,6 +21,20 @@ camera = "wide"
 subject = "Lantern"
 "#;
 
+const CUE_PLAN: &str = "757ead41718e9ad9a1f1717524b142e8d99526a493787b3adca9febbbb4f4b76";
+const VOICE_TARGET: usize = 30;
+
+fn cue_mode() -> bool {
+    std::env::var("MAGS_CAMERA_READ_CUE").as_deref() == Ok("1")
+}
+
+fn cue_script() -> String {
+    format!(
+        r#"{SCRIPT}dialogue = [{{ line = "reply", at = 0.3, audio = "Assets/MagsPierCues/Reply.wav" }}]
+"#
+    )
+}
+
 fn saved() -> Result<String> {
     cutscene::patch_camera_keys(
         SCRIPT,
@@ -85,10 +99,16 @@ fn marked(root: &Path, changed: bool) -> bool {
         && read(root, ".mags-camera-fixture/issued").as_ref() == Some(&ticket)
         && ready["ticket"] == ticket
         && ready["pid"] == pid
-        && ready["plan"] == PLAN
+        && ready["plan"] == if cue_mode() { CUE_PLAN } else { PLAN }
         && ready["clean"] == true
         && ready["artistTrack"] == true
-        && ready["firstX"] == if changed { 3 } else { 1 }
+        && if cue_mode() {
+            ready["firstX"] == 0
+                && ready["markerMillis"] == 300
+                && ready["voiceMillis"] == if changed { 875 } else { 625 }
+        } else {
+            ready["firstX"] == if changed { 3 } else { 1 }
+        }
         && h["pid"] == pid
         && h["protocol"] == 1
         && h["unityVersion"] == "6000.5.10f1"
@@ -109,7 +129,29 @@ impl Transport {
         base: &str,
         text: &str,
         proof: Option<&CameraValues>,
+        cue: Option<&cutscene::CueValues>,
     ) -> Result<()> {
+        if cue_mode() {
+            ensure!(
+                rel == FILE
+                    && base == cue_script()
+                    && marked(root, true)
+                    && text == cue_script().replace("at = 0.3,", "at = 0.875,")
+                    && proof.is_none()
+                    && cue.is_some_and(|s| s.shot == "pier"
+                        && s.source == cutscene::CueSource::Signal(0)
+                        && s.plan_sha256 == CUE_PLAN
+                        && s.scene_path == "Assets/MagsCameraImport.unity"
+                        && s.original == 0.3
+                        && s.marker == Some(0.3)
+                        && s.clip == Some(0.875)
+                        && s.offset == 0.875
+                        && s.time == 0.875),
+                "Blocked an unexpected cue save."
+            );
+            return Ok(());
+        }
+        ensure!(cue.is_none());
         ensure!(
             rel == FILE
                 && base == SCRIPT
@@ -125,16 +167,21 @@ impl Transport {
 }
 
 async fn open(root: PathBuf) -> Result<Arc<Studio>> {
+    let (script, plan) = if cue_mode() {
+        (cue_script(), CUE_PLAN)
+    } else {
+        (SCRIPT.to_owned(), PLAN)
+    };
     let home = PathBuf::from(std::env::var_os("HOME").context("Missing home")?);
     ensure!(
         marked(&root, false)
-            && read(&root, FILE).as_deref() == Some(SCRIPT)
+            && read(&root, FILE).as_deref() == Some(script.as_str())
             && studio_core::config::studio_config_dir() == Some(home.join("prefs/gamedev-studio"))
             && studio_core::config::studio_data_dir() == Some(home.join("data/gamedev-studio"))
             && cutscene::plan_digest(&cutscene::plan(
-                &cutscene::parse(SCRIPT)?,
+                &cutscene::parse(&script)?,
                 "MagsCameraImport"
-            )?)? == PLAN
+            )?)? == plan
     );
     let (tx, _rx) = studio_core::events::channel();
     let mut cfg = StudioConfig::default();
@@ -242,22 +289,41 @@ impl Lab<'_> {
             println!("MAGS_CAMERA_READ_INPUT {}", json!({"step":step,"key":key}));
             return Ok(());
         }
+        let voice = cue_mode() && slot == VOICE_TARGET;
         for attempt in 0..36 {
             self.app.update(cx, |s, cx| {
-                s.cutscene_ui.transport.targets[slot].set(None);
+                if voice {
+                    s.cutscene_ui.transport.ruler.set(None);
+                } else {
+                    s.cutscene_ui.transport.targets[slot].set(None);
+                }
                 cx.notify();
             })?;
             wait(cx, 150).await;
             let (hit, scroll) = self.inspect(cx, changed, |s| {
-                (
-                    s.cutscene_ui.transport.targets[slot].get(),
-                    s.nav.sections.scroll.clone(),
-                )
+                let t = &s.cutscene_ui.transport;
+                let hit = if voice {
+                    t.ruler.get()
+                } else {
+                    t.targets[slot].get()
+                };
+                let located = hit.and_then(|b| {
+                    if !voice {
+                        return Some((b, b.center()));
+                    }
+                    let (_, _, plan) = t.source.as_ref()?;
+                    let marker = t.tracks.events.iter().find(|m| m.lane == Lane::Voice)?;
+                    let center = point(
+                        b.origin.x + b.size.width * (marker.time / plan.duration) as f32,
+                        b.origin.y + px(t.tracks.row(Lane::Voice) + 8.),
+                    );
+                    Some((b, center))
+                });
+                (located, s.nav.sections.scroll.clone())
             })?;
             let mask = scroll.bounds();
             ensure!(mask.size.width > px(110.) && mask.size.height > px(48.));
-            if let Some(hit) = hit {
-                let position = hit.center();
+            if let Some((hit, position)) = hit {
                 if hit.size.height > px(8.)
                     && hit.size.width > px(8.)
                     && position.x > mask.origin.x + px(4.)
@@ -313,8 +379,8 @@ impl Lab<'_> {
                 }
             }
             let offset = scroll.offset();
-            let y = if let Some(b) = hit {
-                offset.y + mask.center().y - b.center().y
+            let y = if let Some((_, center)) = hit {
+                offset.y + mask.center().y - center.y
             } else if attempt == 0 {
                 px(0.)
             } else {
@@ -341,6 +407,28 @@ impl Lab<'_> {
             }
             let obs=self.inspect(cx,changed,|s|{
                 let t=&s.cutscene_ui.transport;
+                if cue_mode() {
+                    let d = t.draft.as_ref().and_then(Draft::timing);
+                    let review = d.and_then(|d|d.review.as_deref());
+                    let receipt = review.or_else(||d.and_then(|d|d.frame.imported.as_deref()));
+                    let disk=read(&self.studio.paths.root,FILE);
+                    let script = cue_script();
+                    let plan = t.source.as_ref().map(|(_,_,p)|p);
+                    let selected = t.selected_event().filter(|m|m.lane == Lane::Voice)
+                        .and_then(|m|plan.map(|p|m.title(p)));
+                    return json!({
+                        "step":step,
+                        "selected":selected,
+                        "voice":plan.and_then(|p|p.audio.first()).map(|a|a.time),
+                        "line":plan.and_then(|p|p.signals.iter().find(|a|a.name=="Line.reply")).map(|a|a.time),
+                        "review":review.map(|v|json!({"marker":v.marker,"clip":v.clip,"start":v.time,"offset":v.offset})),
+                        "source":receipt.map(|v|&v.revision),
+                        "undo":d.map(|d|d.undo.len()), "redo":d.map(|d|d.redo.len()),
+                        "stale":t.notice.as_deref()==Some(cue_read::CHANGED),
+                        "disk":if disk.as_deref()==Some(script.as_str()) {"original"}
+                          else if disk==Some(script.replace("at = 0.3,", "at = 0.875,")) {"saved"} else {"other"}
+                    });
+                }
                 let c=t.draft.as_ref().and_then(Draft::camera);
                 let r=c.and_then(|c|c.review.as_ref());
                 let disk=read(&self.studio.paths.root,FILE);
@@ -393,21 +481,41 @@ async fn replay(
         window: handle.context("No camera window")?,
     };
     let mut changed = false;
-    for (step, slot, key) in [
-        ("open", 8, ""),
-        ("compare", 3, ""),
-        ("blocked-save", 0, "ctrl-s"),
-        ("reject", 4, ""),
-        ("back", 2, ""),
-        ("refresh", 3, ""),
-        ("next", 3, ""),
-        ("accept", 4, ""),
-        ("undo", 0, "ctrl-z"),
-        ("redo", 0, "ctrl-shift-z"),
-        ("save", 19, ""),
-        ("reopen", 8, ""),
-        ("close", 0, "escape"),
-    ] {
+    let steps: &[(&'static str, usize, &'static str)] = if cue_mode() {
+        &[
+            ("voice", VOICE_TARGET, ""),
+            ("open", 0, ""),
+            ("compare", 26, ""),
+            ("blocked-save", 0, "ctrl-s"),
+            ("reject", 27, ""),
+            ("back", 6, ""),
+            ("refresh", 26, ""),
+            ("accept", 27, ""),
+            ("undo", 0, "ctrl-z"),
+            ("redo", 0, "ctrl-shift-z"),
+            ("save", 7, ""),
+            ("reselect", VOICE_TARGET, ""),
+            ("reopen", 0, ""),
+            ("close", 0, "escape"),
+        ]
+    } else {
+        &[
+            ("open", 8, ""),
+            ("compare", 3, ""),
+            ("blocked-save", 0, "ctrl-s"),
+            ("reject", 4, ""),
+            ("back", 2, ""),
+            ("refresh", 3, ""),
+            ("next", 3, ""),
+            ("accept", 4, ""),
+            ("undo", 0, "ctrl-z"),
+            ("redo", 0, "ctrl-shift-z"),
+            ("save", 19, ""),
+            ("reopen", 8, ""),
+            ("close", 0, "escape"),
+        ]
+    };
+    for &(step, slot, key) in steps {
         if step == "reject" {
             for _ in 0..75 {
                 if marked(root, true) {
@@ -420,7 +528,7 @@ async fn replay(
         }
         lab.gesture(cx, changed, step, slot, key).await?;
         lab.observe(cx, changed, step).await?;
-        if step == "next" {
+        if step == "next" || (cue_mode() && step == "refresh") {
             let seconds = std::env::var("MAGS_CAMERA_PREVIEW_SECONDS")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -446,4 +554,16 @@ fn attached_camera_lab_plan_matches_signed_fixture_and_retains_source_comment() 
         cutscene::parse(&text).unwrap().shots[0].camera_keys[0].offset,
         [3., 3., 10.]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn attached_cue_lab_plan_has_one_linked_voice_and_the_verified_digest() {
+    let source = cue_script();
+    let p = cutscene::plan(&cutscene::parse(&source).unwrap(), "MagsCameraImport").unwrap();
+    assert_eq!(cutscene::plan_digest(&p).unwrap(), CUE_PLAN);
+    assert_eq!(p.signals.len(), 1);
+    assert_eq!(p.audio.len(), 1);
+    assert_eq!(p.signals[0].name, "Line.reply");
+    assert_eq!(p.signals[0].time, p.audio[0].time);
 }

@@ -21,6 +21,27 @@ SAVED = fixture.SOURCE.replace(b'id = "pier"',
     b'camera_keys = [{ t = 0.0, offset = [3.0, 3.0, 10.0] }, { t = 2.0, offset = [2.0, 4.0, 11.0] }]\nid = "pier"')
 
 
+CUE_STEPS = (("voice", 30), ("open", 0), ("compare", 26), ("blocked-save", "ctrl-s"),
+             ("reject", 27), ("back", 6), ("refresh", 26), ("accept", 27), ("undo", "ctrl-z"),
+             ("redo", "ctrl-shift-z"), ("save", 7), ("reselect", 30), ("reopen", 0), ("close", "escape"))
+CUE_SAVED = fixture.CUE_SOURCE.replace(b"at = 0.3,", b"at = 0.875,")
+
+
+def expected_cue(step, before, after):
+    reviewing = step in ("compare", "blocked-save", "reject", "refresh")
+    applied = step in ("accept", "redo")
+    saved = step in ("save", "reselect", "reopen", "close")
+    closed = step in ("voice", "save", "reselect", "close")
+    changed = step == "refresh"
+    proposed = 0.875 if changed else 0.625
+    start = 0.875 if applied or saved else 0.3
+    review = dict(marker=0.3, clip=proposed, start=proposed, offset=proposed)
+    return dict(step=step, selected="reply", voice=start, line=start, review=review if reviewing else None,
+                source=after if applied or changed else before if reviewing else None,
+                undo=None if closed else int(applied), redo=None if closed else int(step == "undo"),
+                stale=step == "reject", disk="saved" if saved else "original")
+
+
 def keys(first):
     a, b = ([0., 2.5, 10.], [0., 2.5, 10.]) if first == 0 else ([float(first), 3., 10.], [2., 4., 11.])
     return [dict(t=0., offset=a), dict(t=2., offset=b)]
@@ -40,7 +61,9 @@ def expected(step, before, after):
                 stale=step == "reject", disk="saved" if saved else "original", plan=keys(3 if applied or saved else 0))
 
 
-def verify(output, log, advance, disk):
+def verify(output, log, advance, disk, cue=False):
+    steps = CUE_STEPS if cue else STEPS
+    source, saved = (fixture.CUE_SOURCE, CUE_SAVED) if cue else (fixture.SOURCE, SAVED)
     events = (s.rstrip("\r\n") for s in output if s.startswith("MAGS_"))
     def event(tag, step):
         header, _, body = next(events, "").partition(" ")
@@ -52,7 +75,7 @@ def verify(output, log, advance, disk):
         need(type(row) is dict and row.get("step") == step, f"Out-of-order receipt at {step}")
         return row
     before = after = None
-    for step, action in STEPS:
+    for step, action in steps:
         click = event("INPUT", step)
         if isinstance(action, str):
             need(click == dict(step=step, key=action), f"Wrong keyboard input at {step}")
@@ -74,10 +97,10 @@ def verify(output, log, advance, disk):
             else:
                 after = revision
                 need(before != after, "A changed playable reused the first receipt")
-        wanted = expected(step, before, after)
+        wanted = (expected_cue if cue else expected)(step, before, after)
         need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
-             f"Wrong key, draft, history or receipt at {step}")
-        need(disk() == (SAVED if wanted["disk"] == "saved" else fixture.SOURCE),
+             f"Wrong track, draft, history or receipt at {step}")
+        need(disk() == (saved if wanted["disk"] == "saved" else source),
              f"Wrong script contents at {step}")
         print("MAGS_CAMERA_READ_STATE", json.dumps(row), file=log, flush=True)
         if step == "blocked-save":
@@ -85,7 +108,7 @@ def verify(output, log, advance, disk):
     need(next(events, "") == "MAGS_CAMERA_READ_DONE" and next(events, None) is None,
          "Unexpected activity or missing completion")
     print("MAGS_CAMERA_READ_DONE", file=log)
-    return dict(observations=len(STEPS), clicks=sum(type(a) is int for _,a in STEPS),
+    return dict(observations=len(steps), clicks=sum(type(a) is int for _,a in steps),
                 firstRevision=before, acceptedRevision=after, staleRefused=True, observedSaves=1)
 
 
@@ -106,7 +129,8 @@ def fingerprint(root):
     return result
 
 
-def run(lab, pid, binary, out, preview_seconds):
+def run(lab, pid, binary, out, preview_seconds, cue=False):
+    source, saved = (fixture.CUE_SOURCE, CUE_SAVED) if cue else (fixture.SOURCE, SAVED)
     need(sys.platform == "darwin" and not lab.is_symlink() and not os.path.lexists(out), "Expected a new Mac lab run")
     lab, binary = lab.resolve(strict=True), binary.resolve(strict=True)
     out = out.parent.resolve(strict=True) / out.name
@@ -118,8 +142,11 @@ def run(lab, pid, binary, out, preview_seconds):
             for marker in (b"MAGS_CAMERA_READ_DONE", b"MAGS_CAMERA_READ_BLOCKED", b"MAGS_CAMERA_READ_PID",
                            b"MAGS_CAMERA_READ_STATE", b"story-camera-read"):
                 need(data.find(marker) >= 0, "Missing guarded readback replay")
+            if cue:
+                need(data.find(b"MAGS_CAMERA_READ_CUE") >= 0 and data.find(b"cutscene_cue_read") >= 0,
+                     "Missing attached cue controls")
             binary_sha = hashlib.sha256(data).hexdigest()
-    first = fixture.verify(lab,pid)
+    first = fixture.verify(lab,pid,cue=cue)
     need(not os.path.lexists(lab / ".mags-workspace.json"), "Unexpected workspace")
     folder = fixture.checked(lab, ".gamedev-studio")
     if folder.exists():
@@ -136,13 +163,15 @@ def run(lab, pid, binary, out, preview_seconds):
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_EDITOR_START="storyboard",
                MAGS_CHECK_INPUT="story-camera-read", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_CAMERA_READ_PID=str(pid), MAGS_CAMERA_PREVIEW_SECONDS=str(preview_seconds))
+    if cue:
+        env["MAGS_CAMERA_READ_CUE"] = "1"
     def disk():
         p = fixture.checked(lab, fixture.DOCUMENT)
         need(p.is_file() and p.stat().st_nlink == 1 and p.stat().st_size <= 4096, "Wrong source file")
         return p.read_bytes()
     def advance():
         need(fixture.digest(fixture.checked(lab, fixture.TIMELINE)) == first["timelineHash"]
-             and disk() == fixture.SOURCE, "Fixture drift before injection")
+             and disk() == source, "Fixture drift before injection")
         pending = fixture.fresh(work, "advance.tmp")
         with pending.open("x") as f:
             f.write(first["ticket"])
@@ -156,16 +185,21 @@ def run(lab, pid, binary, out, preview_seconds):
         timer = threading.Timer(100, child.kill)
         timer.start()
         try:
-            result = verify(child.stdout, log, advance, disk)
+            result = verify(child.stdout, log, advance, disk, cue=cue)
             need(child.wait() == 0, "Desktop did not exit successfully")
         finally:
             timer.cancel()
             if child.poll() is None:
                 child.kill()
-    final = fixture.verify(lab,pid,changed=True)
-    need(fingerprint(lab) == originals and disk() == SAVED and
+    final = fixture.verify(lab,pid,changed=True,cue=cue)
+    need(fingerprint(lab) == originals and disk() == saved and
          (lab/".gamedev-studio/studio.db").is_file(), "Unrelated asset, script or Studio state changed")
-    result.update(scope="Attached Unity camera XYZ into a reviewed Mac GPUI draft", pid=pid,
+    scope = "Attached Unity voice start into a linked line and voice GPUI draft" if cue else (
+        "Attached Unity camera XYZ into a reviewed Mac GPUI draft")
+    if cue:
+        result.update(markerMillis=final["markerMillis"], originalVoiceMillis=first["voiceMillis"],
+                      verifiedVoiceMillis=final["voiceMillis"], savedScriptMillis=875)
+    result.update(scope=scope, pid=pid,
                   initialPlayable=first["timelineHash"], editedPlayable=final["timelineHash"],
                   scene=final["sceneHash"], script=fixture.digest(lab/fixture.DOCUMENT), binary=binary_sha,
                   inputLog=fixture.digest(log_path), otherSourcesUnchanged=True, artistTrackPreserved=True)
@@ -179,6 +213,7 @@ if __name__ == "__main__":
     for key in ("lab", "binary", "out"):
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--cue", action="store_true")
     p.add_argument("--preview-seconds", type=int, choices=range(7), default=0)
     try:
         print(json.dumps(run(**vars(p.parse_args()))))
