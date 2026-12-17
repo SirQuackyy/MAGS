@@ -85,6 +85,10 @@ impl StudioApp {
             self.check_home_pins(cx);
             return;
         }
+        if playtest::qa::replay::enabled() {
+            self.check_playtest_qa(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-still") {
             self.check_scene_still(cx);
             return;

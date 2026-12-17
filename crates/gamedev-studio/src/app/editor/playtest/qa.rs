@@ -8,6 +8,9 @@ use studio_core::gitops::inspection::{playtest_revision, PlaytestRevision as Pin
 
 const MAX_FAILURES: usize = 16;
 
+#[cfg(debug_assertions)]
+pub(in crate::app::editor) mod replay;
+
 pub(in crate::app::editor) fn measured(op: &Operation) -> bool {
     matches!(op, Operation::Tests | Operation::Play("enter" | "exit"))
 }

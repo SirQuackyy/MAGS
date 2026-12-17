@@ -314,26 +314,31 @@ impl Journal {
                 "QA" if matches!(event, Event::Qa(report) if report.alert()) => WARN,
                 _ => 0x9dbaff,
             };
-            list = list.child(
-                row()
-                    .id(("playtest-event", key as usize))
-                    .flex_none()
-                    .px_2()
-                    .h(px(25.))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(rgb(0x234489)))
-                    .hover(|d| d.bg(rgb(0x374154)))
-                    .child(label(stamp).w(px(82.)))
-                    .child(div().w(px(52.)).text_color(rgb(color)).child(source))
-                    .child(div().flex_1().min_w_0().truncate().child(action))
-                    .when(self.selected.is_none(), |d| {
-                        d.child(label(detail).truncate())
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.inspect_play_event(key, true, w, cx);
-                    })),
-            );
+            let item = row()
+                .id(("playtest-event", key as usize))
+                .flex_none()
+                .px_2()
+                .h(px(25.))
+                .rounded_sm()
+                .cursor_pointer()
+                .when(selected, |d| d.bg(rgb(0x234489)))
+                .hover(|d| d.bg(rgb(0x374154)))
+                .child(label(stamp).w(px(82.)))
+                .child(div().w(px(52.)).text_color(rgb(color)).child(source))
+                .child(div().flex_1().min_w_0().truncate().child(action))
+                .when(self.selected.is_none(), |d| {
+                    d.child(label(detail).truncate())
+                })
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    app.inspect_play_event(key, true, w, cx);
+                }));
+            #[cfg(debug_assertions)]
+            let item = match key {
+                5 => qa::replay::measure("qa-linked", item, cx),
+                6 => qa::replay::measure("qa-stale", item, cx),
+                _ => item,
+            };
+            list = list.child(item);
         }
         let mut panel = col().flex_1();
         if self.entries.is_empty() {
@@ -370,7 +375,7 @@ impl Journal {
                         ))).child(label(format!("Git {}", head.chars().take(10).collect::<String>()))))
                 })
                 .when_some(selected.and_then(|r| self.counterpart(r.0).map(|other| (r.0, other))), |row, (from, (to, title))| {
-                    row.child(div().id("playtest-qa-link").flex_none().px_2().cursor_pointer()
+                    let link = div().id("playtest-qa-link").flex_none().px_2().cursor_pointer()
                         .text_color(rgb(0x9dbaff)).hover(|d| d.bg(rgb(0x374154))).child(title)
                         .tooltip(crate::app::perf::tip("Same Git revision at Play, Stop and both EditMode checks. The selected event provides context. No replay or cause is inferred.".to_owned()))
                         .on_click(cx.listener(move |app, _, w, cx| {
@@ -378,7 +383,10 @@ impl Journal {
                             if j.selected == Some(from) && j.counterpart(from).is_some_and(|r| r.0 == to) {
                                 app.inspect_play_event(to, false, w, cx);
                             }
-                        })))
+                        }));
+                    #[cfg(debug_assertions)]
+                    let link = qa::replay::measure("qa-link", link, cx);
+                    row.child(link)
                 }),
         );
         panel.child(

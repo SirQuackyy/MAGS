@@ -1601,8 +1601,19 @@ impl StudioApp {
                             e.search.field.is_some(),
                         ))
                     })
-                    .when(e.mode != Mode::Playtest || (show_log && e.connected && !e.busy && e.state["playing"] == false), |d| {
-                        d.child(control(cx, "edit-tests", if show_log { "Run EditMode" } else { "EditMode" }, Command::Tests, false))
+                    .when(e.mode != Mode::Playtest, |d| {
+                        d.child(control(cx, "edit-tests", "EditMode", Command::Tests, false))
+                    })
+                    .when(show_log && e.state["playing"] != true, |d| {
+                        if e.connected && !e.busy && e.state["playing"] == false {
+                            return d.child(control(cx, "edit-tests", "Run EditMode", Command::Tests, false));
+                        }
+                        let disabled = div().id("edit-tests-disabled").px_2().text_color(rgb(MUTED))
+                            .tooltip(crate::app::perf::tip("Connect Unity and wait for Edit Mode before running tests.".to_owned()))
+                            .child("EditMode");
+                        #[cfg(debug_assertions)]
+                        let disabled = playtest::qa::replay::measure("qa-disabled", disabled, cx);
+                        d.child(disabled)
                     })
                     .child(control(
                         cx,

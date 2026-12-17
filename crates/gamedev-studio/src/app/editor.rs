@@ -221,6 +221,11 @@ async fn work(
     history: History,
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
+    #[cfg(debug_assertions)]
+    if lab().as_ref() == Some(&root) && playtest::qa::replay::enabled() {
+        // This offline replay must not even attempt a heartbeat or attach.
+        return Ok(());
+    }
     let project = root.canonicalize()?;
     let editor = history.observe("Connect", Instant::now(), EditorSession::attach(&project)).await?;
     tx.send(Reply::Connected(Peer {
@@ -808,6 +813,11 @@ impl Editor {
         }
     }
     fn send(&mut self, op: Operation) {
+        #[cfg(debug_assertions)]
+        if self.lab.is_some() && playtest::qa::replay::enabled() {
+            eprintln!("MAGS_QA_FORBIDDEN command attempted");
+            return;
+        }
         #[cfg(debug_assertions)]
         if self.lab.is_some()
             && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("foreground-menu")
