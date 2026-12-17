@@ -8,7 +8,7 @@ pub(crate) use import::{cleanup as cleanup_import, commit_new};
 pub use import::recovery::{recover_receipt, Recovery};
 pub(crate) use import::recovery::{require_clear, require_clear_root};
 mod plan;
-pub use plan::{import_plan, ImportChange, ImportPlan};
+pub use plan::{import_plan, ImportChange, ImportPlan, ImporterPlan};
 
 use crate::blueprint::AssetKind;
 use crate::db::{Db, ReviewItem, ReviewStatus};

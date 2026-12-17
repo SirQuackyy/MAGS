@@ -23,7 +23,35 @@ pub struct ImportChange {
     pub proposed: IncludedFile,
 }
 
+/// Per-asset importer disposition in a reviewed role worktree. This describes
+/// the file operation, not any settings Unity might normalize on refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImporterPlan<'a> {
+    Generate,
+    Retain(&'a str),
+    Included(&'a ImportChange),
+}
+
 impl ImportPlan {
+    /// Match by complete destination. Similar names and list order cannot bind
+    /// a texture to another asset's importer. Never look up files while drawing.
+    pub fn importer_for(&self, index: usize) -> Option<ImporterPlan<'_>> {
+        let target = &self.files.get(index)?.destination;
+        if target.ends_with(".meta") {
+            return None;
+        }
+        let name = format!("{target}.meta");
+        let mut included = self.files.iter().filter(|row| row.destination == name);
+        match (included.next(), self.retained_metadata.get(&name)) {
+            (Some(change), None) if included.next().is_none() => {
+                Some(ImporterPlan::Included(change))
+            }
+            (None, Some(digest)) => Some(ImporterPlan::Retain(digest)),
+            (None, None) => Some(ImporterPlan::Generate),
+            _ => None,
+        }
+    }
+
     pub fn base(&self) -> Option<(&str, &str)> {
         self.base
             .as_ref()
@@ -133,6 +161,71 @@ mod tests {
     use super::*;
     use crate::roles::Role;
     use std::fs;
+
+    #[test]
+    fn importer_plan_follows_each_exact_destination_without_reopening_it() {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let db = Db::open_in_memory().unwrap();
+        let staged = "_Staging/pier/models/tower.glb";
+        let source = root.join(staged);
+        let dir = root.join("Assets/_Project/Art/Models/pier");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, b"fixture").unwrap();
+        for name in [
+            "tower_a.png",
+            "tower_aa.png",
+            "tower_aa.png.meta",
+            "tower_b.png",
+        ] {
+            fs::write(source.with_file_name(name), name).unwrap();
+        }
+        let retained = dir.join("tower_a.png.meta");
+        fs::write(&retained, b"opaque test bytes").unwrap();
+        let id = db
+            .insert_review_item(
+                "pier",
+                Some("tower"),
+                AssetKind::Model,
+                Role::Modeling3d,
+                root,
+                staged,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                &sha256_file(&source).unwrap(),
+            )
+            .unwrap();
+        let item = db.review_item(id).unwrap().unwrap();
+        let mut plan = import_plan(&item).unwrap();
+        let find = |name: &str| {
+            plan.files
+                .iter()
+                .position(|x| x.proposed.name == name)
+                .unwrap()
+        };
+        let a = find("tower_a.png");
+        let aa = find("tower_aa.png");
+        let side = find("tower_aa.png.meta");
+        let b = find("tower_b.png");
+        let expected = sha256_file(&retained).unwrap();
+        fs::write(&retained, b"updated externally").unwrap();
+        assert_eq!(plan.importer_for(a), Some(ImporterPlan::Retain(&expected)));
+        assert_eq!(
+            plan.importer_for(aa),
+            Some(ImporterPlan::Included(&plan.files[side]))
+        );
+        assert_eq!(plan.importer_for(b), Some(ImporterPlan::Generate));
+        assert_eq!(plan.importer_for(side), None);
+        assert_eq!(plan.importer_for(usize::MAX), None);
+        assert!(accept_compared(&db, id, &plan).is_err());
+        assert!(source.exists() && !dir.join("tower.glb").exists());
+        assert_eq!(fs::read(&retained).unwrap(), b"updated externally");
+        plan.files.push(plan.files[side].clone());
+        assert_eq!(plan.importer_for(aa), None);
+    }
 
     #[test]
     fn approval_is_bound_to_absence_and_every_existing_destination_before_any_move() {

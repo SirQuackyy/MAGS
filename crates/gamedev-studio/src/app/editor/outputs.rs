@@ -1837,12 +1837,17 @@ impl StudioApp {
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
                     info = info.child(section(if r.status == ReviewStatus::Imported { "IMPORTED WITH THIS FILE" } else { "INCLUDED IN IMPORT" }));
                     for (i, file) in l.included.iter().enumerate() {
-                        let action = l
-                            .comparison
-                            .as_ref()
-                            .and_then(|c| c.plan.files.get(i + 1))
-                            .map(|v| v.action())
-                            .unwrap_or("Inspect");
+                        let compared = l.comparison.as_ref().and_then(|c| c.companion(file));
+                        let action = compared.map_or("Inspect", |v| v.action());
+                        let change = compared.map(|v| {
+                            let previous = v.current.as_ref().map_or(0, |p| p.bytes);
+                            let delta = i128::from(file.bytes) - i128::from(previous);
+                            if delta == 0 { String::new() } else if delta.unsigned_abs() < 1024 {
+                                format!(" · {delta:+} B")
+                            } else {
+                                format!(" · {:+.1} KiB", delta as f64 / 1024.)
+                            }
+                        }).unwrap_or_default();
                         let attachment = item.attachment(file);
                         info = info.child(
                             col()
@@ -1858,7 +1863,7 @@ impl StudioApp {
                                         .child(format!("›  {action} · {}", file.name)),
                                 )
                                 .child(label(format!(
-                                    "{:.1} KiB   ·   {}",
+                                    "{:.1} KiB{change} · {}",
                                     file.bytes as f64 / 1024.,
                                     file.sha256.chars().take(12).collect::<String>()
                                 )))

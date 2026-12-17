@@ -86,6 +86,57 @@ impl Comparison {
         &self.plan.files[self.selected]
     }
 
+    /// Name, byte count and digest must all agree. A changed manifest cannot
+    /// inherit the operation or delta of a different companion in the same slot.
+    pub(super) fn companion(
+        &self,
+        file: &studio_core::review::IncludedFile,
+    ) -> Option<&ImportChange> {
+        let mut matches = self
+            .plan
+            .files
+            .iter()
+            .skip(1)
+            .filter(|row| &row.proposed == file);
+        let row = matches.next()?;
+        matches.next().is_none().then_some(row)
+    }
+
+    fn importer(&self) -> Option<Div> {
+        use studio_core::review::ImporterPlan;
+        let entry = self.selected();
+        if entry.destination.ends_with(".meta") {
+            return None;
+        }
+        let mut section = col().gap_1().pt_1().child(label("Unity importer"));
+        match self.plan.importer_for(self.selected) {
+            Some(ImporterPlan::Generate) => section = section.child("Create metadata on import"),
+            Some(ImporterPlan::Retain(hash)) => {
+                section = section.child("Keep existing metadata").child(label(format!(
+                    "SHA-256 · {}",
+                    hash.chars().take(12).collect::<String>()
+                )));
+            }
+            Some(ImporterPlan::Included(file)) => {
+                section = section
+                    .child(format!("{} included metadata", file.action()))
+                    .child(label(format!(
+                        "{} · {}",
+                        file.proposed.name,
+                        file.proposed.sha256.chars().take(12).collect::<String>()
+                    )));
+            }
+            None => {
+                section = section.child(
+                    div()
+                        .text_color(rgb(WARN))
+                        .child("Metadata unclear · refresh Review"),
+                )
+            }
+        }
+        Some(section)
+    }
+
     pub(super) fn details(&self) -> Div {
         let entry = self.selected();
         let display = |f: &studio_core::review::IncludedFile| {
@@ -126,7 +177,8 @@ impl Comparison {
             .child(label("Current"))
             .child(current)
             .child(label("Proposed"))
-            .child(display(&entry.proposed));
+            .child(display(&entry.proposed))
+            .children(self.importer());
         if self.pair_unavailable {
             panel = panel.child(div().text_color(rgb(WARN)).child(
                 "File details only for Current. A/B needs two local, self-contained versions under 128 MiB combined.",
@@ -203,6 +255,14 @@ mod tests {
             review: db.review_item(id).unwrap().map(Box::new),
         };
         let parent = inspect(&item).unwrap();
+        let compared = parent.comparison.as_ref().unwrap();
+        assert_eq!(
+            compared.companion(&parent.included[0]).unwrap().action(),
+            "Add"
+        );
+        let mut changed = parent.included[0].clone();
+        changed.bytes += 1;
+        assert!(compared.companion(&changed).is_none());
         let side = item.attachment(&parent.included[0]);
         let new = inspect(&side).unwrap().comparison.unwrap();
         assert!(new.current.is_none());
