@@ -1,6 +1,7 @@
 """Exercise camera channel comparison in a disconnected GPUI with simulated Unity replies."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -81,6 +82,38 @@ KEY_STEPS = [
 ]
 
 
+# Only the middle key is imported in the comparison. Three distinct positions
+# for its Y coordinate test the original, the Unity retime and the mixed draft.
+GRAPH_STEPS = [
+    ("open", None, None, False, ()),
+    ("seed", None, None, False, ()),
+    ("omit-curve", ALL, 0, True, ()),
+    ("omit-time", "XYZT", 0, True, ()),
+    ("unity-end", "XYZ", 0, True, ()),
+    ("script-middle", "XYZ", 2, True, ()),
+    ("only-middle", "XYZ", 1, True, ()),
+    ("obsolete-key", "XYZ", 1, True, (0, 2)),
+    ("skipped-end", "XYZ", 1, False, (0, 2)),
+    ("unity-middle", "XYZ", 2, True, (0, 2)),
+    ("miss", "XYZ", 1, True, (0, 2)),
+    ("script-first", "XYZ", 1, False, (0, 2)),
+    ("draft-middle", "XYZ", 0, True, (0, 2)),
+    ("graph-preview", "XYZ", 1, True, (0, 2)),
+    ("next", "XYZ", 1, False, (0, 2)),
+    ("mismatch", "XYZ", 0, True, (0, 2)),
+    ("blocked", "XYZ", 0, True, (0, 2)),
+    ("back", "XYZ", 0, False, (0, 2)),
+    ("discard", None, None, True, ()),
+    ("finish", None, None, True, ()),
+]
+# Normalized horizontal time, fixed Y in the 128-point XYZ plot.
+GRAPH_POINTS = {
+    "unity-end": (1., 99.), "script-middle": (.5, 63.), "skipped-end": (1., 99.),
+    "unity-middle": (.625, 85.), "miss": (.25, 74.), "script-first": (0., 49.),
+    "draft-middle": (.5, 85.), "next": (0., 27.), "blocked": (1., 99.),
+}
+
+
 def keys(values):
     return [dict(t=t, offset=offset) for t, offset in values]
 
@@ -111,9 +144,10 @@ def preview(mask, selected, raw=RAW, omitted=()):
                 sample=[a + fraction * (b-a) for a, b in zip(mixed[0][1], mixed[1][1])])
 
 
-def verify(trace, key_filter=False):
-    steps = KEY_STEPS if key_filter else [(*step, ()) for step in STEPS]
-    raw, stale = (KEY_RAW, KEY_STALE) if key_filter else (RAW, STALE)
+def verify(trace, key_filter=False, graph=False):
+    need(not (graph and key_filter), "Use one camera fixture at a time")
+    steps = GRAPH_STEPS if graph else KEY_STEPS if key_filter else [(*step, ()) for step in STEPS]
+    raw, stale = (KEY_RAW, KEY_STALE) if key_filter or graph else (RAW, STALE)
     need(len(trace) == len(steps), "Incomplete channel trace")
     for row, (step, mask, selected, replaced, omitted) in zip(trace, steps):
         expected = dict(before=step, scene=True, shot="approach", plan=keys(BASE), replaced=replaced,
@@ -121,6 +155,16 @@ def verify(trace, key_filter=False):
                         draft=None if step in ("open", "finish") else keys(BASE),
                         reply={"seed": keys(raw), "mismatch": keys(stale)}.get(step),
                         preview=preview(mask, selected, raw, omitted) if mask else None)
+        if graph and step in GRAPH_POINTS:
+            plot = row.get("plot") if type(row) is dict else None
+            need(type(plot) is dict and plot.keys() == {"x", "y", "width", "height"}
+                 and all(type(v) in (int, float) and math.isfinite(v) for v in plot.values()),
+                 f"Missing graph coordinates at {step}")
+            fraction, y = GRAPH_POINTS[step]
+            need(140 <= plot["width"] <= 16384 and plot["height"] == 128 and abs(plot["y"] - y) < .01
+                 and abs(plot["x"] - (6 + fraction * (plot["width"] - 12))) < .01,
+                 f"Wrong graph position at {step}")
+            expected["plot"] = plot
         need(type(row) is dict and row.keys() == expected.keys(), f"Incomplete state before {step}")
         for name, value in expected.items():
             need(same(row[name], value), f"Incorrect {name} before {step}")
@@ -150,8 +194,11 @@ def run(args):
         (root/marker).touch(exist_ok=False)
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_CUES="channels",
                MAGS_CAMERA_PREVIEW_SECONDS=str(args.hold_seconds))
-    if args.keys:
+    if args.keys or args.graph:
         env["MAGS_CAMERA_KEY_FILTER"] = "1"
+    if args.graph:
+        (root/".mags-camera-graph").touch(exist_ok=False)
+        env["MAGS_CAMERA_GRAPH"] = "1"
     before, saved = snapshot(root), revision(script)
     log = out/"input.log"
     with log.open("x") as stream:
@@ -173,12 +220,17 @@ def run(args):
                     app.kill()
                     app.wait(timeout=4)
     trace = parse(log)
-    verify(trace, args.keys)
+    verify(trace, args.keys, args.graph)
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before
          and saved == revision(script) and originals == [revision(p) for p in inputs], "Unexpected project write")
     report = dict(scope="native disconnected GPUI, simulated Unity replies and delayed callback",
                   observations=len(trace), shot="approach", observedSaves=0, sourcesUnchanged=True)
-    if args.keys:
+    if args.graph:
+        report.update(captureStep="graph-preview", includedKeys=[2], retainedKeys=[1, 3],
+                      retained=["Timing", "Curve"], staleExcludedKeyRejected=True,
+                      plotInputs=len(GRAPH_POINTS), scriptUnityAndDraftSelected=True,
+                      missUnchanged=True, staleClickBlocked=True)
+    elif args.keys:
         report.update(captureStep="key-preview", includedKeys=[2], retainedKeys=[1, 3],
                       retained=["Timing", "Curve"], staleExcludedKeyRejected=True)
     else:
@@ -194,6 +246,8 @@ if __name__ == "__main__":
     for name in ("approach", "beacon", "output"):
         cli.add_argument(name, type=Path)
     cli.add_argument("--binary", type=Path, required=True)
-    cli.add_argument("--keys", action="store_true", help="Exercise individual camera key selection")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--keys", action="store_true", help="Exercise individual camera key selection")
+    mode.add_argument("--graph", action="store_true", help="Inspect script, Unity and draft graph positions")
     cli.add_argument("--hold-seconds", type=int, default=3)
     run(cli.parse_args())

@@ -105,7 +105,7 @@ class CameraChannels(unittest.TestCase):
                     replay.verify(replay.parse(log))
 
 
-def key_trace():
+def key_trace(steps=replay.KEY_STEPS):
     # Independent values for the Y changes at #2 and #3. The old Y at the
     # last key stays visible whenever only the middle key is used.
     def captured(first=5, middle=1.5, end_y=4, end_z=12):
@@ -114,7 +114,7 @@ def key_trace():
         return keys
 
     rows = []
-    for step, mask, selected, replaced, omitted in replay.KEY_STEPS:
+    for step, mask, selected, replaced, omitted in steps:
         row = dict(before=step, scene=True, shot="approach", replaced=replaced, plan=camera(0, 1.2, 6, 5),
                    draft=None if step in ("open", "finish") else camera(0, 1.2, 6, 5),
                    notice=replay.CHANGED if step in ("blocked", "back") else None,
@@ -174,6 +174,57 @@ class IndividualKeys(unittest.TestCase):
                 target[path[-1]] = value
                 with self.assertRaises(ValueError):
                     replay.verify(rows, True)
+
+
+def graph_trace():
+    rows = key_trace(replay.GRAPH_STEPS)
+    # 480 usable points across a 2.4 s shot. Input should land on both sides
+    # of the excluded first and last keys and the three distinct central points.
+    points = {
+        "unity-end": (486, 99), "script-middle": (246, 63), "skipped-end": (486, 99),
+        "unity-middle": (306, 85), "miss": (126, 74), "script-first": (6, 49),
+        "draft-middle": (246, 85), "next": (6, 27), "blocked": (486, 99),
+    }
+    for row in rows:
+        if row["before"] in points:
+            x, y = points[row["before"]]
+            row["plot"] = dict(width=492, height=128, x=x, y=y)
+    return rows
+
+
+class GraphReview(unittest.TestCase):
+    def test_nine_graph_inputs_cover_full_and_partial_selection(self):
+        rows = graph_trace()
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(sum("plot" in r for r in rows), 9)
+        replay.verify(rows, graph=True)
+        for wrong in [rows[:-1], key_trace(), trace()]:
+            with self.assertRaises(ValueError):
+                replay.verify(wrong, graph=True)
+
+    def test_reject_wrong_marker_coords_clock_or_stale_edit(self):
+        for step, path, wrong in [
+            ("script-middle", ("plot", "x"), 306),
+            ("unity-middle", ("plot", "y"), 63),
+            ("draft-middle", ("plot", "x"), 306),
+            ("miss", ("plot", "width"), float("nan")),
+            ("only-middle", ("preview", "selected"), 2),
+            ("script-first", ("replaced",), True),
+            ("graph-preview", ("preview", "cursor"), 1.5),
+            ("graph-preview", ("preview", "raw", 1, "t"), 1.2),
+            ("graph-preview", ("preview", "clip", 1, "offset", 1), 6.),
+            ("blocked", ("notice",), None),
+            ("back", ("preview", "selected"), 2),
+            ("finish", ("plan", 1, "t"), 1.5),
+        ]:
+            with self.subTest(step=step):
+                rows = graph_trace()
+                field = next(row for row in rows if row["before"] == step)
+                for part in path[:-1]:
+                    field = field[part]
+                field[path[-1]] = wrong
+                with self.assertRaises(ValueError):
+                    replay.verify(rows, graph=True)
 
 
 if __name__ == "__main__":
