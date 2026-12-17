@@ -1,0 +1,142 @@
+"""No Editor, game, live mailbox or native app is used by these fixture checks."""
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from inspector import check
+
+
+class Probe(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve() / "Lab"
+        self.files = {
+            ".mags-disposable": b"",
+            check.SCENE: b"unchanged",
+            "Assets/Editor/PierLab.cs": b"public static class PierLab",
+            "Assets/PierWalk.cs": b"class PierWalk {}",
+            "Assets/Lantern.prefab": b"lantern",
+            "Assets/Tests/Pier.Tests.asmdef": b'{"name":"Pier.Tests"}',
+            "ProjectSettings/ProjectVersion.txt": b"m_EditorVersion: 6000.5.10f1\n",
+            "Library/AgentBridge/heartbeat.json": json.dumps(dict(
+                pid=37, projectPath=str(self.root), utcMs=time.time_ns() // 1_000_000,
+                protocol=1, isPlaying=False)).encode(),
+        }
+        bundle = check.HERE.parents[2] / "crates/studio-templates/bundle"
+        self.files.update({name: (bundle / name).read_bytes() for name in check.BRIDGE})
+        for name, data in self.files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.requests = []
+        self.changed = {}
+        self.result = dict(mode="EditMode", failures=[], **check.COUNTS)
+        mock = patch.object(check, "call", self.peer)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def peer(self, root, command, args, timeout):
+        self.assertEqual(root, self.root)
+        self.requests.append(command)
+        if command == "ping":
+            return dict(pid=37, epoch="original", unityVersion="6000.5.10f1", projectPath=str(root),
+                        isPlaying=False, commands=["editor_objects", "run_tests"])
+        if command == "editor_objects":
+            self.assertEqual(args, {"action": "snapshot", "editorEpoch": "original"})
+            snapshot = dict(epoch="original", activeScene=check.SCENE, dirty=False, playing=False,
+                            componentInspector=1, limited=False, selection=None,
+                            rows=[dict(id=i, name="Pier Lantern") for i in (1, 2)])
+            if "run_tests" in self.requests:
+                snapshot.update(self.changed)
+            return snapshot
+        self.assertEqual(command, "run_tests")
+        self.assertEqual(args, dict(mode="EditMode", assemblies=["Pier.Tests"], filter="MagsInspectorProbeTests"))
+        self.assertTrue((root / check.RECORD / "issued.json").is_file())
+        if self.result is None:
+            raise TimeoutError("unknown")
+        if self.result.get("drift"):
+            (root / check.SCENE).write_bytes(b"changed")
+        return self.result
+
+    def test_one_filtered_submission_preserves_assets_and_rejects_replay(self):
+        check.prepare(self.root)
+        result = check.run(self.root, 37)
+        self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
+        self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
+        self.assertEqual(result["passed"], 11)
+        self.assertNotIn(str(self.root), json.dumps(result))
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests.count("run_tests"), 1)
+        for name, body in self.files.items():
+            self.assertEqual(body, (self.root / name).read_bytes())
+
+    def test_preflight_stops_before_partial_install_with_an_existing_file_or_link(self):
+        path = self.root / check.PROBE[1]
+        path.write_text("work")
+        with self.assertRaises(RuntimeError):
+            check.prepare(self.root)
+        self.assertEqual(path.read_text(), "work")
+        self.assertFalse((self.root / check.PROBE[0]).exists())
+        self.assertFalse((self.root / check.MARKER).exists())
+        path.unlink()
+        path.symlink_to(self.root / "missing")
+        with self.assertRaises(RuntimeError):
+            check.prepare(self.root)
+        self.assertTrue(path.is_symlink())
+
+    def test_wrong_editor_and_changed_source_cannot_dispatch(self):
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 38)
+        (self.root / check.PROBE[0]).write_text("other probe")
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse(self.requests)
+
+    def test_missing_acknowledgement_is_not_retried(self):
+        self.result = None
+        check.prepare(self.root)
+        with self.assertRaises(TimeoutError):
+            check.run(self.root, 37)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests.count("run_tests"), 1)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_failure_details_are_not_copied_into_an_evidence_receipt(self):
+        self.result.update(passed=10, failed=1, failures=[{"stack": "sensitive stack"}])
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertNotIn("sensitive", (self.root / check.RECORD / "tests.json").read_text())
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_skipped_or_incomplete_runs_cannot_pass(self):
+        self.result.update(skipped=1)
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_asset_drift_prevents_success(self):
+        self.result.update(drift=True)
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_changed_selection_prevents_success(self):
+        self.changed = dict(selection={"id": "other"})
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
