@@ -1,5 +1,7 @@
 """Offline probe workflow checks. No Editor or command publication."""
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import lighting_probes as lab
@@ -10,6 +12,54 @@ class ProbeLab(unittest.TestCase):
         with patch.object(lab,"call",side_effect=AssertionError):
             with self.assertRaisesRegex(RuntimeError,"allow-unsaved-placement"):
                 lab.run(Path("/absent"),87,Path("/absent"))
+
+    def test_fresh_marker_is_written_before_the_first_review_and_survives_timeout(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "Lab"
+            (root / "Library/AgentBridge").mkdir(parents=True)
+            scene = root / lab.NORTH
+            scene.parent.mkdir(parents=True)
+            scene.write_bytes(b"offline fixture")
+            marker = root / "Library/MagsProbesIssued"
+            epoch = "a"*32
+            ping = dict(epoch=epoch, commands=[lab.COMMAND,"editor_objects"])
+            def request(project, command, args, **kwargs):
+                if command == "ping":
+                    self.assertFalse(marker.exists())
+                    return ping
+                if command == "editor_objects":
+                    self.assertFalse(marker.exists())
+                    return dict(sceneSet="b"*32)
+                self.assertEqual((command, args["action"]), (lab.COMMAND, "reviewPlace"))
+                self.assertEqual(json.loads(marker.read_text()),
+                                 dict(pid=87, epoch=epoch, scene=lab.digest(scene)))
+                raise TimeoutError("uncertain review")
+            with patch.object(lab,"guard"), patch.object(lab,"BRIDGE",()), \
+                    patch.object(lab,"snapshot",return_value=[]), patch.object(lab,"call",side_effect=request) as dispatch:
+                with self.assertRaisesRegex(TimeoutError,"uncertain review"):
+                    lab.run(root,87,base/"first",True)
+                issued = marker.read_bytes()
+                with self.assertRaisesRegex(RuntimeError,"already requested"):
+                    lab.run(root,87,base/"retry",True)
+                self.assertEqual(dispatch.call_count,3)
+                self.assertEqual(marker.read_bytes(),issued)
+                self.assertFalse((base/"retry").exists())
+
+    def test_broken_marker_link_refuses_dispatch_and_never_creates_its_target(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "Lab"
+            (root / "Library").mkdir(parents=True)
+            marker = root / "Library/MagsProbesIssued"
+            marker.symlink_to(base/"absent")
+            with patch.object(lab,"guard"), patch.object(lab,"call") as dispatch:
+                with self.assertRaisesRegex(RuntimeError,"already requested"):
+                    lab.run(root,87,base/"retry",True)
+                dispatch.assert_not_called()
+            self.assertTrue(marker.is_symlink())
+            self.assertFalse((base/"absent").exists())
+            self.assertFalse((base/"retry").exists())
 
     def test_exact_base_and_only_the_expected_three_new_objects(self):
         names = ["Main Camera","Evening sun","Pier","Planks","Player","Bell","Sea"]
