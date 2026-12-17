@@ -46,7 +46,7 @@ fn file_hash(root: &Path, p: &str) -> Result<Option<String>> {
         true => Ok(Some(review::sha256_file(&file)?)),
     }
 }
-fn clean_candidate(c: &WorktreeInfo) -> Result<String> {
+pub(super) fn clean_candidate(c: &WorktreeInfo) -> Result<String> {
     let repo = Repository::open(&c.path)?;
     ensure!(
         repo.is_worktree()

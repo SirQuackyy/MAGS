@@ -2756,9 +2756,16 @@ impl Studio {
             }
         }
         if let Err(err)=self.collect_task_branches(idea,&base,&accepted_dirs) {
-            let message=format!("Task integration paused. {err:#}");
-            self.log(Level::Warn,"merge",message.clone());
-            self.blocked_checks(idea, message, vec![Check::blocked(Gate::Tasks)], None);
+            let mut message = format!("Task integration paused. {err:#}");
+            let mut rows = vec![Check::blocked(Gate::Tasks)];
+            if err.chain().any(|cause| cause.to_string() == manifest::PLAN_HOLD) {
+                if let Some(detail) = verification::missing_fixture_on_hold(&self, idea, &candidate) {
+                    rows.push(Check::blocked(Gate::Integration));
+                    message.push_str(&format!(" Current candidate: {detail}"));
+                }
+            }
+            self.log(Level::Warn, "merge", message.clone());
+            self.blocked_checks(idea, message, rows, None);
             return;
         }
         let inputs=match self.checked_inputs_at_head(idea){

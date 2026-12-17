@@ -18,6 +18,12 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
             "missing its project base",
         ]) {
             "The target or one of the task branches moved. Rebuild the combined candidate and review its new checks."
+        } else if msg.contains("cannot verify the approved execution plan") {
+            if msg.contains("missing required test fixture") {
+                "A required test fixture is missing from the current candidate. Restore the approved plan and test input on the owning desktop, then recheck. Completed tasks are saved."
+            } else {
+                "The approved task plan is missing or inconsistent. Restore its matching project journal and blueprint on the owning desktop, then recheck. Completed tasks are saved."
+            }
         } else if msg.contains("missing required test fixture") {
             "A required test fixture is missing from the checked candidate. Restore the declared test input on the owning desktop and recheck QA. Completed tasks are saved."
         } else if msg.contains("empty required test fixture") {

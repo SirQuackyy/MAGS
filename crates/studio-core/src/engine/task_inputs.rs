@@ -762,6 +762,7 @@ mod tests {
         let mut bp = sample();
         bp.tasks[0].contract.wait_for = vec![format!("#{qa}/core"), format!("#{qb}/core")];
         let (_, id) = add(&s, "Consumer", &bp)?;
+        s.bind_plan(&id, &bp)?;
         s.bind_task_links(&id, &bp)?;
         let wait = s.input_wait(&id, "core").unwrap();
         assert!(wait.contains(&format!("#{qa}/core")) && wait.contains(&format!("#{qb}/core")));
@@ -774,7 +775,9 @@ mod tests {
         // Independent art can still use a slot. As soon as it finishes, the
         // blocked implementation must yield the workflow slot as well.
         assert_eq!(s.active_features()?, 3);
-        s.db.set_task_status(&id, "hook", TaskStatus::Done)?;
+        let mut art = dag.get("hook").unwrap().clone();
+        art.status = TaskStatus::Done;
+        s.db.seed_fixture_tasks(&id, &[art])?;
         assert_eq!(s.active_features()?, 2);
         let first = release(&s, &a, "First")?;
         assert!(s

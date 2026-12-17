@@ -126,6 +126,31 @@ fn check_fixtures(repo: &Repository, tree: &git2::Tree<'_>, bp: &FeatureBlueprin
     Ok(())
 }
 
+/// Missing approval evidence always blocks publication. Independently check
+/// the pinned candidate for missing test inputs, so restoring the plan does
+/// not leave the next known blocker hidden. Never run code or use worktree
+/// files as evidence while the approval is unresolved.
+pub(super) fn missing_fixture_on_hold(
+    studio: &Studio,
+    idea: &str,
+    candidate: &worktree::WorktreeInfo,
+) -> Option<String> {
+    let bp = studio.db.idea(idea).ok()??.blueprint?;
+    let head = super::evidence::clean_candidate(candidate).ok()?;
+    studio.prepare_private(idea, candidate).ok()?;
+    let repo = Repository::open(&studio.paths.root).ok()?;
+    let tree = repo.find_commit(head.parse().ok()?).ok()?.tree().ok()?;
+    let error = check_fixtures(&repo, &tree, &bp).err()?;
+    if error.downcast_ref::<git2::Error>()?.code() != git2::ErrorCode::NotFound
+        || super::evidence::clean_candidate(candidate).ok()? != head
+    {
+        return None;
+    }
+    let detail = error.to_string();
+    detail.starts_with("Missing required test fixture ").then_some(detail)
+}
+
+
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;

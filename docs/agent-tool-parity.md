@@ -41,6 +41,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Bind durable task admission | `requires_durable_dispatch_authorizer`, `enroll_durable_dispatch_authorizer` (durable_dispatch.rs) | — | n/a | The desktop host checks the verified project and account. Only an authorized handoff can enable this policy. |
 | Confirm saved task results | `set_settlement_authorizer` (cloud_dispatch.rs), `flush_dispatch_settlements` (durable_dispatch.rs) | — | n/a | The verified incumbent can send saved receipts during a hold. Agents cannot request a grant or change the recorded outcome. |
 | Desktop session state | `session_ready`, `set_session_ready`, `use_local_session` | — | n/a | The host controls the signed-in session and local operation. |
+| Project storage status | `storage_notice` (slots.rs) | — | n/a | The desktop displays why new tasks are waiting for disk space or a fresh reading. The host rechecks automatically. |
 | Integration recovery status | `rechecking_integration` | — | n/a | The desktop shows when it is rechecking a completed candidate. |
 | Workflow dependency inspector | `simulate_workflow` (engine/dispatch.rs) | — | n/a | Read-only schedule estimate based on the current graph and measured history |
 | Terrain tab — terrain builder | app/terrain | `terrain_generate`, `terrain_build`, `prop_scatter` | covered |  |
