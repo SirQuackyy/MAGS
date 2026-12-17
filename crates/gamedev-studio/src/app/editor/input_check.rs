@@ -89,6 +89,10 @@ impl StudioApp {
             self.check_alignment(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum") {
+            self.check_enum_picker(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("components") {
             self.check_components(cx);
             return;

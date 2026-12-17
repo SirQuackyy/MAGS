@@ -1,0 +1,290 @@
+//! Native editor input with a private protocol peer. No Unity project or
+//! installed Editor is accepted. All pointer targets come from fresh paint.
+use super::*;
+use std::io::Write;
+
+const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
+const KEY: &str = "enum-fixture.route";
+
+fn isolated(root: &Path, nonce: &str) -> bool {
+    root.canonicalize().ok().as_deref() == Some(root)
+        && root
+            .file_name()
+            .is_some_and(|n| n == "Inspector Enum Fixture")
+        && nonce.len() == 32
+        && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        && [".mags-disposable", ".mags-enum-fixture"]
+            .iter()
+            .all(|name| root.join(name).is_file() && !root.join(name).is_symlink())
+        && std::fs::read_to_string(root.join(".mags-enum-fixture"))
+            .as_deref()
+            .ok()
+            == Some(nonce)
+        && !root.join("ProjectSettings").exists()
+        && !root.join(".git").exists()
+        && !root.join("Assets").is_symlink()
+        && root
+            .join("Assets")
+            .read_dir()
+            .is_ok_and(|mut files| files.next().is_none())
+        && root
+            .join("Library/AgentBridge")
+            .canonicalize()
+            .ok()
+            .as_ref()
+            == Some(&root.join("Library/AgentBridge"))
+        && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+        && studio_core::config::studio_config_dir()
+            == Some(root.join("Library/Preferences/gamedev-studio"))
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn check_enum_picker(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Ok(nonce)) = (self.editor.lab.clone(), std::env::var("MAGS_ENUM_NONCE"))
+        else {
+            return;
+        };
+        if self.backend.studio().is_some() || !isolated(&root, &nonce) {
+            return;
+        }
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(error) = replay(&this, cx, &root, &nonce).await {
+                println!("MAGS_ENUM_FAILED {error}");
+            }
+            cx.update(|cx| cx.quit());
+        }));
+    }
+}
+
+fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
+    let e = &s.editor;
+    s.backend.studio().is_none()
+        && s.tab == Tab::Home
+        && s.editor_unobstructed()
+        && e.lab.as_deref() == Some(root)
+        && isolated(root, nonce)
+        && e.link
+            .as_ref()
+            .is_some_and(|link| link.root == root && !link.send.is_closed())
+        && e.connected
+        && e.modern
+        && e.version == "Inspector enum fixture"
+        && e.state["fixtureNonce"] == nonce
+        && e.state["epoch"] == "enum-offline"
+        && e.state["activeScene"] == SCENE_NAME
+        && e.state["playing"] == false
+        && e.state["selection"]["scene"] == SCENE_NAME
+        && e.state["selection"]["id"] == "enum-source"
+        && e.state["componentInspector"] == 1
+        && e.components.origin == identity(&e.state)
+        && !e.detached(Group::Inspector)
+        && e.drag.is_none()
+        && !e.capture
+        && e.camera_drag.is_none()
+}
+
+async fn replay(
+    this: &WeakEntity<StudioApp>,
+    cx: &mut AsyncApp,
+    root: &Path,
+    nonce: &str,
+) -> Result<()> {
+    let hold = std::env::var("MAGS_ENUM_HOLD_MS")
+        .unwrap_or_default()
+        .parse::<u64>()
+        .unwrap_or(0);
+    ensure!(hold <= 3500);
+    let start = Instant::now();
+    let (window, pane, channel) = loop {
+        wait(cx, 100).await;
+        ensure!(
+            start.elapsed() < Duration::from_secs(15),
+            "No foreground enum fixture"
+        );
+        if let Some(owner) = this.update(cx, |s, _| {
+            let e = &s.editor;
+            if !session(s, root, nonce) || e.busy || e.state["revision"] != 1 {
+                return None;
+            }
+            Some((
+                e.windows.main?,
+                s.focus.clone(),
+                e.link.as_ref()?.send.downgrade(),
+            ))
+        })? {
+            if cx.update_window(owner.0, |_, w, cx| {
+                w.is_window_active() && cx.active_window() == Some(owner.0) && owner.1.is_focused(w)
+            })? {
+                break owner;
+            }
+        }
+    };
+    for (i, step) in [
+        "ctrl-3",
+        "open",
+        "picker",
+        "down",
+        "up",
+        "last",
+        "cancel",
+        "reopen-picker",
+        "race-last",
+        "race",
+        "stale-apply",
+        "reject",
+        "reopen-component",
+        "fresh-picker",
+        "fresh-last",
+        "apply",
+        "finish",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let started = Instant::now();
+        let (field, hit, mut row) = loop {
+            ensure!(
+                started.elapsed() < Duration::from_secs(6),
+                "No fresh control before {step}"
+            );
+            this.update(cx, |s, cx| {
+                let e = &s.editor;
+                e.lab_targets.borrow_mut().clear();
+                if let Some(hit) = e
+                    .components
+                    .field
+                    .as_ref()
+                    .and_then(|d| d.enum_hit.as_ref())
+                {
+                    hit.set(None);
+                }
+                cx.notify();
+            })?;
+            wait(cx, 200).await;
+            let ready = this.update(cx, |s, cx| -> Result<Option<_>> {
+                let e = &s.editor;
+                let c = &e.components;
+                ensure!(session(s, root, nonce) && e.windows.main == Some(window)
+                    && channel.upgrade().is_some_and(|tx| e.link.as_ref().is_some_and(|l| tx.same_channel(&l.send))),
+                    "Fixture owner changed before {step}");
+                if e.busy || c.pending || (step == "stale-apply" && e.state["revision"] == 1) {
+                    return Ok(None);
+                }
+                let rev = if i < 10 {1} else if i == 16 {3} else {2};
+                ensure!(e.state["revision"] == rev && e.state["dirty"] == (i == 16)
+                    && (i == 0 || e.panel == Panel::Inspector), "Unexpected revision or panel before {step}");
+                let draft = c.field.as_ref();
+                let invalidated = draft.is_some_and(|d| !c.accepts(&d.ticket));
+                let blocked = draft.is_some_and(|d| d.error.as_deref() == Some("The selection changed. Cancel and reopen this field."));
+                let text = draft.map(|d| d.input.read(cx).text.clone());
+                let expected = match i {
+                    3 | 5 | 8 | 14 => Some("Start"),
+                    4 => Some("First"),
+                    6 | 9 | 10 | 11 | 15 => Some("Last"),
+                    _ => None,
+                };
+                ensure!(text.as_deref() == expected && invalidated == matches!(i, 10 | 11) && blocked == (i == 11),
+                    "Unexpected draft, ticket or refusal at {step}");
+                let detail = &c.data["detail"];
+                let fields = &detail["properties"];
+                let expanded = matches!(i, 2..=9 | 13..=16);
+                if expanded {
+                    ensure!(detail["key"] == KEY && fields[0]["path"] == "route" && fields[0]["editable"] == true
+                        && fields[0]["value"] == (if i == 16 {2} else {0})
+                        && fields[1]["kind"] == "summary" && fields[1]["editable"] == false
+                        && fields[1]["path"] == "audience" && fields[1]["options"].is_null(),
+                        "Wrong field or editable flag set before {step}");
+                } else { ensure!(detail.is_null(), "Stale detail before {step}"); }
+                let control = match step {
+                    "open" | "reopen-component" => Some("component-read"),
+                    "picker" | "reopen-picker" | "fresh-picker" => Some("property-enum"),
+                    _ => None,
+                };
+                let at = if let Some(name) = control {
+                    let bounds = c.scroll.bounds();
+                    let Some(hit) = e.lab_targets.borrow().get(name).copied() else {
+                        c.scroll.scroll_to_top_of_item(1);
+                        return Ok(None);
+                    };
+                    if !bounds.contains(&hit.center()) {
+                        if hit.center().y < bounds.origin.y {c.scroll.scroll_to_top_of_item(1);}
+                        else {c.scroll.scroll_to_bottom();}
+                        return Ok(None);
+                    }
+                    Some(hit.center())
+                } else if step.ends_with("last") {
+                    let Some(pos) = draft.and_then(|d| d.enum_hit.as_ref()?.get()) else {return Ok(None)};
+                    Some(pos)
+                } else { None };
+                let sample = json!({"i":i,"step":step,"revision":rev,"dirty":e.state["dirty"],"text":text,
+                    "stale":invalidated,"refused":blocked,"click":at.is_some(),"expanded":expanded,
+                    "value":fields[0]["value"],"options":fields[0]["options"],
+                    "confirmed":c.notice == "Applied in Unity · Undo available"});
+                Ok(Some((draft.map(|d| d.input.clone()), at, sample)))
+            })??;
+            if let Some(ready) = ready {
+                break ready;
+            }
+        };
+        cx.update_window(window, |_, w, cx| -> Result<()> {
+            let focused = field.as_ref().map_or_else(
+                || pane.is_focused(w),
+                |f| f.read(cx).focus_handle().is_focused(w) && !f.read(cx).composition_pending(),
+            );
+            ensure!(
+                w.is_window_active()
+                    && cx.active_window() == Some(window)
+                    && focused
+                    && w.pending_input().is_none()
+                    && !w.modifiers().modified(),
+                "Unexpected focus before {step}"
+            );
+            row["focus"] = json!(if field.is_some() { "field" } else { "pane" });
+            println!("MAGS_ENUM {row}");
+            std::io::stdout().flush()?;
+            if let Some(position) = hit {
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            } else if !matches!(step, "race" | "finish") {
+                let key = match step {
+                    "cancel" | "reject" => "escape",
+                    "apply" | "stale-apply" => "enter",
+                    "ctrl-3" | "up" | "down" => step,
+                    _ => anyhow::bail!("Missing painted control at {step}"),
+                };
+                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            }
+            Ok(())
+        })??;
+        if step == "fresh-last" && hold > 0 {
+            wait(cx, hold).await;
+        }
+    }
+    println!("MAGS_ENUM_DONE");
+    Ok(())
+}
