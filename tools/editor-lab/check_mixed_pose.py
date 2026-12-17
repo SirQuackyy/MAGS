@@ -48,8 +48,10 @@ def parse(text):
         elif tag == "MAGS_RX":
             need(fields[1] == "scene", "Unexpected Game stream")
             seq, capture, at, elapsed, drops = map(int, fields[2:])
-            need(seq in pictures and seq not in received and capture <= at and min(elapsed, drops) >= 0,
-                 "Missing image or duplicate receive")
+            need(seq in pictures and capture <= at and min(elapsed, drops) >= 0
+                 and (not received or (seq > next(reversed(received))
+                     and drops >= received[next(reversed(received))][2])),
+                 "Missing image, duplicate receive or regressing drop counter")
             received[seq] = (capture, at, drops)
         elif tag == "MAGS_FRAME":
             seq, age, stamp = map(int, fields[1:])
@@ -185,6 +187,13 @@ def correlate(text, history):
         # Later zero-delta Look ticks can subsume the stamp. Require both
         # physical effects at the FIRST recorded crossing, never a later turn.
         seq = next(n for n in range(a+1, b+1) if rows[n]["ack"] >= stamp)
+        # Navigate runs before Capture checks for a free buffer. A skipped
+        # capture increments drops WITHOUT advancing seq, so two distinct
+        # moves might otherwise look simultaneous in consecutive ring slots.
+        # An unrelated readback drop in this narrow bracket is also ambiguous.
+        left = next(n for n in range(seq-1, a-1, -1) if n in received)
+        right = next(n for n in range(seq, b+1) if n in received)
+        need(received[left][2] == received[right][2], "Drop across the combined pose boundary")
         mixed[seq] = mixed_step(rows[seq-1], rows[seq], packet)
         need(pixels[a][1] != pixels[b][1], "No visual progression during mixed movement")
         painted = [n for n in range(seq, b+1) if n in paints and pixels[n][1] != pixels[a][1]

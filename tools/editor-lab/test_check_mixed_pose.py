@@ -142,6 +142,20 @@ class Mixed(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "painted"):
             proof.correlate("\n".join(line for line in text.splitlines() if not line.startswith("MAGS_FRAME ")), rows(history))
 
+    def test_no_skipped_capture_between_two_apparently_adjacent_poses(self):
+        text, history = simulated()
+
+        def add_drop(first):
+            return "\n".join(line[:-1]+"1" if (line.startswith("MAGS_RX scene ") and
+                                                int(line.split()[2]) >= first) else line
+                             for line in text.splitlines())
+
+        # The first transition spans 13 -> 14. A prior or later drop is harmless.
+        for first in (13, 15):
+            self.assertEqual(proof.correlate(add_drop(first), rows(history))["simultaneous"], 9)
+        with self.assertRaisesRegex(RuntimeError, "Drop across"):
+            proof.correlate(add_drop(14), rows(history))
+
     def test_closed_hash_checked_fixture_and_changed_history(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()/"Lab"
