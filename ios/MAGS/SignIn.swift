@@ -263,7 +263,9 @@ import SwiftUI
     @Published var owner:String?
     private var renewal:Task<Credential,Error>?
     private var intents=CompanionIntents()
-    private var sessionID=UUID() {didSet {intents=CompanionIntents()}}
+    @Published private var sessionID=UUID() {didSet {intents=CompanionIntents()}}
+    // Local lifetime only. Re-signing in as the same owner retires private views.
+    var recoverySession:UUID {sessionID}
     var hasSession:Bool {KeyStore.load(slot) != nil}
     @Published var busy=false
     @Published var notice:String?

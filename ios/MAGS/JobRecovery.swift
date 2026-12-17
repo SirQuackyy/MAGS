@@ -223,7 +223,13 @@ enum JobRecovery {
         var canChooseDesktop:Bool {canOffer || pickup == .reviewRetry}
         var retryHistory:String? {
             guard mode=="local",let prior=retryAfterGeneration,prior>0,prior<generation else{return nil}
-            return "A retry was approved. MAGS can no longer accept the earlier desktop’s result."
+            return "A retry was approved. Earlier results can’t replace the current attempt."
+        }
+        var canCompare:Bool {
+            guard kind=="codex",mode=="local",let prior=retryAfterGeneration,prior>0,prior<generation,
+                  generation<=9_007_199_254_740_991,let device,uuid(device),
+                  pickupProtocol==nil || pickupProtocol==1 else{return false}
+            return ["LOCAL","RUNNING","WAITING","COMPLETE","FAILED","CANCELLED","DECLINED","EXPIRED"].contains(status)
         }
         var safeRepairs:[Repair] {
             guard !statusOnly,verifiedActions,["cloud","api","subscription"].contains(mode),generation>0 else{return []}
@@ -438,6 +444,98 @@ enum JobRecovery {
         return found
     }
 
+    struct ComparisonScope:Equatable {
+        let owner,project,job:String
+        let session:UUID
+    }
+    struct Answer:Identifiable {
+        let generation:Int
+        let device,text:String
+        var id:Int {generation}
+        init(_ raw:[String:Any]) throws {
+            guard Set(raw.keys)==["generation","device","text"],
+                  let number=raw["generation"] as? NSNumber,
+                  ["i","q","s","l","I","Q","S","L"].contains(String(cString:number.objCType)),
+                  let value=raw["generation"] as? Int,(1...9_007_199_254_740_991).contains(value),
+                  let device=raw["device"] as? String,uuid(device),
+                  let text=raw["text"] as? String,text.utf8.count<149_500,
+                  text.unicodeScalars.count<=96_000,
+                  text.unicodeScalars.contains(where:{!$0.properties.isWhitespace}),
+                  text.unicodeScalars.allSatisfy({$0.properties.generalCategory != .control || [9,10,13].contains($0.value)})
+            else{throw Failure.invalid}
+            // Exact compact UTF-8 JSON string size, including quotes and
+            // escapes. The service does not escape non-ASCII characters.
+            let extra=text.utf8.reduce(2){$0+([9,10,13,34,92].contains($1) ? 1:0)}
+            guard text.utf8.count+extra<149_500 else{throw Failure.invalid}
+            self.generation=value;self.device=device;self.text=text
+        }
+        // Bound individual SwiftUI text layouts. Keep original scalars and line
+        // endings intact, without interpreting Markdown, links or commands.
+        static let pageSize=2400
+        var pages:[String] {
+            var chunks=[String](),part=String.UnicodeScalarView()
+            for (i,scalar) in text.unicodeScalars.enumerated(){
+                if i>0,i%Self.pageSize==0 {chunks.append(String(part));part=String.UnicodeScalarView()}
+                part.append(scalar)
+            }
+            chunks.append(String(part))
+            return chunks
+        }
+        func difference(from other:Answer)->(line:Int,page:Int)? {
+            var count=0,line=1,previousCR=false
+            for (lhs,rhs) in zip(text.unicodeScalars,other.text.unicodeScalars){
+                if lhs != rhs {return (line,count/Self.pageSize)}
+                if lhs.value==13 || (lhs.value==10 && !previousCR) {line+=1}
+                previousCR=lhs.value==13
+                count+=1
+            }
+            return text.utf8.count==other.text.utf8.count ? nil:(line,count/Self.pageSize)
+        }
+    }
+    struct Comparison {
+        let current:Record
+        let earlier:[Answer]
+        let accepted:Answer?
+    }
+    // One user-initiated read and a metadata check. No result content goes to
+    // a mutation path, account job list, journal, analytics or error message.
+    @MainActor static func compare(_ row:Record,scope:ComparisonScope,
+                                   active:()->ComparisonScope?,send:Request) async throws -> Comparison {
+        func verify() throws {
+            try Task.checkCancellation()
+            guard active()==scope else{throw Failure.stale}
+        }
+        try verify()
+        try row.validate(scope.project,owner:scope.owner)
+        guard row.jobId==scope.job,row.canCompare,let cutoff=row.retryAfterGeneration else{throw Failure.stale}
+        let raw=try await send("jobs/"+row.id+"/comparison",nil)
+        try verify()
+        guard Set(raw.keys)==["projectId","jobId","accepted","earlier"],
+              raw["projectId"] as? String==scope.project,raw["jobId"] as? String==scope.job,
+              let prior=raw["earlier"] as? [[String:Any]],prior.count<=3 else{throw Failure.invalid}
+        let earlier=try prior.map(Answer.init)
+        var last=row.generation
+        for answer in earlier {
+            guard answer.generation<last,answer.generation<=cutoff else{throw Failure.invalid}
+            last=answer.generation
+        }
+        let accepted:Answer?
+        if raw["accepted"] is NSNull {accepted=nil}
+        else if let value=raw["accepted"] as? [String:Any] {accepted=try Answer(value)}
+        else {throw Failure.invalid}
+        try verify()
+        let fresh=try await status(row,project:scope.project,owner:scope.owner,send:send)
+        try verify()
+        guard fresh.canCompare,fresh.generation==row.generation,fresh.device==row.device,
+              fresh.retryAfterGeneration==cutoff,(fresh.saved ?? 0)>=(row.saved ?? 0),
+              row.status != "COMPLETE" || fresh.status=="COMPLETE",
+              (accepted != nil)==(fresh.status=="COMPLETE") else{throw Failure.stale}
+        if let accepted {
+            guard accepted.generation==fresh.generation,accepted.device==fresh.device else{throw Failure.stale}
+        }
+        return Comparison(current:fresh,earlier:earlier,accepted:accepted)
+    }
+
     enum Outcome {case changed,scheduled,offered,unconfirmed}
     struct Checked {let row:Record;let outcome:Outcome}
     private struct Receipt:Decodable {
@@ -564,6 +662,7 @@ private struct JobRecoveryList:View {
     @State private var sending:String?
     @State private var epoch=UUID()
     @State private var decision:Decision?
+    @State private var comparison:ComparisonSelection?
     @State private var passive:JobRecovery.Scan?
     @State private var observing:UUID?
     @State private var visibleDepth=1
@@ -600,6 +699,7 @@ private struct JobRecoveryList:View {
         lastProbe=nil;lastTargets=nil
         epoch=UUID()
         decision=nil
+        comparison=nil
         loading=false
         sending=nil
         confirmed=[]
@@ -635,7 +735,7 @@ private struct JobRecoveryList:View {
     }
     private func observe() async {
         guard current,phase == .active,!Task.isCancelled,sending==nil,!loading,
-              decision==nil,observing==nil else{return}
+              decision==nil,comparison==nil,observing==nil else{return}
         if let lastProbe,lastProbe.duration(to:.now) < (delayed ? .seconds(30):.seconds(3)) {return}
         let token=epoch,filter=attention,id=UUID()
         var scan=passive ?? JobRecovery.Scan(project:project,owner:owner,attention:filter,epoch:token,depth:visibleDepth)
@@ -671,7 +771,7 @@ private struct JobRecoveryList:View {
         }
     }
     private func refresh(more:Bool=false) async {
-        guard current,phase == .active,sending==nil,(!more || (next != nil && !loading)) else{return}
+        guard current,phase == .active,comparison==nil,sending==nil,(!more || (next != nil && !loading)) else{return}
         cancelScan()
         lastProbe = .now
         let token=UUID()
@@ -796,6 +896,14 @@ private struct JobRecoveryList:View {
                 Text("This version cannot verify all recovery steps. Only status checks are available.").font(.caption).foregroundStyle(.orange)
             }
             if let history=row.retryHistory {Text(history).font(.caption).foregroundStyle(.secondary)}
+            if row.canCompare {
+                Button {
+                    guard current,phase == .active,items.contains(row),comparison==nil else{return}
+                    cancelScan()
+                    comparison=ComparisonSelection(row:row,scope:.init(owner:owner,project:project,job:row.id,session:account.recoverySession))
+                } label:{Label("Compare desktop results",systemImage:"rectangle.split.2x1")}
+                .buttonStyle(.borderless).accessibilityIdentifier("recovery.compare."+row.id)
+            }
             if let device=row.device {
                 Text(desktopName(device)).font(.caption).foregroundStyle(.secondary)
             }
@@ -859,7 +967,11 @@ private struct JobRecoveryList:View {
         .refreshable {await refresh()}
         .onChange(of:phase) {_,value in if value != .active {invalidate()} }
         .onChange(of:current) {_,valid in if !valid {invalidate()} }
+        .onChange(of:account.recoverySession) {_,_ in invalidate()}
         .onDisappear {invalidate()}
+        .sheet(item:$comparison) { selection in
+            JobComparisonView(selection:selection).id(selection.id)
+        }
         .onChange(of:studio.activityHint) {_,_ in
             guard phase == .active,current else{return}
             Task {await observe()}
@@ -885,6 +997,163 @@ private struct JobRecoveryList:View {
             Button("Cancel",role:.cancel){}
         } message:{choice in
             Text(choice.action.explanation(previous:desktopName(choice.row.device)))
+        }
+    }
+}
+
+private struct ComparisonSelection:Identifiable {
+    let id=UUID()
+    let row:JobRecovery.Record
+    let scope:JobRecovery.ComparisonScope
+}
+
+// This sheet is the sole owner of result text. The parent retains only a job
+// identifier and status, and pauses its metadata monitor while the sheet is up.
+private struct JobComparisonView:View {
+    let selection:ComparisonSelection
+    @EnvironmentObject private var account:AccountCloud
+    @EnvironmentObject private var studio:Studio
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @State private var ticket=UUID()
+    @State private var started:UUID?
+    @State private var closed=false
+    @State private var result:JobRecovery.Comparison?
+    @State private var verified:JobRecovery.Record?
+    @State private var failure:String?
+    @State private var earlierIndex=0
+    private var scope:JobRecovery.ComparisonScope {selection.scope}
+    private var current:Bool {
+        !closed && phase == .active && studio.paired && account.workspace===studio &&
+        account.owner==scope.owner && account.recoverySession==scope.session &&
+        studio.profile?.projectID==scope.project && selection.row.id==scope.job &&
+        account.projects.contains{$0["projectId"]==scope.project && $0["status"]=="READY"}
+    }
+    private func forget() {
+        closed=true
+        result=nil;verified=nil;failure=nil
+    }
+    private func load(_ key:UUID) async {
+        guard current,key==ticket,started != key else{return}
+        started=key
+        let trace=CompanionTrace()
+        do {
+            let value=try await JobRecovery.compare(verified ?? selection.row,scope:scope,active:{
+                current && ticket==key ? scope:nil
+            }) {path,body in
+                guard current,ticket==key,body==nil else{throw JobRecovery.Failure.stale}
+                return try await account.projectRequest(scope.project,scope.owner,path,trace:trace)
+            }
+            guard current,ticket==key,!Task.isCancelled else{return}
+            verified=value.current
+            result=value
+        }catch{
+            guard current,ticket==key,!Task.isCancelled else{return}
+            // A transport or decoder error can contain server-supplied text.
+            switch error {
+            case Issue.account,Issue.server(403):failure="Access changed. Close this view and verify your sign-in."
+            case Issue.server(404):failure="This service has no comparison available for this job."
+            case JobRecovery.Failure.stale,Issue.conflict,Issue.stale:
+                failure="The job changed during this check. Close the comparison and check the job’s status."
+            default:failure="The results could not be verified. Check the connection and refresh."
+            }
+        }
+    }
+    private func desktop(_ id:String)->String {
+        let name=account.localDevices.first{$0["project"]==scope.project && $0["id"]==id}?["name"]
+        let title=name.flatMap { value in
+            value.isEmpty || value.unicodeScalars.count>80 ||
+                value.unicodeScalars.contains(where:{$0.properties.generalCategory == .control || $0.properties.isBidiControl}) ? nil:value
+        }
+        return (title ?? "Desktop")+" · "+String(id.prefix(8)).uppercased()
+    }
+    @ViewBuilder private func answers(_ value:JobRecovery.Comparison)->some View {
+        let prior=value.earlier.indices.contains(earlierIndex) ? value.earlier[earlierIndex]:nil
+        let change=prior.flatMap { old in value.accepted.flatMap{old.difference(from:$0)} }
+        VStack(alignment:.leading,spacing:16){
+            Text("Job "+String(scope.job.prefix(8)).uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+            if value.earlier.count>1 {
+                Picker("Earlier result",selection:$earlierIndex){
+                    ForEach(value.earlier.indices,id:\.self) {i in
+                        let row=value.earlier[i]
+                        Text(verbatim:"Generation \(row.generation) · "+desktop(row.device)).tag(i)
+                    }
+                }.pickerStyle(.menu)
+            }
+            if value.accepted != nil,prior != nil {
+                Text(change.map{"First difference on line \($0.line)."} ?? "Both results contain the same text.")
+                    .font(.subheadline.bold())
+            }
+            if let accepted=value.accepted {
+                ComparisonAnswerView(answer:accepted,desktop:desktop(accepted.device),accepted:true,differencePage:change?.page)
+                    .id("current-\(earlierIndex)")
+            }else{
+                Label("No accepted result yet",systemImage:"clock").font(.headline)
+                Text(verbatim:"Generation \(value.current.generation) · "+desktop(value.current.device ?? ""))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(value.current.title).font(.subheadline)
+            }
+            Divider()
+            if let prior {
+                ComparisonAnswerView(answer:prior,desktop:desktop(prior.device),accepted:false,differencePage:change?.page)
+                    .id(prior.generation)
+            }else {
+                Text("No earlier desktop has returned a result for comparison.").foregroundStyle(.secondary)
+            }
+            Text("Read-only snapshot. Up to three earlier results are shown. Refresh to check for new answers.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,alignment:.leading).padding()
+    }
+    var body:some View {
+        NavigationStack {
+            Group {
+                if !current {EmptyView()}
+                else if let result {ScrollView {answers(result)}}
+                else if let failure {ContentUnavailableView("Comparison unavailable",systemImage:"exclamationmark.triangle",description:Text(failure))}
+                else {ProgressView("Checking desktop results…")}
+            }.privacySensitive()
+            .navigationTitle("Compare results").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction){Button("Close"){forget();dismiss()}}
+                ToolbarItem(placement:.primaryAction){
+                    Button {
+                        result=nil;failure=nil;earlierIndex=0;ticket=UUID()
+                    } label:{Label("Refresh comparison",systemImage:"arrow.clockwise")}
+                    .disabled(!current || (result==nil && failure==nil))
+                }
+            }
+        }
+        .task(id:ticket){await load(ticket)}
+        .onChange(of:current,initial:true){_,valid in if !valid {forget();dismiss()}}
+        .onDisappear {forget()}
+    }
+}
+
+private struct ComparisonAnswerView:View {
+    let answer:JobRecovery.Answer
+    let desktop:String
+    let accepted:Bool
+    let differencePage:Int?
+    @State private var page=0
+    var body:some View {
+        let parts=answer.pages
+        VStack(alignment:.leading,spacing:8){
+            Label(accepted ? "Accepted result":"Earlier result · Not applied",
+                  systemImage:accepted ? "checkmark.seal":"clock.arrow.circlepath").font(.headline)
+            Text(verbatim:"Generation \(answer.generation) · "+desktop).font(.subheadline).foregroundStyle(.secondary)
+            if parts.count>1 {
+                HStack {
+                    Button("Back"){page=max(0,page-1)}.disabled(page==0)
+                    Text("Page \(page+1) of \(parts.count)").monospacedDigit()
+                    Button("Next"){page=min(parts.count-1,page+1)}.disabled(page+1>=parts.count)
+                }.font(.footnote)
+                if let differencePage,page != min(differencePage,parts.count-1) {
+                    Button("Show first difference"){page=min(differencePage,parts.count-1)}.font(.footnote)
+                }
+            }
+            Text(verbatim:parts[min(page,parts.count-1)])
+                .font(.system(.callout,design:.monospaced)).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:10))
         }
     }
 }
