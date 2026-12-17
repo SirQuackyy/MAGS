@@ -82,23 +82,31 @@ class Probe(unittest.TestCase):
         check.prepare(self.root)
         self.expected_request.update(filter=check.SCRIPT_FILTER, editorEpoch="original")
 
-    def test_probe_requires_current_rotation_cases_and_refuses_the_earlier_count(self):
+    def test_probe_requires_rotation_and_rendering_masks_and_refuses_the_earlier_count(self):
         check.prepare(self.root)
         tests = (self.root / check.PROBE[1]).read_text()
         self.assertEqual(len(re.findall(r"\[(?:Test|TestCase)\b", tests)), check.COUNTS["passed"])
         self.assertIn("UnitRotationNeedsTheExactFieldPageAndSignedValueAndUndoesOnce", tests)
         self.assertIn('[TestCase("facing", "Quaternion")]', tests)
-        self.result["passed"] = 14
+        self.assertIn("RenderingMaskReviewCannotCrossAnEqualScriptFieldAndUndoesOnce", tests)
+        self.result["passed"] = 16
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertEqual(self.requests.count("run_tests"), 1)
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
+    def test_changed_rendering_layer_writer_prevents_even_a_probe_dispatch(self):
+        check.prepare(self.root)
+        (self.root / check.COMMANDS / "EditorInspectorLayers.cs").write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertFalse(self.requests)
+
     def test_single_exact_scripts_request_and_shared_ticket(self):
         self.matching_scripts()
-        self.result["passed"] = 18
+        self.result["passed"] = 19
         result = check.run(self.root, 37, scripts=True)
-        self.assertEqual(result["passed"], 18)
+        self.assertEqual(result["passed"], 19)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
         issued = json.loads((self.root / check.RECORD / "issued.json").read_text())
@@ -140,7 +148,7 @@ class Probe(unittest.TestCase):
         result = check.run(self.root, 37)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
-        self.assertEqual(result["passed"], 16)
+        self.assertEqual(result["passed"], 17)
         self.assertNotIn(str(self.root), json.dumps(result))
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)

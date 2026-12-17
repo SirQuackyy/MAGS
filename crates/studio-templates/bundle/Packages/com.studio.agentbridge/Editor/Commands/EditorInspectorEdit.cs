@@ -583,7 +583,7 @@ namespace Studio.AgentBridge
             }
             bool rendering=kind=="RenderingLayerMask";
             if (!rendering && (args["renderingReview"]!=null || (string)args["kind"]=="RenderingLayerMask"))
-                throw new CliException("This field is not a Renderer mask. Refresh the component.");
+                throw new CliException("This field has no rendering layer mask. Refresh the component.");
             bool mask=kind=="LayerMask";
             bool flags=kind=="ScriptFlags";
             if (!flags && (args["flagEdit"]!=null || (string)args["kind"]=="ScriptFlags"))

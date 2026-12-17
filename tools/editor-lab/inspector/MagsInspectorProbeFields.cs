@@ -35,4 +35,12 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     public Vector4 unrelated = new Vector4(0, 0, 0, 1);
     [HideInInspector] public Quaternion hiddenFacing = Quaternion.identity;
     public Quaternion zeroFacing = new Quaternion(0, 0, 0, 0);
+
+#if UNITY_6000_0_OR_NEWER
+    public RenderingLayerMask effects = 0x80000001u;
+    public RenderingLayerMask lighting = 0x80000001u;
+    public RenderingLayerMask[] passes = { 0x80000001u };
+    [HideInInspector] public RenderingLayerMask hiddenEffects = 0x80000001u;
+    [Tooltip("Use Unity for attributed fields")] public RenderingLayerMask specialEffects = 0x80000001u;
+#endif
 }
