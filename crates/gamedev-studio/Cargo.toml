@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+quick-compile-lab = ["studio-core/quick-compile-lab"]
 # Linux desktop: gpui's Wayland + X11 backends (wgpu/Vulkan renderer) and font-kit (fontconfig +
 # freetype). Needs libxkbcommon(-x11), wayland, x11-xcb, fontconfig and freetype dev packages —
 # see .github/workflows/linux.yml / tools/install-linux.sh. Windows and macOS need nothing extra.
