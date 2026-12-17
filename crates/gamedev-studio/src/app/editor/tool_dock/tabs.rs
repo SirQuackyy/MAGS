@@ -84,7 +84,7 @@ pub(in crate::app::editor) enum TabGroup {
 }
 
 impl TabGroup {
-    fn opposite(self) -> Self {
+    pub(in crate::app::editor) fn opposite(self) -> Self {
         match self {
             Self::Tool => Self::Context,
             Self::Context => Self::Tool,
@@ -123,6 +123,14 @@ impl TabGroup {
 impl Placement {
     pub(in crate::app::editor) fn tab_group(&self, tab: Tab) -> TabGroup {
         if self.context_tabs.has(tab) { TabGroup::Context } else { TabGroup::Tool }
+    }
+
+    pub(in crate::app::editor) fn tab_list(&self, group: TabGroup) -> Tabs {
+        *group.list(self)
+    }
+
+    pub(in crate::app::editor) fn place_tab(&self, tab: Tab, group: TabGroup, index: Option<usize>) -> Option<Self> {
+        DropTarget { group, index }.apply(*self, tab, self.tab_group(tab)).map(|(placement, _)| placement)
     }
 
     pub(in crate::app::editor) fn has_tab(&self, tab: Tab) -> bool {

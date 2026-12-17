@@ -410,6 +410,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-cross"
             | "tabs-cross-cold"
             | "tabs-cross-restored"
+            | "tabs-cross-keys"
             | "tabs-keys"
             | "tabs-keys-cold"
             | "tabs-cycle"

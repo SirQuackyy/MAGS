@@ -234,7 +234,7 @@ def launch(args, binary, out, root, phase):
                     app.kill()
                     app.wait(timeout=4)
     rows = parse(log)
-    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap", "tabs-pointer", "tabs-pointer-cold", "tabs-cross", "tabs-cross-cold", "tabs-cross-restored"):
+    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap", "tabs-pointer", "tabs-pointer-cold", "tabs-cross", "tabs-cross-cold", "tabs-cross-restored", "tabs-cross-keys"):
         return rows
     if phase == "move-blur":
         probe = [json.loads(line.removeprefix("MAGS_DOCK_FOCUS ")) for line in log.read_text().splitlines()
@@ -250,7 +250,7 @@ def run(args):
     need(1 <= args.hold_seconds <= 12, "Use a 1–12 second capture interval")
     need(not (getattr(args, "tab_order", False) and getattr(args, "tab_keys", False)),
          "Tab order and direct keys each require a fresh output")
-    if any(getattr(args, flag, False) for flag in ("tab_order", "tab_keys", "tab_pointer", "tab_cross")):
+    if any(getattr(args, flag, False) for flag in ("tab_order", "tab_keys", "tab_pointer", "tab_cross", "tab_cross_keys")):
         args.tabs = True
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
@@ -309,6 +309,7 @@ if __name__ == "__main__":
     cli.add_argument("--tabs", action="store_true", help="Also rehearse center drops, saved tabs and named restore")
     cli.add_argument("--narrow", action="store_true", help="Use the 850-point stacked layout")
     cli.add_argument("--tab-keys", action="store_true", help="Include --tabs then exercise direct tab shortcuts, wrong focus, menu, Undo and restart")
+    cli.add_argument("--tab-cross-keys", action="store_true", help="Preview and transfer a tab through Manage layouts")
     cli.add_argument("--tab-cross", action="store_true", help="Move between dock panels and verify named and cold restore")
     cli.add_argument("--tab-pointer", action="store_true", help="Reorder tabs by pointer, reject release after blur and reopen")
     cli.add_argument("--tab-order", action="store_true", help="Include --tabs then move a tab, cancel, undo, reopen and restore")

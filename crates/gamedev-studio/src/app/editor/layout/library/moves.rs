@@ -4,6 +4,7 @@ use super::*;
 mod assets;
 mod tool_assets;
 use gpui::FocusHandle;
+use tool_dock::tabs::TabGroup;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Move {
@@ -13,6 +14,7 @@ pub(super) enum Move {
     LeadingTool(bool),
     KeepTab(Tab, bool),
     TabPosition(Tab, usize),
+    TransferTab(Tab, TabGroup),
     Stack(bool),
     WideAssets(bool),
     ToolAssets(bool),
@@ -61,14 +63,14 @@ impl Move {
         if current.has_tab(tab) || current.can_keep_tab(tab) {
             moves.push(Self::KeepTab(tab, !current.has_tab(tab)));
         }
-        if current.tabs.has(tab) {
-            moves.extend(
-                current
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, other)| (other != tab).then_some(Self::TabPosition(tab, i))),
-            );
+        if current.has_tab(tab) {
+            let group = current.tab_group(tab);
+            moves.extend(current.tab_list(group).iter().enumerate()
+                .filter_map(|(i, other)| (other != tab).then_some(Self::TabPosition(tab, i))));
+            let destination = group.opposite();
+            if current.place_tab(tab, destination, None).is_some() {
+                moves.push(Self::TransferTab(tab, destination));
+            }
         }
         if layouts.can_span_assets(tab) {
             moves.push(Self::WideAssets(!layouts.wide_assets));
@@ -95,6 +97,13 @@ impl Move {
                     3 => "Move tab to position 4",
                     4 => "Move tab to position 5",
                     _ => "Move tab to position 6",
+                },
+            ),
+            Self::TransferTab(tab, group) => (
+                routes::title(tab),
+                match group {
+                    TabGroup::Tool => "Move tab to Tool dock",
+                    TabGroup::Context => "Move tab to Context dock",
                 },
             ),
             Self::KeepTab(tab, keep) => (
@@ -180,8 +189,16 @@ impl Move {
                     placement.context_tabs.set(tab, false);
                 }
             }
-            Self::TabPosition(tab, destination) => {
-                next.tools[i].tabs.move_to(tab, destination);
+            Self::TabPosition(tab, index) => {
+                let placement = next.tools[i];
+                if let Some(updated) = placement.place_tab(tab, placement.tab_group(tab), Some(index)) {
+                    next.tools[i] = updated;
+                }
+            }
+            Self::TransferTab(tab, destination) => {
+                if let Some(updated) = next.tools[i].place_tab(tab, destination, None) {
+                    next.tools[i] = updated;
+                }
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::Tool(below) | Self::LeadingTool(below) => {
@@ -296,8 +313,25 @@ impl Menu {
             .p_1()
             .bg(rgb(0x151920))
             .rounded_md();
+        if let Move::TransferTab(active, _) = target {
+            let placement = &after.tools[slot];
+            return diagram.flex_col().h(px(86.)).gap_1().children(
+                [(TabGroup::Tool, "Tool dock"), (TabGroup::Context, "Context dock")].map(|(group, name)| {
+                    let tabs = placement.tab_list(group);
+                    shell::row().flex_1().items_stretch().gap_1().child(tile(name, false))
+                        .when(tabs.is_empty(), |row| row.child(tile("Empty", false)))
+                        .children(tabs.iter().map(|tab| tile(routes::title(tab), tab == active)))
+                }),
+            );
+        }
         if let Move::TabPosition(active, _) | Move::KeepTab(active, _) = target {
-            let tabs = after.tools[slot].tabs.iter().collect::<Vec<_>>();
+            let placement = &after.tools[slot];
+            let group = if placement.has_tab(active) {
+                placement.tab_group(active)
+            } else {
+                e.layouts.tools[slot].tab_group(active)
+            };
+            let tabs = placement.tab_list(group).iter().collect::<Vec<_>>();
             if tabs.is_empty() {
                 return diagram.child(tile("No saved tool tabs", false));
             }
@@ -473,6 +507,23 @@ impl StudioApp {
             return None;
         }
         Some(json!({"step":step,"before":before,"after":after}))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn tab_lab_cross_preview(&self, w: &Window) -> Option<(bool, Value)> {
+        let e = &self.editor;
+        let menu = e.library.form.as_ref()?.moves.as_ref()?;
+        if self.tab != Tab::Lighting || !menu.replay_focused(e, self.tab, w) {
+            return None;
+        }
+        let choice = Move::TransferTab(self.tab, TabGroup::Context);
+        if !menu.entries.contains(&choice) {
+            return None;
+        }
+        let after = choice.preview(e.layouts, menu.prior.as_ref());
+        Some((menu.entries[menu.selected] == choice, json!({
+            "before": e.layouts.tools[0], "after": after.tools[0],
+        })))
     }
 
     fn move_window(&self, w: &Window) -> bool {
@@ -706,7 +757,7 @@ impl StudioApp {
                         if let Some(i) = tab_destination(
                             &menu.entries,
                             menu.selected,
-                            menu.origin.tool.tabs,
+                            menu.origin.tool.tab_list(menu.origin.tool.tab_group(menu.tab)),
                             menu.tab,
                             key.key == "right",
                         ) {
@@ -749,6 +800,24 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cross_dock_choice_previews_both_groups_and_undoes_the_transfer() {
+        let mut original = Layouts::default();
+        original.tools[0].tabs.set(Tab::Lighting, true);
+        original.tools[0].context_tabs.set(Tab::Materials, true);
+        let to = Move::TransferTab(Tab::Lighting, TabGroup::Context);
+        assert!(Move::choices(original, Tab::Lighting, false).contains(&to));
+        let next = to.preview(original, None);
+        assert!(next.tools[0].tabs.is_empty());
+        assert!(next.tools[0].context_tabs.iter().eq([Tab::Materials, Tab::Lighting]));
+        assert_eq!(original.tools[1..], next.tools[1..]);
+        let from = Move::TransferTab(Tab::Lighting, TabGroup::Tool);
+        assert!(Move::choices(next, Tab::Lighting, false).contains(&from));
+        assert_eq!(from.preview(next, None), original);
+        let snapshot = Snapshot::new(String::new(), original);
+        assert_eq!(Move::Undo.preview(next, Some(&snapshot)), original);
+    }
+
     #[test]
     fn tab_preview_chooses_each_other_destination_without_writing_or_changing_scene_layout() {
         use Tab::{Lighting, Materials, Tools};

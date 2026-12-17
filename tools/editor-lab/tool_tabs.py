@@ -173,7 +173,43 @@ def run(args, binary, out, root, previous, exe, before):
         result["pointer"] = pointer_reorder(args, binary, out, root, previous, exe, before)
     if getattr(args, "tab_cross", False):
         result["cross"] = pointer_reorder(args, binary, out, root, previous, exe, before, cross=True)
+    if getattr(args, "tab_cross_keys", False):
+        result["crossKeys"] = keyboard_transfer(args, binary, out, root, previous, exe, before)
     return result
+
+
+def keyboard_transfer(args, binary, out, root, previous, exe, before):
+    phase = "tabs-cross-keys"
+    rows = base.launch(args, binary, out, root, phase)
+    need([row["step"] for row in rows] == ["initial", "transfer-canceled", "transferred"],
+         "Missing native keyboard transfer stages")
+    before_layout = previous["saved"]
+    after_layout = deepcopy(before_layout)
+    after_layout["tools"][0]["tabs"] = ["materials"]
+    after_layout["tools"][0]["contextTabs"] = ["lighting"]
+    prefix = "MAGS_TOOL_TRANSFER_PREVIEW "
+    previews = [json.loads(line.removeprefix(prefix))
+                for line in (out/f"{phase}.log").read_text().splitlines() if line.startswith(prefix)]
+    need([row["step"] for row in previews] == ["cancel-transfer", "apply-transfer"],
+         "Missing or repeated transfer preview")
+    for row in previews:
+        need(row["change"] == dict(before=before_layout["tools"][0], after=after_layout["tools"][0]),
+             "Transfer preview does not match the destination")
+    for i, row in enumerate(rows):
+        need(row["saved"] == row["layout"] == (after_layout if i == 2 else before_layout),
+             "Unexpected write during keyboard transfer")
+        need((row["modified"] != previous["modified"]) == (i == 2), "Unexpected save at keyboard transfer")
+        base.check_paint(row, "bottom", phase, tool_in_context=i == 2)
+    cold = base.launch(args, binary, out, root, "tabs-cross-cold")
+    need(len(cold) == 1 and cold[0]["saved"] == after_layout and cold[0]["modified"] == rows[-1]["modified"],
+         "Keyboard transfer did not reopen unchanged")
+    restored = base.launch(args, binary, out, root, "tabs-cross-restored")
+    need([row["step"] for row in restored] == ["initial", "restored"]
+         and restored[-1]["saved"] == before_layout and restored[-1]["named"] == previous["named"],
+         "Keyboard restore changed the saved layout")
+    need(base.files(root) == before and base.digest(binary) == exe, "Project or build changed")
+    print("Passed keyboard transfer preview, cancellation, apply, restart and named restore")
+    return dict(canceled=True, applied=True, coldReopen=True, namedRestore=True)
 
 
 def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False):

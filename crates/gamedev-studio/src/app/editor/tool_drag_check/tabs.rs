@@ -188,6 +188,8 @@ impl Session<'_> {
     async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, action: &str) -> Result<()> {
         let steps: &[&'static str] = match action {
             "restore" => &["ctrl-k", "query", "open", "restore"],
+            "cancel-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "cancel-transfer", "dismiss"],
+            "apply-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "apply-transfer"],
             "save" => &["ctrl-k", "query", "open", "name", "save"],
             "cancelled" => &[
                 "ctrl-k",
@@ -207,6 +209,29 @@ impl Session<'_> {
             cx.background_executor()
                 .timer(Duration::from_millis(370))
                 .await;
+            if step == "find-transfer" {
+                let mut found = false;
+                for _ in 0..32 {
+                    found = cx.update_window(self.owner.window, |_, w, cx| -> Result<bool> {
+                        let (selected, _) = self.app.update(cx, |s, cx| -> Result<_> {
+                            self.current(s, w, cx, tool)?;
+                            s.tab_lab_cross_preview(w).ok_or_else(|| anyhow::anyhow!("missing transfer choice"))
+                        })??;
+                        if !selected {
+                            w.dispatch_keystroke(Keystroke::parse("down").unwrap(), cx);
+                        }
+                        Ok(selected)
+                    })??;
+                    if found {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(35)).await;
+                }
+                ensure!(found, "transfer choice not selected");
+                println!("MAGS_TOOL_TRANSFER_SELECTED");
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                continue;
+            }
             cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
                 let text = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, tool)?;
@@ -237,6 +262,15 @@ impl Session<'_> {
                                     ),
                                 "wrong palette command"
                             );
+                        }
+                        "cancel-transfer" | "apply-transfer" => {
+                            let (selected, preview) = s.tab_lab_cross_preview(w)
+                                .ok_or_else(|| anyhow::anyhow!("missing transfer preview"))?;
+                            ensure!(selected, "wrong transfer selection");
+                            let path = self.owner.root.join("Library/Preferences/gamedev-studio/editor-layouts.json");
+                            let saved: Value = serde_json::from_slice(&fs::read(path)?)?;
+                            ensure!(saved["tools"][0] == preview["before"], "premature transfer write");
+                            println!("MAGS_TOOL_TRANSFER_PREVIEW {}", json!({"step":step,"change":preview}));
                         }
                         "left" | "right" | "end" | "cancel-tab" | "move-tab" | "undo-tab" => {
                             let mut preview = s.tab_lab_destination(step, w).ok_or_else(|| {
@@ -279,7 +313,7 @@ impl Session<'_> {
                 } else {
                     let key = match step {
                         "ctrl-k" | "tab" | "left" | "right" | "end" => step,
-                        "cancel-tab" | "dismiss" => "escape",
+                        "cancel-tab" | "cancel-transfer" | "dismiss" => "escape",
                         _ => "enter",
                     };
                     w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
@@ -321,7 +355,12 @@ pub(super) async fn run(
         return s.pointer_tabs(cx, hold).await;
     }
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
-    if phase == "tabs-cross-restored" {
+    if phase == "tabs-cross-keys" {
+        s.library(cx, Lighting, "cancel-transfer").await?;
+        s.gesture(cx, Lighting, "tabs", "transfer-canceled", hold).await?;
+        s.library(cx, Lighting, "apply-transfer").await?;
+        s.gesture(cx, Lighting, "tabs", "transferred", hold).await?;
+    } else if phase == "tabs-cross-restored" {
         s.library(cx, Lighting, "restore").await?;
         s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
     } else if cycle::enabled(phase) {
