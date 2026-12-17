@@ -58,7 +58,7 @@ def run(root, pid, out, allow_unsaved=False):
     need(not os.path.lexists(out) and not out.resolve().is_relative_to(root)
          and not os.path.lexists(root/"Assets/_Project") and not os.path.lexists(root/"Assets/_Project.meta"),
          "Choose a fresh results folder and unmodified North Pier project")
-    marker = checked(root,"Library/MagsProbesIssued")
+    marker = checked(root,"Library") / "MagsProbesIssued"
     need(not os.path.lexists(marker), "Probe test already requested. Do not retry.")
     def files():
         paths = list(checked(root,"Assets").rglob("*"))
