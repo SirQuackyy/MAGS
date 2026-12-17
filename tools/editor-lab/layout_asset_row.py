@@ -103,7 +103,10 @@ def verify(rows, phase, previous=None):
 
 
 def run(args):
-    if args.tools:
+    if args.column:
+        from layout_tool_column import MENU as phases, verify as check
+        feature = "projectUnderTool"
+    elif args.tools:
         from layout_tool_row import MENU as phases, verify as check
         feature = "toolAssets"
     else:
@@ -113,7 +116,10 @@ def run(args):
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(k) >= 0 for k in (b"assets-reopen", b"asset-row-span", b"asset-row-scene",
              b".mags-asset-row", b"MAGS_LAYOUT ")), "Use the development Studio asset row binary")
-        if args.tools:
+        if args.column:
+            need(all(image.find(k) >= 0 for k in (b"tools-column-reopen", b"tool-column-toggle",
+                 b"tool-row-context", b"projectUnderTool")), "Use the development Studio tool column binary")
+        if args.tools or args.column:
             need(all(image.find(k) >= 0 for k in (b"tools-reopen", b"tool-assets-toggle", b"tool-row-page",
                  b"tool-row-camera", b"tool-row-lower")), "Use the development Studio tool row binary")
     need(not os.path.lexists(args.output) and 0 <= args.hold_seconds <= 8, "Choose fresh output and 0–8 seconds")
@@ -130,8 +136,8 @@ def run(args):
     shelf = active.with_name("editor-named-layouts.json")
     prior = frozen = None
     for phase in phases:
-        if args.tools:
-            env["MAGS_EDITOR_START"] = "lighting" if phase=="tools-save" else "materials"
+        if args.tools or args.column:
+            env["MAGS_EDITOR_START"] = "lighting" if phase.endswith("-save") else "materials"
         log = out/f"{phase}.log"
         with log.open("x") as stream:
             subprocess.run([binary], env=dict(env, MAGS_LAYOUT_PHASE=phase), cwd=out, timeout=60,
@@ -147,6 +153,9 @@ def run(args):
         names = json.loads(shelf.read_bytes())["rows"]
         need(len(names) == 1 and names[0]["name"] == "Panorama" and names[0][feature] is True
              and names[0]["ratios"] == prior["saved"]["ratios"][0], "Named layout mismatch")
+        if args.column:
+            need(names[0].get("toolAssets") is True and names[0].get("tool") == prior["saved"]["tools"][0],
+                 "The named layout did not save the matching side tool and Project row")
         identity = (digest(shelf), shelf.stat().st_mtime_ns, shelf.stat().st_ino)
         need(frozen in (None, identity), "Named layout rewritten")
         frozen = identity
@@ -163,5 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--hold-seconds", type=int, default=0)
-    parser.add_argument("--tools", action="store_true", help="Keep Project and Console below Lighting, then reopen on Materials")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--column", action="store_true", help="Place Project under either side tool, resize and verify restore")
+    modes.add_argument("--tools", action="store_true", help="Keep Project and Console below Lighting, then reopen on Materials")
     run(parser.parse_args())

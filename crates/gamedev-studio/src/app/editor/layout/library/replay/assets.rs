@@ -82,8 +82,8 @@ fn lab(s: &StudioApp) -> bool {
     let prefs = root.join("Library/Preferences/gamedev-studio");
     s.backend.studio().is_none()
         && match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
-            Ok("tools-save") => s.tab == Tab::Lighting,
-            Ok("tools-reopen") => s.tab == Tab::Materials,
+            Ok("tools-save" | "tools-column-save") => s.tab == Tab::Lighting,
+            Ok("tools-reopen" | "tools-column-reopen") => s.tab == Tab::Materials,
             _ => s.tab == Tab::Home,
         }
         && e.mode == Mode::Studio
@@ -195,7 +195,12 @@ impl Editor {
         if self.lab.is_none()
             || !matches!(
                 std::env::var("MAGS_LAYOUT_PHASE").as_deref(),
-                Ok("assets-save" | "assets-reopen" | "tools-save" | "tools-reopen")
+                Ok("assets-save"
+                    | "assets-reopen"
+                    | "tools-save"
+                    | "tools-reopen"
+                    | "tools-column-save"
+                    | "tools-column-reopen")
             )
         {
             return None;
@@ -239,7 +244,8 @@ pub(super) fn state(
     };
     let console = match phase {
         "tools-save" => (12..=15).contains(&i),
-        "tools-reopen" => i >= 2,
+        "tools-column-save" => (4..=8).contains(&i),
+        "tools-reopen" | "tools-column-reopen" => i >= 2,
         _ => phase == "assets-save" && i >= 11,
     };
     if wide != e.layouts.wide_assets
@@ -320,6 +326,7 @@ pub(super) fn state(
                     || rows[0].name != "Panorama"
                     || rows[0].wide_assets == tools
                     || rows[0].tool_assets != tools
+                    || rows[0].project_under_tool != phase.starts_with("tools-column-")
             }
         {
             return None;

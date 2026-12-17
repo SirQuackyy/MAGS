@@ -62,6 +62,8 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let steps: &[&str] = match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+        Ok("tools-column-save") => tool_assets::COLUMN_SAVE,
+        Ok("tools-column-reopen") => tool_assets::COLUMN_REOPEN,
         Ok("tools-save") => tool_assets::SAVE,
         Ok("tools-reopen") => tool_assets::REOPEN,
         Ok("assets-save") => assets::SAVE,
@@ -251,7 +253,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     for (i, &step) in steps.iter().enumerate() {
         if i != 0 {
             cx.background_executor()
-                .timer(Duration::from_millis(330))
+                .timer(Duration::from_millis(if matches!(steps[i - 1], "column-narrow" | "column-wide") { 900 } else { 330 }))
                 .await;
         }
         let expected = assets::expected(&phase,i)
@@ -309,6 +311,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "move-panel"
                 | "asset-row-span"
                 | "tool-assets-toggle"
+                | "tool-column-toggle"
                 | "resize-assets"
                 | "rail-toggle"
                 | "rail-browse"
@@ -353,6 +356,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             state["active"] = json!(true);
             state["focus"] = json!(expected.label());
             println!("MAGS_LAYOUT {state}");
+            if matches!(step, "column-narrow" | "column-wide") {
+                let width = if step == "column-narrow" { 1080. } else { 1310. };
+                w.resize(gpui::size(px(width), px(860.)));
+                w.refresh();
+                return Ok(());
+            }
             if matches!(step, "finish" | "observe-main" | "wait-backup") {
                 return Ok(());
             }

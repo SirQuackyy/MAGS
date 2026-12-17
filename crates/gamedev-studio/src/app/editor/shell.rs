@@ -1931,6 +1931,8 @@ impl StudioApp {
                             .flex_none(),
                     )
                     .child(details);
+                #[cfg(debug_assertions)]
+                let scene = scene.relative().children(e.asset_row_mark("tool-row-context"));
                 let tool = if column {
                     col().child(tool.flex_1()).child(divider(cx, 1)).children(lower.take())
                 } else {
