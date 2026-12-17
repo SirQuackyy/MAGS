@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod fixture;
+mod retry_check;
 use fixture::Fixture;
 
 pub(super) fn mark_action(
@@ -252,12 +253,21 @@ impl Lab<'_> {
     async fn key(&self, cx: &mut AsyncApp, key: &'static str) -> Result<()> {
         let focus = self.app.update(cx, |s, _| -> Result<_> {
             self.check(s)?;
-            s.nav
-                .workflow_inspector
-                .1
-                .get()
-                .cloned()
-                .context("Missing task cursor")
+            if retry_check::enabled() {
+                s.nav
+                    .workflow_inspector
+                    .2
+                    .as_ref()
+                    .map(|card| card.back.clone())
+                    .context("Missing review")
+            } else {
+                s.nav
+                    .workflow_inspector
+                    .1
+                    .get()
+                    .cloned()
+                    .context("Missing task cursor")
+            }
         })??;
         cx.update_window(self.window, |_, w, cx| -> Result<()> {
             ensure!(
@@ -376,6 +386,9 @@ async fn run(
         cx.notify();
     })?;
     wait(cx, 380).await;
+    if retry_check::enabled() {
+        return retry_check::run(&lab, cx, hold).await;
+    }
     lab.observe(cx, "start", "", false)?;
     lab.click(cx, "cursor").await?;
     lab.observe(cx, "cursor", "light", false)?;
