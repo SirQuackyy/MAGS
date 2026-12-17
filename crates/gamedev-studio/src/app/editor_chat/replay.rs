@@ -5,6 +5,7 @@ use super::*;
 mod events;
 mod journal;
 mod projects;
+mod outputs;
 mod restore;
 use crate::app::{editor::shortcuts::Command, nav::meta};
 use anyhow::{ensure, Context as _, Result};
@@ -565,6 +566,9 @@ async fn run(
         events::run(&lab, cx, a, b).await?;
     } else if std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1") {
         lab.project_history(cx, a, b, hold).await?;
+    }
+    if std::env::var_os("MAGS_THREAD_OUTPUTS").is_some() {
+        outputs::run(&lab, cx, a, b, hold).await?;
     }
     wait(cx, hold).await;
     Ok(())

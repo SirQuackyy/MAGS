@@ -124,6 +124,7 @@ impl StudioApp {
             self.reset_service_draft(cx);
             self.retire_workflow_controls();
             self.retire_save_review();
+            self.retire_output_browser(cx);
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;
@@ -138,7 +139,6 @@ impl StudioApp {
                 self.feedback.update(cx, |p, _| p.take());
                 self.decisions = Default::default();
                 self.palette_open = false;
-                self.retire_output_decisions(cx);
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
                 self.home = Default::default();
                 self.playtest_ui = Default::default();

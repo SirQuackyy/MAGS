@@ -300,10 +300,10 @@ def verify_draft_focus(log, expected):
     return rows
 
 
-def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False, resume=False):
+def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False, resume=False, outputs=False):
     need(not resume or switch, "Pass --switch with --resume-draft")
     need(not workflow_guards or switch, "Pass --switch with --workflow-guards")
-    need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate marked fixtures")
+    need(sum(map(bool, (projects, events, switch, outputs))) <= 1, "Use separate marked fixtures")
     if switch:
         need(sys.version_info >= (3, 11), "Use Python 3.11+ to inspect saved project preferences")
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and hold 0–3500 ms")
@@ -343,6 +343,8 @@ def run(binary, out, hold_ms, projects=False, events=False, switch=False, workfl
         env["MAGS_THREAD_WORKFLOW_GUARDS"] = "1"
     if resume:
         env["MAGS_RESUME_REQUEST"] = "1"
+    if outputs:
+        env["MAGS_THREAD_OUTPUTS"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -353,6 +355,19 @@ def run(binary, out, hold_ms, projects=False, events=False, switch=False, workfl
         result["focus"] = draft_rows
     if switch:
         result["preferences"] = switch_preferences(roots)
+    output_rows = [line for line in file(log).read_text().splitlines()
+                   if line.startswith("MAGS_OUTPUT_SWITCH ")]
+    need(output_rows == ([
+        "MAGS_OUTPUT_SWITCH opened beta-review.txt Store kit",
+        "MAGS_OUTPUT_SWITCH dismissed beta-review.txt",
+        "MAGS_OUTPUT_SWITCH opened alpha-review.txt Storyboard shots",
+        "MAGS_OUTPUT_SWITCH dismissed alpha-review.txt",
+    ] if outputs else []), "Previous preview survived a project switch")
+    if outputs:
+        for name, source in (("beta", "Beta"), ("alpha", "Alpha")):
+            need(file(roots[0] / f"{name}-review.txt").read_text() == f"{source} fixture result\n",
+                 "Preview file changed")
+        result["reviewSwitch"] = output_rows
     result.update(projects=verify_disk(roots, baseline, switch), binarySha256=binary_hash,
                   logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
     with (out / "verified.json").open("x") as stream:
@@ -372,9 +387,11 @@ if __name__ == "__main__":
                            help="Delay project publication while two real engine channels forward synthetic events")
     extension.add_argument("--switch", action="store_true",
                            help="Add two production Switch clicks between the already-open disposable Studios")
+    extension.add_argument("--outputs", action="store_true",
+                           help="Validate result dismissal between Studio sessions sharing a visible preview root")
     parser.add_argument("--workflow-guards", action="store_true",
                         help="With --switch, seed inert pending actions and check feedback ownership")
     parser.add_argument("--resume-draft", action="store_true",
                         help="Use the command palette to focus the exact unsent request after both switches")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards, args.resume_draft)
+    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards, args.resume_draft, args.outputs)

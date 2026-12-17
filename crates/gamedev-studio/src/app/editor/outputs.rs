@@ -550,6 +550,7 @@ pub(super) struct Browser {
     task: Option<Arc<()>>,
     viewer: Option<Entity<AssetPreview>>,
     decision_visit: Arc<()>,
+    browser_visit: Arc<()>,
     #[cfg(debug_assertions)]
     order_hits: order_input::Hits,
     pub(super) confirm: bool,
@@ -728,6 +729,52 @@ impl Browser {
         }
     }
 }
+pub(in crate::app) struct OutputScope {
+    root: PathBuf,
+    studio: Option<std::sync::Weak<studio_core::engine::Studio>>,
+    visit: std::sync::Weak<()>,
+}
+
+impl OutputScope {
+    pub(in crate::app) fn capture(app: &StudioApp) -> Option<Self> {
+        Some(Self {
+            root: app.output_root()?,
+            studio: app.backend.studio().as_ref().map(Arc::downgrade),
+            visit: Arc::downgrade(&app.editor.outputs.browser_visit),
+        })
+    }
+
+    pub(in crate::app) fn current(&self, app: &StudioApp) -> bool {
+        app.output_root().as_ref() == Some(&self.root)
+            && self.visit.ptr_eq(&Arc::downgrade(&app.editor.outputs.browser_visit))
+            && match (&self.studio, app.backend.studio()) {
+                (Some(expected), Some(current)) => expected.ptr_eq(&Arc::downgrade(&current)),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    fn reviewing(&self, app: &StudioApp) -> bool {
+        app.tab == Tab::Review && self.current(app)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(in crate::app) fn lab_loaded_output(&self, name: &str, source: &str) -> bool {
+        let b = &self.editor.outputs;
+        self.tab == Tab::Review && b.loaded.is_some() && b.chosen.as_ref().is_some_and(|item| {
+            item.rel == Path::new(name) && item.source == source && item.review.is_none()
+        })
+    }
+
+    pub(in crate::app) fn lab_output_browser_empty(&self) -> bool {
+        let b = &self.editor.outputs;
+        b.root.is_none() && b.files.is_empty() && b.chosen.is_none() && b.loaded.is_none()
+            && b.viewer.is_none() && b.request.is_none() && b.task.is_none()
+    }
+}
+
 impl StudioApp {
     pub(in crate::app) fn output_root(&self) -> Option<PathBuf> {
         self.editor
@@ -736,9 +783,10 @@ impl StudioApp {
             .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()))
     }
     fn scan_outputs(&mut self, prefer: Option<PathBuf>, cx: &mut Context<Self>) {
-        let Some(root) = self.output_root() else {
+        let Some(scope) = OutputScope::capture(self) else {
             return;
         };
+        let root = scope.root.clone();
         let studio = self
             .backend
             .studio()
@@ -798,6 +846,9 @@ impl StudioApp {
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                if !scope.reviewing(s) {
+                    return;
+                }
                 let b = &mut s.editor.outputs;
                 if !b.task.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
                     return;
@@ -868,6 +919,9 @@ impl StudioApp {
         self.open_output(it, false, cx);
     }
     fn open_output(&mut self, it: Item, from_project: bool, cx: &mut Context<Self>) {
+        let Some(scope) = OutputScope::capture(self) else {
+            return;
+        };
         let b = &mut self.editor.outputs;
         // Carry only a presentation preference, never a decision or loaded
         // bytes. Even a change to a retained importer invalidates the order.
@@ -899,6 +953,9 @@ impl StudioApp {
                 .spawn(async move { file_report::inspect_selection(&input, || worker.strong_count() > 0) })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                if !scope.reviewing(s) {
+                    return;
+                }
                 let b = &mut s.editor.outputs;
                 if !b
                     .request
@@ -1012,7 +1069,9 @@ impl StudioApp {
         cx.notify();
     }
     fn pick_outputs(&mut self, cx: &mut Context<Self>) {
-        let root = self.output_root();
+        let Some(scope) = OutputScope::capture(self) else {
+            return;
+        };
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -1022,7 +1081,7 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 let _ = this.update(cx, |s, cx| {
-                    if s.output_root() != root || s.tab != Tab::Review {
+                    if !scope.reviewing(s) {
                         return;
                     }
                     let b = &mut s.editor.outputs;
@@ -1380,10 +1439,8 @@ impl OutputDecision {
 }
 
 impl StudioApp {
-    pub(in crate::app) fn retire_output_decisions(&mut self, cx: &mut Context<Self>) {
-        if self.editor.lab.is_none() && self.editor.outputs.root.is_some() {
-            self.editor.outputs.close(cx);
-        }
+    pub(in crate::app) fn retire_output_browser(&mut self, cx: &mut Context<Self>) {
+        self.editor.outputs.close(cx);
     }
     fn decide_output(&mut self, action: usize, ticket:&OutputDecision, cx: &mut Context<Self>) {
         let Some(studio) = ticket.owner.resolve(self) else { return };
@@ -2994,17 +3051,9 @@ impl StudioApp {
         files: Vec<PathBuf>,
         source: &'static str,
     ) -> impl Fn(&mut Self, &gpui::ClickEvent, &mut Window, &mut Context<Self>) + use<> {
-        let root = self.output_root();
-        let studio = self.backend.studio().as_ref().map(Arc::downgrade);
+        let scope = OutputScope::capture(self);
         move |app, _, _, cx| {
-            let current = app.backend.studio();
-            if root.is_some() && root == app.output_root()
-                && match (&studio, current) {
-                    (Some(original), Some(current)) => original.ptr_eq(&Arc::downgrade(&current)),
-                    (None, None) => true,
-                    _ => false,
-                }
-            {
+            if scope.as_ref().is_some_and(|scope| scope.current(app)) {
                 app.inspect_tool_files_at(files.clone(), None, source, cx);
             }
         }
