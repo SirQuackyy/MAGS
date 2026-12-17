@@ -477,7 +477,15 @@ namespace Studio.AgentBridge
                 throw new CliException("Field is read-only. Refresh Inspector.");
             if ((string)info["kind"]=="summary" && (args["kind"]?.Type!=JTokenType.String || (string)args["kind"]!=kind))
                 throw new CliException("Field type changed. Refresh Inspector.");
-            Assign(p,kind,args["value"]);
+            bool mask=kind=="LayerMask";
+            if (mask)
+                EditorInspectorLayers.Assign(p,args,Integer(args["previousMask"]),Integer(args["value"]));
+            else
+            {
+                if ((string)args["kind"]=="LayerMask" || args["layerTable"]!=null || args["previousMask"]!=null)
+                    throw new CliException("The field is not a layer mask. Refresh the component.");
+                Assign(p,kind,args["value"]);
+            }
             if (kind=="Double" && (args["numberBits"]?.Type!=JTokenType.String ||
                 (string)args["numberBits"]!=BitConverter.DoubleToInt64Bits(p.doubleValue).ToString("x16",CultureInfo.InvariantCulture)))
                 throw new CliException("The entered double could not be verified. Refresh Inspector.");
@@ -495,6 +503,7 @@ namespace Studio.AgentBridge
             void Readback()
             {
                 if (!c) throw new CliException("The edited component disappeared.");
+                if (mask) EditorInspectorLayers.CheckTable(args);
                 using var current=new SerializedObject(c);
                 using var check=current.FindProperty(path);
                 if (check==null || !SameValue(expected,EditorInspector.EditValue(EditorInspector.Property(check))))
@@ -506,7 +515,11 @@ namespace Studio.AgentBridge
                 if (!so.ApplyModifiedProperties() || !c)
                     throw new CliException("Unity rejected the property change.");
                 Readback();
-            },Readback,guard);
+            },Readback,()=>
+            {
+                guard();
+                if (mask) EditorInspectorLayers.CheckTable(args);
+            });
         }
 
         // A prefab merge can invoke validation callbacks. Require every

@@ -45,6 +45,9 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
     }
     let path = text(p, "path");
     if let Some(kind) = summary_edit(p) {
+        if kind == layers::KIND {
+            return layers::draft(key, p);
+        }
         let value = if p["coordinateEdit"].is_string() {
             &p["displayValues"]
         } else {

@@ -261,7 +261,7 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        if choice.is_some() {
+        if choice.is_some() || command["kind"] == layers::KIND {
             // Update the selection marker when the user types or pastes.
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
         }
@@ -290,6 +290,35 @@ impl StudioApp {
             focus: true,
             error: None,
         });
+        cx.notify();
+    }
+
+    pub(super) fn stage_component_layer(
+        &mut self,
+        field: &Entity<TextInput>,
+        action: layers::Pick,
+        cx: &mut Context<Self>,
+    ) {
+        let c = &self.editor.components;
+        let Some(d) = &c.field else { return };
+        if &d.input != field
+            || d.command["kind"] != layers::KIND
+            || self.active_inspector_window(cx) != Some(d.window)
+            || !c.accepts(&d.ticket)
+            || self.editor.state["playing"] != false
+            || field.read(cx).composition_pending()
+        {
+            return;
+        }
+        let Some(text) = layers::stage(&field.read(cx).text, action) else { return };
+        field.update(cx, |input, cx| {
+            input.edit_selected_text(text);
+            cx.notify();
+        });
+        if let Some(draft) = &mut self.editor.components.field {
+            draft.focus = true;
+            draft.error = None;
+        }
         cx.notify();
     }
 
@@ -357,7 +386,9 @@ impl StudioApp {
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."
                 );
-                if request["kind"] == "enum" {
+                if request["kind"] == layers::KIND {
+                    request = layers::finish(&c.data, &request, &text)?;
+                } else if request["kind"] == "enum" {
                     request = choices::finish(&c.data, &request, &text)?;
                 } else if request["op"] == "jumpToChild" {
                     request = c.jump_to_child(&text)?;
@@ -465,6 +496,7 @@ impl StudioApp {
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
                 Some("color") => "Red, Green, Blue, Alpha",
+                Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
                 Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
                 _ => "Enter applies the edit · Esc cancels",
             }
@@ -487,6 +519,7 @@ impl StudioApp {
             .child(shell::label(hint))
             .child(draft.input.clone())
             .when_some(choice_list(draft, cx), |d, list| d.child(list))
+            .when_some(layers::picker(draft, cx), |d, list| d.child(list))
             .when_some(draft.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(err))
             })

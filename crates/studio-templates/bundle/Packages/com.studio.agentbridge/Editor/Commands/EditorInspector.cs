@@ -401,6 +401,7 @@ namespace Studio.AgentBridge
         // but still need to compare their actual numbers, not a type label.
         internal static string EditKind(JObject row) =>
             (bool?)row["editable"] == true ? (string)row["kind"] :
+                (int?)row["layerMaskEdit"] == 1 ? "LayerMask" :
                 (string)row["coordinateEdit"] ?? (string)row["numberEdit"];
         internal static JToken EditValue(JObject row) => row["displayValues"] ?? row["value"];
 
@@ -459,6 +460,7 @@ namespace Studio.AgentBridge
             if (data == null) return;
             row["displayValues"] = data;
             if (!writable || p.depth != 0) return;
+            if (p.propertyType == SerializedPropertyType.LayerMask) EditorInspectorLayers.Offer(p, row);
             switch (p.propertyType)
             {
                 case SerializedPropertyType.Vector2Int: case SerializedPropertyType.Vector3Int:

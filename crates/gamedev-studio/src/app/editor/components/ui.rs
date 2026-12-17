@@ -14,7 +14,9 @@ mod prefab;
 mod properties;
 
 pub(super) fn summary_edit(p: &Value) -> Option<&str> {
-    if !p["numberEdit"].is_null() {
+    if p["value"] == layers::KIND {
+        layers::current(p).map(|_| layers::KIND)
+    } else if !p["numberEdit"].is_null() {
         field::number_edit(p)
     } else {
         coordinates::edit_kind(p)

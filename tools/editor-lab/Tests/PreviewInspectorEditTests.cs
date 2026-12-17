@@ -81,6 +81,125 @@ public class PreviewInspectorEditTests
         Assert.AreEqual(before,box.center);
     }
 
+    JObject MaskRequest(Component component,int requested)
+    {
+        const string path="m_CullingMask";
+        var request=(JObject)Request(component,"set");
+        int slot=Array.IndexOf(go.GetComponents<Component>(),component);
+        int page=slot/8;
+        for (int n=0;;n++)
+        {
+            var panel=(JObject)Call(read,"Read",go,new JObject {
+                ["page"]=page, ["key"]=Key(component), ["propertyPage"]=n
+            });
+            var detail=panel["detail"];
+            var row=detail["properties"].SingleOrDefault(p=>(string)p["path"]==path);
+            if (row!=null)
+            {
+                Assert.AreEqual("summary",(string)row["kind"]);
+                Assert.AreEqual("LayerMask",(string)row["value"]);
+                Assert.AreEqual(false,(bool)row["editable"]);
+                Assert.AreEqual(1,(int)row["layerMaskEdit"]);
+                CollectionAssert.AreEqual(Enumerable.Range(0,32).Select(i=>LayerMask.LayerToName(i)??"").ToArray(),
+                    row["layerTable"].Values<string>().ToArray());
+                request["layerTable"]=row["layerTable"].DeepClone();
+                request["kind"]="LayerMask";
+                request["previousMask"]=row["displayValues"][0].DeepClone();
+                request["value"]=requested;
+                request["path"]=path;
+                request["page"]=page;
+                request["propertyPage"]=n;
+                return request;
+            }
+            if (n+1>=(int)detail["pages"]) throw new AssertionException("Missing culling mask.");
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void CullingMaskKeepsTheHighBitAndOneNativeUndoRestoresOnlyThatField(bool light)
+    {
+        var c=light ? (Behaviour)go.AddComponent<Light>() : go.AddComponent<Camera>();
+        c.enabled=false;
+        int Current() => light ? ((Light)c).cullingMask : ((Camera)c).cullingMask;
+        int before=Current(), layer=go.layer;
+        Undo.RecordObject(box,"Unrelated collider change");
+        box.center=Vector3.left;
+        Undo.FlushUndoRecordObjects();
+        const int wanted=int.MinValue|1;
+        var request=MaskRequest(c,wanted);
+        Apply(request);
+        Assert.AreEqual(wanted,Current());
+        Assert.AreEqual(wanted,(int)MaskRequest(c,0)["previousMask"]);
+        Rejected(()=>Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(before,Current());
+        Assert.AreEqual(Vector3.left,box.center);
+        Assert.AreEqual(layer,go.layer);
+        Assert.IsFalse(c.enabled);
+        Undo.PerformRedo();
+        Assert.AreEqual(wanted,Current());
+        Undo.PerformUndo();
+        Assert.AreEqual(before,Current());
+    }
+
+    [Test]
+    public void CullingMaskRejectsStaleLayerNamesWrongPagesAndMalformedValuesBeforeUndo()
+    {
+        var camera=go.AddComponent<Camera>();
+        camera.enabled=false;
+        int before=camera.cullingMask;
+        var valid=MaskRequest(camera,0);
+        int group=Undo.GetCurrentGroup();
+        bool dirty=scene.isDirty;
+        void Reject(string key,JToken replacement)
+        {
+            var args=(JObject)valid.DeepClone();
+            if (replacement==null) args.Remove(key); else args[key]=replacement;
+            Rejected(()=>Apply(args));
+            Assert.AreEqual(before,camera.cullingMask);
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty,scene.isDirty);
+        }
+        var wrong=(JArray)valid["layerTable"].DeepClone();
+        wrong[31]="Replaced name";
+        Reject("layerTable",wrong);
+        Reject("layerTable",new JArray());
+        Reject("previousMask",before^1);
+        Reject("kind","int");
+        foreach (string missing in new[]{"kind","page","propertyPage","previousMask","layerTable"}) Reject(missing,null);
+        Reject("propertyPage",9999);
+        Reject("value",true);
+        Reject("value",0.5);
+        Reject("value",2147483648L);
+        Reject("value",before);
+    }
+
+    [Test]
+    public void CullingMaskChecksLayerTableAgainAfterOpeningUndoAndCannotOverrideAnotherFieldType()
+    {
+        var camera=go.AddComponent<Camera>();
+        camera.enabled=false;
+        int before=camera.cullingMask;
+        var request=MaskRequest(camera,0);
+        int calls=0;
+        void Rebind()
+        {
+            calls++;
+            request["layerTable"][0]="Different layer";
+        }
+        Rejected(()=>Call(edit,"ApplyGuarded",go,request,(Action)Rebind));
+        Assert.AreEqual(1,calls);
+        Assert.AreEqual(before,camera.cullingMask);
+        var other=(JObject)Set(box,"m_IsTrigger","true");
+        other["kind"]="LayerMask";
+        other["previousMask"]=0;
+        other["layerTable"]=request["layerTable"].DeepClone();
+        Rejected(()=>Apply(other));
+        Assert.IsFalse(box.isTrigger);
+        Assert.AreEqual(before,camera.cullingMask);
+    }
+
     [Test]
     public void PropertyAndSlotPagesMustMatchBeforeUndoAndNativeReadback()
     {

@@ -12,6 +12,7 @@ mod check;
 mod choices;
 mod field;
 mod handoff;
+mod layers;
 mod nested;
 mod reference;
 mod reply;
@@ -286,6 +287,14 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if q["kind"] == layers::KIND
+                                || q.get("layerTable").is_some()
+                                || q.get("previousMask").is_some()
+                                || (v["kind"] == "summary" && v["value"] == layers::KIND)
+                            {
+                                layers::valid_set(v, &q)
+                                    && self.data["page"].is_u64()
+                                    && detail["page"].is_u64()
                             } else if v["kind"] == "enum" {
                                 v["editable"] == true && choices::valid_set(v, &q)
                             } else if v["kind"] == "summary" {
@@ -485,6 +494,34 @@ mod tests {
         assert!(c.confirmed(review).is_err());
         c.data["detail"]["properties"][0]["revert"]["value"] = json!(9007199254740992_u64);
         assert!(ui::revert_request(&c.data, "identifier").is_none());
+    }
+
+    #[test]
+    fn layer_request_keeps_both_page_coordinates_and_cannot_be_retyped_as_an_integer() {
+        let mut c = prefab_panel();
+        let mask = json!({"kind":"summary","value":"LayerMask","depth":0,"editable":false,
+            "path":"m_CullingMask","displayValues":[-1],"layerMaskEdit":1,
+            "layerTable":vec!["";32]});
+        c.data["detail"]["properties"][0] = mask.clone();
+        let draft = layers::draft("A.42", &mask).unwrap();
+        let q = layers::finish(&c.data, &draft, "0, 31").unwrap();
+        let prepared = c.prepare(q.clone()).unwrap();
+        assert_eq!(prepared["signature"], "instance-A");
+        assert_eq!(prepared["previousMask"], -1);
+        assert_eq!(prepared["value"], i32::MIN | 1);
+        assert_eq!(prepared["page"], 0);
+        assert_eq!(prepared["propertyPage"], 2);
+        c.data["detail"]["page"] = Value::Null;
+        assert!(c.prepare(q.clone()).is_err());
+        c.data["detail"]["page"] = json!(2);
+        c.data["page"] = Value::Null;
+        assert!(c.prepare(q.clone()).is_err());
+        c.data["page"] = json!(0);
+        c.data["detail"]["properties"][0]["layerMaskEdit"] = Value::Null;
+        assert!(c.prepare(q.clone()).is_err());
+        c.data["detail"]["properties"][0] =
+            json!({"kind":"int","path":"m_CullingMask","value":-1,"editable":true});
+        assert!(c.prepare(q).is_err());
     }
 
     #[test]
