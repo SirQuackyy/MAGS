@@ -61,6 +61,13 @@ public static class PierLab
             Directory.GetFiles("Assets","*.unity",SearchOption.AllDirectories).Length != 0)
             throw new System.InvalidOperationException("Empty disposable lab required");
         var data = ScriptableObject.CreateInstance<UniversalRendererData>();
+        // Creating UniversalRendererData directly leaves its post resources
+        // empty. A disabled renderer would make a matched-exposure comparison
+        // look unchanged even when the camera and volume both opt in.
+        data.postProcessData = AssetDatabase.LoadAssetAtPath<PostProcessData>(
+            "Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset");
+        if (!data.postProcessData)
+            throw new System.InvalidOperationException("Missing URP post-processing resources for the Pier lab.");
         AssetDatabase.CreateAsset(data,"Assets/PierRenderer.asset");
         var rp = UniversalRenderPipelineAsset.Create(data);
         AssetDatabase.CreateAsset(rp,"Assets/PierPipeline.asset");
