@@ -161,5 +161,9 @@ def run(args, binary, out, root, previous, exe, before):
         need(not os.path.lexists(shelf) if phase == "tabs" else shelf.stat().st_size < 16_384 and
              json.loads(shelf.read_bytes()) == previous["named"], "Wrong named layout after exit")
     print("Passed two center drops, duplicate rejection, saved-tab routing and named layout restoration")
-    return dict(steps=count, keys=sum(map(len, KEYS.values())), tabs=IDS, placement="bottom",
-                rejectedDuplicate=True, coldReopen=True, restored="Art desk", namedSHA256=base.digest(root/SHELF))
+    result = dict(steps=count, keys=sum(map(len, KEYS.values())), tabs=IDS, placement="bottom",
+                  rejectedDuplicate=True, coldReopen=True, restored="Art desk", namedSHA256=base.digest(root/SHELF))
+    if getattr(args, "tab_order", False):
+        import tool_tab_order
+        result["order"] = tool_tab_order.run(args, binary, out, root, previous, exe, before)
+    return result

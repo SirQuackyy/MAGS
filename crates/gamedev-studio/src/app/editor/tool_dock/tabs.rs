@@ -14,6 +14,22 @@ impl Tabs {
     pub(in crate::app::editor) fn is_empty(&self) -> bool {
         self.0[0].is_none()
     }
+    /// Place an already saved tab at its final zero-based position. No
+    /// insertion, eviction, routing or mutation on an invalid destination.
+    pub(in crate::app::editor) fn move_to(&mut self, tab: Tab, destination: usize) -> bool {
+        let Some(current) = self.0.iter().position(|t| *t == Some(tab)) else {
+            return false;
+        };
+        if current == destination || !matches!(self.0.get(destination), Some(Some(_))) {
+            return false;
+        }
+        if current < destination {
+            self.0[current..=destination].rotate_left(1);
+        } else {
+            self.0[destination..=current].rotate_right(1);
+        }
+        true
+    }
     pub(in crate::app::editor) fn has(&self, tab: Tab) -> bool {
         self.0.contains(&Some(tab))
     }
@@ -161,6 +177,41 @@ fn valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_only_an_existing_tab_preserving_every_other_saved_neighbor() {
+        let pages: Vec<_> = nav::ALL
+            .iter()
+            .copied()
+            .filter(|t| !matches!(t, Tab::Home | Tab::Lane(_)))
+            .take(6)
+            .collect();
+        assert_eq!(pages.len(), 6);
+        let mut tabs = Tabs::default();
+        assert!(!tabs.move_to(pages[0], 0));
+        for (end, &tool) in pages.iter().enumerate() {
+            assert!(tabs.set(tool, true));
+            let original = tabs;
+            assert!(!tabs.move_to(tool, end + 1));
+            assert!(!tabs.move_to(tool, usize::MAX));
+            assert!(!tabs.move_to(Tab::Home, 0));
+            assert_eq!(tabs, original);
+            for (from, &tab) in pages[..=end].iter().enumerate() {
+                for to in 0..=end {
+                    let mut moved = original;
+                    assert_eq!(moved.move_to(tab, to), from != to);
+                    let mut wanted = pages[..=end].to_vec();
+                    wanted.remove(from);
+                    wanted.insert(to, tab);
+                    assert_eq!(moved.iter().collect::<Vec<_>>(), wanted);
+                    let bytes = serde_json::to_vec(&moved).unwrap();
+                    assert_eq!(serde_json::from_slice::<Tabs>(&bytes).unwrap(), moved);
+                    moved.move_to(tab, from);
+                    assert_eq!(moved, original);
+                }
+            }
+        }
+    }
+
     #[test]
     fn saved_tool_tabs_are_bounded_stable_and_never_evict_another_tool() {
         let mut tabs = Tabs::default();

@@ -10,6 +10,7 @@ pub(super) enum Move {
     Tool(bool),
     LeadingTool(bool),
     KeepTab(Tab, bool),
+    TabPosition(Tab, usize),
     Stack(bool),
     DockAll,
     Undo,
@@ -49,6 +50,15 @@ impl Move {
         if current.tabs.has(tab) || current.tabs.can_add(tab) {
             moves.push(Self::KeepTab(tab, !current.tabs.has(tab)));
         }
+        if current.tabs.has(tab) {
+            moves.extend(
+                current
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, other)| (other != tab).then_some(Self::TabPosition(tab, i))),
+            );
+        }
         for group in [Group::ScenePreview, Group::GamePreview] {
             moves.push(Self::Window(
                 group,
@@ -62,6 +72,17 @@ impl Move {
     }
     fn title(self) -> (&'static str, &'static str) {
         match self {
+            Self::TabPosition(tab, index) => (
+                routes::title(tab),
+                match index {
+                    0 => "Move tab to position 1",
+                    1 => "Move tab to position 2",
+                    2 => "Move tab to position 3",
+                    3 => "Move tab to position 4",
+                    4 => "Move tab to position 5",
+                    _ => "Move tab to position 6",
+                },
+            ),
             Self::KeepTab(tab, keep) => (
                 routes::title(tab),
                 if keep {
@@ -133,6 +154,9 @@ impl Move {
             Self::KeepTab(tab, keep) => {
                 next.tools[i].tabs.set(tab, keep);
             }
+            Self::TabPosition(tab, destination) => {
+                next.tools[i].tabs.move_to(tab, destination);
+            }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::Tool(below) | Self::LeadingTool(below) => {
                 next.tools[i].below = below;
@@ -153,9 +177,36 @@ impl Move {
     }
 }
 
+// Arrow keys only select a preview inside this modal. Enter (or a click)
+// commits through the same checked Move path as the pane destinations.
+fn tab_destination(
+    entries: &[Move],
+    selected: usize,
+    tabs: tool_dock::tabs::Tabs,
+    active: Tab,
+    right: bool,
+) -> Option<usize> {
+    let count = tabs.iter().count();
+    let original = tabs.iter().position(|t| t == active)?;
+    let from = match entries.get(selected)? {
+        Move::TabPosition(tab, i) if *tab == active && *i < count => *i,
+        _ => original,
+    };
+    (1..count).find_map(|offset| {
+        let to = (from + if right { offset } else { count - offset }) % count;
+        if to == original {
+            return None;
+        }
+        entries
+            .iter()
+            .position(|v| *v == Move::TabPosition(active, to))
+    })
+}
+
 pub(super) struct Menu {
     focus: FocusHandle,
     token: Arc<()>,
+    visit: Arc<()>,
     origin: Snapshot,
     prior: Option<Snapshot>,
     tab: Tab,
@@ -172,6 +223,7 @@ impl Menu {
 
     fn current(&self, e: &Editor, tab: Tab) -> bool {
         self.tab == tab
+            && Arc::ptr_eq(&self.visit, &e.dock.visit_token)
             && self.origin == Snapshot::new(String::new(), e.layouts)
             && self.prior == e.library.previous
             && self.origin.mode == e.mode
@@ -200,6 +252,32 @@ impl Menu {
             .p_1()
             .bg(rgb(0x151920))
             .rounded_md();
+        if let Move::TabPosition(active, _) | Move::KeepTab(active, _) = target {
+            let tabs = after.tools[slot].tabs.iter().collect::<Vec<_>>();
+            if tabs.is_empty() {
+                return diagram.child(tile("No saved tool tabs", false));
+            }
+            diagram = diagram.flex_col().gap_1();
+            for (row, items) in tabs.chunks(3).enumerate() {
+                let mut line = shell::row().flex_1().gap_1().min_w_0();
+                for (col, &tab) in items.iter().enumerate() {
+                    line = line.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .rounded_sm()
+                            .px_1()
+                            .py(px(2.))
+                            .text_xs()
+                            .truncate()
+                            .bg(rgb(if tab == active { 0x28549b } else { 0x303b4d }))
+                            .child(format!("{}  {}", row * 3 + col + 1, routes::title(tab))),
+                    );
+                }
+                diagram = diagram.child(line);
+            }
+            return diagram;
+        }
         if matches!(target, Move::Tool(_) | Move::LeadingTool(_)) {
             let mut group = div().flex().gap_1().flex_1();
             if after.tools[slot].below {
@@ -279,6 +357,44 @@ impl Menu {
 }
 
 impl StudioApp {
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn tab_lab_destination(
+        &self,
+        step: &str,
+        w: &Window,
+    ) -> Option<Value> {
+        let e = &self.editor;
+        let menu = e.library.form.as_ref()?.moves.as_ref()?;
+        if self.tab != Tab::Lighting || !menu.replay_focused(e, self.tab, w) {
+            return None;
+        }
+        let choice = *menu.entries.get(menu.selected)?;
+        let expected = match step {
+            "right" | "left" | "end" => Move::Window(Group::Hierarchy, true),
+            "cancel-tab" | "move-tab" => Move::TabPosition(Tab::Lighting, 1),
+            "undo-tab" => Move::Undo,
+            _ => return None,
+        };
+        let before = e.layouts.tools[0].tabs;
+        let after = choice.preview(e.layouts, menu.prior.as_ref()).tools[0].tabs;
+        let reversed = matches!(step, "end" | "undo-tab");
+        let order = [Tab::Lighting, Tab::Materials];
+        let swapped = [Tab::Materials, Tab::Lighting];
+        if choice != expected
+            || !before.iter().eq(if reversed { swapped } else { order })
+            || !after
+                .iter()
+                .eq(if matches!(step, "cancel-tab" | "move-tab" | "end") {
+                    swapped
+                } else {
+                    order
+                })
+        {
+            return None;
+        }
+        Some(json!({"step":step,"before":before,"after":after}))
+    }
+
     fn move_window(&self, w: &Window) -> bool {
         let e = &self.editor;
         self.editor_visible()
@@ -335,6 +451,7 @@ impl StudioApp {
         f.moves = Some(Menu {
             focus,
             token: Arc::new(()),
+            visit: e.dock.visit_token.clone(),
             origin: Snapshot::new(String::new(), e.layouts),
             prior: e.library.previous.clone(),
             tab: self.tab,
@@ -365,7 +482,9 @@ impl StudioApp {
         else {
             return;
         };
-        let valid = menu.current(e, self.tab) && choice.is_none_or(|v| menu.entries.contains(&v));
+        let valid = menu.current(e, self.tab)
+            && cx.active_window() == Some(w.window_handle())
+            && choice.is_none_or(|v| menu.entries.contains(&v));
         let f = e.library.form.as_mut().unwrap();
         f.moves = None;
         f.focus = true;
@@ -385,7 +504,11 @@ impl StudioApp {
         e.maximized = false;
         if matches!(
             choice,
-            Move::Tool(_) | Move::LeadingTool(_) | Move::Stack(_)
+            Move::Tool(_)
+                | Move::LeadingTool(_)
+                | Move::Stack(_)
+                | Move::TabPosition(..)
+                | Move::KeepTab(_, true)
         ) {
             e.dock.expanded = false;
         }
@@ -463,7 +586,20 @@ impl StudioApp {
             .child(header)
             .child(menu.diagram(self.editor.layouts))
             .child(list)
-            .child(shell::label("↑ ↓ choose · Enter moves · Esc returns to layouts").text_xs())
+            .child(
+                shell::label(
+                    if menu
+                        .entries
+                        .iter()
+                        .any(|entry| matches!(entry, Move::TabPosition(..)))
+                    {
+                        "↑ ↓ panels · ← → tab position · Enter moves · Esc back"
+                    } else {
+                        "↑ ↓ choose · Enter moves · Esc returns to layouts"
+                    },
+                )
+                .text_xs(),
+            )
             .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
                 if !s.move_window(w) || ev.prefer_character_input {
                     return;
@@ -493,6 +629,20 @@ impl StudioApp {
                     _ if back => None,
                     "escape" => None,
                     "enter" | "space" => Some(menu.entries[menu.selected]),
+                    "left" | "right" => {
+                        if let Some(i) = tab_destination(
+                            &menu.entries,
+                            menu.selected,
+                            menu.origin.tool.tabs,
+                            menu.tab,
+                            key.key == "right",
+                        ) {
+                            menu.selected = i;
+                            menu.scroll.scroll_to_item(i);
+                            cx.notify();
+                        }
+                        return;
+                    }
                     "up" | "down" | "home" | "end" => {
                         menu.selected = match key.key.as_str() {
                             "up" => (menu.selected + n - 1) % n,
@@ -526,6 +676,94 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_preview_chooses_each_other_destination_without_writing_or_changing_scene_layout() {
+        use Tab::{Lighting, Materials, Tools};
+        let mut initial = Layouts::default();
+        initial.tools[0].below = true;
+        initial.tools[0].lower_fraction = 0.42;
+        initial.place(
+            Mode::Studio,
+            Group::GamePreview,
+            Some(floating::Placement::centered()),
+        );
+        for tab in [Lighting, Materials, Tools] {
+            initial.tools[0].tabs.set(tab, true);
+        }
+        let tabs = initial.tools[0].tabs;
+        let entries = Move::choices(initial, Materials, true);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| matches!(e, Move::TabPosition(..)))
+                .count(),
+            2
+        );
+        assert!(!entries.contains(&Move::TabPosition(Materials, 1)));
+        let left = tab_destination(&entries, 0, tabs, Materials, false).unwrap();
+        let right = tab_destination(&entries, 0, tabs, Materials, true).unwrap();
+        assert_eq!(entries[left], Move::TabPosition(Materials, 0));
+        assert_eq!(entries[right], Move::TabPosition(Materials, 2));
+        assert_eq!(
+            tab_destination(&entries, left, tabs, Materials, true),
+            Some(right)
+        );
+        assert_eq!(
+            tab_destination(&entries, right, tabs, Materials, false),
+            Some(left)
+        );
+        assert_eq!(entries[entries.len() - 1], Move::Undo);
+        assert_eq!(
+            entries[entries.len() - 2],
+            Move::Window(Group::GamePreview, false)
+        );
+        assert_eq!(
+            entries[entries.len() - 3],
+            Move::Window(Group::ScenePreview, true)
+        );
+
+        let before = Snapshot::new("Original".into(), initial);
+        let moved = entries[left].preview(initial, None);
+        assert!(initial.tools[0]
+            .tabs
+            .iter()
+            .eq([Lighting, Materials, Tools]));
+        assert!(moved.tools[0].tabs.iter().eq([Materials, Lighting, Tools]));
+        let mut unchanged = moved;
+        unchanged.tools[0].tabs = tabs;
+        assert_eq!(unchanged, initial);
+        assert_eq!(Move::Undo.preview(moved, Some(&before)), initial);
+        let named = Snapshot::new("Reordered".into(), moved);
+        let stored = serde_json::to_vec(&named).unwrap();
+        let mut restored = initial;
+        serde_json::from_slice::<Snapshot>(&stored)
+            .unwrap()
+            .apply(&mut restored);
+        assert_eq!(restored, moved);
+    }
+
+    #[test]
+    fn tab_movement_never_adds_an_unpinned_tool_or_moves_a_single_tab() {
+        let mut initial = Layouts::default();
+        initial.tools[0].tabs.set(Tab::Lighting, true);
+        for tab in [Tab::Home, Tab::Lighting, Tab::Materials] {
+            let entries = Move::choices(initial, tab, false);
+            assert!(!entries.iter().any(|e| matches!(e, Move::TabPosition(..))));
+            assert_eq!(
+                tab_destination(&entries, 0, initial.tools[0].tabs, tab, true),
+                None
+            );
+        }
+        assert_eq!(
+            Move::TabPosition(Tab::Lighting, 1).preview(initial, None),
+            initial
+        );
+        assert_eq!(
+            Move::TabPosition(Tab::Materials, 0).preview(initial, None),
+            initial
+        );
+    }
+
     #[test]
     fn swap_keeps_each_width_and_mirrors_only_the_home_splitters() {
         let initial = Layouts::default();

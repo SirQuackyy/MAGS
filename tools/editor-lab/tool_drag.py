@@ -206,7 +206,7 @@ def launch(args, binary, out, root, phase):
                     app.kill()
                     app.wait(timeout=4)
     rows = parse(log)
-    if phase in ("tabs", "tabs-pair", "tabs-cold"):
+    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold"):
         return rows
     saved = verify(rows, phase == "reopen")
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved
@@ -216,11 +216,16 @@ def launch(args, binary, out, root, phase):
 
 def run(args):
     need(1 <= args.hold_seconds <= 12, "Use a 1–12 second capture interval")
+    if getattr(args, "tab_order", False):
+        args.tabs = True
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_DRAG_DONE", b".mags-tool-drag",
              b"tool-drag-title", b"tool-drag-scene", b"tool-drag-panel", b"tool-edge-left")),
              "Use the integrated development binary with measured tool dock targets")
+        if getattr(args, "tab_order", False):
+            need(all(image.find(k) >= 0 for k in (b"tabs-order-cold", b"MAGS_TOOL_ORDER_PREVIEW")),
+                 "Missing the keyboard tab movement rehearsal")
         if getattr(args, "tabs", False):
             need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_TAB_KEY", b".mags-tool-tabs",
                  b"tool-edge-center", b"tool-edge-kept", b"layout-open-materials", b"layout-forget-materials")),
@@ -260,4 +265,5 @@ if __name__ == "__main__":
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--hold-seconds", type=int, default=4)
     cli.add_argument("--tabs", action="store_true", help="Also rehearse center drops, saved tabs and named restore")
+    cli.add_argument("--tab-order", action="store_true", help="Include --tabs then move a tab, cancel, undo, reopen and restore")
     run(cli.parse_args())
