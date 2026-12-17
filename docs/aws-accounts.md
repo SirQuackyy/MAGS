@@ -16,12 +16,15 @@ Under **Models for new jobs**, save one OpenAI API model for cloud jobs and one 
 
 Changes apply to new jobs across this account’s projects. Save each field separately. If another device saves first, refresh and review its value before trying again. The job review shows the saved model. Existing jobs keep their submitted choices. Model access and pricing depend on your provider account. An unavailable model fails without switching providers.
 
-## Migration build 68.1
+## MAGS 0.5.0 · build 69
 
 Open a project to enter the original Companion workspace. Use **Account, models and keys** for account settings. GitHub authorization uses GitHub’s own page. Each desktop publishes on a separate feed. Select the intended desktop when responding to a prompt. A disconnected desktop must reconnect before accepting a live decision.
 
 The original workflows, review, file and tool views use account-scoped requests. A listed tool can require an attached desktop, a Unity Editor, a specific provider or a cloud runtime. Check availability before submitting. A stale save requires reloading the current revision. If another device changed the project while a cloud job ran, review the retained result before merging it.
 
-The OpenAI API option bills your own key. Use local Codex on the signed-in desktop for a local session. Hosted ChatGPT subscription execution remains disabled. No provider mode silently falls back to a shared credential.
+Save a personal **OpenAI** API key in account settings to enable cloud Codex, Generate image and Generate material. The API bills that account’s key. The Studio worker uses the saved cloud model. Image generation uses GPT Image 1.5 for PNG output and transparency. Image generation is available for Art & UI, 3D Modeling and Ideation. Material generation is available for Art & UI and 3D Modeling.
 
-The migration package is a test build. Installing the iPhone version replaces the existing Companion. A project migration hold keeps the desktop scheduler and syncing paused until the cutover. Historical runs and receipts are read-only and never launch workers.
+Cloud Codex can inspect project files, run selected project checks and propose text edits. A feature plan requires approval before execution. Review the staged changes and apply or discard them. A direct task can change project text files. Open Unity-specific operations from the tool shelf. The cloud worker cannot launch an arbitrary project shell. Changing or removing a key invalidates waiting jobs that were authorized with its prior revision.
+ Use local Codex on the signed-in desktop for a local session. Hosted ChatGPT subscription execution remains disabled. No provider mode silently falls back to a shared credential.
+
+Installing the iPhone version replaces the existing Companion. A project migration hold keeps the desktop scheduler and syncing paused until the cutover. Historical runs and receipts are read-only and never launch workers.

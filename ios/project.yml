@@ -29,8 +29,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Companion.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "68.1"
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "69"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: MAGS/Info.plist

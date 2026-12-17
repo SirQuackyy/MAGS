@@ -6,6 +6,13 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.5.0]
+
+- Create an account or sign in from Mac and iPhone, then choose a project from the account list. Connect personal GitHub storage and manage devices, provider keys and local or cloud model preferences.
+- Restore the Companion workspace with Agent, Workflows, Review, Tools and Files. Preserve offline edits, recover interrupted work and keep unrelated decisions moving when a review is stale.
+- Run Studio Codex, images and materials on AWS with the submitting account’s OpenAI API key. Cloud subscription login is disabled. Image generation uses the Images API. Material tools keep the original texture, maps and preview.
+- Bring together task dependencies, workflow recovery, ownership transfer, deferred verification, preview retries and cumulative token reporting. Keep operator migration holds in force across upgrades.
+
 ## [0.4.0]
 
 - Fixed macOS Unity launch selection. Incomplete apps and invalid signatures no longer win over a matching native Hub installation. The bridge checks project identity before recovering a killed compile or Console read. Tests and writes are never replayed on failure.
