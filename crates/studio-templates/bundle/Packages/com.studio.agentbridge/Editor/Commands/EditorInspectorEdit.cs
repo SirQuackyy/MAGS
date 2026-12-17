@@ -682,6 +682,7 @@ namespace Studio.AgentBridge
             try
             {
                 if (applying) throw new CliException("Finish the current Inspector change first.");
+                if (args["fieldFind"] != null) throw new CliException("Field search is read only.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);
                 var key=op=="add" ? "" : Text(args,"key",1024);

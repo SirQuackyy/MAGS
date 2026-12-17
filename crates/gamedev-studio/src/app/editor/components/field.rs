@@ -231,9 +231,12 @@ impl StudioApp {
         let jump = command["op"] == "jumpToChild";
         let search = command["op"] == "search";
         let attached = command["op"] == "findAttached";
+        let fields = command["op"] == "findField";
         let choice = choices::current(&command);
         let initial = if let Some(name) = choice {
             name.to_owned()
+        } else if fields {
+            c.data["detail"]["fieldFind"]["request"]["query"].as_str().unwrap_or_default().to_owned()
         } else if attached {
             c.data["browse"]["query"]
                 .as_str()
@@ -251,6 +254,8 @@ impl StudioApp {
                     "Exact option name"
                 } else if jump {
                     "Item index"
+                } else if fields {
+                    "Field label or serialized path"
                 } else if attached {
                     "Name, type or #slot"
                 } else if search {
@@ -430,6 +435,8 @@ impl StudioApp {
                     request = choices::finish(&c.data, &request, &text)?;
                 } else if request["op"] == "jumpToChild" {
                     request = c.jump_to_child(&text)?;
+                } else if request["op"] == "findField" {
+                    request = c.field_query(&text, 0)?;
                 } else if request["op"] == "findAttached" {
                     request = c.search_attached(text.trim())?;
                 } else if request["op"] == "search" {
@@ -497,7 +504,10 @@ impl StudioApp {
         let jump = draft.command["op"] == "jumpToChild";
         let search = draft.command["op"] == "search";
         let attached = draft.command["op"] == "findAttached";
-        let title = if attached {
+        let fields = draft.command["op"] == "findField";
+        let title = if fields {
+            "Find a field in this component"
+        } else if attached {
             match draft.command["filter"].as_str() {
                 Some("disabled") => "Find disabled components",
                 Some("missing") => "Find missing scripts",
@@ -511,6 +521,8 @@ impl StudioApp {
         };
         let hint = if jump {
             "Open the page containing this index. The first item is 0."
+        } else if fields {
+            "Find a visible label or path. Clear to show the whole page."
         } else if attached && self.editor.components.data["slotSummary"]["scripts"].is_u64() {
             "Search by name, type, script assembly or #slot."
         } else if attached {
@@ -581,7 +593,7 @@ impl StudioApp {
                             "component-field-apply",
                             if jump {
                                 "Go to"
-                            } else if search || attached {
+                            } else if search || attached || fields {
                                 "Search"
                             } else {
                                 "Apply"

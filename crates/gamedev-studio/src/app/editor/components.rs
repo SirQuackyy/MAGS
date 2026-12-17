@@ -13,6 +13,7 @@ mod check;
 mod choices;
 mod color;
 mod field;
+mod field_find;
 mod flags;
 mod handoff;
 mod layers;
@@ -160,6 +161,8 @@ impl Components {
                 reply::CHANGED.into()
             } else if args["op"] == "read" && self.origin[3] == true {
                 reply::RUNTIME_FAILURE.into()
+            } else if args["op"] == "read" && args["fieldFind"].is_object() {
+                "The field search changed. Refresh this component and search again.".into()
             } else if args["op"] == "read" && args["nested"].is_object() {
                 "This field group could not be verified. Refresh the component and browse again."
                     .into()
@@ -206,7 +209,8 @@ impl Components {
             self.scroll.scroll_to_top_of_item(1);
         }
         if args["op"] != "catalog" {
-            let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object();
+            let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object()
+                || self.data["detail"]["fieldFind"].is_object() || args["fieldFind"].is_object();
             self.data = state["inspector"].clone();
             if args["op"] == "add" && state["componentEdited"] == true {
                 // Only checked_inspector_reply can admit an added slot. An
@@ -248,6 +252,7 @@ impl Components {
     }
     fn prepare(&self, mut q: Value) -> Result<Value> {
         let action = q["op"].as_str().unwrap_or_default().to_owned();
+        ensure!(self.valid_field_request(&q), "Refresh the component and search again.");
         if matches!(action.as_str(), "read" | "catalog") {
             return Ok(q);
         }
@@ -255,6 +260,12 @@ impl Components {
             self.protection.is_null(),
             "Show and unlock the object and its parents in Unity."
         );
+        let detail = &self.data["detail"];
+        if matches!(action.as_str(), "set" | "revert") && detail["fieldFind"].is_object() {
+            ensure!(detail["fieldFind"]["index"].as_u64().is_some_and(|i| i < 12
+                && q["path"].is_string() && detail["properties"][i as usize]["path"] == q["path"]),
+                "Show the field on its component page before editing it.");
+        }
         if action == "revert" {
             ensure!(
                 ui::revert_request(&self.data, q["path"].as_str().unwrap_or_default()).as_ref()
@@ -435,7 +446,7 @@ impl StudioApp {
             return;
         }
         if e.state["playing"] == false
-            && !matches!(op.as_str(), "read" | "findAttached" | "jumpToChild")
+            && !matches!(op.as_str(), "read" | "findAttached" | "findField" | "jumpToChild")
             && !c.matches_edit_revision(&e.state)
         {
             c.notice = "Refresh the Inspector to verify the Editor revision.".into();
@@ -455,7 +466,7 @@ impl StudioApp {
         }
         if !matches!(
             q["op"].as_str(),
-            Some("read" | "findAttached" | "jumpToChild" | "findReference")
+            Some("read" | "findAttached" | "findField" | "jumpToChild" | "findReference")
         ) && !e.state["selection"]["hierarchyIssue"].is_null()
         {
             c.notice = "Show and unlock the object and its parents in Unity.".into();
@@ -467,7 +478,7 @@ impl StudioApp {
         }
         if matches!(
             op.as_str(),
-            "edit" | "search" | "findAttached" | "jumpToChild"
+            "edit" | "search" | "findAttached" | "findField" | "jumpToChild"
         ) {
             self.edit_component_field(q, cx);
             return;

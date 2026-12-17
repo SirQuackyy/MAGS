@@ -14,6 +14,7 @@ fn only_page_fields(request: &Value) -> bool {
                         | "key"
                         | "propertyPage"
                         | "browse"
+                        | "fieldFind"
                         | "expectedSlots"
                         | "focusSlot"
                         | "nested"
@@ -25,7 +26,7 @@ fn only_page_fields(request: &Value) -> bool {
 impl Editor {
     pub(super) fn runtime_inspector_browse(&self, op: &str) -> bool {
         let c = &self.components;
-        matches!(op, "read" | "findAttached" | "jumpToChild")
+        matches!(op, "read" | "findAttached" | "findField" | "jumpToChild")
             && self.connected
             && self.modern
             && !self.busy
@@ -55,6 +56,7 @@ impl Editor {
         // their resolved page reads may reach the Editor, bound to its own
         // current selection. Reject injected command or target overrides.
         if !self.components.accepts(ticket)
+            || !self.components.valid_field_request(&request)
             || self.components.origin != identity(&self.state)
             // Editor::object fills in the current revision. Never let a
             // reviewed write acquire a different one at that boundary.
@@ -151,7 +153,7 @@ mod tests {
     fn runtime_dispatch_refuses_authoring_commands_catalog_and_target_injection() {
         let (mut e, requests) = fixture();
         let token = e.components.token.clone();
-        for op in ["read", "findAttached", "jumpToChild"] {
+        for op in ["read", "findAttached", "findField", "jumpToChild"] {
             assert!(e.runtime_inspector_browse(op));
         }
         for op in [

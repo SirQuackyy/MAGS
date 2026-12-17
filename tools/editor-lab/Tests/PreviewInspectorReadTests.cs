@@ -713,6 +713,99 @@ public sealed class PreviewInspectorReadTests
     }
 
     [Test]
+    public void FieldFinderUsesExactVisibleOrdinalsAndNeverTurnsPreviewValuesIntoEdits()
+    {
+        for (int i = 0; i < 8; i++) go.AddComponent<BoxCollider>();
+        var renderer = go.AddComponent<MeshRenderer>();
+        renderer.sharedMaterials = new Material[40];
+        string key = Key(renderer);
+        var before = Read(key, 1);
+        int undo = Undo.GetCurrentGroup();
+        bool wasDirty = preview.isDirty;
+        Assert.That((int)before["detail"]["fieldFindVersion"], Is.EqualTo(1));
+        JObject Find(string query, int hit = 0)
+        {
+            var request = new JObject { ["query"]=query, ["hit"]=hit, ["signature"]=before["signature"] };
+            var result = (JObject)Call("Read", go, new JObject {
+                ["page"]=1, ["propertyPage"]=0, ["key"]=key, ["fieldFind"]=request
+            });
+            Assert.That(JToken.DeepEquals(result["detail"]["fieldFind"]["request"], request), Is.True);
+            Assert.That((string)result["signature"], Is.EqualTo((string)before["signature"]));
+            return (JObject)result["detail"];
+        }
+        var match = Find("m_MATERIALS.Array.data[", 18);
+        Assert.That((int)match["fieldFind"]["count"], Is.EqualTo(24));
+        Assert.That((int)match["page"], Is.GreaterThan(0));
+        int index = (int)match["fieldFind"]["index"];
+        var field = match["properties"][index];
+        Assert.That((string)field["path"], Is.EqualTo("m_Materials.Array.data[18]"));
+        Assert.That((bool)field["editable"], Is.False);
+        var ordinary = Read(key, 1, (int)match["page"])["detail"];
+        Assert.That(JToken.DeepEquals(ordinary["properties"], match["properties"]), Is.True);
+        var byLabel = Find((string)field["label"]);
+        Assert.That((string)byLabel["properties"][(int)byLabel["fieldFind"]["index"]]["path"],
+            Is.EqualTo("m_Materials.Array.data[18]"));
+        // These addresses exist in the object, but they are not visible rows.
+        foreach (string query in new[] { "m_Materials.Array.data[39]", "m_GameObject" })
+        {
+            var empty = Find(query);
+            Assert.That((int)empty["fieldFind"]["count"], Is.Zero);
+            Assert.That(empty["fieldFind"]["index"].Type, Is.EqualTo(JTokenType.Null));
+            Assert.That((int)empty["page"], Is.Zero);
+        }
+        Refused(() => Find("m_Materials.Array.data[", 24));
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+    }
+
+    [Test]
+    public void FieldFinderRejectsStaleOrInjectedRoutesBeforeAnyWriteOrUndoGroup()
+    {
+        var box = go.AddComponent<BoxCollider>();
+        string key = Key(box);
+        var find = new JObject { ["query"]="center", ["hit"]=0, ["signature"]=Signature(key) };
+        var request = new JObject { ["key"]=key, ["page"]=0, ["propertyPage"]=0, ["fieldFind"]=find };
+        void Check(JObject args) => Call("Read", go, args);
+        int undo = Undo.GetCurrentGroup();
+        var wasDirty = preview.isDirty;
+        Check(request);
+        foreach (string name in new[] { "path", "owner", "value" })
+        {
+            var extra = (JObject)request.DeepClone();
+            extra["fieldFind"][name] = "m_GameObject";
+            Refused(() => Check(extra));
+        }
+        foreach (string name in new[] { "nested", "browse", "expectedSlots", "focusSlot" })
+        {
+            var mixed = (JObject)request.DeepClone();
+            mixed[name] = new JObject();
+            Refused(() => Check(mixed));
+        }
+        foreach (var change in new[] {
+            new JObject { ["query"]="" }, new JObject { ["query"]=new string('x', 97) },
+            new JObject { ["query"]="line\nbreak" }, new JObject { ["hit"]="0" },
+            new JObject { ["hit"]=-1 }, new JObject { ["hit"]=960 }, new JObject { ["signature"]="stale" }
+        })
+        {
+            var args = (JObject)request.DeepClone();
+            ((JObject)args["fieldFind"]).Merge(change);
+            Refused(() => Check(args));
+        }
+        var edit = inspector.Assembly.GetType("Studio.AgentBridge.EditorInspectorEdit", true);
+        var toggle = (JObject)request.DeepClone();
+        toggle["op"]="toggle";
+        toggle["signature"]=find["signature"];
+        toggle["value"]=false;
+        Refused(() => edit.GetMethod("Apply", Internal).Invoke(null, new object[] { go, toggle }));
+        Assert.That(box.enabled, Is.True);
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        box.center = Vector3.left;
+        Refused(() => Check(request));
+        Assert.That(box.center, Is.EqualTo(Vector3.left));
+    }
+
+    [Test]
     public void AttachedCollectionReadsRejectMovedSlotsStaleContentsAndCallerPaths()
     {
         for (int i = 0; i < 8; i++) go.AddComponent<BoxCollider>();
