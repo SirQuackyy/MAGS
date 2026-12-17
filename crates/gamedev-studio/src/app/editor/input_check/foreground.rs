@@ -130,6 +130,17 @@ impl Paint {
         self.sequence > prior.sequence && self.projection > prior.projection && self.age <= 250
     }
 
+    // Unity PreviewHandles.Sync retains the projection for an unchanged
+    // selection and revision. Refreshing the already verified Redo pose
+    // must advance the actual frame, never the object's projection.
+    fn refreshes(self, verified: Self) -> bool {
+        verified.projection != 0
+            && verified.sequence != 0
+            && self.sequence > verified.sequence
+            && self.projection == verified.projection
+            && self.age <= 250
+    }
+
     fn current(e: &Editor, stream: u64) -> Option<Self> {
         let p = e.picture.as_ref()?;
         let view = e.align_paint.get()?;
@@ -400,7 +411,7 @@ async fn replay(
         ("saved", 25., false),
     ] {
         let start = Instant::now();
-        let (revision, paint) = loop {
+        let (revision, mut paint) = loop {
             ensure!(
                 start.elapsed() < Duration::from_secs(14),
                 "state timeout {step}"
@@ -457,27 +468,36 @@ async fn replay(
                         "no fresh Redo paint before Save"
                     );
                     lab.dispatch(cx, None, |_, _| {})?;
-                    let fresh = this.update(cx, |s, _| -> Result<bool> {
+                    let fresh = this.update(cx, |s, _| -> Result<Option<Paint>> {
                         let e = &s.editor;
                         ensure!(
                             e.connected
                                 && e.state["revision"] == revision
+                                && e.handle_projection() == Some(paint.projection)
                                 && e.drag.is_none()
                                 && angle(e, 25., true)
                                 && e.state["treeRevision"] == e.tree_revision
                                 && e.picture.as_ref().is_some_and(|p| p.stream == lab.stream),
                             "Redo state or stream changed before Save"
                         );
-                        if e.busy
-                            || !Paint::current(e, stream)
-                                .is_some_and(|current| current.follows(paint))
-                        {
-                            return Ok(false);
-                        }
+                        let Some(current) = Paint::current(e, stream)
+                            .filter(|current| !e.busy && current.refreshes(paint))
+                        else {
+                            return Ok(None);
+                        };
                         lab.editor(s)?;
-                        Ok(true)
+                        Ok(Some(current))
                     })??;
-                    if fresh {
+                    if let Some(current) = fresh {
+                        // The post-Save paint must also follow this last pre-Save frame.
+                        paint = current;
+                        println!(
+                            "MAGS_FOREGROUND_REFRESH {}",
+                            json!({
+                                "revision":revision, "stream":stream, "seq":paint.sequence,
+                                "projection":paint.projection, "age":paint.age
+                            })
+                        );
                         break;
                     }
                     cx.background_executor()
@@ -686,6 +706,35 @@ mod tests {
         }
         .follows(prior));
         assert!(!Paint { age: 251, ..next }.follows(prior));
+    }
+
+    #[test]
+    fn foreground_refresh_requires_a_new_frame_of_the_same_verified_redo_pose() {
+        let frame = |sequence, projection, age| Paint {
+            sequence,
+            projection,
+            age,
+        };
+        let undo = frame(197, 3, 24);
+        let redo = frame(263, 4, 70);
+        let refreshed = frame(267, 4, 250);
+        let saved = frame(270, 5, 50);
+        assert!(redo.follows(undo));
+        assert!(!refreshed.follows(redo));
+        assert!(refreshed.refreshes(redo));
+        assert!(saved.follows(refreshed));
+        assert!(!frame(266, 5, 50).follows(refreshed));
+        for bad in [
+            redo,
+            frame(262, 4, 70),
+            frame(267, 3, 70),
+            saved,
+            frame(267, 4, 251),
+        ] {
+            assert!(!bad.refreshes(redo));
+        }
+        assert!(!refreshed.refreshes(frame(0, 4, 70)));
+        assert!(!frame(267, 0, 70).refreshes(frame(263, 0, 70)));
     }
 
     #[test]
