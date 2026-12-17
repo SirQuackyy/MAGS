@@ -4,7 +4,7 @@
 mod replay;
 use super::*;
 use anyhow::Context as _;
-use cutscene::CameraValues;
+use cutscene::{CameraCurveRead, CameraValues};
 use gpui::{App, Window};
 
 const BUSY: &str = "reading Unity camera…";
@@ -60,15 +60,32 @@ impl Session {
             .enumerate()
             .filter_map(|(i, (a, b))| (a != b).then_some(i))
             .collect();
-        ensure!(
-            !changes.is_empty(),
-            "Saved Unity XYZ positions and key times already match this shot."
-        );
+        // A curve-only edit is a real change. A legacy bridge or a custom
+        // curve cannot supply a mode, so keep the script's interpolation.
+        let mode = snapshot
+            .position_curve
+            .interpolation()
+            .unwrap_or(self.frame.interpolation);
+        if changes.is_empty() && mode == self.frame.interpolation {
+            let message = match snapshot.position_curve {
+                CameraCurveRead::Custom => {
+                    "Positions and times match. Edit custom or mixed tangents in Unity."
+                }
+                CameraCurveRead::Unavailable => {
+                    "Positions and times match. Update AgentBridge to compare curves."
+                }
+                _ => "Saved Unity positions, times and position curve already match this shot.",
+            };
+            anyhow::bail!(message);
+        }
         let mut frame = self.frame.clone();
+        frame.interpolation = mode;
         frame.custom = true;
         frame.keys.clone_from(&snapshot.keys);
         frame.imported = Some(Arc::new(snapshot));
-        frame.select(changes[0])?;
+        if let Some(&index) = changes.first() {
+            frame.select(index)?;
+        }
         let (_, plan) = self.render(&frame)?;
         let projected = &plan.shots[self.index].camera.keys;
         ensure!(
@@ -101,7 +118,7 @@ impl Session {
         };
         match action {
             Act::Command(Command::Cancel) => self.review = None,
-            Act::Command(Command::Row(previous)) => {
+            Act::Command(Command::Row(previous)) if !r.changes.is_empty() => {
                 r.at = if previous {
                     r.at.saturating_sub(1)
                 } else {
@@ -149,7 +166,7 @@ impl Transport {
         cx: &Context<StudioApp>,
     ) -> impl IntoElement {
         let token = c.revision.clone();
-        button("camera-read-unity", "Read Unity XYZ + time", LILAC)
+        button("camera-read-unity", "Read Unity XYZ + curve", LILAC)
             .relative()
             .child(self.target(3))
             .when(enabled, |b| {
@@ -203,6 +220,9 @@ impl Transport {
                 !stale,
             ),
         ] {
+            if r.changes.is_empty() && matches!(id, "previous" | "next") {
+                continue;
+            }
             let token = c.revision.clone();
             actions = actions.child(
                 button(
@@ -230,13 +250,38 @@ impl Transport {
             || "World".to_string(),
             |subject| format!("Current subject pose · {subject}"),
         );
+        let mode = c.frame.interpolation.name();
+        let (curve, color) = match source.position_curve {
+            CameraCurveRead::Unavailable => (
+                format!("Older bridge · Curve unknown · Draft keeps {mode}"),
+                WARN,
+            ),
+            CameraCurveRead::Custom => (
+                format!("Custom or mixed tangents stay in Unity · Draft keeps {mode}"),
+                WARN,
+            ),
+            _ if c.frame.interpolation == r.frame.interpolation => {
+                (format!("Position curve matches · {mode}"), MUTED)
+            }
+            _ => (
+                format!(
+                    "Position curve for this shot · Script {mode} → Unity {}",
+                    r.frame.interpolation.name()
+                ),
+                OK,
+            ),
+        };
         div().flex().flex_col().gap_1()
             .child(div().text_color(rgb(LILAC)).child(format!("{}  ·  {basis}", source.scene_path)))
-            .child(format!("Change {} of {}  ·  Key {}  ·  {retimed} retimed  ·  Seconds from shot cut", r.at + 1, r.changes.len(), at + 1))
-            .child(xyz("Script", &c.frame.keys[at], MUTED))
-            .child(xyz("Unity", &r.frame.keys[at], TEXT))
-            .child("Imports all changed positions and key times for this shot. Tangents, rotation and other tracks stay separate.")
-            .child("Rebuild stays blocked for the edited Timeline. Saving updates only the local script.")
+            .when(r.changes.is_empty(), |d| d.child(format!(
+                "Curve only · All {} key positions and times match", r.frame.keys.len()
+            )))
+            .when(!r.changes.is_empty(), |d| d
+                .child(format!("Change {} of {}  ·  Key {}  ·  {retimed} retimed  ·  Seconds from shot cut", r.at + 1, r.changes.len(), at + 1))
+                .child(xyz("Script", &c.frame.keys[at], MUTED))
+                .child(xyz("Unity", &r.frame.keys[at], TEXT)))
+            .child(div().text_color(rgb(color)).child(curve))
+            .child("Imports listed changes into this script only. Rotation and other tracks stay in Unity. Rebuild stays blocked.")
             .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
             .child(actions)
     }
@@ -375,7 +420,7 @@ impl StudioApp {
             (Request::Accept, Ok(snapshot)) => c.accept(&snapshot).map(|plan| {
                 t.source.as_mut().unwrap().2 = plan;
                 t.notice = Some(
-                    "Imported camera keys · Save rechecks Unity and only updates this script."
+                    "Imported camera motion · Save rechecks Unity and only updates this script."
                         .into(),
                 );
             }),
@@ -417,7 +462,7 @@ impl StudioApp {
                             && ui.transport.notice.is_none()
                         {
                             ui.transport.notice =
-                                Some("Use the keys in a draft before saving.".into());
+                                Some("Use the motion in a draft before saving.".into());
                         }
                         cx.notify();
                         return true;
@@ -599,7 +644,7 @@ mod tests {
             scene_path: "Assets/Pier.unity".into(),
             plan_sha256: cutscene::plan_digest(&c.original).unwrap(),
             shot: c.original.shots[c.index].id.clone(),
-            position_curve: cutscene::CameraCurveRead::Unavailable,
+            position_curve: CameraCurveRead::Unavailable,
             keys: c.frame.keys.clone(),
         }
     }
@@ -690,6 +735,106 @@ mod tests {
         let tiny = 1.25e-300;
         let text = exact::display(tiny);
         assert!(text.len() < 24 && text.parse::<f64>().unwrap() == tiny);
+    }
+
+    #[test]
+    fn curve_only_import_keeps_the_cursor_and_requires_exact_rechecks_for_use_and_save() {
+        let (dir, path, mut t) = timeline(BODY, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        c.frame.select(1).unwrap();
+        c.frame.cursor = 1.5;
+        let mut snapshot = receipt(c);
+        snapshot.position_curve = CameraCurveRead::Hold;
+        c.compare(snapshot.clone()).unwrap();
+        for previous in [false, true] {
+            c.review_command(Act::Command(Command::Row(previous)));
+            let r = c.review.as_ref().unwrap();
+            assert!(r.changes.is_empty());
+            assert_eq!((r.frame.selected, r.frame.cursor), (1, 1.5));
+            assert_eq!(r.frame.interpolation, CameraInterpolation::Hold);
+            assert_eq!(c.frame.interpolation, CameraInterpolation::Auto);
+        }
+        let mut stale = snapshot.clone();
+        stale.position_curve = CameraCurveRead::Linear;
+        assert!(c.accept(&stale).is_err());
+        assert!(c.undo.is_empty());
+        let plan = c.accept(&snapshot).unwrap();
+        assert_eq!(
+            plan.shots[0].camera_interpolation,
+            CameraInterpolation::Hold
+        );
+        assert_eq!(plan.shots[0].camera.keys, c.original.shots[0].camera.keys);
+        assert_eq!(plan.animations, c.original.animations);
+        assert_eq!(c.undo.len(), 1);
+        t.source.as_mut().unwrap().2 = plan;
+        t.adjust(Command::Undo).unwrap();
+        assert_eq!(
+            camera(&mut t).frame.interpolation,
+            CameraInterpolation::Auto
+        );
+        assert!(camera(&mut t).imported().is_none());
+        t.adjust(Command::Redo).unwrap();
+        assert_eq!(
+            camera(&mut t).frame.interpolation,
+            CameraInterpolation::Hold
+        );
+        assert!(t.commit_checked(dir.path(), None, Some(&stale)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), BODY);
+        t.commit_checked(dir.path(), None, Some(&snapshot)).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# Preserve spacing and retained metadata"));
+        assert!(saved.contains("Assets/Tower.fbx#Wave"));
+        let script = cutscene::parse(&saved).unwrap();
+        assert_eq!(
+            script.shots[0].camera_interpolation,
+            CameraInterpolation::Hold
+        );
+        assert_eq!(script.shots[0].camera_keys, snapshot.keys);
+    }
+
+    #[test]
+    fn only_an_exact_curve_can_replace_the_script_mode_and_cancel_never_imports_it() {
+        let original = cutscene::parse(BODY).unwrap();
+        let keys = cutscene::editable_camera_keys(&original, 0).unwrap();
+        let body =
+            cutscene::patch_camera_motion(BODY, 0, &keys, CameraInterpolation::Linear).unwrap();
+        for (curve, hint) in [
+            (CameraCurveRead::Unavailable, "Update AgentBridge"),
+            (CameraCurveRead::Custom, "custom or mixed"),
+            (CameraCurveRead::Linear, "already match"),
+        ] {
+            let (_dir, path, mut t) = timeline(&body, Lane::Camera);
+            t.arm_camera(None).unwrap();
+            let c = camera(&mut t);
+            let mut snapshot = receipt(c);
+            snapshot.position_curve = curve;
+            assert!(c
+                .compare(snapshot.clone())
+                .unwrap_err()
+                .to_string()
+                .contains(hint));
+            assert!(c.review.is_none());
+            snapshot.position_curve = CameraCurveRead::Auto;
+            c.compare(snapshot.clone()).unwrap();
+            assert_eq!(
+                c.review.as_ref().unwrap().frame.interpolation,
+                CameraInterpolation::Auto
+            );
+            c.review_command(Act::Command(Command::Cancel));
+            assert!(c.review.is_none() && c.undo.is_empty());
+            assert_eq!(c.frame.interpolation, CameraInterpolation::Linear);
+            snapshot.position_curve = curve;
+            snapshot.keys[0].offset[0] += 1.;
+            c.compare(snapshot.clone()).unwrap();
+            let plan = c.accept(&snapshot).unwrap();
+            assert_eq!(
+                plan.shots[0].camera_interpolation,
+                CameraInterpolation::Linear
+            );
+            assert_eq!(c.frame.keys, snapshot.keys);
+            assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        }
     }
 
     #[test]
