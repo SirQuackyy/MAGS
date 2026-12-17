@@ -74,6 +74,22 @@ def compare(root, result, epoch, out):
                 before=result["before"], after=result["after"], changedPixels=changed, fixedExposure=True)
 
 
+def fingerprint(state, identity):
+    def read(**args):
+        s = state()
+        need(s["selection"]["id"] == identity, "Other object selected during lighting readback")
+        return state("inspect", op="read", id=identity, revision=s["revision"], **args)["inspector"]
+    rows = read()["components"]
+    result = {}
+    for name in ("UnityEngine.Transform", "UnityEngine.Light"):
+        row, = [row for row in rows if row["type"] == name and row["key"] and not row["hidden"]]
+        panel = read(key=row["key"])
+        need(panel["detail"]["key"] == row["key"] and re.fullmatch(r"[a-f0-9]{64}",panel["signature"]),
+             "Unexpected Inspector readback")
+        result[name] = panel["signature"]
+    return result
+
+
 def run(root, pid, out, exercise=False):
     guard(root,pid)
     need(not out.resolve().is_relative_to(root) and not os.path.lexists(out), "Use a fresh evidence folder outside Lab")
@@ -126,13 +142,18 @@ def run(root, pid, out, exercise=False):
             return check(value)
         # The selected sun uses the same unique MainCamera as the study.
         state("select", revision=after["revision"], id=sun["id"])
-        original = check(1.7)["selection"]["rotation"]
+        initial = check(1.7)
+        need(not initial["dirty"], "Selecting the sun dirtied the scene")
+        original = initial["selection"]["rotation"]
+        clean = fingerprint(state,sun["id"])
         applied = send("lighting_study",op="apply",ticket=result["ticket"])
         need(applied["saved"] is False and applied["op"] == "apply" and applied["scene"] == NORTH
              and applied["epoch"] == epoch and applied["ticket"] == result["ticket"]
              and re.fullmatch("[0-9a-f]{32}",applied["restore"]), "Unverified apply")
         changed = check(3.5)
         need(changed["dirty"] and changed["selection"]["rotation"] != original, "Rotation not changed")
+        edited = fingerprint(state,sun["id"])
+        need(all(edited[k]!=clean[k] for k in clean), "Both serialized components must change")
         refused("apply",result["ticket"])
         started = state("begin",revision=check(3.5)["revision"],id=sun["id"])
         state("commit",revision=started["revision"],id=sun["id"],gesture=started["gesture"],field="light",axis=0,value=5.)
@@ -140,16 +161,25 @@ def run(root, pid, out, exercise=False):
         refused("restore",applied["restore"])
         check(5)
         undo(3.5)
+        need(fingerprint(state,sun["id"]) == edited, "Competing edit Undo lost sun data")
         restored = send("lighting_study",op="restore",ticket=applied["restore"])
         need(restored["saved"] is False and restored["op"] == "restore" and restored["epoch"] == epoch
              and restored["ticket"] == applied["restore"] and restored["restore"] == "" and
              check(1.7)["selection"]["rotation"] == original,"Wrong restore")
         refused("restore",applied["restore"])
         undo(3.5)
+        need(fingerprint(state,sun["id"]) == edited, "Restore Undo lost sun data")
         end = undo(1.7)
-        need(end["selection"]["rotation"] == original, "Undo failed to restore original sun pose")
+        final = fingerprint(state,sun["id"])
+        refreshed = state()
+        with (out/"undo.json").open("x") as f:
+            json.dump(dict(initial=clean, edited=edited, final=final,
+                           undoDirty=end["dirty"], finalDirty=refreshed["dirty"]), f, indent=2)
+        need(end["selection"]["rotation"] == original and final == clean,
+             "Undo failed to restore the serialized Transform or Light")
+        need(not refreshed["dirty"], "Scene remained dirty after all study edits were undone")
         proof.update(exercised=True, selectedCamera=True, staleRestoreRefused=True, appliedAndRestored=True,
-                     singleUndoPerAction=True, finalDirty=end["dirty"])
+                     singleUndoPerAction=True, exactUndo=True, finalDirty=refreshed["dirty"])
     need(originals == {p.name:digest(p) for p in (checked(root,NORTH), checked(root,"Assets/Lantern.prefab"))},
          "Scene or prefab saved during the test")
     with (out/"verified.json").open("x") as f:

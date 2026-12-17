@@ -199,21 +199,30 @@ namespace Studio.AgentBridge
             try
             {
                 Undo.SetCurrentGroupName(label);
-                Undo.RegisterCompleteObjectUndo(new Object[] { study.sun, study.sun.transform }, label);
+                // Let Unity tie the dirty state to the serialized delta, as in
+                // the Inspector. A second, explicit MarkSceneDirty would survive
+                // undoing the last change to a previously clean scene.
+                Undo.RecordObjects(new Object[] { study.sun, study.sun.transform }, label);
                 (restore ? study.before : study.after).Write(study.sun);
-                EditorSceneManager.MarkSceneDirty(scene);
                 Undo.FlushUndoRecordObjects();
+                var stamp = Stamp(study);
+                if (Undo.GetCurrentGroup() != group || !scene.isDirty || stamp == study.stamp)
+                    throw new CliException("Unity did not record an isolated sun change. Inspect the scene.");
                 Undo.CollapseUndoOperations(group);
-                study.stamp = Stamp(study);
+                study.stamp = stamp;
                 study.id = Guid.NewGuid().ToString("N");
                 if (!restore) applied = study;
             }
             catch
             {
-                Undo.RevertAllDownToGroup(group);
+                if (Undo.GetCurrentGroup() == group)
+                {
+                    Undo.FlushUndoRecordObjects();
+                    Undo.RevertAllDownToGroup(group);
+                }
                 throw;
             }
-            finally { Undo.IncrementCurrentGroup(); }
+            finally { if (Undo.GetCurrentGroup() == group) Undo.IncrementCurrentGroup(); }
             return new JObject { ["epoch"] = Bridge.Epoch, ["scene"] = scene.path, ["ticket"] = ticket,
                 ["restore"] = restore ? "" : study.id, ["op"] = restore ? "restore" : "apply", ["saved"] = false };
         }
