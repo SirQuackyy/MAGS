@@ -92,6 +92,7 @@ impl StudioApp {
             || e.drag.is_some()
             || e.capture
             || b.archive.is_some()
+            || b.staging.is_some() || b.compare.recovery_busy()
             || matches!(b.save, Save::Working(..))
             || matches!(b.save, Save::Failed(err) if err.needs_inspection())
             || b.download.busy()

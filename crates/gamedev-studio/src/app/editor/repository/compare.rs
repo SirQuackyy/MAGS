@@ -5,6 +5,7 @@ mod identities;
 #[cfg(debug_assertions)]
 mod input;
 mod recovery;
+mod resolve;
 mod text;
 use super::*;
 use align::Aligned;
@@ -38,6 +39,7 @@ pub(super) struct Compare {
     offset: usize,
     expanded: bool,
     recovery: recovery::Recovery,
+    resolution: resolve::Resolution,
 }
 
 struct Cards {
@@ -185,7 +187,8 @@ impl StudioApp {
             || b.archive.is_some()
             || b.view != 2
             || b.compare.loading.is_some()
-            || b.compare.recovery.busy()
+            || b.compare.recovery_busy()
+            || b.staging.is_some()
             || e.repo_pending
             || e.repo_checked.is_none()
             || e.drag.is_some()
@@ -326,7 +329,7 @@ impl Compare {
         self.loading.is_some()
     }
     pub(super) fn recovery_busy(&self) -> bool {
-        self.recovery.busy()
+        self.recovery.busy() || self.resolution.busy()
     }
     pub(super) fn visible(&self) -> bool {
         self.result.is_some()
@@ -434,7 +437,7 @@ impl Compare {
             })),
             Some(Ok(cards)) => {
                 panel = panel.child(self.identities(cards, target, cx));
-                panel = panel.child(self.recovery.panel(&cards.ticket, cx));
+                panel = panel.child(self.resolution_controls(cards, target, cx));
                 let footer = "Git index snapshot   ·   Working files unchanged";
                 if let Some(aligned) = &cards.aligned {
                     return cards
