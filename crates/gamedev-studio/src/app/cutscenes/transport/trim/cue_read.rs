@@ -8,14 +8,102 @@ use cutscene::CueValues;
 pub(super) const CHECKING: &str = "Checking the saved Unity cue…";
 pub(super) const CHANGED: &str = "Unity changed. Go back and read the cue again.";
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    #[default]
+    Both,
+    Start,
+    Length,
+}
+
+// Only a complete incoming change may be narrowed. Validate the two
+// alternatives once at comparison, never reparse a script while painting.
+pub(super) struct Choices {
+    selected: Part,
+    start: bool,
+    length: bool,
+}
+
+impl Choices {
+    fn allowed(&self, part: Part) -> bool {
+        match part {
+            Part::Both => true,
+            Part::Start => self.start,
+            Part::Length => self.length,
+        }
+    }
+}
+
+impl Part {
+    // A projection is only input to the local script planner. Keep the
+    // complete, unmodified receipt through Undo/Redo and both Unity checks.
+    fn project(self, v: &CueValues) -> std::borrow::Cow<'_, CueValues> {
+        use std::borrow::Cow;
+        if self == Self::Both {
+            return Cow::Borrowed(v);
+        }
+        let mut projected = v.clone();
+        match self {
+            Self::Start => projected.clip_duration = None,
+            // Source::times_from keeps the full-precision authored start
+            // when the absolute Timeline time remains at the original.
+            Self::Length => projected.time = v.original,
+            Self::Both => unreachable!(),
+        }
+        Cow::Owned(projected)
+    }
+}
+
 impl Timing {
     pub(super) fn modified(&self) -> bool {
         self.frame.delta != [0; 2] || self.frame.imported.is_some()
     }
 
     pub(super) fn times(&self) -> (f64, Option<f64>) {
+        let projected = self
+            .frame
+            .imported
+            .as_deref()
+            .map(|v| self.frame.part.project(v));
         self.source
-            .times_from(self.frame.delta, self.frame.imported.as_deref())
+            .times_from(self.frame.delta, projected.as_deref())
+    }
+
+    pub(super) fn display_times(&self) -> (f64, Option<f64>) {
+        let Some(v) = &self.review else {
+            return self.times();
+        };
+        let (start, length) = self.source.times([0; 2]);
+        let part = self.part();
+        (
+            if part == Part::Length || v.time == v.original {
+                start
+            } else {
+                v.offset
+            },
+            if part == Part::Start {
+                length
+            } else {
+                v.clip_duration.or(length)
+            },
+        )
+    }
+
+    fn part(&self) -> Part {
+        self.choices.as_ref().map_or(Part::Both, |c| c.selected)
+    }
+
+    pub(super) fn choose_part(&mut self, part: Part) -> Result<()> {
+        ensure!(!self.modified() && self.review.is_some(), CHANGED);
+        let choices = self.choices.as_mut().context(CHANGED)?;
+        ensure!(
+            choices.allowed(part),
+            "Keep this animation inside the shot and clear of other clips."
+        );
+        choices.selected = part;
+        self.read_watch = None;
+        self.revision = Arc::new(());
+        Ok(())
     }
 
     pub(super) fn render(&self, frame: &TimingFrame) -> Result<(String, CutscenePlan)> {
@@ -29,6 +117,18 @@ impl Timing {
                 && snapshot.time.is_finite(),
             CHANGED
         );
+        if frame.part != Part::Both {
+            ensure!(
+                matches!(snapshot.source, cutscene::CueSource::Animation(_))
+                    && snapshot.clip == Some(snapshot.time)
+                    && snapshot.marker.is_none()
+                    && snapshot.time != snapshot.original
+                    && snapshot.clip_duration.is_some(),
+                CHANGED
+            );
+        }
+        let projected = frame.part.project(snapshot);
+        let snapshot = projected.as_ref();
         let (text, plan) = self.source.render_from(frame.delta, Some(snapshot))?;
         // Use the identity, not the old index. A retime can reorder clips.
         let tracks = Tracks::from_plan(&plan);
@@ -38,17 +138,24 @@ impl Timing {
             frame.delta[0] != 0 || event.time == snapshot.time,
             "This start cannot be represented exactly in the script."
         );
-        if let Some(duration) = snapshot.clip_duration {
-            ensure!(
-                event.lane == Lane::Animation && duration.is_finite(),
-                CHANGED
-            );
+        if snapshot.clip_duration.is_some() || frame.part == Part::Start {
+            ensure!(event.lane == Lane::Animation, CHANGED);
             let selected = &plan.animations[event.index];
-            let actual = selected.duration.context(CHANGED)?;
+            let actual = selected
+                .duration
+                .or(snapshot.source_duration)
+                .context(CHANGED)?;
             if let Some(asset) = snapshot.source_duration {
                 ensure!(
-                    self.source.times([0; 2]).1.is_none()
-                        && actual <= asset
+                    self.source.times([0; 2]).1.is_none() && actual <= asset,
+                    CHANGED
+                );
+            }
+            if frame.part != Part::Both || snapshot.source_duration.is_some() {
+                let (offset, _) = self.source.times_from(frame.delta, Some(snapshot));
+                ensure!(
+                    actual >= 0.05
+                        && offset + actual <= self.source.shot_length + 1e-9
                         && plan.shots.iter().any(
                             |s| s.id == selected.shot && selected.time + actual <= s.end + 1e-9
                         )
@@ -63,10 +170,14 @@ impl Timing {
                     "Keep the trim inside the shot and clear of other clips on this actor."
                 );
             }
-            ensure!(
-                frame.delta[1] != 0 || actual == duration,
-                "This length cannot be represented exactly in the script."
-            );
+            if let Some(duration) = snapshot.clip_duration {
+                ensure!(
+                    duration.is_finite()
+                        && selected.duration.is_some()
+                        && (frame.delta[1] != 0 || actual == duration),
+                    "This length cannot be represented exactly in the script."
+                );
+            }
         }
         Ok((text, plan))
     }
@@ -82,6 +193,7 @@ impl Transport {
             return;
         };
         d.read_watch = None;
+        d.choices = None;
         d.revision = Arc::new(());
         if (d.review.take().is_some() || self.notice.as_deref() == Some(CHECKING)) && !*stale {
             self.notice = Some(
@@ -112,10 +224,23 @@ impl Transport {
             CHANGED
         );
         let values = Arc::new(values);
-        d.render(&TimingFrame {
-            delta: [0; 2],
-            imported: Some(values.clone()),
-        })?;
+        let valid = |part| {
+            d.render(&TimingFrame {
+                part,
+                delta: [0; 2],
+                imported: Some(values.clone()),
+            })
+        };
+        valid(Part::Both)?;
+        d.choices = if values.time != values.original && values.clip_duration.is_some() {
+            Some(Choices {
+                selected: Part::Both,
+                start: valid(Part::Start).is_ok(),
+                length: valid(Part::Length).is_ok(),
+            })
+        } else {
+            None
+        };
         d.review = Some(values);
         Ok(())
     }
@@ -130,11 +255,17 @@ impl Transport {
         };
         ensure!(!d.modified() && d.review.as_deref() == Some(fresh), CHANGED);
         let frame = TimingFrame {
+            part: d.part(),
             delta: [0; 2],
             imported: d.review.clone(),
         };
+        let what = match frame.part {
+            Part::Both => "timing",
+            Part::Start => "start only",
+            Part::Length => "length only",
+        };
         self.install_timing(frame, None)?;
-        self.notice = Some("Imported timing · Undo to restore timing. Save rechecks Unity and only changes this script.".into());
+        self.notice = Some(format!("Imported {what} · Undo restores timing. Save rechecks Unity and only changes this script."));
         Ok(())
     }
 
@@ -146,6 +277,7 @@ impl Transport {
         stale: bool,
         cx: &Context<StudioApp>,
     ) -> Div {
+        let stale = stale || self.notice.as_deref() == Some(CHANGED);
         let description = match (v.marker, v.clip) {
             (Some(marker), Some(voice)) => format!(
                 "Line {marker:.3} s  ·  Voice {voice:.3} s  →  Align both at {:.3} s",
@@ -198,7 +330,7 @@ impl Transport {
                 .when(!enabled, |b| b.opacity(0.45).cursor_default()),
             );
         }
-        div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap_1()
@@ -210,7 +342,59 @@ impl Transport {
                     .text_color(rgb(LILAC))
                     .truncate()
                     .child(format!("{}  ·  Shot {}", v.scene_path, v.shot)),
-            )
+            );
+        if let Some(choices) = &d.choices {
+            let mut options = div().flex().items_center().gap_1().flex_wrap();
+            for (id, part, label, checked) in [
+                (1, Part::Both, "Both", "✓ Both"),
+                (2, Part::Start, "Start only", "✓ Start only"),
+                (3, Part::Length, "Length only", "✓ Length only"),
+            ] {
+                let selected = choices.selected == part;
+                let enabled = !stale && choices.allowed(part);
+                let ticket = d.revision.clone();
+                options = options.child(
+                    button(
+                        SharedString::from(format!("trim-review-part-{id}")),
+                        if selected { checked } else { label },
+                        if selected { ACCENT } else { MUTED },
+                    )
+                    .relative()
+                    .child(self.target(id))
+                    .when(enabled && !selected, |b| {
+                        b.on_click(cx.listener(move |s, _, w, cx| {
+                            s.timeline_read_click(&ticket, Act::CuePart(part), w, cx);
+                        }))
+                    })
+                    .when(!enabled, |b| b.opacity(0.45).cursor_default())
+                    .when(selected, |b| b.cursor_default()),
+                );
+            }
+            let (offset, duration) = d.display_times();
+            let length = duration.or(v.source_duration).unwrap();
+            let start = if choices.selected == Part::Length {
+                v.original
+            } else {
+                v.time
+            };
+            let kept = if duration.is_none() { " source" } else { "" };
+            return panel
+                .child(format!("Unity    Start {:.3} s    ·    Length {:.3} s", v.time, v.clip_duration.unwrap()))
+                .child(options)
+                .child(div().text_color(rgb(OK)).child(format!(
+                    "Draft    {start:.3} → {:.3} s    ·    {length:.3} s{kept}    ·    +{offset:.6} s from cut",
+                    start + length
+                )))
+                .child(div().text_color(rgb(MUTED)).child(
+                    if !choices.start || !choices.length {
+                        "Unavailable timing would cross a shot or actor clip. Script only."
+                    } else {
+                        "Script only. The Unity Timeline stays unchanged."
+                    }
+                ))
+                .child(buttons);
+        }
+        panel
             .child(format!(
                 "Timeline start    {:.3} → {:.3} s    ·    {:.6} s from cut",
                 v.original, v.time, v.offset
@@ -481,6 +665,147 @@ triggers=[{target="Tower",trigger="Wave",at=0.117}]"#,
             fs::read_to_string(path).unwrap(),
             BODY.replace("at=0.9,", "at=1.150333333,")
         );
+    }
+
+    fn timing(t: &mut Transport) -> &mut Timing {
+        let Edit::Timing(d) = &mut t.draft.as_mut().unwrap().edit else {
+            panic!()
+        };
+        d
+    }
+
+    fn moved_trim(t: &Transport, time: f64, length: f64) -> CueValues {
+        let mut s = snapshot(t, time);
+        s.marker = None;
+        s.clip_duration = Some(length);
+        s
+    }
+
+    #[test]
+    fn selecting_one_animation_change_keeps_precision_history_and_the_full_unity_proof() {
+        let text = BODY.replace("at=0.9,", "at=0.90000001,");
+        for (part, expected, times) in [
+            (
+                Part::Start,
+                text.replace("at=0.90000001,", "at=0.825,"),
+                (0.825, Some(1.3)),
+            ),
+            (
+                Part::Length,
+                text.replace("duration=1.3", "duration=0.75"),
+                (0.90000001, Some(0.75)),
+            ),
+        ] {
+            let (dir, path, mut t) = timeline(&text, Lane::Animation);
+            t.arm(None).unwrap();
+            let s = moved_trim(&t, 0.825, 0.75);
+            t.compare_cue(s.clone()).unwrap();
+            let token = timing(&mut t).revision.clone();
+            let d = timing(&mut t);
+            d.choose_part(part).unwrap();
+            assert!(!Arc::ptr_eq(&token, &d.revision));
+            assert_eq!(d.display_times(), times);
+            assert!(d.undo.is_empty() && d.redo.is_empty());
+            assert_eq!(t.position(), 0.9);
+            let mut stale = s.clone();
+            if part == Part::Start {
+                stale.clip_duration = Some(0.5);
+            } else {
+                stale.time = 0.7;
+                stale.offset = 0.7;
+                stale.clip = Some(0.7);
+            }
+            assert!(t.accept_cue(&stale).is_err());
+            t.accept_cue(&s).unwrap();
+            assert_eq!(timing(&mut t).undo.len(), 1);
+            assert_eq!(timing(&mut t).times(), times);
+            t.adjust(Command::Undo).unwrap();
+            assert_eq!(timing(&mut t).times(), (0.90000001, Some(1.3)));
+            t.adjust(Command::Redo).unwrap();
+            assert_eq!(timing(&mut t).times(), times);
+            assert!(t
+                .commit_reviewed(dir.path(), None, None, Some(&stale))
+                .is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            t.commit_reviewed(dir.path(), None, None, Some(&s)).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn partial_motion_must_fit_the_cut_and_avoid_other_clips_even_after_nudges() {
+        let neighbor = BODY.replace(
+            "duration=1.3}]",
+            r#"duration=1.3},{target="Tower", clip="Assets/Still.anim", at=2.3, duration=0.4}]"#,
+        );
+        for (text, time, length, blocked) in [
+            (BODY, 2.0, 0.75, Part::Start),
+            (BODY, 0.1, 2.25, Part::Length),
+            (neighbor.as_str(), 1.1, 0.75, Part::Start),
+            (neighbor.as_str(), 0.1, 1.5, Part::Length),
+        ] {
+            let (_dir, path, mut t) = timeline(text, Lane::Animation);
+            t.arm(None).unwrap();
+            t.compare_cue(moved_trim(&t, time, length)).unwrap();
+            let d = timing(&mut t);
+            assert!(d.choose_part(blocked).is_err());
+            assert_eq!(d.part(), Part::Both);
+            assert_eq!(d.display_times(), (time, Some(length)));
+            assert!(d.undo.is_empty());
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        let (_dir, _path, mut t) = timeline(&neighbor, Lane::Animation);
+        t.arm(None).unwrap();
+        let s = moved_trim(&t, 1.0, 0.75);
+        t.compare_cue(s.clone()).unwrap();
+        timing(&mut t).choose_part(Part::Start).unwrap();
+        t.accept_cue(&s).unwrap();
+        assert!(t.adjust(Command::Branch(true)).is_err());
+        assert_eq!(timing(&mut t).times(), (1.0, Some(1.3)));
+        assert_eq!(timing(&mut t).undo.len(), 1);
+    }
+
+    #[test]
+    fn keeping_an_implicit_source_length_never_inserts_a_duration_or_hides_a_collision() {
+        let text = BODY.replace(", duration=1.3", "");
+        let (dir, path, mut t) = timeline(&text, Lane::Animation);
+        t.arm(None).unwrap();
+        let mut s = moved_trim(&t, 1.2, 0.75);
+        s.source_duration = Some(2.);
+        t.compare_cue(s.clone()).unwrap();
+        assert!(timing(&mut t).choose_part(Part::Start).is_err());
+        t.park_cue_review();
+        s.source_duration = Some(1.);
+        t.compare_cue(s.clone()).unwrap();
+        timing(&mut t).choose_part(Part::Start).unwrap();
+        assert_eq!(timing(&mut t).display_times(), (1.2, None));
+        t.accept_cue(&s).unwrap();
+        assert_eq!(timing(&mut t).times(), (1.2, None));
+        t.commit_reviewed(dir.path(), None, None, Some(&s)).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            text.replace("at=0.9", "at=1.2")
+        );
+    }
+
+    #[test]
+    fn one_changed_edge_or_a_marker_never_offers_partial_import() {
+        for lane in [Lane::Animation, Lane::Signal] {
+            let (_dir, _path, mut t) = timeline(BODY, lane);
+            t.arm(None).unwrap();
+            let mut s = snapshot(&t, 0.825);
+            if lane == Lane::Animation {
+                s.marker = None;
+            } else {
+                s.marker = Some(s.time);
+                s.clip = None;
+            }
+            t.compare_cue(s.clone()).unwrap();
+            assert!(timing(&mut t).choices.is_none());
+            assert!(timing(&mut t).choose_part(Part::Start).is_err());
+            t.accept_cue(&s).unwrap();
+            assert_eq!(timing(&mut t).undo.len(), 1);
+        }
     }
 
     #[test]

@@ -208,7 +208,7 @@ pub(super) struct Source {
     name: String,
     start: Token,
     duration: Option<Token>,
-    shot_length: f64,
+    pub(super) shot_length: f64,
 }
 
 impl Source {
