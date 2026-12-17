@@ -238,6 +238,17 @@ mod tests {
         e.components.update(&e.state, true);
         assert!(e.components.data.is_null() && !e.components.accepts(&token));
         assert!(e.components.notice.contains("Pause and refresh"));
+        assert!(e
+            .inspector_notice()
+            .contains(&shortcuts::key(Command::Pause)));
+        e.capture = true;
+        assert!(e.inspector_notice().contains("Esc"));
+        e.capture = false;
+        e.state["paused"] = json!(true);
+        let notice = e.inspector_notice();
+        assert!(notice.contains("paused") && notice.contains("↻") && notice.contains("reopen"));
+        e.state["selection"]["id"] = json!("first");
+        assert!(!e.inspector_notice().contains("paused"));
         assert!(!e.busy && !e.components.pending);
         assert!(requests.is_empty());
     }
@@ -255,5 +266,128 @@ mod tests {
         assert!(e.components.data["detail"].is_null() && !e.components.accepts(&token));
         assert!(!e.runtime_inspector_browse("read"));
         assert!(requests.is_empty());
+    }
+
+    fn sample() -> Value {
+        json!({"op":"read","page":2,"key":"script.7","propertyPage":3})
+    }
+
+    fn readback(e: &Editor) -> Value {
+        let mut reply = e.state.clone();
+        reply["inspector"]["components"] = json!([
+            {"key":"script.7","missing":false,"hidden":false},
+        ]);
+        reply["inspector"]["detail"]["properties"][0]["label"] = json!("New page");
+        reply
+    }
+
+    #[test]
+    fn stale_read_is_not_reinstalled_by_the_next_editor_update() {
+        for playing in [true, false] {
+            for race in [
+                "twin",
+                "epoch",
+                "scene",
+                "revision",
+                "mode",
+                "group",
+                "stamp",
+                "signature",
+                "component",
+                "slotPage",
+                "propertyPage",
+                "field",
+                "nested",
+                "browse",
+                "mutation",
+            ] {
+                let (mut e, requests) = fixture();
+                e.state["playing"] = json!(playing);
+                e.components.update(&e.state, true);
+                let token = e.components.token.clone();
+                e.send_inspector_request(&token, sample());
+                let (op, start) = requests.try_recv().unwrap();
+                let before = identity(&e.state);
+                let mut received = readback(&e);
+                match race {
+                    "twin" => received["selection"]["id"] = json!("first"),
+                    "epoch" => received["epoch"] = json!("other"),
+                    "scene" => received["selection"]["scene"] = json!("Assets/Other.unity"),
+                    "revision" => received["revision"] = json!(10),
+                    "mode" => received["playing"] = json!(!playing),
+                    "group" => received["selectionGroup"] = json!({"count":2}),
+                    "stamp" => received["inspectorStamp"] = Value::Null,
+                    "signature" => received["inspector"]["signature"] = json!(""),
+                    "component" => received["inspector"]["components"][0]["key"] = json!("other"),
+                    "slotPage" => received["inspector"]["page"] = json!(0),
+                    "propertyPage" => received["inspector"]["detail"]["page"] = json!(0),
+                    "field" => received["inspector"]["detail"]["key"] = json!("other"),
+                    "nested" => received["inspector"]["detail"]["nested"] = json!({"trail":[0]}),
+                    "browse" => received["inspector"]["browse"] = json!({"items":[]}),
+                    "mutation" => received["componentEdited"] = json!(true),
+                    _ => unreachable!(),
+                }
+                e.received(Reply::Result(op, Ok(received), start));
+                e.components.update(&e.state, e.connected);
+                assert_eq!(identity(&e.state), before, "{race}");
+                assert!(
+                    e.state["inspector"].is_null() && e.components.data.is_null(),
+                    "{race}"
+                );
+                assert_eq!(e.components.notice, reply::CHANGED, "{race}");
+                assert!(
+                    !e.busy && !e.components.pending && requests.is_empty(),
+                    "{race}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn matching_runtime_read_does_not_steal_game_focus_acquired_while_waiting() {
+        let (mut e, requests) = fixture();
+        let token = e.components.token.clone();
+        e.send_inspector_request(&token, sample());
+        let (op, start) = requests.try_recv().unwrap();
+        let received = readback(&e);
+        e.capture = true;
+        e.panel = Panel::Game;
+        e.keys.store(193, Ordering::Release);
+        e.received(Reply::Result(op, Ok(received), start));
+        e.components.update(&e.state, e.connected);
+        assert!(e.capture && e.panel == Panel::Game && e.keys.load(Ordering::Acquire) == 193);
+        assert_eq!(
+            e.components.data["detail"]["properties"][0]["label"],
+            "New page"
+        );
+        assert!(e.components.notice.is_empty() && !e.busy && !e.components.pending);
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn response_from_the_prior_selection_never_clears_the_current_panel_or_its_pending_read() {
+        for success in [true, false] {
+            let (mut e, requests) = fixture();
+            let token = e.components.token.clone();
+            e.send_inspector_request(&token, sample());
+            let (op, start) = requests.try_recv().unwrap();
+            let old = if success {
+                Ok(readback(&e))
+            } else {
+                Err(anyhow::anyhow!("timed out"))
+            };
+            let (mut replacement, current) = fixture();
+            replacement.state["selection"]["id"] = json!("first");
+            replacement.components.update(&replacement.state, true);
+            let token = replacement.components.token.clone();
+            replacement.send_inspector_request(&token, sample());
+            let shown = replacement.components.data.clone();
+            replacement.received(Reply::Result(op, old, start));
+            replacement.components.update(&replacement.state, true);
+            assert_eq!(replacement.state["selection"]["id"], "first");
+            assert_eq!(replacement.components.data, shown);
+            assert!(replacement.connected && replacement.busy && replacement.components.pending);
+            assert!(replacement.components.notice.is_empty() && current.len() == 1);
+        }
     }
 }

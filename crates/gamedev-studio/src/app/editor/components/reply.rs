@@ -1,0 +1,177 @@
+//! The Inspector and Editor share a response. Reject mismatches before
+//! Editor::received installs a new state and Components::update sees it again.
+use super::*;
+
+pub(super) const CHANGED: &str = "Inspector response changed. Check the selection and refresh.";
+pub(super) const RUNTIME_FAILURE: &str =
+    "Runtime read not confirmed. Pause and refresh the Inspector.";
+
+#[derive(Debug)]
+pub(super) struct ChangedRead;
+impl std::fmt::Display for ChangedRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(CHANGED)
+    }
+}
+impl std::error::Error for ChangedRead {}
+
+fn matching_page(args: &Value, state: &Value) -> bool {
+    let page = &state["inspector"];
+    let detail = &page["detail"];
+    let Some(slots) = page["components"].as_array() else {
+        return false;
+    };
+    if !args["page"].is_u64()
+        || page["page"] != args["page"]
+        || page["focusSlot"] != args["focusSlot"]
+        || page["signature"].as_str().is_none_or(str::is_empty)
+        || state["inspectorStamp"].as_str().is_none_or(str::is_empty)
+        || !state["catalog"].is_null()
+        || !state["componentEdited"].is_null()
+        || !state["inspectorError"].is_null()
+        || detail["nested"] != args["nested"]
+    {
+        return false;
+    }
+    if !args["nested"].is_null() && args["nested"]["signature"] != page["signature"] {
+        return false;
+    }
+    if let Some(focus) = args["focusSlot"].as_u64() {
+        let Some((_, slot)) = slots
+            .iter()
+            .enumerate()
+            .find(|(index, _)| ui::slot_number(page, *index) == Some(focus))
+        else {
+            return false;
+        };
+        if args["key"].is_null() {
+            if slot["hidden"] != true && slot["missing"] != true {
+                return false;
+            }
+        } else if slot["key"] != args["key"] {
+            return false;
+        }
+    }
+    let browse = &args["browse"];
+    if !browse.is_null() {
+        return browse.is_object()
+            && page["browse"]["items"].is_array()
+            && ["query", "filter", "page"]
+                .iter()
+                .all(|k| browse[*k] == page["browse"][*k])
+            && detail.is_null();
+    }
+    if !page["browse"].is_null() {
+        return false;
+    }
+    let Some(key) = args["key"].as_str().filter(|s| !s.is_empty()) else {
+        return detail.is_null();
+    };
+    let mut found = slots.iter().filter(|slot| slot["key"] == key);
+    found
+        .next()
+        .is_some_and(|slot| slot["hidden"] == false && slot["missing"] == false)
+        && found.next().is_none()
+        && detail["key"] == key
+        && detail["page"] == args["propertyPage"].as_u64().unwrap_or(0)
+        && detail["properties"].is_array()
+}
+
+impl Editor {
+    pub(in crate::app::editor) fn checked_inspector_reply(
+        &self,
+        op: &Operation,
+        result: Result<Value>,
+    ) -> Option<Result<Value>> {
+        let Operation::Objects(args) = op else {
+            return Some(result);
+        };
+        if args["action"] != "inspect" || args["op"] != "read" {
+            return Some(result);
+        }
+        let panel = &self.components;
+        // An old reply must not clear the new selection's panel or busy flag,
+        // including when its message is an error or the object name matches.
+        if !panel.pending
+            || panel.origin.is_null()
+            || !self.connected
+            || panel.origin != identity(&self.state)
+            || args["id"] != self.state["selection"]["id"]
+        {
+            return None;
+        }
+        if let Ok(state) = &result {
+            if panel.origin != identity(state)
+                || !state["selectionGroup"].is_null()
+                || !args["revision"].is_u64()
+                || self.state["revision"] != args["revision"]
+                || state["revision"] != args["revision"]
+                || !matching_page(args, state)
+            {
+                return Some(Err(ChangedRead.into()));
+            }
+        }
+        Some(result)
+    }
+
+    pub(super) fn inspector_notice(&self) -> String {
+        let c = &self.components;
+        if c.notice != RUNTIME_FAILURE {
+            return c.notice.clone();
+        }
+        if !self.connected || self.state["playing"] != true || c.origin != identity(&self.state) {
+            return CHANGED.into();
+        }
+        if self.capture {
+            return "Press Esc to release Game input before refreshing the Inspector.".into();
+        }
+        if self.state["paused"] == true {
+            return "Play is paused. Click ↻ and reopen the component.".into();
+        }
+        let pause = shortcuts::key(Command::Pause);
+        format!("Runtime read failed. Pause ({pause}), click ↻ and reopen the component.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_slot_filter_and_nested_reads_must_match_the_returned_navigation() {
+        let mut state = json!({"inspectorStamp":"stamp","inspector":{
+            "page":1,"pages":2,"count":10,"signature":"summary","components":[
+                {"key":"missing.8","missing":true,"hidden":false},
+                {"key":"speaker","missing":false,"hidden":false}],
+            "browse":{"query":"", "filter":"missing","page":0,"items":[{"slot":9}]}
+        }});
+        let search =
+            json!({"op":"read","page":1,"browse":{"query":"","filter":"missing","page":0}});
+        assert!(matching_page(&search, &state));
+        state["inspector"]["browse"]["filter"] = json!("disabled");
+        assert!(!matching_page(&search, &state));
+        state["inspector"]["browse"] = Value::Null;
+        let mut focus = json!({"op":"read","page":1,"focusSlot":9,"expectedSlots":"summary"});
+        state["inspector"]["focusSlot"] = json!(9);
+        assert!(matching_page(&focus, &state));
+        state["inspector"]["focusSlot"] = json!(10);
+        assert!(!matching_page(&focus, &state));
+        focus["focusSlot"] = json!(10);
+        assert!(!matching_page(&focus, &state));
+        focus["key"] = json!("speaker");
+        state["inspector"]["signature"] = json!("expanded");
+        state["inspector"]["detail"] = json!({"key":"speaker","page":0,"properties":[]});
+        assert!(matching_page(&focus, &state));
+        let nested = json!({"op":"read","page":1,"key":"speaker","propertyPage":2,
+            "nested":{"sourcePage":0,"index":3,"trail":[12],"signature":"expanded"}});
+        state["inspector"]["focusSlot"] = Value::Null;
+        state["inspector"]["detail"]["page"] = json!(2);
+        state["inspector"]["detail"]["nested"] = nested["nested"].clone();
+        assert!(matching_page(&nested, &state));
+        state["inspector"]["detail"]["nested"]["trail"] = json!([13]);
+        assert!(!matching_page(&nested, &state));
+        state["inspector"]["detail"]["nested"] = nested["nested"].clone();
+        state["inspector"]["signature"] = json!("changed");
+        assert!(!matching_page(&nested, &state));
+    }
+}
