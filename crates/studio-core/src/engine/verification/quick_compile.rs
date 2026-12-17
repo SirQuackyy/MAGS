@@ -307,6 +307,17 @@ async fn exercise(apply: bool) -> Result<()> {
     assert_eq!(record.head, shown.head);
     assert_eq!(record.stage, "Compile");
     assert_eq!(record.result, "Passed");
+    assert_eq!(shown.checks.len(), 1);
+    let badge = &shown.checks[0];
+    assert_eq!(badge.stage, record.stage);
+    assert_eq!(badge.result, record.result);
+    assert_eq!(badge.log_sha256, record.log);
+    assert_eq!(badge.editor_sha256, record.editor);
+    assert!(badge.results_sha256.is_none());
+    let mut replaced = shown.clone();
+    replaced.checks[0].log_sha256 = "0".repeat(64);
+    assert!(studio.merge_reviewed_target(&id, &replaced).is_err());
+    assert_eq!(studio.checked_merge_target(&id)?, shown);
     let log = archives
         .join(&shown.head)
         .join(&record.archive)
