@@ -1,0 +1,563 @@
+//! Restore an exact agent worktree checkpoint. IDs are local to a project's
+//! database. Bind both the painted row and the review to the active Studio.
+use super::*;
+use gpui::{Div, KeyDownEvent, Stateful};
+use studio_core::{
+    checkpoint::review::{same_row, Review},
+    engine::Studio,
+};
+
+const PAGE: usize = 6;
+
+#[derive(Default)]
+pub(super) enum State {
+    #[default]
+    Idle,
+    Reading(Arc<Source>),
+    Ready(Arc<Source>, Arc<Review>, usize),
+    Restoring(Arc<Source>),
+    Notice(Arc<Source>, String, u32),
+}
+
+pub(super) struct Source {
+    owner: decisions::Owner,
+    row: CheckpointRow,
+}
+
+impl Source {
+    fn current(&self, app: &StudioApp) -> Option<Arc<Studio>> {
+        if app.tab != Tab::Checkpoints
+            || app.model.selected_idea.as_ref() != Some(&self.row.idea_id)
+            || !app.checkpoints.iter().any(|cp| same_row(&self.row, cp))
+        {
+            return None;
+        }
+        self.owner.resolve(app)
+    }
+}
+
+impl State {
+    fn source(&self) -> Option<&Arc<Source>> {
+        match self {
+            Self::Idle => None,
+            Self::Reading(s) | Self::Restoring(s) | Self::Ready(s, ..) | Self::Notice(s, ..) => {
+                Some(s)
+            }
+        }
+    }
+
+    fn owns(&self, source: &Arc<Source>) -> bool {
+        self.source().is_some_and(|s| Arc::ptr_eq(s, source))
+    }
+}
+
+#[derive(Clone)]
+enum Action {
+    Inspect,
+    Cancel,
+    Page(usize),
+    Confirm(Arc<Review>),
+    Copy(String),
+}
+
+fn same_confirmation<S, P>(
+    current: &Arc<S>,
+    review: &Arc<P>,
+    shown: &Arc<S>,
+    painted: &Arc<P>,
+    blocked: bool,
+) -> bool {
+    !blocked && Arc::ptr_eq(current, shown) && Arc::ptr_eq(review, painted)
+}
+
+fn current(backend: &Backend, owner: &Arc<Studio>) -> bool {
+    backend
+        .studio()
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(owner, s))
+        && backend
+            .engines
+            .active()
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(owner, s))
+}
+
+fn labeled(id: &'static str, title: &str, short: String, full: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .text_xs()
+        .text_color(rgb(TEXT))
+        .child(format!("{title}   {short}"))
+        .tooltip(tooltip(full))
+}
+
+fn small(s: &str) -> String {
+    s.chars().take(10).collect()
+}
+
+fn unavailable(error: &str) -> String {
+    // Only return messages defined by the review. A library diagnostic can
+    // contain the developer's private project path.
+    if error.len() <= 180
+        && !error.contains(['/', '\\', '\n'])
+        && [
+            "This workflow is busy.",
+            "The checkpoint ",
+            "The task branch ",
+            "The registered task ",
+            "The saved checkpoint ",
+            "The current task history ",
+            "The checkout has conflicts",
+            "Restore requires ",
+            "Wait for running tasks ",
+            "Finish active work ",
+            "Inspect LFS-backed ",
+            "Restore exceeds ",
+            "Only a registered ",
+            "Linked files,",
+            "More than 512 ",
+            "A file changed type.",
+            "The selected task ",
+            "This checkpoint ",
+            "The project or index ",
+            "The workflow ",
+            "Checkpoint changed.",
+            "Restore review is stale",
+            "The checkpoint changed.",
+            "Git is busy or ",
+            "Workflow changed.",
+            "The registered ",
+            "File content changed.",
+        ]
+        .iter()
+        .any(|s| error.starts_with(*s))
+    {
+        return error.to_owned();
+    }
+    "Could not verify this checkpoint and its task checkout. Check the branch, saved ref and local files before continuing.".into()
+}
+
+impl StudioApp {
+    fn restore_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        title: &'static str,
+        color: u32,
+        source: &Arc<Source>,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let shown = source.clone();
+        let handler = move |s: &mut StudioApp, w: &mut Window, cx: &mut Context<Self>| {
+            if !w.is_window_active()
+                || cx.active_window() != Some(w.window_handle())
+                || w.pending_input().is_some()
+                || s.palette_open
+                || s.onboarding.open
+                || s.diff_review.is_some()
+            {
+                return;
+            }
+            let Some(studio) = shown.current(s) else {
+                return;
+            };
+            let state = &s.checkpoint_review;
+            match &action {
+                Action::Inspect if matches!(state, State::Idle) => {
+                    s.inspect_checkpoint(shown.clone(), studio, cx)
+                }
+                Action::Cancel if state.owns(&shown) && !matches!(state, State::Restoring(_)) => {
+                    s.checkpoint_review = State::Idle;
+                    cx.notify();
+                }
+                Action::Confirm(plan) if matches!(state,State::Ready(owner,stored,_) if same_confirmation(owner,stored,&shown,plan,plan.blocked.is_some())) =>
+                {
+                    s.restore_checkpoint(shown.clone(), studio, plan.clone(), cx);
+                }
+                Action::Page(next) if state.owns(&shown) => {
+                    if let State::Ready(_, plan, page) = &mut s.checkpoint_review {
+                        if next.saturating_mul(PAGE) < plan.changes.len() {
+                            *page = *next;
+                            cx.notify();
+                        }
+                    }
+                }
+                Action::Copy(text) if state.owns(&shown) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+                }
+                _ => {}
+            }
+        };
+        let key = handler.clone();
+        button(id, title, color)
+            .tab_index(0)
+            .focus(|d| d.border_color(rgb(TEXT)))
+            .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.key == "enter" && ev.keystroke.modifiers == Default::default() {
+                    cx.stop_propagation();
+                    if !ev.is_held && !ev.prefer_character_input {
+                        key(s, w, cx)
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |s, _, w, cx| handler(s, w, cx)))
+    }
+
+    fn inspect_checkpoint(
+        &mut self,
+        source: Arc<Source>,
+        owner: Arc<Studio>,
+        cx: &mut Context<Self>,
+    ) {
+        self.checkpoint_review = State::Reading(source.clone());
+        let selected = source.row.clone();
+        let backend = self.backend.clone();
+        let worker = self.backend.rt.spawn_blocking(move || {
+            if !current(&backend, &owner) {
+                return Err("The selected project changed.".into());
+            }
+            owner
+                .review_rewind(&selected)
+                .map_err(|e| unavailable(&e.to_string()))
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |s, cx| {
+                if !matches!(&s.checkpoint_review,State::Reading(t) if Arc::ptr_eq(t,&source)) {
+                    return;
+                }
+                s.checkpoint_review = match result {
+                    _ if source.current(s).is_none() => State::Idle,
+                    Ok(Ok(plan)) => State::Ready(source, Arc::new(plan), 0),
+                    Ok(Err(e)) => State::Notice(source, e, WARN),
+                    Err(_) => State::Notice(
+                        source,
+                        "Review interrupted. No restore requested.".into(),
+                        WARN,
+                    ),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn restore_checkpoint(
+        &mut self,
+        source: Arc<Source>,
+        owner: Arc<Studio>,
+        plan: Arc<Review>,
+        cx: &mut Context<Self>,
+    ) {
+        // Consume this UI ticket before queueing. Repeated key or pointer
+        // input can never be delivered as another restore request.
+        self.checkpoint_review = State::Restoring(source.clone());
+        let backend = self.backend.clone();
+        let shown = plan.clone();
+        let task = self.backend.rt.spawn(async move {
+            if !current(&backend, &owner) {
+                return None;
+            }
+            Some(
+                owner
+                    .rewind_reviewed(shown)
+                    .await
+                    .map_err(|e| unavailable(&e.to_string())),
+            )
+        });
+        cx.notify();
+        cx.spawn(async move|this,cx|{
+            let outcome=task.await;
+            let _=this.update(cx,|s,cx|{
+                if !matches!(&s.checkpoint_review,State::Restoring(t) if Arc::ptr_eq(t,&source)){return}
+                let (text,color)=match outcome {
+                    Ok(Some(Ok(())))=>(format!("Restored {} to step {}. {} tasks reset. Your prior task commit is retained at {}.",plan.task,plan.step,plan.reset.len(),plan.recovery),OK),
+                    Ok(None)=>("Project changed before dispatch. No restore requested.".into(),WARN),
+                    other=>{
+                        let detail=if let Ok(Some(Err(e)))=other{e}else{"The restore worker stopped.".into()};
+                        (format!("{detail} Restore unconfirmed. Inspect the checkout and recovery ref {} before continuing. Nothing was retried.",plan.recovery),WARN)
+                    }
+                };
+                // The next visible render rechecks the original owner, even if
+                // a temporary dialog covered this tab when the receipt arrived.
+                s.checkpoint_review=State::Notice(source,text,color);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn checkpoint_card(
+        &self,
+        source: &Arc<Source>,
+        plan: &Arc<Review>,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut card=self.nav.sections.panel("Review restore")
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(chip(format!("{}  ·  Step {}",plan.task,plan.step),ACCENT))
+                .child(self.restore_button("cancel-restore","Cancel",MUTED,source,Action::Cancel,cx)))
+            .child(labeled("review-branch","Task branch",plan.branch.clone(),format!("{}\nAgent checkout   {}",plan.branch,plan.checkout)))
+            .child(labeled("review-head","HEAD and index",format!("{} → {}",small(&plan.head),small(&plan.parent)),format!("{} → {}",plan.head,plan.parent)))
+            .child(labeled("review-tree","Saved files",small(&plan.snapshot),plan.snapshot.clone()))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Only this agent checkout changes. Untracked and ignored files stay in place. The project branch, cloud archive and devices are untouched by the restore."))
+            .child(div().id("restore-impact").flex().items_center().flex_wrap().gap_2()
+                .child(chip(format!("{} changed files",plan.changes.len()),ACCENT))
+                .child(chip(format!("{} removed",plan.changes.iter().filter(|f|f.after.is_none()).count()),WARN))
+                .child(self.restore_button("copy-restore-ref","Copy recovery ref",MUTED,source,Action::Copy(plan.recovery.clone()),cx))
+                .tooltip(tooltip(format!("The prior task commit will be kept at {}",plan.recovery))));
+        let from = page * PAGE;
+        for (i, f) in plan.changes.iter().enumerate().skip(from).take(PAGE) {
+            let detail = format!(
+                "{}\nCurrent   {}\nSaved   {}\n{} bytes{}",
+                f.path,
+                f.before.as_deref().unwrap_or("absent"),
+                f.after.as_deref().unwrap_or("absent"),
+                f.bytes,
+                if f.mode_changed {
+                    "   ·   mode changes"
+                } else {
+                    ""
+                }
+            );
+            card = card.child(
+                div()
+                    .id(("restore-change", i as u64))
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(61.))
+                            .text_color(rgb(if f.after.is_none() { WARN } else { ACCENT }))
+                            .child(f.action),
+                    )
+                    .child(div().min_w_0().flex_1().truncate().child(f.path.clone()))
+                    .child(div().text_color(rgb(MUTED)).child(if f.after.is_some() {
+                        format!("{} B", f.bytes)
+                    } else {
+                        "—".to_owned()
+                    }))
+                    .tooltip(tooltip(detail)),
+            );
+        }
+        if plan.changes.len() > PAGE {
+            let end = (from + PAGE).min(plan.changes.len());
+            let mut pages = div().flex().items_center().gap_2().child(format!(
+                "{}–{} of {}",
+                from + 1,
+                end,
+                plan.changes.len()
+            ));
+            if page > 0 {
+                pages = pages.child(self.restore_button(
+                    "restore-prev",
+                    "Previous",
+                    MUTED,
+                    source,
+                    Action::Page(page - 1),
+                    cx,
+                ))
+            }
+            if end < plan.changes.len() {
+                pages = pages.child(self.restore_button(
+                    "restore-next",
+                    "Next",
+                    MUTED,
+                    source,
+                    Action::Page(page + 1),
+                    cx,
+                ))
+            }
+            card = card.child(pages);
+        }
+        card = card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
+            "Reset {}. {}",
+            plan.reset.join(", "),
+            if plan.reverts_thread {
+                "Also revert the linked Codex thread."
+            } else {
+                "No linked thread revert."
+            }
+        )));
+        if let Some(reason) = plan.blocked {
+            return card.child(div().text_sm().text_color(rgb(WARN)).child(reason));
+        }
+        card.child(
+            div().text_xs().child(
+                "Ready tasks may restart under this project’s approval and budget settings.",
+            ),
+        )
+        .child(self.restore_button(
+            "apply-restore",
+            "Restore and resume",
+            WARN,
+            source,
+            Action::Confirm(plan.clone()),
+            cx,
+        ))
+    }
+
+    pub(super) fn checkpoints_tab(&mut self, cx: &mut Context<Self>) -> Div {
+        if self.editor_visible() && !self.editor_unobstructed() {
+            return div()
+                .text_xs()
+                .child("Close the active dialog to inspect restore points.");
+        }
+        if self
+            .checkpoint_review
+            .source()
+            .is_some_and(|s| s.current(self).is_none())
+        {
+            self.checkpoint_review = State::Idle;
+        }
+        let project = self.backend.studio().and_then(|s| {
+            s.paths
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+        let mut panel = self.nav.sections.panel("Restore points").child(
+            div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{}   ·   {}   ·   Local agent checkpoints",
+                project.as_deref().unwrap_or("No active project"),
+                self.model
+                    .selected_idea
+                    .as_deref()
+                    .unwrap_or("Select a workflow")
+            )),
+        );
+        match &self.checkpoint_review {
+            State::Reading(t) => {
+                return panel
+                    .child(div().child("Checking task files and branch…"))
+                    .child(self.restore_button(
+                        "restore-stop",
+                        "Cancel",
+                        MUTED,
+                        t,
+                        Action::Cancel,
+                        cx,
+                    ))
+            }
+            State::Restoring(_) => {
+                return panel.child("Restoring this task checkout and checking the result…")
+            }
+            State::Ready(t, plan, page) => {
+                return panel.child(self.checkpoint_card(t, plan, *page, cx))
+            }
+            State::Notice(t, text, color) => {
+                return panel
+                    .child(div().text_xs().text_color(rgb(*color)).child(text.clone()))
+                    .child(self.restore_button(
+                        "restore-back",
+                        "Back to restore points",
+                        MUTED,
+                        t,
+                        Action::Cancel,
+                        cx,
+                    ))
+            }
+            State::Idle => {}
+        }
+        let mut rows = 0;
+        for cp in self
+            .checkpoints
+            .iter()
+            .rev()
+            .filter(|cp| Some(&cp.idea_id) == self.model.selected_idea.as_ref())
+            .take(100)
+        {
+            let Some(owner) = decisions::Owner::capture(self) else {
+                break;
+            };
+            let ticket = Arc::new(Source {
+                owner,
+                row: cp.clone(),
+            });
+            rows += 1;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().min_w_0().flex_1().text_xs().truncate().child(format!(
+                        "{}  ·  #{}  ·  {}  ·  {}",
+                        cp.task_id,
+                        cp.step,
+                        cp.label,
+                        ts_label(cp.created_ms)
+                    )))
+                    .child(self.restore_button(
+                        ("checkpoint-review", cp.id as u64),
+                        "Review restore",
+                        ACCENT,
+                        &ticket,
+                        Action::Inspect,
+                        cx,
+                    )),
+            );
+        }
+        if rows == 0 {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Choose a workflow with saved task checkpoints."),
+            )
+        }
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_confirm_requires_the_live_owner_and_same_visible_review() {
+        let source = Arc::new(7);
+        let review = Arc::new("same ID, branch and label");
+        assert!(same_confirmation(
+            &source,
+            &review,
+            &source.clone(),
+            &review.clone(),
+            false
+        ));
+        assert!(!same_confirmation(
+            &source,
+            &review,
+            &Arc::new(7),
+            &review,
+            false
+        ));
+        assert!(!same_confirmation(
+            &source,
+            &review,
+            &source,
+            &Arc::new(*review),
+            false
+        ));
+        assert!(!same_confirmation(&source, &review, &source, &review, true));
+    }
+
+    #[test]
+    fn checkpoint_restore_diagnostics_exclude_private_paths_and_arbitrary_output() {
+        let known = "The task branch changed. Reopen its original checkout.";
+        assert_eq!(unavailable(known), known);
+        for raw in [
+            "The checkpoint failed at /private/project",
+            "The task branch C:\\private",
+            "Review failed\nprivate",
+            "provider private output",
+        ] {
+            assert!(!unavailable(raw).contains("private"));
+        }
+    }
+}
