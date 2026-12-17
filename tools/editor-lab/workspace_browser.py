@@ -32,7 +32,8 @@ def swatch(rgb):
             chunk(b'IDAT', zlib.compress(scanlines)) + chunk(b'IEND', b''))
 
 
-def run(desktop, destination, transfer=False, risk=False):
+def run(desktop, destination, transfer=False, risk=False, dirty=False):
+    require(not dirty or risk, '--dirty requires --risk')
     desktop = desktop.resolve(strict=True)
     destination = destination.resolve()
     destination.mkdir(mode=0o700)
@@ -60,7 +61,7 @@ def run(desktop, destination, transfer=False, risk=False):
         env.update(MAGS_TRANSFER_COMPARE='1', MAGS_DISABLE_STREAM='1')
     if risk:
         from workspace_transfer_risk import run_risk
-        return run_risk(git, desktop, destination, root, env, swatch)
+        return run_risk(git, desktop, destination, root, env, swatch, dirty)
     note = root/'Lighting.txt'
     texture = root/'Wood.png'
     texture.write_bytes(swatch((196, 167, 130)))
@@ -153,5 +154,8 @@ if __name__ == '__main__':
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--transfer', action='store_true', help='Compare committed versions from Transfer')
     scenario.add_argument('--risk', action='store_true', help='Check incoming conflicts with ignored and local files')
+    parser.add_argument('--dirty', action='store_true', help='Require a scripted status peer for --risk')
     args = parser.parse_args()
-    run(args.desktop, args.evidence, args.transfer, args.risk)
+    if args.dirty and not args.risk:
+        parser.error('--dirty requires --risk')
+    run(args.desktop, args.evidence, args.transfer, args.risk, args.dirty)

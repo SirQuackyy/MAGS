@@ -7,7 +7,7 @@ import subprocess
 from workspace_browser import require
 
 
-def run_risk(git, desktop, destination, root, env, swatch):
+def run_risk(git, desktop, destination, root, env, swatch, dirty=False):
     require(root.parent == destination and (root/'.mags-disposable').is_file()
             and (root/'.git/mags-transfer-fixture').is_file() and not (root/'ProjectSettings').exists(),
             'Expected a new offline Workspace fixture')
@@ -39,7 +39,11 @@ def run_risk(git, desktop, destination, root, env, swatch):
     deletion.write_text('Locally staged draft')
     git('add', '--', 'Deleted.txt')
     deletion.write_text('Unsaved draft beyond staging')
-    (root/'.git/info/exclude').write_text('/Ignored.txt\n')
+    (root/'.git/info').mkdir(exist_ok=True)
+    (root/'.git/info/exclude').write_text('/Ignored.txt\n/Library/\n')
+    if dirty:
+        from workspace_transfer_peer import TransferPeer
+        peer = TransferPeer(root, env)
     ignored.write_text('Local ignored collision')
     untracked.write_text('Local untracked collision')
 
@@ -61,28 +65,36 @@ def run_risk(git, desktop, destination, root, env, swatch):
                   for kind, rev in zip(kinds, ['HEAD', 'HEAD', 'refs/remotes/origin/pier'])]
         proof.append(dict(index=i, kinds=kinds, sha256=hashes))
     log = destination/'input.log'
-    with log.open('xb') as output:
-        app = subprocess.run([desktop], cwd=destination, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=45)
-        require(app.returncode == 0, 'desktop failed')
+    if dirty:
+        peer.run(desktop, destination, log, env)
+    else:
+        with log.open('xb') as output:
+            app = subprocess.run([desktop], cwd=destination, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=45)
+            require(app.returncode == 0, 'desktop failed')
     require(before == snapshot(), 'Transfer changed files, refs or index')
     require(not any((root/'.git'/name).exists() for name in ('index.lock', 'mags-save.pending', 'mags-resolve.pending'))
             and not list((root/'.git').glob('mags-recovery-*')), 'Unexpected lock, journal or backup')
-    verify_risk(log.read_text(), proof)
+    verify_risk(log.read_text(), proof, dirty)
 
 
-def verify_risk(data, proof):
+def verify_risk(data, proof, dirty=False):
     def observations(prefix):
         return [json.loads(line.removeprefix(prefix)) for line in data.splitlines() if line.startswith(prefix)]
 
     require(observations('MAGS_TRANSFER_DELTA ') == [dict(incoming=4, outgoing=0, deleted=1, modified=1, types=0)],
             'Incoming destructive change total was not shown correctly')
     require(observations('MAGS_TRANSFER_READ ') == proof, 'Preview included local edits or stale blob versions')
+    states = ['Dirty', 'Dirty', 'ActiveOnly', 'Unverified'] if dirty else ['Disconnected'] * 4
+    scenes = [dict(revision=41+i, dirty=i == 0, selection=i == 1, scope=i != 3) for i in range(4)]
+    require(observations('MAGS_TRANSFER_SCENE ') == (scenes if dirty else []),
+            'Missing or stale Unity scene evidence')
     expected = [dict(index=i, file=name, pair='Working' if i == 0 else None,
-                     operation=False, unity='Disconnected')
+                     operation=False, unity=states[i])
                 for i, name in enumerate(['NoReportedChange', 'StagedAndWorking', 'Ignored', 'Untracked'])]
     require(observations('MAGS_TRANSFER_RISK ') == expected,
             'Missing importer, staged, ignored or untracked risk, or unknown Unity state was trusted')
-    rows = re.findall(r'^MAGS_REPOSITORY key=(\S+) tab=(\w+) view=(\w+) row=(\d+) count=Some\((\d+)\) live=false$', data, re.M)
+    live = 'true' if dirty else 'false'
+    rows = re.findall(r'^MAGS_REPOSITORY key=(\S+) tab=(\w+) view=(\w+) row=(\d+) count=Some\((\d+)\) live=' + live + '$', data, re.M)
     keys = 'ctrl-0 left ctrl-alt-i down ctrl-alt-i down ctrl-alt-i down ctrl-alt-i ctrl-1 ctrl-alt-i'.split()
     require([r[0] for r in rows] == keys and rows[0][1:3] == ('Workspace', 'History')
             and all(r[1:] == ('Workspace', 'Transfer', str(i // 2), '4') for i, r in enumerate(rows[1:9]))
@@ -91,4 +103,5 @@ def verify_risk(data, proof):
             'Edited import flags', 'staged draft', 'Unsaved draft', 'Local ignored', 'Local untracked',
             'Incoming notes', 'Incoming plan', 'Map.png', 'Ignored.txt', 'Deleted.txt']),
             'An unrelated action ran or the input trace leaked project data')
-    print('PASS four committed previews, one deletion, paired metadata, staged and working edits, ignored and untracked collisions, Unity disconnected')
+    source = 'synthetic active and additive scene warnings' if dirty else 'Unity disconnected'
+    print('PASS four committed previews, deletion, paired metadata, staged and working edits, ignored and untracked collisions, ' + source)
