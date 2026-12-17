@@ -236,6 +236,11 @@ struct Job: Codable, Identifiable, Equatable {
         switch reason {
         case "input":return "The worker couldn’t verify the submitted request. Refresh available tools and check its inputs."
         case "checkout":return "The worker couldn’t open the requested revision. Check the project files and sync status before submitting again."
+        case "openai-billing":return "OpenAI declined this request for billing. Check the organization behind your API key. Codex needs paid API credits. Retry only after you’ve checked the balance."
+        case "openai-authentication":return "OpenAI rejected the saved key. Replace it in your account and submit a new job."
+        case "openai-model":return "OpenAI rejected the model. Check model access for this API key and your cloud model preference."
+        case "openai-permission":return "Check the OpenAI project permissions and organization verification for this key."
+        case "openai-rate":return "OpenAI rate-limited this job. Check usage and wait before trying again."
         case "execute":return "The worker couldn’t finish the tool. Check required services, project files and worker availability."
         case "tool-error":return "The tool returned an error. Check the inputs and any required project packages."
         case "snapshot":return "The worker couldn’t verify its file changes. Check the repository before retrying."

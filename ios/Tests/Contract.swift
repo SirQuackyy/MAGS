@@ -141,6 +141,8 @@ func rejects(_ block:() throws -> Void) {
         check(late.recovery?.pending == true && !late.needsAttention && late.guidance?.contains("81") == true)
         var issue=late;issue.recovery=nil;issue.reason="publish"
         check(issue.needsAttention && issue.guidance?.contains("commit history")==true)
+        var billingIssue=issue;billingIssue.reason="openai-billing"
+        check(billingIssue.needsAttention && billingIssue.guidance?.contains("paid API credits")==true)
         let decodedLate=try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(late))
         check(decodedLate==late)
         do {
