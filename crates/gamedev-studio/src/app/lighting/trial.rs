@@ -221,13 +221,32 @@ impl Trial {
             .as_ref()
             .filter(|_| ready)
             .map(|p| (p.a.clone(), p.b.clone()));
+        self.wipe_picture(frames, false, cx)
+    }
+
+    pub(super) fn wipe_picture(
+        &self,
+        frames: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
+        matched: bool,
+        cx: &mut Context<StudioApp>,
+    ) -> impl IntoElement {
+        let ready = frames.is_some();
+        let (width_px, height_px) = if matched {
+            study::SIZE
+        } else {
+            (rig::WIDTH, rig::HEIGHT)
+        };
         let hit = self.wipe.clone();
         let split = self.split;
         div()
-            .id("lighting-wipe")
+            .id(if matched {
+                "lighting-sun-wipe"
+            } else {
+                "lighting-wipe"
+            })
             .relative()
             .w_full()
-            .h(px(174.))
+            .h(px(if matched { 244. } else { 174. }))
             .flex_none()
             .bg(rgb(BG))
             .overflow_hidden()
@@ -252,14 +271,14 @@ impl Trial {
                             hit.set(None);
                             return;
                         };
-                        let scale = (f32::from(b.size.width) / rig::WIDTH as f32)
-                            .min(f32::from(b.size.height) / rig::HEIGHT as f32);
+                        let scale = (f32::from(b.size.width) / width_px as f32)
+                            .min(f32::from(b.size.height) / height_px as f32);
                         if scale <= 0. {
                             hit.set(None);
                             return;
                         }
-                        let width = px(rig::WIDTH as f32 * scale);
-                        let height = px(rig::HEIGHT as f32 * scale);
+                        let width = px(width_px as f32 * scale);
+                        let height = px(height_px as f32 * scale);
                         let origin = point(b.center().x - width * 0.5, b.center().y - height * 0.5);
                         let full = Bounds::new(origin, size(width, height));
                         hit.set(Some(full));
@@ -267,6 +286,9 @@ impl Trial {
                         let _ = w.paint_image(full, full, Default::default(), c, 0, false);
                         if split > 0. {
                             let _ = w.paint_image(left, full, Default::default(), a, 0, false);
+                        }
+                        if matched && (split == 0. || split == 1.) {
+                            return;
                         }
                         let x = origin.x + width * split;
                         w.paint_quad(fill(
@@ -296,18 +318,18 @@ impl Trial {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|s, ev: &MouseDownEvent, w, cx| {
+                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                     if s.tab != Tab::Lighting
                         || s.palette_open
-                        || s.lighting.trial.wipe.get().is_none()
+                        || s.lighting.wipe_mut(matched).wipe.get().is_none()
                     {
                         return;
                     }
                     w.focus(&s.focus, cx);
-                    let t = &mut s.lighting.trial;
-                    t.activation = Some(cx.observe_window_activation(w, |s, w, _| {
+                    let t = s.lighting.wipe_mut(matched);
+                    t.activation = Some(cx.observe_window_activation(w, move |s, w, _| {
                         if !w.is_window_active() {
-                            s.lighting.trial.dragging = false;
+                            s.lighting.wipe_mut(matched).dragging = false;
                         }
                     }));
                     t.dragging = true;
@@ -316,8 +338,8 @@ impl Trial {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
-                let t = &mut s.lighting.trial;
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                let t = s.lighting.wipe_mut(matched);
                 if !t.dragging {
                     return;
                 }
@@ -330,11 +352,11 @@ impl Trial {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, cx)),
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, matched, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, cx)),
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| s.finish_light_wipe(e, matched, cx)),
             )
     }
 
@@ -359,9 +381,19 @@ impl Trial {
     }
 }
 
+impl LightingUi {
+    fn wipe_mut(&mut self, matched: bool) -> &mut Trial {
+        if matched {
+            &mut self.sun_wipe
+        } else {
+            &mut self.trial
+        }
+    }
+}
+
 impl StudioApp {
-    fn finish_light_wipe(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
-        let t = &mut self.lighting.trial;
+    fn finish_light_wipe(&mut self, ev: &MouseUpEvent, matched: bool, cx: &mut Context<Self>) {
+        let t = self.lighting.wipe_mut(matched);
         if t.dragging {
             if self.tab == Tab::Lighting && !self.palette_open {
                 t.move_to(ev.position.x);
