@@ -9,6 +9,7 @@
 mod editor;
 mod graph;
 mod inspector;
+mod keys;
 mod layout;
 mod live;
 mod preview_mix;
@@ -160,7 +161,7 @@ impl MusicUi {
             confirm: None,
             editing: None,
             text,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(crate::app::editor::enabled()),
             live: None,
             live_error: None,
             live_in_flight: false,

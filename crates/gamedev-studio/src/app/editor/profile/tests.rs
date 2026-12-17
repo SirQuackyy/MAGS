@@ -331,3 +331,15 @@ fn scene_documents_yield_to_prior_custom_bindings_and_support_imported_swaps() {
     assert_eq!(owner(&map, "ctrl-n"), Some("ctrl-o"));
     assert!(valid(&map));
 }
+
+#[test]
+fn music_layer_keys_respect_older_profiles_and_explicit_swaps() {
+    let mut map = parse(br#"{"w":"shift-down","e":"shift-up"}"#).unwrap();
+    assert_eq!(owner(&map, "shift-down"), Some("w"));
+    assert_eq!(owner(&map, "shift-up"), Some("e"));
+    assert_eq!(binding(&map, "shift-up"), "");
+    map.remove("e");
+    assert_eq!(owner(&map, "shift-up"), Some("shift-up"));
+    assert!(parse(br#"{"w":"shift-down","shift-down":"w"}"#).is_some());
+    assert!(parse(br#"{"w":"shift-down","shift-down":"shift-down"}"#).is_none());
+}

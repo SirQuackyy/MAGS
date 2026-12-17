@@ -27,6 +27,7 @@ pub enum Command {
     SelectAllAssets,
     MusicMute,
     MusicSolo,
+    MusicLayer(bool),
     Step,
     Tool(usize),
     Panel(Panel),
@@ -98,6 +99,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
     (Command::MusicMute, "Mute selected layer", "m"),
     (Command::MusicSolo, "Solo selected layer", "s"),
+    (Command::MusicLayer(false), "Previous Music layer", "shift-up"),
+    (Command::MusicLayer(true), "Next Music layer", "shift-down"),
     (Command::Step, "Step", "ctrl-alt-p"),
     (
         Command::PreviewPlayback,
@@ -246,6 +249,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::PreviewPlayback
             | Command::MusicMute
             | Command::MusicSolo
+            | Command::MusicLayer(_)
             | Command::FocusGame
             | Command::Tests
             | Command::RunBuild
@@ -505,6 +509,19 @@ impl StudioApp {
             && self.balance.sheet.is_none()
     }
 
+    fn music_shortcuts_ready(&self) -> bool {
+        self.tab == Tab::Music
+            && self.editor_visible()
+            && self.editor_unobstructed()
+            && !self.editor.dock.scene_focus
+            && !self.editor.capture
+            && self.editor.drag.is_none()
+            && self.editor.camera_drag.is_none()
+            && self.editor.delete_review.is_none()
+            && !self.editor.library.open()
+            && !self.editor.components.field_open()
+    }
+
     pub(in crate::app) fn editor_action(
         &mut self,
         action: &EditorAction,
@@ -524,6 +541,19 @@ impl StudioApp {
                 Command::Play | Command::Pause | Command::Step | Command::Cancel
             )
         {
+            return;
+        }
+        if self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w)
+            && matches!(action.0, Command::MusicMute | Command::MusicSolo | Command::MusicLayer(_)
+                | Command::PreviewPlayback | Command::Row(_) | Command::Branch(_) | Command::Cancel)
+        {
+            if self.editor.windows.main == Some(w.window_handle())
+                && w.is_window_active()
+                && self.music_shortcuts_ready()
+            {
+                self.music_preview_command(action.0, cx);
+                cx.notify();
+            }
             return;
         }
         if self.build_picker_command(action.0) {
@@ -614,8 +644,10 @@ impl StudioApp {
         }
     }
 
-    fn traverse_controls(&self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn traverse_controls(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editor_visible()
+            || (self.tab == Tab::Music && self.music_ui.editing.is_some()
+                && self.music_ui.text.read(cx).composition_pending())
             || !self.editor_unobstructed()
             || self.editor.capture
             || self.editor.camera_drag.is_some()
@@ -627,6 +659,11 @@ impl StudioApp {
             w.focus_prev(cx);
         } else {
             w.focus_next(cx);
+        }
+        if self.tab == Tab::Music && self.music_ui.focus.is_focused(w)
+            && self.editor.windows.main == Some(w.window_handle())
+        {
+            self.editor.dock.scene_focus = false;
         }
         cx.notify();
     }
@@ -762,7 +799,11 @@ impl StudioApp {
         }
         let music =
             self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w);
-        if matches!(cmd, Command::MusicMute | Command::MusicSolo) && !music {
+        if music && (ev.prefer_character_input || !w.is_window_active()
+            || self.editor.windows.main != Some(w.window_handle())) {
+            return;
+        }
+        if matches!(cmd, Command::MusicMute | Command::MusicSolo | Command::MusicLayer(_)) && !music {
             return;
         }
         let preview = matches!(self.tab, Tab::Cutscenes | Tab::Review)
@@ -839,7 +880,8 @@ impl StudioApp {
             return;
         }
         cx.stop_propagation();
-        if !ev.is_held || ((music || project) && matches!(cmd, Command::Branch(_) | Command::Row(_))) {
+        if !ev.is_held || ((music || project) && matches!(cmd, Command::Branch(_) | Command::Row(_)))
+            || (music && matches!(cmd, Command::MusicLayer(_))) {
             self.editor_action(&EditorAction(cmd), w, cx);
         }
     }
@@ -895,6 +937,18 @@ impl StudioApp {
         if self.editor.delete_review.is_some() { return; }
         if cmd == Command::ReviewDelete {
             self.review_object_delete(cx);
+            return;
+        }
+        // The palette dispatches directly here. Music commands never release a
+        // captured Game or cancel a gesture in a different tool.
+        if matches!(cmd, Command::MusicMute | Command::MusicSolo | Command::MusicLayer(_))
+            || self.tab == Tab::Music && !self.editor.dock.scene_focus
+                && matches!(cmd, Command::PreviewPlayback | Command::Row(_) | Command::Branch(_))
+        {
+            if self.music_shortcuts_ready() {
+                self.music_preview_command(cmd, cx);
+                cx.notify();
+            }
             return;
         }
         // The palette also dispatches here. Never release captured Game input
@@ -1212,15 +1266,6 @@ impl StudioApp {
                 e.navigate_asset(cmd,cx);
             }
             Command::PreviewPlayback if self.tab==Tab::Home && e.project_focused()=>e.project.play(cx),
-            Command::PreviewPlayback
-            | Command::Branch(_)
-            | Command::Row(_)
-            | Command::MusicMute
-            | Command::MusicSolo
-                if self.tab == Tab::Music && !e.legacy && !e.dock.scene_focus =>
-            {
-                self.music_preview_command(cmd, cx)
-            }
             Command::PreviewPlayback | Command::Branch(_) | Command::Row(_)
                 if self.tab == Tab::Cutscenes && !e.legacy && !e.dock.scene_focus =>
             {
