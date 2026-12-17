@@ -13,6 +13,10 @@ pub(super) struct Sample {
 }
 
 impl Sample {
+    fn rgba(self) -> String {
+        format!("#{:06X}{:02X}", self.rgb, self.alpha)
+    }
+
     pub(super) fn label(self) -> String {
         let kind = self.kind;
         format!(
@@ -69,6 +73,10 @@ impl Browser {
     }
 
     pub(super) fn pixel(&self, area: (f32, f32)) -> Option<Sample> {
+        self.samples(area, false).map(|(shown, _)| shown)
+    }
+
+    fn samples(&self, area: (f32, f32), paired: bool) -> Option<(Sample, Option<Sample>)> {
         let (u, v) = self.probe?;
         let (left, top) = self.origin.get();
         let cursor = (u - left, v - top);
@@ -76,20 +84,115 @@ impl Browser {
         let photo = loaded.photo.as_ref()?;
         let reference = self.reference_photo(photo);
         let review = loaded.comparison.is_some();
-        let (shown, side) = match reference {
-            Some(r) if cursor.0 < self.split * area.0 => (r, if review { "Current" } else { "A" }),
-            Some(_) => (photo, if review { "Proposed" } else { "B" }),
-            None => (photo, if review { "Proposed" } else { "Pixel" }),
+        let first = if review { "Current" } else { "A" };
+        let last = if review { "Proposed" } else { "B" };
+        let (shown, side, other) = match reference {
+            Some(r) if cursor.0 < self.split * area.0 => (r, first, Some((photo, last))),
+            Some(r) => (photo, last, Some((r, first))),
+            None => (photo, if review { last } else { "Pixel" }, None),
         };
-        pixel_at(
-            shown,
-            side,
-            area,
-            self.zoom,
-            self.offset,
-            self.repeat_for(photo),
-            cursor,
-        )
+        let mode = self.repeat_for(photo);
+        let read = |p, name| pixel_at(p, name, area, self.zoom, self.offset, mode, cursor);
+        let visible = read(shown, side)?;
+        // Compare the same point on matching still images, even when their
+        // resolutions differ. Each buffer supplies its own decoded coordinates.
+        let opposite = other
+            .filter(|_| paired && self.tile_issue(photo).is_none())
+            .and_then(|(p, name)| read(p, name));
+        Some((visible, opposite))
+    }
+
+    pub(super) fn pick_sources(&self) -> Option<(gpui::ImageId, Option<gpui::ImageId>)> {
+        let photo = self.loaded.as_ref()?.photo.as_ref()?;
+        matches!(photo.source, PixelSource::Image).then(|| {
+            (
+                photo.image.id,
+                self.reference_photo(photo).map(|r| r.image.id),
+            )
+        })
+    }
+
+    pub(super) fn pick_pixel(
+        &mut self,
+        painted: (gpui::ImageId, Option<gpui::ImageId>),
+        area: (f32, f32),
+        position: (f32, f32),
+    ) {
+        if self.pick_sources() != Some(painted) {
+            return;
+        }
+        self.drag = None;
+        self.probe = Some(position);
+        self.picked = self.samples(area, true).map(|(shown, other)| Pick {
+            ticket: Arc::new(()),
+            samples: [Some(shown), other],
+            copied: None,
+        });
+    }
+
+    fn pick_action(&mut self, ticket: &Arc<()>, index: Option<usize>) -> Option<String> {
+        let pick = self.picked.as_mut()?;
+        if !Arc::ptr_eq(ticket, &pick.ticket) {
+            return None;
+        }
+        let Some(i) = index else {
+            self.picked = None;
+            return None;
+        };
+        let sample = pick.samples.get(i).copied().flatten()?;
+        pick.copied = Some(i);
+        Some(sample.rgba())
+    }
+}
+
+// A pin holds at most two colors. It never keeps a decoded image alive.
+pub(super) struct Pick {
+    ticket: Arc<()>,
+    samples: [Option<Sample>; 2],
+    copied: Option<usize>,
+}
+
+impl Pick {
+    pub(super) fn controls(&self, cx: &mut Context<StudioApp>) -> Div {
+        use crate::app::perf::tip;
+        let ticket = self.ticket.clone();
+        let clear = tool("pixel-clear", "×", false)
+            .flex_none()
+            .tooltip(tip("Unpin color and return to hover sampling"))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let _ = s.editor.outputs.pick_action(&ticket, None);
+                cx.notify();
+            }));
+        let mut chips = row().id("pinned-colors").flex_1().overflow_x_scroll();
+        for (i, value) in self.samples.iter().enumerate() {
+            let Some(sample) = *value else { continue };
+            let ticket = self.ticket.clone();
+            let copied = self.copied == Some(i);
+            let verb = if copied { "✓" } else { "Copy" };
+            let title = format!("{verb} {}{} {}", sample.side, sample.kind, sample.rgba());
+            let id = if i == 0 {
+                "pixel-visible"
+            } else {
+                "pixel-paired"
+            };
+            chips = chips.child(
+                tool(id, title, copied)
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(sample.swatch())
+                    .tooltip(tip(format!("{} · Copy as #RRGGBBAA", sample.label())))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.tab != Tab::Review || !s.editor_visible() || !s.editor_unobstructed() {
+                            return;
+                        }
+                        if let Some(text) = s.editor.outputs.pick_action(&ticket, Some(i)) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        row().flex_1().child(clear).child(chips)
     }
 }
 
@@ -266,12 +369,10 @@ mod tests {
         p
     }
 
-    #[test]
-    fn repeated_wipe_samples_matching_uvs_at_each_resolution_even_after_pan_and_zoom() {
+    fn paired_stills(p: &Photo) -> Browser {
         let mut b = Browser::default();
         b.reset();
         b.reference = Some(image());
-        let p = large_image();
         b.loaded = Some(Loaded {
             comparison: None,
             path: "image.png".into(),
@@ -284,6 +385,146 @@ mod tests {
             text: None,
             caption: None,
         });
+        b
+    }
+
+    #[test]
+    fn pin_readout_keeps_both_decoded_coordinates_and_unmodified_alpha_until_replaced() {
+        let p = large_image();
+        let mut b = paired_stills(&p);
+        let painted = b.pick_sources().unwrap();
+        b.origin.set((31., 17.));
+        b.zoom = 1.5;
+        b.offset = (5., -3.);
+        b.select_repeat(Repeat::Three);
+        b.pick_pixel(painted, (120., 120.), (31. + 23., 17. + 63.));
+        b.probe = None; // Move off the preview and onto a copy button.
+        let pin = b.picked.as_ref().unwrap();
+        assert_eq!(
+            pin.samples[0].unwrap().label(),
+            "A  ·  1, 0  ·  #090807  ·  A 144"
+        );
+        assert_eq!(
+            pin.samples[1].unwrap().label(),
+            "B  ·  3, 1  ·  #03010B  ·  A 193"
+        );
+        let first = pin.ticket.clone();
+        assert_eq!(b.pick_action(&first, Some(0)).as_deref(), Some("#09080790"));
+        assert_eq!(b.pick_action(&first, Some(1)).as_deref(), Some("#03010BC1"));
+        assert!(b.pick_action(&first, Some(2)).is_none());
+
+        b.pick_pixel(painted, (120., 120.), (31. + 83., 17. + 63.));
+        let second = b.picked.as_ref().unwrap().ticket.clone();
+        assert!(b.pick_action(&first, Some(0)).is_none());
+        assert!(b.pick_action(&first, None).is_none());
+        assert_eq!(
+            b.pick_action(&second, Some(0)).as_deref(),
+            Some("#03010BC1")
+        );
+        assert!(b.pick_action(&second, None).is_none());
+        assert!(b.picked.is_none());
+        assert_eq!(b.loaded.as_ref().unwrap().sha, "unchanged");
+    }
+
+    #[test]
+    fn pinned_review_reads_the_role_destination_and_proposal_without_changing_either() {
+        use studio_core::{db::Db, review::sha256_file};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let rel = "_Staging/pier/sprites/coin.png";
+        let current = root.join("Assets/_Project/Art/Sprites/pier/coin.png");
+        let proposed = root.join(rel);
+        for (path, color) in [(&current, [2, 3, 4, 15]), (&proposed, [9, 8, 7, 254])] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbaImage::from_pixel(2, 1, image::Rgba(color))
+                .save(path)
+                .unwrap();
+        }
+        let hashes = || {
+            (
+                sha256_file(&current).unwrap(),
+                sha256_file(&proposed).unwrap(),
+            )
+        };
+        let before = hashes();
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .insert_review_item(
+                "pier",
+                Some("coin"),
+                AssetKind::Sprite,
+                Role::UiDesign2d,
+                &root,
+                rel,
+                &json!({}),
+                true,
+                "",
+                &[],
+                &before.1,
+            )
+            .unwrap();
+        let item = Item {
+            root,
+            rel: rel.into(),
+            source: "Review",
+            review: db.review_item(id).unwrap().map(Box::new),
+        };
+        let mut b = Browser::default();
+        b.reset();
+        b.reference = Some(image()); // An unrelated manual pin must never supply Current.
+        b.loaded = Some(inspect(&item).unwrap());
+        let painted = b.pick_sources().unwrap();
+        b.pick_pixel(painted, (100., 100.), (75., 50.));
+        let pin = b.picked.as_ref().unwrap();
+        assert_eq!(pin.samples[0].unwrap().compact(), "Proposed #090807 A254");
+        assert_eq!(pin.samples[1].unwrap().compact(), "Current #020304 A15");
+        let ticket = pin.ticket.clone();
+        assert_eq!(
+            b.pick_action(&ticket, Some(1)).as_deref(),
+            Some("#0203040F")
+        );
+        assert_eq!(hashes(), before);
+        assert_eq!(
+            db.review_item(id).unwrap().unwrap().status,
+            ReviewStatus::Pending
+        );
+    }
+
+    #[test]
+    fn pin_skips_stale_images_letterboxing_and_unmatched_pair_geometry() {
+        let mut p = large_image();
+        p.width = 8;
+        let mut b = paired_stills(&p);
+        let area = (120., 120.);
+        let old = b.pick_sources().unwrap();
+        b.reference = Some(image()); // Looks identical, but different decoded bytes may be displayed.
+        b.pick_pixel(old, area, (30., 60.));
+        assert!(b.picked.is_none());
+        let current = b.pick_sources().unwrap();
+        b.pick_pixel(current, area, (30., 2.));
+        assert!(b.picked.is_none());
+        b.pick_pixel(current, area, (30., 60.));
+        let pin = b.picked.as_ref().unwrap();
+        assert_eq!(pin.samples[0].unwrap().rgba(), "#12345600");
+        assert!(pin.samples[1].is_none());
+        let ticket = pin.ticket.clone();
+        b.pick_pixel(current, area, (30., 2.));
+        assert!(b.picked.is_none());
+        assert!(b.pick_action(&ticket, Some(0)).is_none());
+        b.split = 0.;
+        b.pick_pixel(current, area, (30., 60.));
+        let visible = b.picked.as_ref().unwrap().samples[0].unwrap();
+        assert_eq!((visible.side, visible.kind), ("B", " preview"));
+        b.reset();
+        assert!(b.picked.is_none());
+        b.loaded.as_mut().unwrap().photo.as_mut().unwrap().source = PixelSource::Animation;
+        assert!(b.pick_sources().is_none());
+    }
+
+    #[test]
+    fn repeated_wipe_samples_matching_uvs_at_each_resolution_even_after_pan_and_zoom() {
+        let p = large_image();
+        let mut b = paired_stills(&p);
         b.origin.set((31., 17.));
         b.zoom = 1.5;
         b.offset = (5., -3.);

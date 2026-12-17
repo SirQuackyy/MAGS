@@ -47,7 +47,7 @@ impl Repeat {
 }
 
 impl Browser {
-    fn tile_issue(&self, p: &Photo) -> Option<&'static str> {
+    pub(super) fn tile_issue(&self, p: &Photo) -> Option<&'static str> {
         if !matches!(p.source, PixelSource::Image) {
             return Some("Only still images can be tiled.");
         }

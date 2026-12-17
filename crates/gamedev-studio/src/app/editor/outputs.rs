@@ -533,6 +533,7 @@ pub(super) struct Browser {
     drag: Option<(f32, f32, bool)>,
     origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     probe: Option<(f32, f32)>,
+    picked: Option<probe::Pick>,
     show_details: bool,
     background: usize,
     filter: usize,
@@ -598,6 +599,7 @@ impl Browser {
             .map(|it| it.name())
     }
     fn reset(&mut self) {
+        self.picked = None;
         self.probe = None;
         self.zoom = 1.;
         self.offset = (0., 0.);
@@ -605,6 +607,7 @@ impl Browser {
         self.drag = None;
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
+        self.picked = None;
         self.probe = None;
         if let Some(viewer) = self.viewer.take() {
             viewer.update(cx, |p, cx| p.clear(cx))
@@ -1198,13 +1201,18 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
         );
     }
     let comparing = compare.is_some() && b.split > 0. && b.split < 1.;
+    let still = b.pick_sources();
     div().w(px(w)).h(px(h)).flex_none().child(
         stage
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
                     let b = &mut s.editor.outputs;
-                    if ev.click_count == 2 {
+                    if let Some(images) = still.filter(|_| ev.modifiers == gpui::Modifiers::shift()) {
+                        let point = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        b.pick_pixel(images, (w, h), point);
+                        cx.stop_propagation();
+                    } else if ev.click_count == 2 {
                         b.reset()
                     } else {
                         let x = f32::from(ev.position.x);
@@ -1226,6 +1234,9 @@ fn photographic(b: &Browser, p: &Photo, w: f32, h: f32, cx: &mut Context<StudioA
                 let b = &mut s.editor.outputs;
                 if ev.pressed_button != Some(MouseButton::Left) {
                     b.drag = None;
+                    if b.picked.is_some() {
+                        return;
+                    }
                     let before = b.pixel((w, h));
                     b.probe = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     let after = b.pixel((w, h));
@@ -1981,6 +1992,7 @@ impl StudioApp {
                     .on_click(cx.listener(|s, _, _, cx| {
                         let b = &mut s.editor.outputs;
                         let current = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+                        b.picked = None;
                         if let Some(old) = b.reference.take() {
                             if !current.is_some_and(|p| Arc::ptr_eq(&p.image, &old.image))
                                 && !b.loaded.as_ref().is_some_and(|l| {
@@ -2136,7 +2148,9 @@ impl StudioApp {
             "Preview only   ·   No project changes"
         };
         let mut footer = row().h(px(33.)).flex_none();
-        if let Some(l) = b.loaded.as_ref().filter(|l| compact && l.sequence.len() > 1) {
+        if let Some(pick) = &b.picked {
+            footer = footer.px_1().child(pick.controls(cx));
+        } else if let Some(l) = b.loaded.as_ref().filter(|l| compact && l.sequence.len() > 1) {
             // The compact Inspector shares a slot with Files. Transport must
             // remain reachable from the canvas whichever side tab is open.
             let n = l.sequence.len();
@@ -2160,7 +2174,14 @@ impl StudioApp {
         } else if let Some(sample) = b.pixel((w, h)) {
             footer = footer.px_3().gap_2()
                 .child(sample.swatch())
-                .child(label(sample.label()).min_w_0().truncate());
+                .child(label(sample.label()).min_w_0().truncate())
+                .when(w >= 370. && photo.is_some_and(|p| matches!(p.source, PixelSource::Image)), |d| {
+                    d.child(div().flex_1()).child(label("Shift-click to pin").flex_none())
+                });
+        } else if photo.is_some_and(|p| matches!(p.source, PixelSource::Image)) {
+            let pin = if w < 210. { "Shift-click to pin" } else { "Shift-click to pin RGBA" };
+            footer = footer.px_2().child(label(pin).flex_none())
+                .child(label(format!(" · {hint}")).min_w_0().truncate());
         } else {
             footer = footer.px_3().child(label(hint).truncate());
         }
