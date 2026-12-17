@@ -3,14 +3,13 @@
 //! sends a request, starts Codex, attaches Unity or applies an edit.
 use super::*;
 use crate::app::{editor::shortcuts::Command, nav::meta};
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{ensure, Context as _, Result};
 use gpui::{
     AppContext, AsyncApp, Div, EntityInputHandler, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PlatformInput, Stateful, WeakEntity,
 };
 use serde_json::json;
 use std::{
-    fs,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -441,7 +440,7 @@ impl Lab<'_> {
         cx: &mut AsyncApp,
         f: &Fixture,
         field: &Entity<TextInput>,
-        value: &str,
+        value: &'static str,
     ) -> Result<()> {
         ensure!(self.this.update(cx, |s, _| owns(s, f)
             && s.chat_ui.input.as_ref() == Some(field)
