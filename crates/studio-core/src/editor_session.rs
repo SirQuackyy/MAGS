@@ -228,7 +228,7 @@ impl EditorSession {
             ..Default::default()
         };
         let start = Instant::now();
-        let reply = self.bridge.call_live(name, args, &opts).await?;
+        let reply = self.bridge.call_interactive(name, args, &opts).await?;
         tracing::info!(id=%reply.id,command=name,editor_ms=reply.duration_ms,elapsed_ms=start.elapsed().as_millis() as u64,ok=reply.ok,"Interactive Unity reply");
         let value = reply.into_result()?;
         if let Some(probe) = probe {

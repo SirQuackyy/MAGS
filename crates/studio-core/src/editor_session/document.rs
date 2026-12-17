@@ -136,7 +136,7 @@ impl EditorSession {
         };
         let receipt = self
             .bridge
-            .call_live("editor_objects", request, &opts)
+            .call_interactive("editor_objects", request, &opts)
             .await
             .and_then(|reply| reply.into_result());
         // Even if the reply is lost, seek fresh status. Never infer success from it.

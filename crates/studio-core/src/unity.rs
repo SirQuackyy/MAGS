@@ -359,6 +359,17 @@ impl UnityBridge {
     /// Run the final source check after any lease wait and before publication.
     pub(crate) async fn call_live_checked<F: FnOnce() -> Result<()> + Send>(&self,
         command: &str, args: Value, opts: &CallOptions, check: F) -> Result<BridgeResponse> {
+        self.send_live(command, args, opts, check, false).await
+    }
+
+    /// Every desktop session shares the same write barrier, including panels
+    /// with independent Tokio tasks and no connection-history subscriber.
+    pub(crate) async fn call_interactive(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.send_live(command, args, opts, || Ok(()), true).await
+    }
+
+    async fn send_live<F: FnOnce() -> Result<()> + Send>(&self,
+        command: &str, args: Value, opts: &CallOptions, check: F, interactive: bool) -> Result<BridgeResponse> {
         let lease=workers::WarmLease::reserve(self,command,opts.timeout).await?;
         let mb = self.mailbox();
         let inbox = mb.join("inbox");
@@ -380,7 +391,11 @@ impl UnityBridge {
         }
         let bytes = serde_json::to_vec(&Self::request_json(&id, command, &args, opts))?;
         check()?;
-        let ticket=receipt::Ticket::begin(&mb,command,&args,&id)?;
+        let ticket = if interactive {
+            receipt::Ticket::begin(&mb, command, &args, &id)?
+        } else {
+            None
+        };
         let pending=inbox.join(format!("{id}.json"));
         if let Err(error)=atomic_write(&pending, &bytes) {
             if let Some(ticket)=ticket { ticket.finish()?; }

@@ -10,7 +10,9 @@ const WAIT: &str =
 
 fn guarded(command: &str, args: &Value) -> bool {
     match command {
-        "run_tests" | "build_scene_order" => true,
+        "ping" | "console" | "scene_graph" | "screenshot" | "build_preflight" | "viewport_open"
+        | "viewport_close" => false,
+        "lighting_study" => args["op"] != "compare",
         "play_mode" => args["action"] != "status",
         "editor_objects" => match args["action"].as_str() {
             Some(
@@ -24,7 +26,8 @@ fn guarded(command: &str, args: &Value) -> bool {
             ),
             _ => true,
         },
-        _ => false,
+        // New interactive commands must opt in to bypassing the write barrier.
+        _ => true,
     }
 }
 
@@ -58,7 +61,7 @@ fn outstanding(dir: &Path) -> Result<Vec<PathBuf>> {
 
 impl Ticket {
     pub(crate) fn begin(mb: &Path, command: &str, args: &Value, id: &str) -> Result<Option<Self>> {
-        if !active() || !guarded(command, args) {
+        if !guarded(command, args) {
             return Ok(None);
         }
         let dir = folder(mb)?;
@@ -142,6 +145,70 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scope_covers_new_writes_while_diagnostic_reads_stay_available() {
+        for (name, args) in [
+            ("lighting_study", json!({"op":"compare"})),
+            ("editor_objects", json!({"action":"assetPlan"})),
+            ("editor_objects", json!({"action":"inspect","op":"fields"})),
+            ("play_mode", json!({"action":"status"})),
+            ("viewport_open", json!({})),
+            ("build_preflight", json!({})),
+            ("console", json!({})),
+        ] {
+            assert!(!guarded(name, &args), "{name} {args}");
+        }
+        for (name, args) in [
+            ("future_mutation", json!({})),
+            ("lighting_study", json!({"op":"restore"})),
+            ("editor_objects", json!({"action":"inspect","op":"remove"})),
+            ("editor_objects", json!({"action":"openScene"})),
+            ("editor_objects", json!({"action":"saveAs"})),
+            ("play_mode", json!({"action":"step"})),
+            ("run_tests", json!({})),
+        ] {
+            assert!(guarded(name, &args), "{name} {args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unobserved_panel_cannot_publish_over_an_unconfirmed_scene_write() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().canonicalize().unwrap();
+        let session = EditorSession {
+            bridge: UnityBridge::new(&project, None),
+            pid: 71,
+            epoch: Some("shown".into()),
+            version: "fixture".into(),
+            commands: ["editor_objects", "lighting_study", "build_scene_order"]
+                .map(String::from)
+                .into_iter()
+                .collect(),
+            stream_owner: String::new(),
+        };
+        let mb = session.bridge.mailbox();
+        fs::create_dir_all(&mb).unwrap();
+        let pulse = json!({"protocol":PROTOCOL,"pid":71,"unityVersion":"fixture",
+            "projectPath":project, "utcMs":crate::db::now_ms()});
+        fs::write(mb.join("heartbeat.json"), pulse.to_string()).unwrap();
+        let id = uuid::Uuid::now_v7().to_string();
+        assert!(!active());
+        let original = Ticket::begin(&mb, "editor_objects", &json!({"action":"commit"}), &id)
+            .unwrap()
+            .unwrap();
+        drop(original);
+        for (name, args) in [
+            ("editor_objects", json!({"action":"assetMove"})),
+            ("lighting_study", json!({"op":"apply"})),
+            ("build_scene_order", json!({})),
+        ] {
+            let failure = session.request(name, args).await.unwrap_err();
+            assert_eq!(failure.to_string(), WAIT);
+            assert_eq!(fs::read_dir(mb.join("inbox")).unwrap().count(), 0);
+            assert_eq!(outstanding(&folder(&mb).unwrap()).unwrap().len(), 1);
+        }
+    }
+
     #[tokio::test]
     async fn reconnect_requires_a_matching_terminal_receipt_and_never_republishes() {
         let root = tempfile::tempdir().unwrap();
