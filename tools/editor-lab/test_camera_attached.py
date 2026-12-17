@@ -56,6 +56,27 @@ class CameraFixture(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.verify(self.root, 87, cue=False)
 
+    def test_curve_fixture_binds_a_moving_shot_without_reusing_the_xyz_ticket(self):
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root, cue=True, curve=True)
+        self.assertFalse((self.root/fixture.RECORD).exists())
+        ticket = fixture.prepare(self.root, curve=True)
+        record = self.root / fixture.RECORD
+        intent = json.loads((record/"prepared.json").read_text())
+        self.assertTrue(intent["curve"] and not intent["cue"])
+        self.assertEqual(ticket, intent["ticket"])
+        self.assertEqual((self.root/fixture.DOCUMENT).read_bytes(), fixture.CURVE_SOURCE)
+        self.assertEqual((record/"request.json").read_text(), fixture.request(curve=True))
+        plan = json.loads(fixture.request(curve=True))
+        self.assertEqual(plan["plan"]["shots"][0]["camera"]["keys"], driver.keys(3))
+        self.assertNotEqual(plan["planSha256"], json.loads(fixture.request())["planSha256"])
+        code = (self.root/fixture.INSTALL).read_text()
+        for token in (plan["planSha256"], actor.encoded_hash(fixture.request(curve=True))):
+            self.assertIn(token, code)
+        self.assertEqual(driver.CURVE_SAVED.replace(b'camera_interpolation = "hold"\n',b''), fixture.CURVE_SOURCE)
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root, 87)
+
     def test_closed_independent_clone_and_exclusive_destinations(self):
         for rel in [".git", "Temp/UnityLockfile", fixture.DOCUMENT, fixture.RECORD, fixture.SCENE,
                     fixture.FOLDER, fixture.FOLDER + ".meta", fixture.INSTALL, fixture.INSTALL + ".meta"]:
@@ -175,16 +196,16 @@ class CameraFixture(unittest.TestCase):
 
 class CameraTrace(unittest.TestCase):
     @staticmethod
-    def trace(cue=False):
+    def trace(cue=False, curve=False):
         lines = ["untrusted /secret/place"]
-        for step, action in (driver.CUE_STEPS if cue else driver.STEPS):
+        for step, action in (driver.CUE_STEPS if cue else driver.CURVE_STEPS if curve else driver.STEPS):
             hit = dict(step=step, key=action) if isinstance(action,str) else dict(
                 step=step, slot=action, x=50, y=40, viewport=[0,0,100,80])
             lines.append("MAGS_CAMERA_READ_INPUT " + json.dumps(hit))
-            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_cue if cue else driver.expected)(step, "a"*64, "b"*64)))
+            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_cue if cue else driver.expected_curve if curve else driver.expected)(step, "a"*64, "b"*64)))
         return "\n".join([*lines, "MAGS_CAMERA_READ_DONE", ""])
 
-    def run_trace(self, trace, early=False, cue=False):
+    def run_trace(self, trace, early=False, cue=False, curve=False):
         advanced = []
         saved = []
         log = io.StringIO()
@@ -199,8 +220,8 @@ class CameraTrace(unittest.TestCase):
             self.assertFalse(saved)
             self.assertIn('"step": "blocked-save"', log.getvalue())
             advanced.append(True)
-        before, after = (fixture.CUE_SOURCE, driver.CUE_SAVED) if cue else (fixture.SOURCE, driver.SAVED)
-        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue)
+        before, after = driver.documents(cue, curve)
+        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue, curve=curve)
         self.assertNotIn("secret",log.getvalue())
         self.assertEqual(saved,[True])
         return result
@@ -223,6 +244,28 @@ class CameraTrace(unittest.TestCase):
             self.run_trace(trace, early=True, cue=True)
         with self.assertRaises(driver.Refusal):
             self.run_trace(self.trace(), cue=True)
+
+    def test_curve_trace_gates_equal_xyz_real_preview_and_stale_curve(self):
+        trace = self.trace(curve=True)
+        result = self.run_trace(trace, curve=True)
+        self.assertEqual((result["observations"],result["clicks"],result["observedSaves"]), (12,8,1))
+        for old, new in [
+            ('"reviewMode": "linear"', '"reviewMode": "auto"'),
+            ('"proofMode": "hold"', '"proofMode": "linear"'),
+            ('"draftMode": "hold"', '"draftMode": "auto"'),
+            ('"planMode": "hold"', '"planMode": "linear"'),
+            ('"midpoint": [3.0, 3.0, 10.0]', '"midpoint": [2.5, 3.5, 10.5]'),
+            ('"keyChanges": 0', '"keyChanges": 1'), ('"stale": true', '"stale": false'),
+            ('"redo": 1', '"redo": 0'), ('"undo": 1', '"undo": 2'),
+            ('3.0, 3.0, 10.0', '1.0, 3.0, 10.0'), ("b"*64, "a"*64),
+        ]:
+            self.assertIn(old, trace)
+            with self.subTest(old=old), self.assertRaises(driver.Refusal):
+                self.run_trace(trace.replace(old, new, 1),curve=True)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(trace, early=True, curve=True)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(self.trace(), curve=True)
 
     def test_thirteen_states_one_import_and_no_save_in_comparison(self):
         result = self.run_trace(self.trace())

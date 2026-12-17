@@ -30,6 +30,8 @@ public static class MagsCameraFixture
     const string Request = "960ad1c06c344702df0e6940865a5ed536b0e6318de2f5532300ad5b4c3a8fa2";
     const string CuePlan = "757ead41718e9ad9a1f1717524b142e8d99526a493787b3adca9febbbb4f4b76";
     const string CueRequest = "4705969d48c3ff940c077cd23f2b5d2b5cd5c3201a131a192950a56b4df7fe3a";
+    const string CurvePlan = "bd52fbe58966a2bd9a4493e9d8e5ce4065aec92f19393ff2a05cee6d7c2f0f49";
+    const string CurveRequest = "2e6b6412bc0996776d4ccc4132f76c699f5cc63bc67350ab832fa70cfe47d722";
     static readonly string[] Inputs = {
         ".mags-disposable", ".mags-timeline-issued", "Assets/Editor/PierLab.cs", North, North + ".meta",
         Timeline, Timeline + ".meta", "Design/cutscenes/MagsPierCues.toml", "Assets/MagsPierCues/Bell.wav",
@@ -44,14 +46,15 @@ public static class MagsCameraFixture
     {
         public string ticket = null, rootHash = null, script = null, request = null, document = null;
         public string[] hashes = null;
-        public bool cue = false;
+        public bool cue = false, curve = false;
     }
 
     [Serializable]
     sealed class Receipt
     {
         public string ticket, sceneHash, timelineHash, timelineMeta, plan;
-        public int pid, firstX, voiceMillis, markerMillis;
+        public int pid, firstX, voiceMillis, markerMillis, checkedAxes;
+        public string curveMode;
         public bool clean, artistTrack;
     }
 
@@ -97,7 +100,8 @@ public static class MagsCameraFixture
 
     static void CheckInputs(Intent intent)
     {
-        string requestHash = intent.cue ? CueRequest : Request;
+        Need(!(intent.cue && intent.curve), "ambiguous replay mode");
+        string requestHash = intent.cue ? CueRequest : intent.curve ? CurveRequest : Request;
         Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
             Hash(Script) == intent.script && Hash(Record + "/request.json") == requestHash &&
             intent.request == requestHash && Hash(Document) == intent.document && File.ReadAllText(".mags-timeline-issued") == Plan,
@@ -156,7 +160,7 @@ public static class MagsCameraFixture
         var result = build.Invoke(null, new[] { args });
         string Field(string key) => result.GetType().GetProperty("Item", new[] { typeof(string) })
             .GetValue(result, new object[] { key }).ToString();
-        Need(Field("timeline") == Playable && Field("planSha256") == (intent.cue ? CuePlan : DigestPlan) &&
+        Need(Field("timeline") == Playable && Field("planSha256") == (intent.cue ? CuePlan : intent.curve ? CurvePlan : DigestPlan) &&
             bool.Parse(Field("planVerified")) && bool.Parse(Field("saved")), "wrong or unverified build");
         var first = Change(intent, false);
         Create(Record + "/ready.json", JsonUtility.ToJson(first));
@@ -243,6 +247,40 @@ public static class MagsCameraFixture
         EditorApplication.update += Close;
     }
 
+    // Edit the position transition only. Use the actual Editor tangent
+    // commands, independently of the bridge's builder or classification.
+    static void Curves(AnimationClip clip, bool hold, bool edit)
+    {
+        var mode = hold ? AnimationUtility.TangentMode.Constant : AnimationUtility.TangentMode.Linear;
+        void CheckAxis(string axis, float start, float end)
+        {
+            var binding = EditorCurveBinding.FloatCurve("Rig", typeof(Transform), "m_LocalPosition." + axis);
+            var c = AnimationUtility.GetEditorCurve(clip, binding);
+            Need(c != null && c.length == 2 && c[0].time == 0 && c[1].time == 2 &&
+                c[0].value == start && c[1].value == end, "camera key moved or changed");
+            if (edit)
+            {
+                if (hold) Need(c.Evaluate(1) == (start + end) * .5f, "expected the earlier linear curve");
+                for (int i = 0; i < 2; i++)
+                {
+                    AnimationUtility.SetKeyBroken(c, i, true);
+                    AnimationUtility.SetKeyLeftTangentMode(c, i, mode);
+                    AnimationUtility.SetKeyRightTangentMode(c, i, mode);
+                }
+                AnimationUtility.SetEditorCurve(clip, binding, c);
+            }
+            else
+            {
+                Need(AnimationUtility.GetKeyRightTangentMode(c, 0) == mode &&
+                    AnimationUtility.GetKeyLeftTangentMode(c, 1) == mode &&
+                    c.Evaluate(1) == (hold ? start : (start + end) * .5f), "wrong saved position curve");
+            }
+        }
+        CheckAxis("x", 7, 6);
+        CheckAxis("y", 4, 5);
+        CheckAxis("z", 8, 9);
+    }
+
     static Receipt Change(Intent intent, bool second)
     {
         CheckInputs(intent);
@@ -290,6 +328,11 @@ public static class MagsCameraFixture
             voiceMillis = (int)Math.Round(voice.start * 1000);
             markerMillis = (int)Math.Round(marker.time * 1000);
         }
+        else if (intent.curve)
+        {
+            Curves(clip, second, true);
+            EditorUtility.SetDirty(clip);
+        }
         else
         {
             void Axis(string axis, float a, float b) => AnimationUtility.SetEditorCurve(clip,
@@ -305,15 +348,17 @@ public static class MagsCameraFixture
         }
         EditorUtility.SetDirty(timeline);
         AssetDatabase.SaveAssetIfDirty(timeline);
+        if (intent.curve) Curves(clip, second, false);
         var lane = timeline.GetRootTracks().Single(t => t.name == "Artist lane").GetClips().Single();
         Need(!scene.isDirty && !EditorUtility.IsDirty(clip) && !EditorUtility.IsDirty(timeline) &&
             Hash(Playable + ".meta") == meta && Math.Abs(lane.start - .25) < 1e-6 &&
             Math.Abs(lane.duration - .8) < 1e-6, "artist track, scene, save or metadata mismatch");
         CheckInputs(intent);
         return new Receipt { ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
-            firstX = intent.cue ? 0 : second ? 3 : 1, voiceMillis = voiceMillis, markerMillis = markerMillis,
+            firstX = intent.cue ? 0 : intent.curve || second ? 3 : 1, voiceMillis = voiceMillis, markerMillis = markerMillis,
+            curveMode = !intent.curve ? "" : second ? "hold" : "linear", checkedAxes = intent.curve ? 3 : 0,
             clean = true, artistTrack = true, sceneHash = Hash(ScenePath),
-            timelineHash = Hash(Playable), timelineMeta = meta, plan = intent.cue ? CuePlan : DigestPlan };
+            timelineHash = Hash(Playable), timelineMeta = meta, plan = intent.cue ? CuePlan : intent.curve ? CurvePlan : DigestPlan };
     }
 }
 #endif
