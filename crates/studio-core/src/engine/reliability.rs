@@ -135,3 +135,49 @@ impl Studio {
         Ok(())
     }
 }
+
+// Run after startup on the idle poller. An older desktop may have left
+// completed tasks behind a verifier it can never satisfy. Rebuild the
+// candidate through the normal queue, without replaying workers or applying it.
+impl Studio {
+    pub(super) async fn recheck_legacy_verification(self: &Arc<Self>) -> Result<()> {
+        if !self.cfg.read().unity.allow_batch || self.can_automate().is_err()
+            || crate::config::account_migration_held(&self.paths.root)
+            || !self.running.lock().is_empty() || !self.executing.lock().is_empty() {
+            return Ok(());
+        }
+        let ids = self.db.with(|c| {
+            let mut q=c.prepare("SELECT i.id FROM ideas i
+                JOIN meta b ON b.key='merge-blocked:'||i.id
+                WHERE i.gate='approved' AND instr(b.value,'merge-gate violations: Required executable checks: ')>0
+                AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=i.id)
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=i.id AND status!='done')
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,
+                    'main-merge:'||i.id,'main-merge-undone:'||i.id,'discarded:'||i.id,
+                    'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-repair:'||i.id)
+                    OR (key='unity-verifier:'||i.id AND value=?1))
+                ORDER BY i.seq")?;
+            let ids=q.query_map([verification::POLICY],|r| r.get::<_,String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        })?;
+        for id in ids {
+            if qa_hold::require_clear(&self.db.tasks(&id)?).is_err() || self.phone_pin(&id).is_err() {
+                continue;
+            }
+            self.can_automate()?;
+            self.log(Level::Info,"revalidation",format!("{id} · Rechecking Unity after a verifier update. Completed tasks are preserved."));
+            let result=self.clone().check_finished_merge(&id).await;
+            if let Err(e)=result {
+                if !self.draining() && !self.shutting_down.load(Ordering::Acquire)
+                    && !self.db.manually_paused(&id,None)? && !e.to_string().contains("already executing") {
+                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
+                }
+                self.log(Level::Warn,"revalidation",format!("{id} · {e:#}"));
+            }
+            self.wake.notify_waiters();
+            break;
+        }
+        Ok(())
+    }
+}

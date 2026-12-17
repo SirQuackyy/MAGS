@@ -1715,6 +1715,9 @@ private struct MergeCheckRows:View {
                 }
                 if check.state == .blocked {
                     Text(check.gate.suggestion).font(.footnote).foregroundStyle(.secondary)
+                } else if check.gate == .integration && check.state == .warning {
+                    Text("These checks need another runner or device. You can continue. Review the deferred checks in the desktop verification log.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }.accessibilityElement(children:.combine)
         }
@@ -1724,7 +1727,12 @@ private struct MergeCheckRows:View {
         switch check.state {
         case .passed:Label("Passed",systemImage:"checkmark.circle.fill").foregroundStyle(Color.signal)
         case .blocked:Label("Blocked"+extra,systemImage:"xmark.octagon.fill").foregroundStyle(.red)
-        case .warning:Label("Warning"+extra,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .warning:
+            if check.gate == .integration {
+                Label("\(check.count) deferred",systemImage:"clock").foregroundStyle(.orange)
+            } else {
+                Label("Warning"+extra,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
         case .skipped:Label("Skipped",systemImage:"minus.circle").foregroundStyle(.secondary)
         case .unavailable:Label("No result",systemImage:"questionmark.circle").foregroundStyle(.secondary)
         }

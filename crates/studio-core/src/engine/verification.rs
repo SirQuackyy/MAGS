@@ -1,6 +1,8 @@
 //! Run executable contracts against repository objects, never an agent's checkout.
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
+mod suite;
+pub(super) const POLICY: &str = "unity-verified-v4";
 use anyhow::ensure;
 use git2::Repository;
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,7 @@ use std::{
     io::Write,
     process::Stdio,
 };
+pub(super) use suite::{assess as suite, Assessment};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(super) struct Run {
@@ -20,13 +23,26 @@ pub(super) struct Run {
     log: String,
     xml: Option<String>,
     pub(super) result: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) deferred: usize,
+}
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 #[derive(Default)]
 struct Required {
+    external: BTreeSet<String>,
     stages: BTreeSet<String>,
     names: BTreeMap<String, BTreeSet<String>>,
 }
 impl Required {
+    fn compile_summary(&self) -> String {
+        if self.external.is_empty() {
+            "Passed".into()
+        } else {
+            format!("Passed · {} external checks deferred", self.external.len())
+        }
+    }
     fn add(&mut self, k: &str) -> Result<()> {
         match k{
             "changed-files"=>(),
@@ -257,25 +273,6 @@ fn suite_issue(text: &str) -> Option<String> {
     Some(line.chars().filter(|c| !c.is_control()).take(400).collect())
 }
 
-fn suite(text: &str, names: Option<&BTreeSet<String>>) -> Result<String> {
-    let summary = merge_repair::automatic::test_summary(text)
-        .map_err(|e| suite_issue(text).map_or(e, anyhow::Error::msg))?;
-    let doc = roxmltree::Document::parse(text)?;
-    for test in names.into_iter().flatten() {
-        ensure!(
-            doc.descendants().any(|n| n.has_tag_name("test-case")
-                && (["name", "fullname", "methodname"]
-                    .iter()
-                    .any(|k| n.attribute(*k) == Some(test.as_str()))
-                    || test
-                        .rsplit_once('.')
-                        .is_some_and(|(class, method)| n.attribute("classname") == Some(class)
-                            && n.attribute("methodname") == Some(method)))),
-            "Required test '{test}' was not observed in the run"
-        );
-    }
-    Ok(summary)
-}
 impl Studio {
     fn verification_editor(&self, id: &str) -> Result<PathBuf> {
         #[cfg(test)]
@@ -319,6 +316,17 @@ impl Studio {
             }
             if task.is_none() || qa {
                 for t in &bp.test_plan {
+                    // These blueprint scenarios have no direct NUnit binding.
+                    // Keep them visible without pretending a batch run executed them.
+                    if matches!(t.kind.as_str(), "input-replay" | "profiler") {
+                        ensure!(
+                            !t.name.trim().is_empty(),
+                            "Missing external test description"
+                        );
+                        required.external.insert(format!("{} · {}", t.kind, t.name));
+                        required.add("compile")?;
+                        continue;
+                    }
                     required.add(&t.kind)?;
                     ensure!(
                         matches!(t.kind.as_str(), "edit-mode" | "play-mode")
@@ -413,7 +421,7 @@ impl Studio {
         // again under the batch lock. A partial task run can never fill it.
         let key = if task.is_none() {
             let scope = planning::digest(&(
-                "verified-v3",
+                POLICY,
                 id,
                 base,
                 head,
@@ -422,6 +430,7 @@ impl Studio {
                 &self.db.idea(id)?.context("Missing workflow")?.blueprint,
                 &required.stages,
                 &required.names,
+                &required.external,
                 std::env::consts::OS,
                 std::env::consts::ARCH,
                 review::sha256_file(&std::env::current_exe()?)?,
@@ -528,27 +537,52 @@ impl Studio {
                 "Compiler failure or missing log in {}",
                 log.display()
             );
-            let (result, xml) = if key == "compile" {
-                ("Passed".into(), None)
-            } else {
+            let (result, xml, deferred) = if key == "compile" {
                 (
-                    suite(&fs::read_to_string(&xml)?, required.names.get(key)).with_context(
-                        || format!("{stage} verification incomplete. See {}", xml.display()),
-                    )?,
-                    Some(review::sha256_file(&xml)?),
+                    required.compile_summary(),
+                    None,
+                    required.external.iter().cloned().collect::<Vec<_>>(),
+                )
+            } else {
+                let text = fs::read_to_string(&xml)?;
+                let assessed = suite(&text, required.names.get(key)).with_context(|| {
+                    format!("{stage} verification incomplete. See {}", xml.display())
+                })?;
+                (
+                    assessed.summary,
+                    Some(crate::phone_assets::digest(&text)),
+                    assessed.deferred,
                 )
             };
             unchanged(dir.path(), &hashes)?;
             self.log(
-                Level::Info,
+                if deferred.is_empty() {
+                    Level::Info
+                } else {
+                    Level::Warn
+                },
                 "verification",
                 format!("{id} · {stage} · {result}"),
             );
+            for item in deferred.iter().take(12) {
+                self.log(
+                    Level::Warn,
+                    "verification",
+                    format!(
+                        "{id} · Deferred · {}",
+                        item.chars()
+                            .filter(|c| !c.is_control())
+                            .take(380)
+                            .collect::<String>()
+                    ),
+                );
+            }
             runs.push(Run {
                 head: head.into(),
                 stage: stage.into(),
                 editor: editor.clone(),
                 result,
+                deferred: deferred.len(),
                 archive: logs
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -609,16 +643,20 @@ impl Studio {
             );
             if key == "compile" {
                 ensure!(
-                    run.result == "Passed" && run.xml.is_none(),
+                    run.result == required.compile_summary()
+                        && run.deferred == required.external.len()
+                        && run.xml.is_none(),
                     "Incomplete compile evidence"
                 );
             } else {
                 let xml = dir.join(format!("{name}.xml"));
                 let text = fs::read_to_string(&xml)
                     .with_context(|| format!("Missing {name} results. Recheck the merge."))?;
+                let assessed = suite(&text, required.names.get(key))?;
                 ensure!(
                     run.xml.as_deref() == Some(crate::phone_assets::digest(&text).as_str())
-                        && suite(&text, required.names.get(key))? == run.result,
+                        && assessed.summary == run.result
+                        && assessed.deferred.len() == run.deferred,
                     "Changed {name} evidence. Recheck the merge."
                 );
             }
@@ -750,7 +788,11 @@ mod tests {
         ) {
             assert!(Path::new("ProjectSettings/ProjectVersion.txt").exists());
             fs::write(log, "Compilation completed successfully").unwrap();
-            fs::write(xml,r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="Fixture"/></test-run>"#).unwrap();
+            if Path::new(&xml).ends_with("PlayMode.xml") && Path::new("Tests/Peer.txt").exists() {
+                fs::write(xml, r#"<test-run passed="1" total="2" skipped="1" failed="0" inconclusive="0" result="Skipped:Ignored"><test-case result="Passed" name="Fixture"/><test-case result="Skipped" name="Peer"><reason><message>Requires the opt-in independent process runner.</message></reason></test-case></test-run>"#).unwrap();
+            } else {
+                fs::write(xml,r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="Fixture"/></test-run>"#).unwrap();
+            }
         }
     }
     #[tokio::test]
@@ -786,6 +828,75 @@ mod tests {
         assert_ne!(refreshed[0].archive, runs[0].archive);
         fs::remove_file(log)?;
         assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn task_and_final_rechecks_keep_external_tests_visible_and_bound() -> Result<()> {
+        use crate::blueprint::{quick_edit_blueprint, TestSpec};
+        let dir = crate::worktree::tests::init_repo();
+        fs::create_dir_all(dir.path().join("ProjectSettings"))?;
+        fs::write(
+            dir.path().join("ProjectSettings/ProjectVersion.txt"),
+            "version",
+        )?;
+        fs::create_dir_all(dir.path().join("Tests"))?;
+        fs::write(dir.path().join("Tests/Peer.txt"), "external test")?;
+        let head = crate::worktree::commit_all(dir.path(), "pin test inputs")?.unwrap();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.version = "fixture-runner".into();
+        let (tx, _) = crate::events::channel();
+        let s = Studio::open(dir.path(), cfg, tx).await?;
+        let id = s.db.create_idea("test", "test", "feature", None)?;
+        let mut bp = quick_edit_blueprint("test");
+        bp.tasks[0].role = Role::QaTelemetry;
+        for (kind, name) in [
+            ("play-mode", "Fixture"),
+            ("play-mode", "Peer"),
+            ("input-replay", "Native device"),
+            ("profiler", "GPU timing"),
+        ] {
+            bp.test_plan.push(TestSpec {
+                kind: kind.into(),
+                name: name.into(),
+                asserts: "".into(),
+            });
+        }
+        s.db.set_blueprint(&id, &bp)?;
+        let task = s
+            .verify_runs(&id, Some(&bp.tasks[0].id), &head, &head)
+            .await?;
+        let mut runs = s.verify_runs(&id, None, &head, &head).await?;
+        for set in [&task, &runs] {
+            assert_eq!(
+                set.iter().map(|r| r.deferred).collect::<Vec<_>>(),
+                [2, 0, 1]
+            );
+            assert_eq!(set[2].result, "1 passed · 1 deferred");
+        }
+        let cached = s.verify_runs(&id, None, &head, &head).await?;
+        assert_eq!(cached[0].archive, runs[0].archive);
+        runs[2].deferred = 0;
+        assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
+        runs[2].deferred = 1;
+        s.verify_tool(&id, &runs, &head, &head)?;
+        let xml = s
+            .paths
+            .studio_dir()
+            .join("verification")
+            .join(&head)
+            .join(&runs[2].archive)
+            .join("PlayMode.xml");
+        let original = fs::read_to_string(&xml)?;
+        fs::write(
+            &xml,
+            original.replace("independent process runner", "external runner"),
+        )?;
+        assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
+        bp.test_plan[1].kind = "unknown-check".into();
+        s.db.set_blueprint(&id, &bp)?;
+        assert!(s.required_runs(&id, None, &head, &head).is_err());
         s.shutdown().await;
         Ok(())
     }

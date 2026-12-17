@@ -62,7 +62,7 @@ When **Autopilot** is enabled, successful integration lets the backlog continue.
 
 Automatic repair in a Unity project requires batch mode and a matching Editor. To check manual drafts too, turn on **Also run Unity compilation and tests on manual drafts before review** in **Settings → Automation**. MAGS creates a temporary project from the proposed sources and runs compilation, EditMode and PlayMode in order. Each stage updates the review. The check has no fixed overall time limit. Provider stalls, cancellation, Editor failures and changed inputs can still interrupt it. The owner keeps logs and XML under `.gamedev-studio/repair-checks/` in the project.
 
-Empty, skipped, incomplete or failing suites prevent automatic acceptance. You can still inspect a manual proposal and its evidence. These checks cover the proposed task combination. Final integration checks and project-specific acceptance such as independent multiplayer, target hardware or visual QA remain separate.
+Missing cases, unexplained skips, incomplete reports and failing tests prevent automatic acceptance. [Deferred external checks](execution-evidence.md#what-deferred-means) appear separately and allow review to continue. You can still inspect a manual proposal and its evidence. These checks cover the proposed task combination. Final integration checks and project-specific acceptance such as independent multiplayer, target hardware or visual QA remain separate.
 
 ## Other options
 

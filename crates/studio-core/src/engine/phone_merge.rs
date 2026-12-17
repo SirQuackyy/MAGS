@@ -643,6 +643,40 @@ mod tests {
         (dir, studio, id)
     }
 
+
+    #[tokio::test]
+    async fn updated_verifier_rechecks_legacy_blocks_without_replaying_tasks_or_applying() {
+        let (dir,s,id)=fixture().await;
+        let base=git(dir.path(),&["rev-parse","HEAD"]).unwrap();
+        let before=s.db.tasks(&id).unwrap();
+        let blocked=format!("merge-blocked:{id}");
+        let marker=format!("unity-verifier:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked,"merged 2 branch(es) into candidate; merge-gate violations: Required executable checks: EditMode failed (exit status: 2).").unwrap();
+        s.cfg.write().autopilot.enabled=false;
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        s.cfg.write().autopilot.enabled=true;
+        let pause=format!("mags-pause:{id}");
+        s.db.meta_set(&pause,"1").unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        s.db.meta_delete(&pause).unwrap();
+        s.db.meta_set(&marker,super::super::verification::POLICY).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        s.db.meta_delete(&marker).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.verified(&id).is_ok());
+        assert_eq!(git(dir.path(),&["rev-parse","HEAD"]).unwrap(),base);
+        let after=s.db.tasks(&id).unwrap();
+        assert_eq!(after[0].0.status,TaskStatus::Done);
+        assert_eq!(before[0].0.attempts,after[0].0.attempts);
+        assert_eq!(before[0].2,after[0].2);
+        s.shutdown().await;
+    }
+
     #[tokio::test]
     async fn completed_qa_hold_revokes_an_offer_and_survives_rechecking() {
         let (_dir, s, id) = fixture().await;

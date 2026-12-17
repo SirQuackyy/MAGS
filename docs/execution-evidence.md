@@ -52,7 +52,15 @@ The queue builds a private candidate, checks the combined tree and records the b
 
 Scene replay verifies the reviewed base, both sides and file modes. A project-level check compares Unity metadata, GUID owners, serialized references, local object IDs and assembly GUID references even for clean text merges. This scan covers recognizable text formats. Native binary contents, every possible prefab override and the runtime behavior of a game still require appropriate native checks.
 
-Executable checks use a disposable export of the exact candidate. Compile runs for Unity projects. QA requires both EditMode and PlayMode. Named tests must appear in the result XML, with a nonempty, fully passing suite. Unknown required checks, missing LFS objects, missing logs and changed results block verification. Evidence stays under `.gamedev-studio/verification/<commit>/`. Preserve it until application or rerun checks. Phone summaries contain short revisions, counts and stage names. The engine rechecks the underlying evidence before application.
+Executable checks use a disposable export of the exact candidate, including tracked files under Tests. Compile runs for Unity projects. QA requires both EditMode and PlayMode reports. The verifier checks the case counts, named tests and generated coverage methods against the pinned input and output. Unknown required checks, missing test inputs, empty reports, missing logs and changed results block verification.
+
+### What deferred means
+
+A deferred test could not run in this environment. For example, a multiplayer fixture might require independent players, or a headset test might need a physical device. MAGS reports deferred cases separately from passes. They do not stop tasks, merge reviews or automatic conflict repair. The desktop log lists the affected checks and their reasons. Companion shows the count in the merge review. A separate multiplayer or hardware run can still be necessary before shipping.
+
+The Unity report must include the case and an explicit opt-in or a recognized unavailable prerequisite. Failures, unexplained skips, skipped known bugs, missing named tests and inconsistent reports still block. A test name containing “multiplayer” has no special status. Blueprint profiler captures and external input-replay scenarios are listed as deferred by the batch verifier. An executable NUnit replay, compilation failure or explicit QA hold keeps its normal requirements.
+
+Evidence stays under `.gamedev-studio/verification/<commit>/`. Preserve it until application or rerun checks. The engine rechecks the evidence and deferred count before application. After a verifier upgrade, an idle desktop with Autopilot enabled can retry a completed workflow blocked by the older executable checks. This recovery respects holds and never dispatches a task, applies a merge or opens a PR.
 
 ## Requests with an uncertain outcome
 

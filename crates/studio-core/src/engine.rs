@@ -601,6 +601,9 @@ impl Studio {
                 s.sweep_sessions();
                 if !s.draining() && s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
+                    if let Err(e) = s.recheck_legacy_verification().await {
+                        s.log(Level::Warn, "revalidation", format!("{e:#}"));
+                    }
                 }
             }
         }));
@@ -2205,6 +2208,9 @@ impl Studio {
                 upstream.push(format!("Previous attempts for this agent configuration had an estimated {rate}% completion rate and a median successful duration of {} seconds. This is historical context only. Verify the current inputs and report actual blockers.",typical/1000));
             }
         }
+        if role == Role::QaTelemetry {
+            upstream.push("Run every available check. Report tests that require unavailable hardware, multiplayer peers, a separate runner or manual interaction as DEFERRED with their names and missing prerequisites. A deferred check alone does not require a blocked task or an integration hold. Never call it passed. Preserve real failures, broken fixtures, missing inputs and explicit QA holds. Do not disable, relabel or modify tests to obtain a passing result.".into());
+        }
         self.append_context(idea,&node,&mut upstream);
         if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{
             upstream.push(format!("Approved input snapshot, output and effect constraints. Do not widen scope or import other branches: {raw}"));
@@ -2671,11 +2677,18 @@ impl Studio {
                         match self.verify_runs(idea,None,&inputs.base,head).await{
                             Ok(raw)=>runs=raw,
                             Err(e)=>{
+                                // Mark this verifier revision so the upgrade recovery
+                                // poller never repeats a genuine failure every cycle.
+                                let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
                                 r.gate_violations.push(format!("Required executable checks: {e:#}"));
                                 checks.push(Check::blocked(Gate::Integration));
                             }
                         }
                     }
+                }
+                let deferred = runs.iter().map(|r| r.deferred).sum::<usize>();
+                if deferred > 0 {
+                    checks.push(Check::measured(Gate::Integration, Some(deferred), 0));
                 }
                 self.agent_review_record_merge(idea, &order, &r);
                 let matched=before_checks.and_then(|head|{
@@ -2687,13 +2700,16 @@ impl Studio {
                 }
                 checks.push(if matched.is_ok(){Check::passed(Gate::Revisions)}else{Check::blocked(Gate::Revisions)});
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty() && merge_checks::complete(&checks);
-                let msg = format!(
+                let mut msg = format!(
                     "merged {} branch(es) into {}{}{}",
                     r.merged.len(),
                     r.integration_branch,
                     if r.conflicts.is_empty() { String::new() } else { format!("; conflicts: {:?}{}", r.conflicts, r.conflicts.iter().map(|(b, _)| self.scene_conflict_hint(b)).collect::<String>()) },
                     if r.gate_violations.is_empty() { String::new() } else { format!("; merge-gate violations: {}", r.gate_violations.join(", ")) },
                 );
+                if deferred > 0 {
+                    msg.push_str(&format!(" · {deferred} external checks deferred"));
+                }
                 if ok {
                     let (checked,pin)=match self.publish_candidate(idea,&candidate,&inputs,&matched.unwrap(),&checks,runs){
                         Ok(record)=>record,
@@ -2727,7 +2743,7 @@ impl Studio {
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
                     if autopilot::should_auto_merge(&tasks, &ap, clean) && self.verified(idea).is_ok() && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
-                        self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (QA passed, tree clean)"));
+                        self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (required checks satisfied, tree clean)"));
                         let _ = self.merge_to_main(idea);
                     }
                     if self.cfg.read().harness.auto_open_pr && !quick {

@@ -27,39 +27,9 @@ fn negative_qa(summary: &str) -> bool {
     })
 }
 
-pub(in crate::engine) fn test_summary(text: &str) -> Result<String> {
-    let doc = roxmltree::Document::parse(text)?;
-    let root = doc.root_element();
-    let count = |k: &str| {
-        root.attribute(k)
-            .context("Missing test count")?
-            .parse::<usize>()
-            .context("Invalid test count")
-    };
-    let passed = count("passed")?;
-    let total = count("total")?;
-    ensure!(
-        root.has_tag_name("test-run")
-            && root.attribute("result") == Some("Passed")
-            && total > 0
-            && total == passed
-            && count("failed")? == 0
-            && count("skipped")? == 0
-            && count("inconclusive")? == 0,
-        "Failed, empty or incomplete Unity suite"
-    );
-    let cases: Vec<_> = root
-        .descendants()
-        .filter(|n| n.has_tag_name("test-case"))
-        .collect();
-    ensure!(
-        cases.len() == total
-            && cases
-                .iter()
-                .all(|c| c.attribute("result") == Some("Passed")),
-        "Incomplete XML evidence"
-    );
-    Ok(format!("{passed} passed"))
+const AVAILABLE_CHECKS: &str = "Unity checks complete with deferred tests";
+fn test_summary(text:&str)->Result<super::super::verification::Assessment> {
+    super::super::verification::suite(text,None)
 }
 impl Studio {
     pub(in crate::engine) fn qa_allows_automatic_merge(&self, idea: &str) -> bool {
@@ -112,7 +82,7 @@ impl Studio {
             !self.paths.is_unity_project()
                 || v.validation
                     .last()
-                    .is_some_and(|s| s == "Unity checks passed"),
+                    .is_some_and(|s| s == "Unity checks passed" || s == AVAILABLE_CHECKS),
             "Unity evidence missing"
         );
         Ok(())
@@ -270,6 +240,8 @@ impl Studio {
             );
             plan.validation
                 .push("Unity checks incomplete or failed. Review the desktop test logs.".into());
+        } else if matches!(verdict, Ok(true)) {
+            plan.validation.push(AVAILABLE_CHECKS.into());
         } else {
             plan.validation.push("Unity checks passed".into());
         }
@@ -277,7 +249,8 @@ impl Studio {
         Ok(())
     }
 
-    async fn run_isolated_checks(self: &Arc<Self>, v: &mut RepairView) -> Result<()> {
+    async fn run_isolated_checks(self: &Arc<Self>, v: &mut RepairView) -> Result<bool> {
+        let mut deferred = false;
         let cfg = self.cfg.read().unity.clone();
         ensure!(cfg.allow_batch, "Unity batch validation is disabled");
         let exe = UnityBridge::new(&self.paths.root, cfg.editor_path).launch_executable()?;
@@ -355,18 +328,20 @@ impl Studio {
             let message = if stage == "Compile" {
                 "passed".to_owned()
             } else {
-                test_summary(&std::fs::read_to_string(&result)?)?
+                let report = test_summary(&std::fs::read_to_string(&result)?)?;
+                deferred |= !report.deferred.is_empty();
+                report.summary
             };
             v.validation.push(format!("{stage} · {message}"));
         }
-        Ok(())
+        Ok(deferred)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn never_count_empty_skipped_or_failed_reports_as_a_pass() {
+    fn never_count_empty_inconsistent_or_failed_reports_as_a_pass() {
         let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed"/></test-run>"#;
         assert!(test_summary(xml).is_ok());
         for bad in [
