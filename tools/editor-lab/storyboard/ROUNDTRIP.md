@@ -43,4 +43,14 @@ Open only the marked clone on the saved North Pier scene. Verify the displayed p
 python3 -B tools/editor-lab/storyboard/camera_chain.py run "$lab" "$replay" "$camera_plan" --pid "$pid"
 ```
 
-Expected total is 73 attached EditMode cases, including the original three readback cases. The chain test checks the entire request and replaces only destination names and paths for its private rig. It inspects the clip and Director pose at 1.233 seconds and the 4.8-second Lamp.Dim signal. Separate synthetic controller tests exercise the transition. Check the saved scene and original playable digests again. Keep live Game timing, playback sound and Cinemachine rendering as separate evidence.
+Expected total is 87 attached EditMode cases, including the original three readback cases. The chain test checks the entire request and replaces only destination names and paths for its private rig. It inspects the clip and Director pose at 1.233 seconds and the 4.8-second Lamp.Dim signal. Separate synthetic controller tests exercise the transition. Check the saved scene and original playable digests again. Keep live Game timing, playback sound and Cinemachine rendering as separate evidence.
+
+### Compare saved camera output after restart
+
+Keep the two local role receipts separate. The first directory holds the saved build in `result-4.json`. Each directory holds the preview in `result-5.json`, the clean hierarchy in `snapshot.json`, the file hash map in `identity.json` and the two-frame sheet in `contact.png`. Restart the disposable Editor and capture the second sheet without sending a Build. Both receipts must identify the same script digest, scene, Timeline and director. The two samples must be Approach at 1.200 s and Beacon at 3.900 s.
+
+```sh
+python3 -B tools/editor-lab/storyboard/compare_contact.py "$fresh" "$reopened"
+```
+
+The offline comparison rejects reused Editor sessions, unexpected rebuild requests and incomplete samples. It reports pixel differences including alpha and distinguishes exact PNG identity. A successful read of the evidence does not imply a zero pixel difference. Check Console output, shutdown and project integrity separately.
