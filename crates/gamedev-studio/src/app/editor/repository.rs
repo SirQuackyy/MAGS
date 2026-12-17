@@ -19,6 +19,9 @@ pub(super) struct Browser {
     pub(super) index: usize,
     compare: compare::Compare,
     archive: Option<archive::History>,
+    // Preserve the receipt across conflict-list refreshes and navigation.
+    staging: Option<Arc<()>>,
+    staged: Option<studio_core::gitops::inspection::recovery::resolve::Staged>,
     download: lfs::Download,
     save: save_point::Save,
     checking: Option<Arc<()>>,
@@ -51,6 +54,7 @@ impl Browser {
         self.archive.is_none()
             && self.checking.is_none()
             && !self.download.busy()
+            && self.staging.is_none()
             && !self.compare.recovery_busy()
     }
     pub(super) fn begin_pointer_handoff(&mut self) -> bool {
@@ -108,7 +112,7 @@ impl Browser {
     }
 
     fn select(&mut self, view: usize, index: usize) {
-        if self.archive.is_some() || self.compare.recovery_busy() {
+        if self.archive.is_some() || self.staging.is_some() || self.compare.recovery_busy() {
             return;
         }
         self.from_project = None;
@@ -501,6 +505,47 @@ impl StudioApp {
         let Some(data) = &repo.details else {
             return panel.child(label("Loading local history…"));
         };
+        if let Some(interrupted) = &data.interrupted {
+            panel = panel.child(
+                label(format!(
+                "{} Inspect .git/mags-resolve.pending and index.lock in Git. No retry was made.",
+                interrupted.message()
+            ))
+                .text_color(rgb(0xffbe75)),
+            );
+        }
+        if let Some(saved) = &e.repo_browser.staged {
+            let proof = format!(
+                "Git blob   {}\nIndex SHA-256   {}\nRecovery SHA-256   {}",
+                saved.blob, saved.index, saved.receipt
+            );
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .id("resolution-receipt")
+                            .tooltip(crate::app::perf::tip(proof))
+                            .text_color(rgb(0x73d9ae))
+                            .child(format!(
+                                "Last staged   {}   ·   {}   ·   Recovery saved   ·   No commit",
+                                saved.path,
+                                short(&saved.blob)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("close-resolution-receipt")
+                            .text_color(rgb(ACCENT))
+                            .cursor_pointer()
+                            .child("Dismiss")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.editor.repo_browser.staged = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         let view = e.repo_browser.view;
         let lost = view == 3 && e.repo_browser.lost_pointer;
         let n = count(data, view);

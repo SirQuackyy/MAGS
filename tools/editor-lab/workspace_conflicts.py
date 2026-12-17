@@ -1,4 +1,4 @@
-"""Check read-only Workspace comparisons on one disposable, offline Git index."""
+"""Check Workspace comparison, recovery or explicit staging on a disposable offline Git index."""
 import argparse
 import hashlib
 import json
@@ -23,7 +23,7 @@ def color_sample(pixel):
             + chunk(b"IEND", b""))
 
 
-def run(desktop, out, recovery=None, paired=False):
+def run(desktop, out, recovery=None, paired=False, resolve=None):
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
     require(sys.platform == "darwin", "Use a development Mac desktop")
@@ -80,6 +80,14 @@ def run(desktop, out, recovery=None, paired=False):
         env["MAGS_CONFLICT_PAIR"] = "1"
         stages["Assets/B-Map.bin"] = tuple(color_sample(rgb) for rgb in
                                           [(80, 88, 160), (240, 166, 36), (67, 187, 140)])
+    document = root / "A-Notes.txt"
+    if resolve:
+        env["MAGS_CONFLICT_RESOLVE"] = resolve
+        (root / ".git/mags-resolve-fixture").touch()
+        stages.pop("Assets/A-Sky.txt")
+        stages = {document.name: (b"Prior guidance", b"Notes from the local branch",
+                                  b"Notes from the incoming branch"), **stages}
+        document.write_bytes(stages[document.name][2 if resolve == "theirs" else 1])
     records = []
     for path, versions in stages.items():
         for i, blob in enumerate(versions, 1):
@@ -92,7 +100,7 @@ def run(desktop, out, recovery=None, paired=False):
     def snapshot():
         return (git("rev-parse", "HEAD"), git("ls-files", "-s"), git("status", "--porcelain"),
                 {p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in [root / ".git/index", note, *assets.rglob("*")] if p.is_file()})
+                 for p in [root / ".git/index", note, document, *assets.rglob("*")] if p.is_file()})
 
     before = snapshot()
     log = out / "input.log"
@@ -105,6 +113,20 @@ def run(desktop, out, recovery=None, paired=False):
     with log.open("xb") as stream:
         with subprocess.Popen([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT) as app:
             try:
+                if resolve:
+                    deadline = time.monotonic() + 45
+                    while '"step":"hold-stage"' not in log.read_text():
+                        require(app.poll() is None and time.monotonic() < deadline,
+                                "Document review was not reached")
+                        time.sleep(0.05)
+                    require(before == snapshot() and not list((root / ".git").glob("mags-recovery-*")),
+                            "Review or Cancel changed Git or saved an unrequested copy")
+                    if resolve == "stale":
+                        require(not document.is_symlink() and document.stat().st_nlink == 1
+                                and document.read_bytes() == stages[document.name][1], "Document replaced")
+                        document.write_bytes(b"Independent edit during review")
+                        before = snapshot()
+                    (root / ".git/mags-stage-reviewed").touch(exist_ok=False)
                 if recovery == "stale":
                     deadline = time.monotonic() + 45
                     while '"step":"hold-review"' not in log.read_text():
@@ -140,14 +162,21 @@ def run(desktop, out, recovery=None, paired=False):
                 if app.poll() is None:
                     app.terminate()
                     app.wait(timeout=10)
-    require(snapshot() == before, "Comparison changed index, HEAD, artist edits or working files")
+    after = snapshot()
+    if not resolve or resolve == "stale":
+        require(after == before, "Comparison changed index, HEAD, artist edits or working files")
     trace = log.read_text()
     require(not any(s in trace for s in ("MAGS_RECEIPT", "Sky layer", "Soft shadows", "worktree decoy",
-                                         "Original import", "Artist.txt", "A-Sky.txt")),
+                                         "Original import", "Artist.txt", "A-Sky.txt", "A-Notes.txt",
+                                         "Independent edit during review", "Notes from the", "Prior guidance")),
             "Unexpected action or leaked index or working content")
     rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in trace.splitlines()
             if s.startswith("MAGS_CONFLICT ")]
     folders = list((root / ".git").glob("mags-recovery-*"))
+    if resolve:
+        require(trace.count("MAGS_GIT_COMPARE ") == 1, "Unexpected re-comparison or retry")
+        verify_resolution(resolve, root, folders, rows, stages, before, after)
+        return
     if recovery:
         verify_recovery(recovery, root, folders, rows, stages, before)
         return
@@ -179,6 +208,84 @@ def run(desktop, out, recovery=None, paired=False):
     require(rows[19]["tab"] == rows[20]["tab"] == "Home" and trace.count("MAGS_GIT_COMPARE ") == 6,
             "Wrong focus or double comparison")
     print("PASS 21 GPUI observations, 5 conflicts, 13 index stages, unchanged index, HEAD and working files")
+
+
+def verify_resolution(mode, root, folders, rows, stages, before, after):
+    steps = ("ctrl-0 right right ctrl-alt-i resolve-review resolve-cancel resolve-review "
+             "hold-stage resolve-confirm finish").split()
+    side = "theirs" if mode == "theirs" else "ours"
+    require([r["step"] for r in rows] == steps, "Incomplete document review")
+    require([r["resolution"] for r in rows] == ["idle"] * 5 + [side, "idle", side, side,
+            "stale" if mode == "stale" else "idle"], "Wrong side, missed cancel or stale check")
+    require(all(r["tab"] == "Workspace" and r["view"] == 2 and r["index"] == 0 for r in rows[3:]),
+            "Wrong conflict selected")
+    require(all(r["recovery"][0] == "idle" and r["archive"] is None for r in rows),
+            "Unrelated recovery action")
+    require(all(not r["receipt"] for r in rows[:4]) and all(r["receipt"] and r["pair"] is None
+            and r["reviewed"] == [3, 0] and r["stages"] == ["text"] * 3 for r in rows[4:9]),
+            "Wrong review identity or missing comparison")
+    require(all(r["staged"] is None for r in rows[:-1]) and all(r["conflicts"] == 5 for r in rows[1:9]),
+            "Receipt or index mutation before confirmation")
+    require(not any(os.path.lexists(root / ".git" / name) for name in ("index.lock", "mags-resolve.pending")),
+            "Unexpected lock or recovery journal")
+    final = rows[-1]
+    if mode == "stale":
+        require(after == before and not folders and final["conflicts"] == 5 and final["staged"] is None
+                and final["receipt"], "Changed document was staged or the earlier review was lost")
+        print("PASS document changed during review, stale confirmation rejected, worktree and index preserved")
+        return
+
+    name = "A-Notes.txt"
+    index = Path(".git/index")
+    require(before[0] == after[0] and {**after[3], index: before[3][index]} == before[3],
+            "Staging changed HEAD or a working file")
+    role = 3 if side == "theirs" else 2
+    ids = {}
+    untouched = []
+    for record in before[1].decode().splitlines():
+        raw, path = record.split("\t", 1)
+        if path == name:
+            file_mode, oid, stage = raw.split()
+            require(file_mode == "100644" and int(stage) not in ids, "Ambiguous stage")
+            ids[int(stage)] = oid
+        else:
+            untouched.append(record)
+    require(set(ids) == {1, 2, 3} and len(set(ids.values())) == 3, "Missing three distinct source stages")
+    expected = sorted([*untouched, f"100644 {ids[role]} 0\t{name}"])
+    require(sorted(after[1].decode().splitlines()) == expected and final["conflicts"] == 4
+            and not final["receipt"], "Wrong side installed or an unrelated index entry changed")
+    require(len(folders) == 1 and not folders[0].is_symlink() and folders[0].stat().st_mode & 0o777 == 0o700,
+            "Missing private document backup")
+    folder = folders[0]
+    files = {"manifest.sha256", "manifest.json", "before.index", "candidate.index", "resolution.json",
+             "asset-base.bin", "asset-ours.bin", "asset-theirs.bin"}
+    require({p.name for p in folder.iterdir()} == files and all(
+            p.is_file() and not p.is_symlink() and p.stat().st_nlink == 1 and p.stat().st_mode & 0o777 == 0o600
+            for p in folder.iterdir()), "Unexpected recovery files or permissions")
+    digest = lambda data: hashlib.sha256(data).hexdigest()
+    raw = (folder / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+    require((folder / "manifest.sha256").read_text() == f"{digest(raw)}  manifest.json\n"
+            and manifest["format"] == "mags-git-conflict-v1" and manifest["selected"] == name
+            and manifest["indexSha256"] == before[3][index] and manifest["head"] == before[0].decode().strip()
+            and manifest["branch"] == "scene/lighting" and len(manifest["versions"]) == 3,
+            "Invalid recovery manifest")
+    for n, version in enumerate(manifest["versions"], 1):
+        label = ("base", "ours", "theirs")[n - 1]
+        body = stages[name][n - 1]
+        filename = f"asset-{label}.bin"
+        require(version["path"] == name and version["file"] == filename and version["stage"] == n
+                and version["blob"] == ids[n] and version["sha256"] == digest(body)
+                and (folder / filename).read_bytes() == body, "Mismatched saved version")
+    require(digest((folder / "before.index").read_bytes()) == before[3][index]
+            and digest((folder / "candidate.index").read_bytes()) == after[3][index],
+            "Stored index digests differ from Git")
+    journal = json.loads((folder / "resolution.json").read_bytes())
+    require(journal == dict(version=1, branch="scene/lighting", head=manifest["head"], merge=None,
+            path=name, folder=folder.name, manifest=digest(raw), blob=ids[role], work=before[3][Path(name)],
+            original=before[3][index], candidate=after[3][index]), "Wrong resolution journal")
+    require(final["staged"] == [ids[role], after[3][index], digest(raw)], "Reported staging differs from Git")
+    print(f"PASS explicit Stage {side.title()}, 10 GPUI observations, one backed-up index change, no worktree edit")
 
 
 def verify_pair(rows):
@@ -261,7 +368,9 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--recovery", choices=["save", "stale", "history"], help="Check an explicit recovery copy")
     parser.add_argument("--pair", action="store_true", help="Inspect paired PNG and metadata in both directions")
+    parser.add_argument("--resolve", choices=["ours", "theirs", "stale"],
+                        help="Review, cancel, recheck and explicitly stage one matching text document")
     args = parser.parse_args()
-    if args.pair and args.recovery:
+    if sum(map(bool, [args.pair, args.recovery, args.resolve])) > 1:
         parser.error("Each scenario needs a fresh output folder")
-    run(args.desktop, args.out, args.recovery, args.pair)
+    run(args.desktop, args.out, args.recovery, args.pair, args.resolve)

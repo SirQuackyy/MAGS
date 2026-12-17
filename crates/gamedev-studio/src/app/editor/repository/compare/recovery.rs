@@ -127,6 +127,8 @@ impl StudioApp {
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
             || b.archive.is_some()
+            || b.staging.is_some()
+            || !matches!(b.compare.resolution, super::resolve::Resolution::Idle | super::resolve::Resolution::Denied(_))
             || self.palette_open
             || e.drag.is_some()
             || e.repo_pending

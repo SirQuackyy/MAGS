@@ -1,0 +1,555 @@
+//! Resolve one ordinary document in the Git index. Only stage an already
+//! present, verified side that matches the regular working file byte for byte.
+//! Never invoke Git, filters, external tools or modify working files.
+use super::{
+    directory, local_repo, prepare, read_file, safe_key, write_new, Conflict, Failure, Plan, PREFIX,
+};
+use crate::golden::sha256_hex;
+use git2::{Index, IndexEntry, Oid, Repository, RepositoryState};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::Path,
+};
+#[cfg(all(test, unix))]
+mod tests;
+
+const MAX_DOC: usize = 64 * 1024;
+const MAX_INDEX: usize = 8 * 1024 * 1024;
+const PENDING: &str = "mags-resolve.pending";
+const BEFORE: &str = "before.index";
+const AFTER: &str = "candidate.index";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Issue {
+    #[error("Use Git to resolve this file. Only small regular text documents with three matching paths are supported.")]
+    Unsupported,
+    #[error("The working file must exactly match Ours or Theirs. Your current file is untouched.")]
+    Different,
+    #[error("The conflict, branch or working file changed. Check Workspace and compare again.")]
+    Stale,
+    #[error("Git is busy or a save is pending. No index entry was replaced.")]
+    Busy,
+    #[error("Could not verify a private recovery copy. No index entry was replaced.")]
+    Copy,
+    #[error("An earlier staging operation needs inspection. Check .git/mags-resolve.pending and index.lock. No retry was made.")]
+    Pending,
+}
+type Result<T> = std::result::Result<T, Issue>;
+use Issue::*;
+
+impl From<Failure> for Issue {
+    fn from(value: Failure) -> Self {
+        match value {
+            Failure::Changed | Failure::Source => Stale,
+            Failure::Limit | Failure::Unsupported => Unsupported,
+            Failure::Storage => Copy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Review {
+    copy: Plan,
+    merge: Option<String>,
+    stage: usize,
+    text: String,
+    digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Staged {
+    pub receipt: String,
+    pub index: String,
+    pub blob: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Interrupted {
+    Prepared,
+    Installed,
+    Unknown,
+}
+
+impl Interrupted {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Prepared => "A document resolution stopped with the original index.",
+            Self::Installed => "Git has the reviewed index from a previous document resolution.",
+            Self::Unknown => "The outcome of a document resolution could not be verified.",
+        }
+    }
+}
+
+pub fn supported(path: &str) -> bool {
+    cfg!(unix)
+        && safe_key(path)
+        && path.len() <= 200
+        && path.split('/').all(|s| {
+            s.trim() == s
+                && !s.starts_with('.')
+                && !s.ends_with('.')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+        })
+        && (!path.contains('/')
+            || matches!(
+                path.split('/').next(),
+                Some("Docs" | "docs" | "Design" | "Documentation")
+            ))
+        && (path.ends_with(".txt") || path.ends_with(".md"))
+}
+
+fn absent(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn working(root: &Path, path: &str) -> Result<Vec<u8>> {
+    if !supported(path) {
+        return Err(Unsupported);
+    }
+    let file = root.join(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.symlink_metadata().map_err(|_| Stale)?;
+        if !m.is_file() || m.nlink() != 1 || m.mode() & 0o111 != 0 {
+            return Err(Unsupported);
+        }
+    }
+    read_file(&file, MAX_DOC, false).map_err(|_| Stale)
+}
+
+fn operation(repo: &Repository) -> Result<Option<String>> {
+    let git = repo.path();
+    if !absent(&git.join("mags-save.pending")) || !absent(&git.join("HEAD.lock")) {
+        return Err(Busy);
+    }
+    match repo.state() {
+        RepositoryState::Clean if absent(&git.join("MERGE_HEAD")) => Ok(None),
+        RepositoryState::Merge => {
+            let merge = read_file(&git.join("MERGE_HEAD"), 128, false).map_err(|_| Unsupported)?;
+            let id = std::str::from_utf8(&merge)
+                .map_err(|_| Unsupported)?
+                .trim_end();
+            let oid = Oid::from_str(id).map_err(|_| Unsupported)?;
+            if oid.to_string() != id || repo.find_commit(oid).is_err() {
+                return Err(Unsupported);
+            }
+            Ok(Some(sha256_hex(&merge)))
+        }
+        _ => Err(Unsupported),
+    }
+}
+
+fn document(data: &[u8]) -> bool {
+    !data.is_empty()
+        && data.len() <= MAX_DOC
+        && !data.starts_with(b"version https://git-lfs.github.com/spec/")
+        && std::str::from_utf8(data).is_ok_and(|s| {
+            s.lines().count() <= 1024
+                && s.lines().all(|line| {
+                    line.len() <= 240
+                        && !["<<<<<<<", "|||||||", "=======", ">>>>>>>"]
+                            .iter()
+                            .any(|m| line.trim_start().starts_with(m))
+                })
+                && !s.chars().any(|c| {
+                    c.is_control() && c != '\n'
+                        || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+        })
+}
+
+pub fn review(root: &Path, branch: &str, head: &str, target: &Conflict) -> Result<Review> {
+    let path = target
+        .exact_path()
+        .filter(|p| supported(p))
+        .ok_or(Unsupported)?;
+    if branch.is_empty()
+        || branch.len() > 240
+        || target
+            .stages()
+            .iter()
+            .any(|stage| stage.is_none_or(|s| s.mode != 0o100644))
+    {
+        return Err(Unsupported);
+    }
+    let root = root.canonicalize().map_err(|_| Unsupported)?;
+    let repo = local_repo(&root)?;
+    clear(repo.path())?;
+    if !repo
+        .path()
+        .join("index")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_INDEX as u64)
+    {
+        return Err(Unsupported);
+    }
+    let merge = operation(&repo)?;
+    let copy = prepare(&root, Some(branch), Some(head), target, None)?;
+    if copy.versions.len() != 3
+        || copy
+            .versions
+            .iter()
+            .any(|v| v.path != path || v.bytes > MAX_DOC)
+    {
+        return Err(Unsupported);
+    }
+    let body = working(&root, path)?;
+    let mut matched = None;
+    for v in &copy.versions {
+        let id = Oid::from_str(&v.blob).map_err(|_| Stale)?;
+        let blob = repo.find_blob(id).map_err(|_| Stale)?;
+        if !document(blob.content())
+            || blob.size() != v.bytes
+            || Oid::hash_object_ext(git2::ObjectType::Blob, blob.content(), id.object_format())
+                .map_err(|_| Stale)?
+                != id
+        {
+            return Err(Unsupported);
+        }
+        if v.stage >= 2 && blob.content() == body {
+            matched = Some(v.stage as usize);
+        }
+    }
+    let stage = matched.ok_or(Different)?;
+    if copy.versions[1].blob == copy.versions[2].blob {
+        return Err(Unsupported);
+    }
+    if working(&root, path)? != body || operation(&repo)? != merge {
+        return Err(Stale);
+    }
+    copy.recheck()?;
+    Ok(Review {
+        copy,
+        merge,
+        stage,
+        digest: sha256_hex(&body),
+        text: String::from_utf8(body).map_err(|_| Unsupported)?,
+    })
+}
+
+fn clear(git: &Path) -> Result<()> {
+    if !absent(&git.join(PENDING)) {
+        return Err(Pending);
+    }
+    if !absent(&git.join("index.lock")) {
+        return Err(Busy);
+    }
+    Ok(())
+}
+
+fn unrelated(a: &Index, b: &Index, path: &str) -> bool {
+    let unaffected = |e: &IndexEntry| e.path != path.as_bytes();
+    let same = |a: IndexEntry, b: IndexEntry| {
+        a.path == b.path
+            && a.id == b.id
+            && a.mode == b.mode
+            && a.flags == b.flags
+            && a.flags_extended == b.flags_extended
+            && a.file_size == b.file_size
+            && a.ctime == b.ctime
+            && a.mtime == b.mtime
+            && a.dev == b.dev
+            && a.ino == b.ino
+            && a.uid == b.uid
+            && a.gid == b.gid
+    };
+    a.len() == b.len() + 2
+        && a.iter()
+            .filter(unaffected)
+            .zip(b.iter().filter(unaffected))
+            .all(|(a, b)| same(a, b))
+}
+
+fn candidate(plan: &Review, folder: &Path, original: &[u8]) -> Result<Vec<u8>> {
+    write_new(folder, BEFORE, original)?;
+    write_new(folder, AFTER, original)?;
+    let old = Index::open(&folder.join(BEFORE)).map_err(|_| Copy)?;
+    let path = Path::new(plan.path());
+    let mut next = Index::open(&folder.join(AFTER)).map_err(|_| Copy)?;
+    if old
+        .iter()
+        .any(|e| e.flags_extended != 0 || e.flags & 0xc000 != 0)
+    {
+        return Err(Unsupported);
+    }
+    let mut entry = old.get_path(path, plan.stage as i32).ok_or(Stale)?;
+    if entry.path != plan.path().as_bytes() || entry.id.to_string() != plan.blob() {
+        return Err(Stale);
+    }
+    entry.flags &= 0xfff;
+    entry.ctime = git2::IndexTime::new(0, 0);
+    entry.mtime = git2::IndexTime::new(0, 0);
+    entry.file_size = 0;
+    next.conflict_remove(path).map_err(|_| Copy)?;
+    next.add(&entry).map_err(|_| Copy)?;
+    next.write().map_err(|_| Copy)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder.join(AFTER), fs::Permissions::from_mode(0o600))
+            .map_err(|_| Copy)?;
+    }
+    File::open(folder.join(AFTER))
+        .and_then(|f| f.sync_all())
+        .map_err(|_| Copy)?;
+    let saved = Index::open(&folder.join(AFTER)).map_err(|_| Copy)?;
+    if !unrelated(&old, &saved, plan.path())
+        || !saved
+            .get_path(path, 0)
+            .is_some_and(|e| e.id == entry.id && e.mode == entry.mode && e.path == entry.path)
+        || (1..=3).any(|stage| saved.get_path(path, stage).is_some())
+    {
+        return Err(Copy);
+    }
+    Ok(read_file(&folder.join(AFTER), MAX_INDEX, true)?)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    version: u8,
+    branch: String,
+    head: String,
+    merge: Option<String>,
+    path: String,
+    folder: String,
+    manifest: String,
+    blob: String,
+    work: String,
+    original: String,
+    candidate: String,
+}
+
+impl Review {
+    pub fn path(&self) -> &str {
+        &self.copy.versions[0].path
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn sha256(&self) -> &str {
+        &self.digest
+    }
+    pub fn blob(&self) -> &str {
+        &self.copy.versions[self.stage - 1].blob
+    }
+    pub fn ours(&self) -> bool {
+        self.stage == 2
+    }
+    pub fn branch(&self) -> &str {
+        self.copy.branch.as_deref().unwrap_or_default()
+    }
+    pub fn head(&self) -> &str {
+        &self.copy.head
+    }
+    fn validate(&self, repo: &Repository) -> Result<()> {
+        if self.merge != operation(repo)?
+            || working(&self.copy.root, self.path())? != self.text.as_bytes()
+        {
+            return Err(Stale);
+        }
+        self.copy.recheck()?;
+        Ok(())
+    }
+    pub fn stage(&self, root: &Path) -> Result<Staged> {
+        self.stage_until(root, |_| false)
+    }
+
+    fn stage_until(&self, root: &Path, mut stop: impl FnMut(Phase) -> bool) -> Result<Staged> {
+        let root = root.canonicalize().map_err(|_| Unsupported)?;
+        if root != self.copy.root {
+            return Err(Stale);
+        }
+        let repo = local_repo(&root)?;
+        let git = repo.path();
+        clear(git)?;
+        self.validate(&repo)?;
+        let original = read_file(&git.join("index"), MAX_INDEX, false)?;
+        if sha256_hex(&original) != self.copy.index {
+            return Err(Stale);
+        }
+        let backup = self.copy.export()?;
+        let folder = &backup.directory;
+        let next = candidate(self, folder, &original)?;
+        let record = Journal {
+            version: 1,
+            branch: self.branch().into(),
+            head: self.head().into(),
+            merge: self.merge.clone(),
+            path: self.path().into(),
+            folder: folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(Copy)?
+                .into(),
+            manifest: backup.sha256().into(),
+            blob: self.blob().into(),
+            work: self.sha256().into(),
+            original: self.copy.index.clone(),
+            candidate: sha256_hex(&next),
+        };
+        let raw = serde_json::to_vec(&record).map_err(|_| Copy)?;
+        write_new(folder, "resolution.json", &raw)?;
+        sync(folder)?;
+        clear(git)?;
+        self.validate(&repo)?;
+        backup.verify()?;
+        let mut lock_options = OpenOptions::new();
+        lock_options.create_new(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_options.mode(0o600);
+        }
+        let lock = git.join("index.lock");
+        let note = git.join(PENDING);
+        write_new(git, PENDING, &raw).map_err(|_| Pending)?;
+        sync(git).map_err(|_| Pending)?;
+        let mut handle = lock_options.open(&lock).map_err(|_| Pending)?;
+        let owned = same_file::Handle::from_file(handle.try_clone().map_err(|_| Pending)?)
+            .map_err(|_| Pending)?;
+        handle
+            .write_all(&next)
+            .and_then(|_| handle.sync_all())
+            .map_err(|_| Pending)?;
+        sync(git).map_err(|_| Pending)?;
+        if stop(Phase::Prepared) {
+            return Err(Pending);
+        }
+        self.validate(&repo).map_err(|_| Pending)?;
+        backup.verify().map_err(|_| Pending)?;
+        if read_file(&note, 8192, true).as_ref() != Ok(&raw)
+            || read_file(&folder.join("resolution.json"), 8192, true).as_ref() != Ok(&raw)
+            || read_file(&folder.join(BEFORE), MAX_INDEX, true).as_ref() != Ok(&original)
+            || read_file(&folder.join(AFTER), MAX_INDEX, true).as_ref() != Ok(&next)
+            || read_file(&lock, MAX_INDEX, true).as_ref() != Ok(&next)
+            || self.validate(&repo).is_err()
+            || same_file::Handle::from_path(&lock).map_err(|_| Pending)? != owned
+        {
+            return Err(Pending);
+        }
+        fs::rename(&lock, git.join("index")).map_err(|_| Pending)?;
+        sync(git).map_err(|_| Pending)?;
+        if stop(Phase::Installed)
+            || interrupted(&root) != Some(Interrupted::Installed)
+            || read_file(&note, 8192, true).as_ref() != Ok(&raw)
+        {
+            return Err(Pending);
+        }
+        fs::remove_file(&note).map_err(|_| Pending)?;
+        sync(git).map_err(|_| Pending)?;
+        Ok(Staged {
+            receipt: record.manifest,
+            index: record.candidate,
+            blob: record.blob,
+            path: record.path,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Prepared,
+    Installed,
+}
+
+fn sync(dir: &Path) -> Result<()> {
+    File::open(dir).and_then(|f| f.sync_all()).map_err(|_| Copy)
+}
+
+/// Observe a pending operation without replay, checkout or lock cleanup.
+pub fn interrupted(root: &Path) -> Option<Interrupted> {
+    let pending = root.join(".git").join(PENDING);
+    if absent(&pending) {
+        return None;
+    }
+    Some(observe(root).unwrap_or(Interrupted::Unknown))
+}
+
+fn observe(root: &Path) -> Option<Interrupted> {
+    let root = root.canonicalize().ok()?;
+    let repo = local_repo(&root).ok()?;
+    let git = repo.path();
+    let raw = read_file(&git.join(PENDING), 8192, true).ok()?;
+    let j: Journal = serde_json::from_slice(&raw).ok()?;
+    let name = j.folder.strip_prefix(PREFIX)?;
+    if j.version != 1
+        || name.len() != 16
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !supported(&j.path)
+        || operation(&repo).ok()? != j.merge
+    {
+        return None;
+    }
+    let folder = git.join(&j.folder);
+    if !directory(&folder)
+        || read_file(&folder.join("resolution.json"), 8192, true).ok()? != raw
+        || sha256_hex(&read_file(&folder.join(BEFORE), MAX_INDEX, true).ok()?) != j.original
+        || sha256_hex(&read_file(&folder.join(AFTER), MAX_INDEX, true).ok()?) != j.candidate
+        || sha256_hex(&read_file(&folder.join("manifest.json"), 65536, true).ok()?) != j.manifest
+        || sha256_hex(&working(&root, &j.path).ok()?) != j.work
+    {
+        return None;
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&read_file(&folder.join("manifest.json"), 65536, true).ok()?)
+            .ok()?;
+    let versions = manifest["versions"].as_array()?;
+    if versions.len() != 3
+        || manifest["selected"] != j.path
+        || manifest["head"] != j.head
+        || manifest["branch"] != j.branch
+        || manifest["indexSha256"] != j.original
+        || read_file(&folder.join("manifest.sha256"), 100, true).ok()?
+            != format!("{}  manifest.json\n", j.manifest).as_bytes()
+    {
+        return None;
+    }
+    for (i, v) in versions.iter().enumerate() {
+        let file = format!("asset-{}.bin", ["base", "ours", "theirs"][i]);
+        let body = read_file(&folder.join(&file), MAX_DOC, true).ok()?;
+        if v["file"] != file
+            || v["path"] != j.path
+            || v["stage"].as_u64() != Some((i + 1) as u64)
+            || v["sha256"] != sha256_hex(&body)
+        {
+            return None;
+        }
+    }
+    let head = repo.head().ok()?;
+    if !head.is_branch()
+        || head.shorthand().ok()? != j.branch
+        || head.target()?.to_string() != j.head
+    {
+        return None;
+    }
+    let index = sha256_hex(&read_file(&git.join("index"), MAX_INDEX, false).ok()?);
+    if index == j.original {
+        if !absent(&git.join("index.lock"))
+            && sha256_hex(&read_file(&git.join("index.lock"), MAX_INDEX, true).ok()?) != j.candidate
+        {
+            return None;
+        }
+        return Some(Interrupted::Prepared);
+    }
+    if index != j.candidate || !absent(&git.join("index.lock")) {
+        return None;
+    }
+    let mut current = repo.index().ok()?;
+    current.read(true).ok()?;
+    let path = Path::new(&j.path);
+    let item = current.get_path(path, 0)?;
+    if item.path != j.path.as_bytes()
+        || item.id.to_string() != j.blob
+        || (1..=3).any(|i| current.get_path(path, i).is_some())
+    {
+        return None;
+    }
+    Some(Interrupted::Installed)
+}

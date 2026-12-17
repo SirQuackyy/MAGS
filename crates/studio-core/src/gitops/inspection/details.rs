@@ -7,6 +7,7 @@ const HISTORY_LIMIT: usize = 32;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Details {
+    pub interrupted: Option<super::recovery::resolve::Interrupted>,
     pub transfer: Option<super::BranchPreview>,
     pub history: Option<Vec<Revision>>,
     pub changes: Option<(usize, Vec<Change>)>,
@@ -158,6 +159,7 @@ impl Details {
             .and_then(|s| Oid::from_str(s).ok())
             .and_then(|id| history(repo, id));
         Self {
+            interrupted: repo.workdir().and_then(super::recovery::resolve::interrupted),
             history,
             changes: changes(repo),
             ..Self::default()
