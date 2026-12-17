@@ -32,6 +32,9 @@ public static class MagsCameraFixture
     const string CueRequest = "4705969d48c3ff940c077cd23f2b5d2b5cd5c3201a131a192950a56b4df7fe3a";
     const string CurvePlan = "bd52fbe58966a2bd9a4493e9d8e5ce4065aec92f19393ff2a05cee6d7c2f0f49";
     const string CurveRequest = "2e6b6412bc0996776d4ccc4132f76c699f5cc63bc67350ab832fa70cfe47d722";
+    const string MotionPlan = "59b7ea4f23a4638a9fff92bd3457c616e409c96922773cd4e1c4464f45127014";
+    const string MotionRequest = "688ab84b1f37eb35fb57b9b3a4b373c0d547e8fd152a687fbd7a792116fe9e09";
+    const string AnimationPath = "Assets/MagsCameraAction.anim";
     static readonly string[] Inputs = {
         ".mags-disposable", ".mags-timeline-issued", "Assets/Editor/PierLab.cs", North, North + ".meta",
         Timeline, Timeline + ".meta", "Design/cutscenes/MagsPierCues.toml", "Assets/MagsPierCues/Bell.wav",
@@ -46,7 +49,7 @@ public static class MagsCameraFixture
     {
         public string ticket = null, rootHash = null, script = null, request = null, document = null;
         public string[] hashes = null;
-        public bool cue = false, curve = false;
+        public bool cue = false, curve = false, motion = false;
     }
 
     [Serializable]
@@ -54,7 +57,8 @@ public static class MagsCameraFixture
     {
         public string ticket, sceneHash, timelineHash, timelineMeta, plan;
         public int pid, firstX, voiceMillis, markerMillis, checkedAxes;
-        public string curveMode;
+        public string curveMode, animationHash, animationMeta;
+        public int motionMillis, startMillis;
         public bool clean, artistTrack;
     }
 
@@ -100,8 +104,8 @@ public static class MagsCameraFixture
 
     static void CheckInputs(Intent intent)
     {
-        Need(!(intent.cue && intent.curve), "ambiguous replay mode");
-        string requestHash = intent.cue ? CueRequest : intent.curve ? CurveRequest : Request;
+        Need(!(intent.cue && intent.curve || intent.motion && (intent.cue || intent.curve)), "ambiguous replay mode");
+        string requestHash = intent.cue ? CueRequest : intent.curve ? CurveRequest : intent.motion ? MotionRequest : Request;
         Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
             Hash(Script) == intent.script && Hash(Record + "/request.json") == requestHash &&
             intent.request == requestHash && Hash(Document) == intent.document && File.ReadAllText(".mags-timeline-issued") == Plan,
@@ -132,6 +136,11 @@ public static class MagsCameraFixture
         Absent(Record + "/changed.json");
         Absent(ScenePath);
         Absent(ScenePath + ".meta");
+        if (intent.motion)
+        {
+            Absent(AnimationPath);
+            Absent(AnimationPath + ".meta");
+        }
         Local("Assets/_Project/Cutscenes");
         Absent(Folder);
         Absent(Folder + ".meta");
@@ -150,7 +159,20 @@ public static class MagsCameraFixture
         ArmClose(intent, scene);
         var output = new GameObject("Output", typeof(Camera));
         output.tag = "MainCamera";
-        new GameObject("Lantern").transform.position = new Vector3(4, 1, -2);
+        var lantern = new GameObject("Lantern");
+        lantern.transform.position = new Vector3(4, 1, -2);
+        if (intent.motion)
+        {
+            lantern.AddComponent<Animator>();
+            var source = new AnimationClip { name = "MagsCameraAction" };
+            source.SetCurve("", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0, 1, 1, 2));
+            Absent(AnimationPath);
+            Absent(AnimationPath + ".meta");
+            AssetDatabase.CreateAsset(source, AnimationPath);
+            AssetDatabase.SaveAssetIfDirty(source);
+            Need(AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimationPath) == source &&
+                source.length == 1 && !EditorUtility.IsDirty(source), "unexpected animation source");
+        }
         Need(EditorSceneManager.SaveScene(scene, ScenePath) && !scene.isDirty, "cannot save fixture scene");
         var command = AppDomain.CurrentDomain.GetAssemblies().Select(a =>
             a.GetType("Studio.AgentBridge.CutsceneCommands")).Single(t => t != null);
@@ -160,7 +182,7 @@ public static class MagsCameraFixture
         var result = build.Invoke(null, new[] { args });
         string Field(string key) => result.GetType().GetProperty("Item", new[] { typeof(string) })
             .GetValue(result, new object[] { key }).ToString();
-        Need(Field("timeline") == Playable && Field("planSha256") == (intent.cue ? CuePlan : intent.curve ? CurvePlan : DigestPlan) &&
+        Need(Field("timeline") == Playable && Field("planSha256") == (intent.cue ? CuePlan : intent.curve ? CurvePlan : intent.motion ? MotionPlan : DigestPlan) &&
             bool.Parse(Field("planVerified")) && bool.Parse(Field("saved")), "wrong or unverified build");
         var first = Change(intent, false);
         Create(Record + "/ready.json", JsonUtility.ToJson(first));
@@ -183,7 +205,9 @@ public static class MagsCameraFixture
             Need(File.ReadAllText(Record + "/advance") == intent.ticket &&
                 File.ReadAllText(Record + "/replay") == intent.ticket &&
                 Hash(Playable) == first.timelineHash && Hash(Playable + ".meta") == first.timelineMeta &&
-                Hash(ScenePath) == first.sceneHash, "wrong request or modified fixture");
+                Hash(ScenePath) == first.sceneHash &&
+                (!intent.motion || Hash(AnimationPath) == first.animationHash && Hash(AnimationPath + ".meta") == first.animationMeta),
+                "wrong request or modified fixture");
             Absent(Record + "/changed.json");
             var next = Change(intent, true);
             Create(Record + "/changed.json", JsonUtility.ToJson(next));
@@ -310,8 +334,27 @@ public static class MagsCameraFixture
             custom.duration = .8;
             EditorUtility.SetDirty(other);
         }
-        int voiceMillis = 0, markerMillis = 0;
-        if (intent.cue)
+        int voiceMillis = 0, markerMillis = 0, motionMillis = 0, startMillis = 0;
+        string animationHash = "", animationMeta = "";
+        if (intent.motion)
+        {
+            animationHash = Hash(AnimationPath);
+            animationMeta = Hash(AnimationPath + ".meta");
+            var actor = scene.GetRootGameObjects().Single(o => o.name == "Lantern").GetComponent<Animator>();
+            var actionTrack = timeline.GetOutputTracks().OfType<AnimationTrack>().Single(t => t.name == "Lantern");
+            var action = actionTrack.GetClips().Single();
+            var source = AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimationPath);
+            Need(actor && actor.enabled && director.GetGenericBinding(actionTrack) == actor &&
+                source && !EditorUtility.IsDirty(source) && source.length == 1 &&
+                ((AnimationPlayableAsset)action.asset).clip == source && action.clipIn == 0 && action.timeScale == 1 &&
+                Math.Abs(action.start - .4) < 1e-9 && Math.Abs(action.duration - (second ? .825 : .6)) < 1e-9,
+                "unexpected motion, binding or timing");
+            action.duration = second ? .75 : .825;
+            EditorUtility.SetDirty(actionTrack);
+            motionMillis = (int)Math.Round(action.duration * 1000);
+            startMillis = (int)Math.Round(action.start * 1000);
+        }
+        else if (intent.cue)
         {
             var audio = timeline.GetOutputTracks().OfType<AudioTrack>().Single();
             var voice = audio.GetClips().Single();
@@ -349,16 +392,19 @@ public static class MagsCameraFixture
         EditorUtility.SetDirty(timeline);
         AssetDatabase.SaveAssetIfDirty(timeline);
         if (intent.curve) Curves(clip, second, false);
+        if (intent.motion) Need(Hash(AnimationPath) == animationHash && Hash(AnimationPath + ".meta") == animationMeta,
+            "the Timeline trim changed the source animation");
         var lane = timeline.GetRootTracks().Single(t => t.name == "Artist lane").GetClips().Single();
         Need(!scene.isDirty && !EditorUtility.IsDirty(clip) && !EditorUtility.IsDirty(timeline) &&
             Hash(Playable + ".meta") == meta && Math.Abs(lane.start - .25) < 1e-6 &&
             Math.Abs(lane.duration - .8) < 1e-6, "artist track, scene, save or metadata mismatch");
         CheckInputs(intent);
         return new Receipt { ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
-            firstX = intent.cue ? 0 : intent.curve || second ? 3 : 1, voiceMillis = voiceMillis, markerMillis = markerMillis,
+            motionMillis = motionMillis, startMillis = startMillis, animationHash = animationHash, animationMeta = animationMeta,
+            firstX = intent.cue || intent.motion ? 0 : intent.curve || second ? 3 : 1, voiceMillis = voiceMillis, markerMillis = markerMillis,
             curveMode = !intent.curve ? "" : second ? "hold" : "linear", checkedAxes = intent.curve ? 3 : 0,
             clean = true, artistTrack = true, sceneHash = Hash(ScenePath),
-            timelineHash = Hash(Playable), timelineMeta = meta, plan = intent.cue ? CuePlan : intent.curve ? CurvePlan : DigestPlan };
+            timelineHash = Hash(Playable), timelineMeta = meta, plan = intent.cue ? CuePlan : intent.curve ? CurvePlan : intent.motion ? MotionPlan : DigestPlan };
     }
 }
 #endif
