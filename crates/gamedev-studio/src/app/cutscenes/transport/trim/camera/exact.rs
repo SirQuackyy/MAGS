@@ -1,5 +1,6 @@
-//! Four native text fields stage a shot-local key, duplicate or path edit. The graph reads
+//! Native text fields stage a shot-local key, duplicate or path edit. The graph reads
 //! their valid values directly. Only Apply goes through the cutscene planner.
+mod retime;
 use super::*;
 use crate::widgets::InputEvent;
 use gpui::{AnyWindowHandle, App, Window};
@@ -12,12 +13,20 @@ const LABELS: [(&str, u32); 4] = [
 ];
 const NEIGHBOR: &str = "Keep at least 1 ms between adjacent keys.";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Entry {
+    Key,
+    Duplicate,
+    Retime,
+}
+
 pub(super) struct Form {
     pub(super) fields: [Entity<TextInput>; 4],
     document: Arc<Revision>,
     selected: usize,
     original: CameraKey,
     pub(super) duplicate: bool,
+    timing: Option<retime::Timing>,
     pub(super) whole_path: bool,
     window: AnyWindowHandle,
 }
@@ -203,6 +212,10 @@ fn difference(to: [f64; 3], from: [f64; 3]) -> [f64; 3] {
 }
 
 impl Form {
+    pub(super) fn retiming(&self) -> bool {
+        self.timing.is_some()
+    }
+
     pub(super) fn can_apply(stale: bool, marked: bool, error: Option<&str>) -> bool {
         !stale && !marked && error.is_none()
     }
@@ -221,6 +234,11 @@ impl Form {
                 && c.frame.keys.get(self.selected) == Some(&self.original),
             "Selection changed. Cancel and reopen exact values."
         );
+        if let Some(timing) = &self.timing {
+            let start = number("Start", &self.fields[0].read(cx).text)?;
+            let end = number("End", &self.fields[1].read(cx).text)?;
+            return timing.preview(c, start, end);
+        }
         let n = |i: usize| number(LABELS[i].0, &self.fields[i].read(cx).text);
         let (time, offset) = (n(0)?, [n(1)?, n(2)?, n(3)?]);
         if self.duplicate {
@@ -277,15 +295,26 @@ impl Transport {
         &self,
         c: &Session,
         enabled: bool,
-        duplicate: bool,
+        entry: Entry,
         cx: &Context<StudioApp>,
     ) -> impl IntoElement {
         let ticket = c.revision.clone();
-        let (id, label, slot, help) = if duplicate {
+        let (id, label, slot, help) = if entry == Entry::Retime {
+            (
+                "camera-retime",
+                "Retime…",
+                None,
+                if c.frame.keys.len() < 2 {
+                    "Retime needs at least two keys."
+                } else {
+                    "Fit the path between two shot times. Keeps XYZ, relative key spacing and other tracks unchanged."
+                },
+            )
+        } else if entry == Entry::Duplicate {
             (
                 "camera-duplicate",
                 "Duplicate…",
-                6,
+                Some(6),
                 if c.frame.keys.len() >= MAX_CAMERA_KEYS {
                     "Camera key limit reached."
                 } else {
@@ -296,17 +325,17 @@ impl Transport {
             (
                 "camera-exact",
                 "Exact values",
-                0,
+                Some(0),
                 "Edit the selected key, or move the whole path from this key",
             )
         };
         button(id, label, ACCENT)
             .tooltip(crate::app::perf::tip(help))
             .relative()
-            .child(self.target(slot))
+            .when_some(slot, |b, slot| b.child(self.target(slot)))
             .when(enabled, |b| {
                 b.on_click(
-                    cx.listener(move |s, _, w, cx| s.open_camera_values(&ticket, duplicate, w, cx)),
+                    cx.listener(move |s, _, w, cx| s.open_camera_values(&ticket, entry, w, cx)),
                 )
             })
             .when(!enabled, |b| b.opacity(0.45).cursor_default())
@@ -322,9 +351,17 @@ impl Transport {
     ) -> Div {
         let error = form.error(self, c, cx);
         let marked = form.composing(cx);
-        let can_apply = Form::can_apply(stale, marked, error.as_deref());
+        let retiming = form.retiming();
+        let changed = preview.is_some_and(|p| p.projected.is_some());
+        let can_apply = Form::can_apply(stale, marked, error.as_deref()) && (!retiming || changed);
         let mut fields = div().flex().flex_col().gap_1();
-        for pair in 0..2 {
+        let timing_labels = [("Start (s)", TEXT), ("End (s)", TEXT)];
+        let labels = if retiming {
+            &timing_labels[..]
+        } else {
+            &LABELS[..]
+        };
+        for pair in 0..labels.len() / 2 {
             let mut row = div().flex().items_center().gap_2().flex_wrap();
             for i in 2 * pair..2 * pair + 2 {
                 row = row.child(
@@ -338,8 +375,8 @@ impl Transport {
                             div()
                                 .w(px(48.))
                                 .flex_none()
-                                .text_color(rgb(LABELS[i].1))
-                                .child(LABELS[i].0),
+                                .text_color(rgb(labels[i].1))
+                                .child(labels[i].0),
                         )
                         .child(div().flex_1().min_w_0().child(form.fields[i].clone())),
                 );
@@ -348,28 +385,39 @@ impl Transport {
         }
         let scope = form.whole_path;
         let mut header = div().flex().gap_2().items_center().flex_wrap().child(
-            div().text_color(rgb(TEXT)).child(if form.duplicate {
-                format!(
-                    "Copy key {} at {} s   ·   New time from shot start",
-                    form.selected + 1,
-                    display(form.original.t)
-                )
-            } else if scope {
-                format!(
-                    "Anchor {} / {}   ·   Fixed time {} s",
-                    form.selected + 1,
-                    c.frame.keys.len(),
-                    display(form.original.t)
-                )
-            } else {
-                format!(
-                    "Exact values   ·   Key {} / {}   ·   Shot time",
-                    form.selected + 1,
-                    c.frame.keys.len()
-                )
-            }),
+            div()
+                .text_color(rgb(TEXT))
+                .child(if let Some(timing) = &form.timing {
+                    let (start, end) = timing.bounds();
+                    format!(
+                        "Retime {} keys   ·   Was {}–{} s   ·   Shot 0–{} s",
+                        c.frame.keys.len(),
+                        display(start),
+                        display(end),
+                        display(c.duration)
+                    )
+                } else if form.duplicate {
+                    format!(
+                        "Copy key {} at {} s   ·   New time from shot start",
+                        form.selected + 1,
+                        display(form.original.t)
+                    )
+                } else if scope {
+                    format!(
+                        "Anchor {} / {}   ·   Fixed time {} s",
+                        form.selected + 1,
+                        c.frame.keys.len(),
+                        display(form.original.t)
+                    )
+                } else {
+                    format!(
+                        "Exact values   ·   Key {} / {}   ·   Shot time",
+                        form.selected + 1,
+                        c.frame.keys.len()
+                    )
+                }),
         );
-        if !form.duplicate && c.frame.keys.len() > 1 {
+        if !retiming && !form.duplicate && c.frame.keys.len() > 1 {
             let ticket = c.revision.clone();
             let enabled = !stale && !marked;
             let hint =
@@ -405,6 +453,13 @@ impl Transport {
                 .child(error.unwrap_or_else(|| {
                     if marked {
                         "Finish composing to preview.".into()
+                    } else if let Some(timing) = &form.timing {
+                        match preview.filter(|_| changed) {
+                            Some(p) => timing.summary(p),
+                            None => {
+                                "Change the start or end to preview. Cues stay in place.".into()
+                            }
+                        }
                     } else if scope {
                         let Some(p) = preview.filter(|p| p.projected.is_some()) else {
                             return "Set anchor XYZ to move all keys.".into();
@@ -437,7 +492,9 @@ impl Transport {
             (
                 true,
                 "apply-camera-values",
-                if form.duplicate {
+                if retiming {
+                    "Apply timing"
+                } else if form.duplicate {
                     "Add copy"
                 } else if scope {
                     "Apply path"
@@ -499,7 +556,7 @@ impl StudioApp {
     fn open_camera_values(
         &mut self,
         ticket: &Arc<()>,
-        duplicate: bool,
+        entry: Entry,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -518,8 +575,10 @@ impl StudioApp {
         else {
             return;
         };
+        let duplicate = entry == Entry::Duplicate;
         if c.exact.is_some()
             || c.drag.is_some()
+            || (entry == Entry::Retime && c.frame.keys.len() < 2)
             || c.review.is_some()
             || *stale
             || (duplicate && c.frame.keys.len() >= MAX_CAMERA_KEYS)
@@ -540,7 +599,14 @@ impl StudioApp {
         } else {
             original.t
         };
-        let fields = [time, x, y, z].map(|value| {
+        let timing = (entry == Entry::Retime).then(|| retime::Timing::capture(c));
+        let values = if let Some(range) = &timing {
+            let (start, end) = range.bounds();
+            [start, end, 0., 0.]
+        } else {
+            [time, x, y, z]
+        };
+        let fields = values.map(|value| {
             let field = cx.new(|cx| {
                 let mut input = TextInput::new(cx, "Number", false);
                 input.edit_selected_text(display(value));
@@ -570,6 +636,7 @@ impl StudioApp {
             selected: c.frame.selected,
             original,
             duplicate,
+            timing,
             whole_path: false,
             window: w.window_handle(),
         });
@@ -613,6 +680,7 @@ impl StudioApp {
         let Some(form) = c.exact.as_mut() else { return };
         if form.window != w.window_handle()
             || form.duplicate
+            || form.retiming()
             || form.composing(cx)
             || form.selected != c.frame.selected
             || c.frame.keys.len() < 2
@@ -685,7 +753,11 @@ impl StudioApp {
                 cx.notify();
                 return;
             };
-            let result = if form.whole_path {
+            if form.retiming() && preview.projected.is_none() {
+                // Return submits focused text too. Match the disabled button.
+                return;
+            }
+            let result = if form.whole_path || form.retiming() {
                 c.apply_path_preview(preview)
             } else if form.duplicate {
                 c.install(preview.frame, None)

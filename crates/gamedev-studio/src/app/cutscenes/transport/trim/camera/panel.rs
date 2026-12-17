@@ -458,10 +458,12 @@ impl Transport {
                 }),
             );
         }
-        modes = modes.child(div().flex_1()).child(format!(
-            "{} clip keys   ·   30 fps   ·   Drag ↔ time or ↕ value",
-            effective.len()
-        ));
+        modes = modes
+            .child(self.exact_button(c, enabled && f.keys.len() > 1, exact::Entry::Retime, cx))
+            .child(div().flex_1().min_w_0().truncate().child(format!(
+                "{} clip keys   ·   30 fps   ·   Drag ↔ time or ↕ value",
+                effective.len()
+            )));
         let editing = row()
             .child(
                 control(
@@ -473,7 +475,12 @@ impl Transport {
                 )
                 .tooltip(tip(label(Command::InsertCameraKey))),
             )
-            .child(self.exact_button(c, enabled && f.keys.len() < MAX_CAMERA_KEYS, true, cx))
+            .child(self.exact_button(
+                c,
+                enabled && f.keys.len() < MAX_CAMERA_KEYS,
+                exact::Entry::Duplicate,
+                cx,
+            ))
             .child(
                 control(
                     10,
@@ -499,7 +506,7 @@ impl Transport {
                 enabled && f.custom,
             ))
             .child(div().flex_1())
-            .child(self.exact_button(c, enabled, false, cx));
+            .child(self.exact_button(c, enabled, exact::Entry::Key, cx));
         let navigation = row()
             .child(control(
                 22,
@@ -647,7 +654,13 @@ impl Transport {
                 "·  Previewing saved Unity keys"
             } else if c.exact.is_some() {
                 if preview.is_some() {
-                    if c.exact.as_ref().is_some_and(|form| form.duplicate) {
+                    if c.exact.as_ref().is_some_and(|form| form.retiming()) {
+                        if preview.is_some_and(|p| p.projected.is_some()) {
+                            "·  □ Before   ■ Retimed   ·   XYZ unchanged"
+                        } else {
+                            "·  Original timing   ·   XYZ and cues stay in place"
+                        }
+                    } else if c.exact.as_ref().is_some_and(|form| form.duplicate) {
                         "·  Previewing a new key"
                     } else if c.exact.as_ref().is_some_and(|form| form.whole_path) {
                         "·  □ Before   ■ Moved   ·   Times unchanged"
@@ -802,13 +815,14 @@ impl Session {
         let prior = self
             .exact
             .as_ref()
-            .filter(|f| f.whole_path && frame.keys != self.frame.keys)
+            .filter(|f| (f.whole_path || f.retiming()) && frame.keys != self.frame.keys)
             .map(|_| self.frame.clone());
         let changes = self.graph_changes();
         let pose = frame.sample(frame.cursor);
         let frame = frame.clone();
         let cues = self.cues.clone();
         let selected_cue = self.current_cue();
+        let show_cues = enabled || self.exact.as_ref().is_some_and(|f| f.retiming());
         let revision = self.revision.clone();
         div()
             .id("camera-ruler")
@@ -849,7 +863,7 @@ impl Session {
                                 old.keys
                                     .iter()
                                     .zip(&frame.keys)
-                                    .any(|(a, b)| a.offset[axis] != b.offset[axis])
+                                    .any(|(a, b)| a.t != b.t || a.offset[axis] != b.offset[axis])
                             });
                             let origins =
                                 prior.map_or(origin.as_slice(), |old| old.keys.as_slice());
@@ -946,7 +960,7 @@ impl Session {
                                 }
                             }
                         }
-                        if enabled {
+                        if show_cues {
                             for cue in cues.iter() {
                                 w.paint_quad(rect(x(cue.local) - 1.5, 11., 3., 7., cue.color));
                             }
