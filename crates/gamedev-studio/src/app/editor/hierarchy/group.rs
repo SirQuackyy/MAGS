@@ -3,6 +3,34 @@
 use super::*;
 use gpui::InteractiveElement;
 
+#[cfg(debug_assertions)]
+mod replay;
+
+pub(super) fn measured_member(
+    _editor: &Editor,
+    _id: &str,
+    _inspector: bool,
+    button: gpui::Stateful<Div>,
+) -> gpui::Stateful<Div> {
+    #[cfg(debug_assertions)]
+    if _editor.lab.is_some()
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-selection")
+    {
+        let first = std::env::var("MAGS_GROUP_FIRST").as_deref() == Ok(_id);
+        let second = std::env::var("MAGS_GROUP_SECOND").as_deref() == Ok(_id);
+        if first || second {
+            let name = match (_inspector, first) {
+                (true, true) => "inspector-first",
+                (true, false) => "inspector-second",
+                (false, true) => "tree-first",
+                (false, false) => "tree-second",
+            };
+            return measured(_editor, name, button);
+        }
+    }
+    button
+}
+
 const LIMIT: usize = 16;
 const STALE: &str = "Selection or Hierarchy changed. Refresh and select again.";
 const UNAVAILABLE: &str = "Update AgentBridge to compare scene objects.";
@@ -236,6 +264,8 @@ impl StudioApp {
             .child(label("Read only  ·  Select a member below to edit."))
             .child(
                 row()
+                    .id("comparison-title")
+                    .map(|button| measured(e, "group-summary", button))
                     .child("Local Transform")
                     .child(div().flex_1())
                     .child(label("X   /   Y   /   Z")),
@@ -302,6 +332,7 @@ impl StudioApp {
                 && e.tree.index(&id).is_some();
             let item = row()
                 .id(("group-member", i))
+                .map(|button| measured_member(e, &id, true, button))
                 .h(px(23.))
                 .px_1()
                 .rounded_sm()

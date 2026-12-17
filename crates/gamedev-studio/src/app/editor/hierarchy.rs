@@ -619,7 +619,7 @@ fn heading(
 
 fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
-    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete")) {
+    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete" | "hierarchy-selection")) {
         let hits = _e.lab_targets.clone();
         return button.relative().child(
             gpui::canvas(
@@ -876,6 +876,7 @@ impl StudioApp {
                     .child(
                         row()
                             .id("select-object")
+                            .map(|button| group::measured_member(e, &id, false, button))
                             .flex_1()
                             .min_w_0()
                             .h_full()
