@@ -1,5 +1,7 @@
 //! Local, session-bound drafts. The role-scoped tool and its own approval
 //! flow remain the only authority for execution.
+mod access;
+mod access_panel;
 mod combat;
 mod sound;
 
@@ -55,6 +57,7 @@ pub(in crate::app::editor) struct Form {
     key: Arc<()>,
     fields: Vec<Entry>,
     show_options: bool,
+    access_role: Option<studio_core::Role>,
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
     sound: Option<sound::Preview>,
@@ -168,6 +171,7 @@ impl Form {
             key,
             fields,
             show_options: spec.required == "-",
+            access_role: None,
             shown: None,
             combat: None,
             sound: None,
@@ -276,7 +280,7 @@ impl Form {
         item
     }
 
-    fn view(&self, app: &StudioApp, cx: &mut Context<StudioApp>) -> Div {
+    fn view(&self, app: &StudioApp, spec: &Schema, cx: &mut Context<StudioApp>) -> Div {
         let key = Arc::downgrade(&self.key);
         let mut panel = col()
             .flex_none()
@@ -287,6 +291,7 @@ impl Form {
                     .flex_wrap()
                     .gap_1()
                     .child(label("Input draft").flex_1())
+                    .child(self.access_button(cx))
                     .child(
                         button("tool-form-clear", "Clear", MUTED).on_click(cx.listener(
                             move |app, _, w, cx| {
@@ -299,6 +304,9 @@ impl Form {
                         )),
                     ),
             )
+            .when_some(self.access_role, |panel, role| {
+                panel.child(self.access_panel(role, spec, app, cx))
+            })
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
@@ -506,7 +514,7 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
         .as_ref()
         .filter(|f| f.scope.tool == spec.id && f.scope.current(app))
     {
-        return form.view(app, cx);
+        return form.view(app, spec, cx);
     }
     let scope = Scope::capture(app, spec.id);
     let example = scope.clone();
