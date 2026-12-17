@@ -436,13 +436,14 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Review an Animator cue in the open script. Preserve its pending fields across document changes, block conflicting operations and verify the local script history.
 - [x] Play an actual generated Timeline in a disposable Editor. Compare the linked target, another Lamp sharing its controller and an unlinked control. Verify one delivery per case and cleanup.
 - [x] Read Trigger names and transition hints on exact controller targets in Unity EditMode. Check omitted entries and reject ambiguous targets and stale arguments.
+- [x] Use the native GPUI picker against a reopened Unity controller. Show LightUp and its Idle to Lit transition, omit the Bool, recheck the chosen Trigger, review the draft and verify unchanged sources.
 - [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 

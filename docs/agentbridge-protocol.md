@@ -645,20 +645,57 @@ caller adds after the next compile. `written` lists every file created or
 modified so the studio's post-turn sweep keeps them.
 
 
-## Cutscenes (`cutscene_build` / `cutscene_preview`, 0.7.0)
+## Cutscenes and optional Animator cues
 
-The studio turns `Design/cutscenes/<name>.toml` into a **plan** (studio-core
-`cutscene.rs`: every timing and camera decision is made and unit-tested there);
-the bridge only executes it:
+The studio turns `Design/cutscenes/<name>.toml` into a plan using the
+timing and camera calculations in studio-core. Unity executes the plan.
 
 ```
 {version:1, name, title, scene?, duration, letterbox, assetDir, timelinePath, signalsDir, rootName,
- shots:[{id, index, start, end, clipStart, blendIn, description,
+ shots:[{id, index, start, end, clipStart, blendIn, description, cameraInterpolation?,
          camera:{preset, fov, space:"subject"|"world", subject?, lookAt?, lookHeight, lookForward, follow,
                  keys:[{t, offset:[x,y,z]}]}}],          # t from clipStart; offsets in the subject's yaw frame
  fadeKeys:[[t, alpha]…], audio:[{time, path, line, shot}], animations:[{time, target, clip, duration?, shot}],
  signals:[{time, name, kind:"line"|"trigger"|"signal", target?, trigger?, shot}], warnings:[…]}
 ```
+
+The shot’s optional `cameraInterpolation` controls position curves only.
+Omitting it retains the original automatic tangents. The script stores
+`camera_keys` in seconds from the cut. In the plan the bridge receives
+millisecond-rounded keys on the clip clock, including incoming overlap
+and boundary holds. Custom motion does not apply to a tracking camera.
+
+For `linear` or `hold`, the normal desktop or role-scoped `cutscene_build`
+action checks for a fresh matching Edit Mode heartbeat with
+`cameraInterpolation: 1`. It sends the internal command
+`cutscene_build_curves` once to that live mailbox. An older bridge cannot
+process this command as an automatic curve build. The custom command
+requires at least one non-default shot and preflights all modes before
+opening a scene. Neither this command nor controller inspection starts
+batch Unity.
+
+An attached Editor can advertise `cutscene_animator` in `ping.commands`.
+This read requires desktop role `studio`, the main stage and idle Edit Mode.
+The desktop sends the session epoch and one exact hierarchy path. A
+supplied scene path must match the active scene. No scenes are opened.
+The controller asset supplies parameter names even for an inactive actor.
+The response includes the resolved controller’s display name and condition
+references. A transition may also depend on exit time or other conditions.
+
+```json
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","editorEpoch":"<session>"}
+```
+
+```json
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","epoch":"<session>","controller":"Beacon","triggers":[{"name":"LightUp","transitions":["Idle → Lit"]},{"name":"Unused","transitions":[]}],"truncated":false}
+```
+
+The picker checks the snapshot again when selecting a parameter. It
+discards stale results on field edits, scene or session changes, and
+interrupted reads. The response is bounded to 64 Trigger parameters,
+eight transition labels each, and 128 labels total. A partial response
+sets `truncated`. Manual entry remains available without the command.
+Only explicit draft review, save and build can publish the authored cue.
 
 `cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
 earlier build):
