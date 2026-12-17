@@ -251,7 +251,12 @@ namespace Studio.AgentBridge
                 response["renderers"]=go.GetComponentsInChildren<Renderer>(true).Length;
                 response["colliders"]=go.GetComponentsInChildren<Collider>(true).Length;
             }
-            if (asset is Material mat && mat.shader) response["shader"]=mat.shader.name;
+            if (asset is Material mat)
+            {
+                if (mat.shader) response["shader"]=mat.shader.name;
+                if (!EditorApplication.isCompiling && !EditorApplication.isUpdating && !EditorUtility.IsDirty(mat))
+                    response["shaderStatus"]=ShaderCommands.MaterialStatus(mat);
+            }
             var image=AssetPreview.GetAssetPreview(asset);
             if (!image) {response["pending"]=true;return response;}
             var dir=ProjectPaths.Full("Library/AgentBridge/thumbs");

@@ -61,6 +61,54 @@ namespace Studio.AgentBridge
             };
         }
 
+        // The thumbnail path inspects the Shader Unity already imported.
+        // Leave explicit reimport and variant compilation to shader_check.
+        internal static JObject MaterialStatus(Material material)
+        {
+            var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var shader = material.shader;
+            var rows = new JArray();
+            var report = new JObject {
+                ["version"] = 1, ["assetRevision"] = EditorAssets.Revision,
+                ["pipeline"] = pipeline ? pipeline.GetType().Name : "Built-in",
+                ["graphicsApi"] = SystemInfo.graphicsDeviceType.ToString(),
+                ["supported"] = false, ["error"] = !shader,
+                ["count"] = 0, ["messages"] = rows
+            };
+            if (!shader)
+            {
+                report["name"] = "Missing shader";
+                return report;
+            }
+            report["name"] = ShaderSummaryText(shader.name, 160);
+            report["supported"] = shader.isSupported;
+            report["error"] = ShaderUtil.ShaderHasError(shader) || shader.name == "Hidden/InternalErrorShader";
+            var messages = ShaderUtil.GetShaderMessages(shader);
+            report["count"] = messages.Length;
+            foreach (var message in messages.OrderByDescending(m => m.severity == ShaderCompilerMessageSeverity.Error).Take(6))
+            {
+                // Compiler diagnostics can contain machine-specific paths.
+                // Keep only the source filename and its line when available.
+                string file = message.file ?? "";
+                int separator = Math.Max(file.LastIndexOf('/'), file.LastIndexOf('\\'));
+                rows.Add(new JObject {
+                    ["error"] = message.severity == ShaderCompilerMessageSeverity.Error,
+                    ["message"] = ShaderSummaryText(message.message, 240),
+                    ["file"] = ShaderSummaryText(file.Substring(separator + 1), 120),
+                    ["line"] = Math.Max(0, message.line),
+                    ["platform"] = message.platform.ToString()
+                });
+            }
+            return report;
+        }
+
+        static string ShaderSummaryText(string value, int length)
+        {
+            string text = new string((value ?? "").Select(c => char.IsControl(c) ? ' ' : c)
+                .Take(length).ToArray()).Trim();
+            return text.Length == 0 ? "Unavailable" : text;
+        }
+
         [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
         public static object Preview(JObject args)
         {

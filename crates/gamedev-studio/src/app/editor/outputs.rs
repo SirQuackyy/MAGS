@@ -25,6 +25,7 @@ mod probe;
 mod presentation;
 mod repeat;
 mod seams;
+pub(super) mod shader;
 mod texels;
 mod texture_impact;
 #[cfg(debug_assertions)]
@@ -280,6 +281,7 @@ struct Loaded {
     text: Option<String>,
     json_report: Option<result_report::Document>,
     caption: Option<String>,
+    shader: Option<shader::Status>,
 }
 fn inspect(item: &Item) -> Result<Loaded> {
     inspect_active(item, || true)
@@ -392,6 +394,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         text: None,
         json_report: None,
         caption: None,
+        shader: None,
     };
     #[cfg(target_os = "macos")]
     if matches!(item.extension().as_str(), "mp4" | "mov") {
@@ -1858,6 +1861,9 @@ impl StudioApp {
                 if let Some(c) = &l.caption {
                     info = info.child(label(c.clone()))
                 }
+                if let Some(status) = l.shader.as_ref().filter(|r| r.current(self.editor.connected, &self.editor.state)) {
+                    info = info.child(status.panel());
+                }
             }
             let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
             if let Some(report) = comparison.and_then(|c| c.texture) {
@@ -2738,9 +2744,10 @@ mod tests {
 async fn unity_photo(
     root: PathBuf, epoch: String, path: String, digest: String, name: String,
     expected_guid: Option<String>, active: impl Fn() -> bool,
-) -> Result<(Photo, String)> {
+) -> Result<(Option<Photo>, String, Option<shader::Status>)> {
     let session = EditorSession::attach(&root).await?;
     ensure!(session.epoch.as_deref() == Some(&epoch), "Session changed");
+    let mut pending = None;
     for _ in 0..8 {
         ensure!(active(), "Preview closed");
         let r = session
@@ -2750,7 +2757,9 @@ async fn unity_photo(
             )
             .await?;
         ensure!(r["sha256"] == digest && expected_guid.as_ref().is_none_or(|id|r["guid"] == id.as_str()), "Asset changed");
+        let report = shader::Status::read(&r["shaderStatus"], &epoch);
         if r["pending"] == true {
+            pending = report;
             tokio::time::sleep(Duration::from_millis(300)).await;
             continue;
         }
@@ -2787,14 +2796,17 @@ async fn unity_photo(
                 r["type"].as_str().unwrap_or("Asset")
             )
         };
-        return anyhow::Ok((photo, caption));
+        return anyhow::Ok((Some(photo), caption, report));
+    }
+    if let Some(report) = pending.filter(|_| active()) {
+        return Ok((None, "Unity thumbnail unavailable".into(), Some(report)));
     }
     anyhow::bail!("No preview available")
 }
 
 pub(super) async fn dock_thumbnail(
     root: PathBuf, epoch: String, rel: PathBuf, guid: String, active: impl Fn() -> bool,
-) -> Result<(Arc<RenderImage>, String)> {
+) -> Result<(Option<Arc<RenderImage>>, String, Option<shader::Status>)> {
     let path = project_path(&root, &rel)?;
     let file = std::fs::File::open(path)?;
     let mut buf = Vec::new();
@@ -2803,8 +2815,8 @@ pub(super) async fn dock_thumbnail(
     ensure!(studio_core::gitops::inspection::lfs_pointer(&buf).is_none(), "Unresolved LFS pointer");
     let digest = Sha256::digest(&buf).iter().map(|b| format!("{b:02x}")).collect();
     let path = rel.to_string_lossy().replace('\\', "/");
-    let (photo, caption) = unity_photo(root, epoch, path, digest, String::new(), Some(guid), active).await?;
-    Ok((photo.image, caption))
+    let (photo, caption, report) = unity_photo(root, epoch, path, digest, String::new(), Some(guid), active).await?;
+    Ok((photo.map(|p| p.image), caption, report))
 }
 
 // The browser owns the only strong token. Closing or replacing the selection
@@ -2882,9 +2894,10 @@ impl StudioApp {
                 b.loading = false;
                 if let Some(data) = b.loaded.as_mut().filter(|d| current && d.sha == digest && d.photo.is_none()) {
                     match result {
-                        Ok(Ok((photo, caption))) => {
-                            data.photo = Some(photo);
+                        Ok(Ok((photo, caption, report))) => {
+                            data.photo = photo;
                             data.caption = Some(caption);
+                            data.shader = report;
                         }
                         _ => {
                             data.caption =

@@ -11,6 +11,8 @@ use studio_core::blueprint::AssetKind;
 use studio_core::gitops::inspection::{self, Pointer};
 mod pointer;
 mod pivot;
+#[cfg(debug_assertions)]
+mod shader_replay;
 
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub(super) struct Stamp {
@@ -166,6 +168,8 @@ pub(super) struct Peek {
     pub(super) path: PathBuf,
     pub(super) request: Arc<()>,
     preview: Option<Preview>,
+    shader: Option<outputs::shader::Status>,
+    show_shader: bool,
     pivot: Option<pivot::Pivot>,
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
@@ -269,7 +273,7 @@ impl Peek {
     pub(super) fn current(&self, token: &Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.request))
     }
-    pub(super) fn render(&self, pinned: bool, can_move: bool, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn render(&self, pinned: bool, can_move: bool, editor: &Editor, cx: &mut Context<StudioApp>) -> Div {
         let filename = self
             .path
             .file_name()
@@ -404,7 +408,33 @@ impl Peek {
                             ),
                     ),
             )
-            .child(body)
+            .child(body.min_h_0())
+            .when_some(self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state)), |d, report| {
+                let (title, tint) = report.summary();
+                let token = Arc::downgrade(&self.request);
+                let status = div().id("project-shader-status").flex_none().cursor_pointer()
+                    .px_1().h(px(22.)).text_xs().text_color(rgb(tint))
+                    .hover(|d| d.bg(rgb(0x27416b)))
+                    .child(if self.show_shader { format!("{title} ▾") } else { format!("{title} ›") })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if !s.editor_unobstructed() || !w.is_window_active() {
+                            return;
+                        }
+                        if let Some(p) = s.editor.project.peek.as_mut().filter(|p| p.current(&token)) {
+                            p.show_shader = !p.show_shader;
+                            cx.notify();
+                        }
+                    }));
+                #[cfg(debug_assertions)]
+                let status = shader_replay::measured("project-shader-status", status, cx);
+                d.child(status).when(self.show_shader, |d| {
+                    let messages = div().id("project-shader-messages").flex_none().max_h(px(88.))
+                        .overflow_y_scroll().px_1().child(report.panel());
+                    #[cfg(debug_assertions)]
+                    let messages = shader_replay::measured("project-shader-messages", messages, cx);
+                    d.child(messages)
+                })
+            })
             .child(
                 row()
                     .flex_none()
@@ -497,6 +527,8 @@ impl Editor {
             path: path.clone(),
             request,
             preview: None,
+            shader: None,
+            show_shader: false,
             pivot: None,
             handoff: Default::default(),
             viewer: None,
@@ -566,7 +598,7 @@ impl Editor {
                 }) else {
                     return;
                 };
-                if let Ok(Ok((image, caption))) = task.await {
+                if let Ok(Ok((image, caption, report))) = task.await {
                     let _ = app.update(cx, |s, cx| {
                         if !s.editor.connected || s.editor.state["epoch"] != check_epoch {
                             return;
@@ -574,7 +606,11 @@ impl Editor {
                         if let Some(p) =
                             s.editor.project.peek.as_mut().filter(|p| p.current(&token))
                         {
-                            p.preview = Some(Preview::Unity(image, caption));
+                            p.preview = Some(match image {
+                                Some(image) => Preview::Unity(image, caption),
+                                None => Preview::Note(caption),
+                            });
+                            p.shader = report;
                             cx.notify();
                         }
                     });
@@ -594,6 +630,8 @@ mod tests {
             path: PathBuf::from("Assets/Lantern.glb"),
             request: Arc::new(()),
             preview: None,
+            shader: None,
+            show_shader: false,
             pivot: None,
             handoff: Default::default(),
             viewer: None,

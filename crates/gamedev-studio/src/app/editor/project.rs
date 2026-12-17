@@ -628,7 +628,7 @@ impl Browser {
                 if let Some(form) = self.form.as_ref() {
                     d.child(form.render(p.picture(), cx))
                 } else {
-                    d.child(p.render(self.settings.pinned(&p.path), can_move, cx))
+                    d.child(p.render(self.settings.pinned(&p.path), can_move, editor, cx))
                 }
             })
     }

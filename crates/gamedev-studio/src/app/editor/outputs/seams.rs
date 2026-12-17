@@ -193,6 +193,7 @@ mod tests {
             text: None,
             json_report: None,
             caption: None,
+            shader: None,
             comparison: None,
         });
         b.reference = Some(image(16));
