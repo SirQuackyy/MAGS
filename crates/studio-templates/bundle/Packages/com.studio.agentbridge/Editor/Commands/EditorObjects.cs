@@ -22,11 +22,13 @@ namespace Studio.AgentBridge
         static double expires;
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
         internal static PreviewHandleEdit PendingHandle { get; private set; }
+        static ViewportCommand.SnapProbe snapProbe;
+        internal static bool SnapCameraCurrent(Camera camera) => snapProbe==null || snapProbe.SameCamera(camera);
 #endif
 
         static EditorObjects()
         {
-            Undo.undoRedoPerformed += () => { revision++; target=null; };
+            Undo.undoRedoPerformed += () => { revision++; ClearGesture(); };
             Undo.postprocessModifications += changes => { revision++; return changes; };
             // Unity posts hierarchyChanged asynchronously, including after
             // our own prefab commit. Refresh the tree independently. The
@@ -37,6 +39,9 @@ namespace Studio.AgentBridge
 
         internal static GameObject PreviewTarget(string proposed,long expected)
         {
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (snapProbe!=null) return null;
+#endif
             if (!target || target!=Selection.activeGameObject || gesture==null ||
                 proposed!=gesture || revision!=expected || EditorApplication.timeSinceStartup>=expires ||
                 EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
@@ -48,6 +53,9 @@ namespace Studio.AgentBridge
         // pointer, lost session or stale revision still expires normally.
         internal static void RenewPreview(string token,long expected)
         {
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (snapProbe!=null) return;
+#endif
             if (token==gesture && expected==revision && target)
                 expires=EditorApplication.timeSinceStartup+12;
         }
@@ -55,7 +63,15 @@ namespace Studio.AgentBridge
         internal static bool PreviewOwnedBy(string owner) => owner!=null && owner==previewOwner;
         internal static void ReleasePreview(string owner)
         {
-            if (!PreviewOwnedBy(owner)) return;
+            if (PreviewOwnedBy(owner)) ClearGesture();
+        }
+
+        static void ClearGesture()
+        {
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            snapProbe=null;
+            PendingHandle=null;
+#endif
             target=null;
             gesture=null;
             previewOwner=null;
@@ -123,8 +139,11 @@ namespace Studio.AgentBridge
         {
             if (generation!=Bridge.Epoch)
             {
-                transient.Clear(); objects.Clear(); target=null; previous=null; generation=Bridge.Epoch;
+                transient.Clear(); objects.Clear(); ClearGesture(); previous=null; generation=Bridge.Epoch;
             }
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (snapProbe!=null && (!target || EditorApplication.timeSinceStartup>=expires)) ClearGesture();
+#endif
             var selected=SelectionState(Selection.activeGameObject);
             var active=SceneManager.GetActiveScene();
             string key=active.path+"|"+active.isDirty+"|"+selected?.ToString(Newtonsoft.Json.Formatting.None);
@@ -217,6 +236,15 @@ namespace Studio.AgentBridge
         [CliCommand("editor_objects",AllowWhilePlaying=true)]
         public static object Run(JObject args)
         {
+            if (args["snapProbe"]!=null || (string)args["action"]=="snapQuery")
+            {
+                if (!Bridge.DesktopSnapRequest(args) ||
+                    (args["snapProbe"]!=null && (string)args["action"]!="begin"))
+                    throw new CliException("Invalid desktop snap request.");
+#if !(UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX))
+                throw new CliException("Snap probes require a supported Scene camera.");
+#endif
+            }
             if (Application.isBatchMode || (string)args["editorEpoch"]!=Bridge.Epoch ||
                 JobStore.ExclusiveJob!=null || EditorApplication.isPlayingOrWillChangePlaymode!=EditorApplication.isPlaying)
                 throw new CliException("Editor changed or busy");
@@ -266,7 +294,7 @@ namespace Studio.AgentBridge
             }
             if (op=="cancel" && gesture!=null && (string)args["gesture"]==gesture)
             {
-                target=null; gesture=null; return state;
+                ClearGesture(); return state;
             }
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             // The followed object can move between status and key-up. Unlock
@@ -282,7 +310,19 @@ namespace Studio.AgentBridge
             }
 #endif
             if ((long?)args["revision"]!=revision) throw new CliException("Stale revision. Refresh selection.");
-            if (target && EditorApplication.timeSinceStartup>=expires) target=null;
+            if (target && EditorApplication.timeSinceStartup>=expires) ClearGesture();
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            if (op=="snapQuery")
+            {
+                if (!target || snapProbe==null || PendingHandle==null || gesture==null ||
+                    target!=Selection.activeGameObject || (string)args["gesture"]!=gesture)
+                    throw new CliException("The Move probe is no longer active.");
+                state["snap"]=snapProbe.Query(args,target,revision,treeRevision,PendingHandle,expires);
+                return state;
+            }
+            if (snapProbe!=null && op=="commit")
+                throw new CliException("This Move probe is read-only. Cancel it to finish.");
+#endif
             if (target && op!="commit") throw new CliException("An edit is in progress");
             if (op=="inspect")
             {
@@ -497,20 +537,28 @@ namespace Studio.AgentBridge
 #endif
             if (op=="begin")
             {
+                var token=Guid.NewGuid().ToString("N");
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
-                PendingHandle=null;
+                PreviewHandleEdit pending=null;
                 if (args["projection"]!=null)
                 {
                     var handles=ViewportCommand.RequireHandles(selected,revision,args);
-                    PendingHandle=handles.Begin(selected,handles.Projection,CliArgs.Int(args,"tool",-1),CliArgs.Int(args,"axis",-1));
-                    if (PendingHandle==null) throw new CliException("The Scene handle is unavailable. Refresh selection.");
+                    pending=handles.Begin(selected,handles.Projection,CliArgs.Int(args,"tool",-1),CliArgs.Int(args,"axis",-1));
+                    if (pending==null) throw new CliException("The Scene handle is unavailable. Refresh selection.");
                 }
+                if (args["snapProbe"]!=null)
+                {
+                    snapProbe=ViewportCommand.SnapProbe.Begin(args,selected,revision,treeRevision,pending,token);
+                    state["snapProbe"]=1;
+                    state["snapAfterSequence"]=snapProbe.AfterSequence;
+                }
+                PendingHandle=pending;
 #else
                 if (args["projection"]!=null) throw new CliException("Scene handles require a camera preview.");
 #endif
                 target=selected;
                 previewOwner=(string)args["owner"];
-                gesture=Guid.NewGuid().ToString("N");
+                gesture=token;
                 expires=EditorApplication.timeSinceStartup+12;
                 state["gesture"]=gesture;
                 return state;

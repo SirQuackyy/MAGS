@@ -1,0 +1,179 @@
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+using System;
+using System.Globalization;
+using System.Threading;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Studio.AgentBridge
+{
+    // Socket worker writes after a successful Write. The main thread can
+    // reject a dropped frame without blocking either end of the stream.
+    internal sealed class DeliveredSceneFrames
+    {
+        readonly long[] frames=new long[32];
+        public void Record(long seq)
+        {
+            if (seq>0) Interlocked.Exchange(ref frames[seq%frames.Length],seq);
+        }
+
+        public bool Contains(long seq) => seq>0 && Interlocked.Read(ref frames[seq%frames.Length])==seq;
+    }
+
+    // Immutable identity, not a general tool dispatcher. The request contains
+    // no caller-supplied ray, transform, renderer, vertex, or fallback hit.
+    internal sealed class PreviewSnapTicket
+    {
+        static readonly string[] Keys={"owner","editorEpoch","id","scene","session","revision","treeRevision","projection","axis"};
+        readonly JObject issued;
+        readonly string gesture;
+        int remaining=16;
+        long last;
+
+        PreviewSnapTicket(JObject args,string token,long floor)
+        {
+            issued=(JObject)args.DeepClone();
+            gesture=token;
+            last=floor;
+        }
+
+        static bool Text(JToken value,int max) =>
+            value?.Type==JTokenType.String && ((string)value).Length>0 && ((string)value).Length<=max;
+
+        static bool Token(JToken value) =>
+            Text(value,32) && ((string)value).Length==32 && Guid.TryParseExact((string)value,"N",out _);
+
+        static long Number(JToken value) =>
+            value?.Type==JTokenType.Integer &&
+            long.TryParse(value.ToString(),NumberStyles.None,CultureInfo.InvariantCulture,out var n) ? n : -1;
+
+        static bool Coordinate(JToken value) =>
+            (value?.Type==JTokenType.Integer || value?.Type==JTokenType.Float) &&
+            (double)value>=0 && (double)value<=1;
+
+        public static PreviewSnapTicket Create(JObject args,string token,long floor)
+        {
+            if (args==null || args.Count!=Keys.Length+3 || floor<0 || !Guid.TryParseExact(token,"N",out _) ||
+                !Text(args["action"],5) || (string)args["action"]!="begin" ||
+                Number(args["tool"])!=1 || Number(args["snapProbe"])!=1 ||
+                !Token(args["owner"]) || !Token(args["editorEpoch"]) || !Token(args["session"]) ||
+                !Text(args["id"],192) || !((string)args["id"]).StartsWith("GlobalObjectId_",StringComparison.Ordinal) ||
+                !Text(args["scene"],768) || Number(args["revision"])<=0 || Number(args["treeRevision"])<=0 ||
+                Number(args["projection"])<=0 || Number(args["axis"])<0 || Number(args["axis"])>2)
+                return null;
+            return new PreviewSnapTicket(args,token,floor);
+        }
+
+        // Burn a well-formed claim before touching geometry, even on a miss
+        // or failed freshness check. Never retry a stale sample implicitly.
+        public bool Take(JObject args)
+        {
+            if (remaining<=0 || args==null || args.Count!=Keys.Length+9 ||
+                !Text(args["action"],9) || (string)args["action"]!="snapQuery" ||
+                !Token(args["gesture"]) || (string)args["gesture"]!=gesture ||
+                !Text(args["kind"],12) || Number(args["sequence"])<=last ||
+                Number(args["capturedMs"])<=0 || Number(args["issuedMs"])<=0 || Number(args["ack"])<0 ||
+                !Coordinate(args["x"]) || !Coordinate(args["y"])) return false;
+            foreach (string key in Keys) if (!JToken.DeepEquals(issued[key],args[key])) return false;
+            switch ((string)args["kind"])
+            {
+                case "sourceVertex": case "targetVertex": case "surface": break;
+                default: return false;
+            }
+            remaining--;
+            last=(long)args["sequence"];
+            return true;
+        }
+    }
+
+    internal sealed partial class ViewportCommand
+    {
+        readonly DeliveredSceneFrames delivered=new DeliveredSceneFrames();
+
+        // Only EditorObjects holds this lease, and only for a cancel-only
+        // projected Move. A new socket never inherits the lease or its mesh.
+        internal sealed class SnapProbe
+        {
+            readonly ViewportCommand view;
+            readonly PreviewHandleEdit handle;
+            readonly PreviewSnapTicket ticket;
+            readonly PreviewMeshSnap mesh;
+            public long AfterSequence { get; }
+            public bool SameCamera(Camera camera) => mesh.SameCamera(camera);
+
+            SnapProbe(ViewportCommand view,PreviewHandleEdit handle,PreviewSnapTicket ticket,PreviewMeshSnap mesh)
+            {
+                this.view=view;
+                this.handle=handle;
+                this.ticket=ticket;
+                this.mesh=mesh;
+                AfterSequence=view.sequence;
+            }
+
+            static void RequireScope(ViewportCommand v,JObject args,GameObject go,long revision,long tree,bool sample)
+            {
+                if (v==null || v!=active || v.disposed || !v.axes || !v.navigation || v.alignment==null ||
+                    !Bridge.DesktopSnapRequest(args) || (string)args["editorEpoch"]!=Bridge.Epoch ||
+                    (string)args["session"]!=v.follow.Session || v.follow.Stream>=0 || v.preview!=null ||
+                    EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                    EditorApplication.isUpdating || !go || !go.activeInHierarchy || go.transform is RectTransform ||
+                    !go.scene.isLoaded || EditorSceneManager.IsPreviewScene(go.scene) ||
+                    !StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()) ||
+                    (string)args["scene"]!=go.scene.path || EditorObjects.Id(go)!=(string)args["id"] ||
+                    EditorObjects.ProjectionRevision(go)!=revision || (long)args["revision"]!=revision ||
+                    (long)args["treeRevision"]!=tree || Selection.activeGameObject!=go || Selection.objects.Length!=1 ||
+                    EditorUtility.IsPersistent(go) || PrefabUtility.IsPartOfImmutablePrefab(go) ||
+                    ((go.hideFlags|go.transform.hideFlags)&(HideFlags.NotEditable|HideFlags.HideInHierarchy))!=0)
+                    throw new CliException("Snap requires the same saved selection and unlocked Scene camera.");
+                var handles=RequireHandles(go,revision,args);
+                lock (v.motionLock)
+                {
+                    if (v.lost || v.idle || v.wantGame || v.motion.kind!=0 || v.proposed.token!=null ||
+                        (sample && (!v.delivered.Contains((long)args["sequence"]) ||
+                            !v.alignment.Matches(args,Bridge.UtcNowMs(),handles.Projection,
+                                v.cameraMovedAt,v.acknowledged,v.camera.transform))))
+                        throw new CliException("Snap requires a fresh delivered Scene frame.");
+                }
+            }
+
+            public static SnapProbe Begin(JObject args,GameObject go,long revision,long tree,
+                PreviewHandleEdit handle,string token)
+            {
+                var v=active;
+                var ticket=PreviewSnapTicket.Create(args,token,v?.sequence ?? 0);
+                if (handle==null || ticket==null) throw new CliException("Expected a projected Move probe.");
+                RequireScope(v,args,go,revision,tree,false);
+                var mesh=PreviewMeshSnap.Capture(v.camera,go,revision,v.handles.Projection,v.Width,v.Height);
+                if (mesh.Issue!="") throw new CliException("Mesh snap unavailable: "+mesh.Issue);
+                RequireScope(v,args,go,revision,tree,false);
+                return new SnapProbe(v,handle,ticket,mesh);
+            }
+
+            public JObject Query(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
+            {
+                if (!ReferenceEquals(handle,current) || EditorApplication.timeSinceStartup>=expires || !ticket.Take(args))
+                    throw new CliException("Invalid, expired or repeated Move probe.");
+                RequireScope(view,args,go,revision,tree,true);
+                var kind=(string)args["kind"];
+                var mode=kind=="surface" ? PreviewMeshSnap.Kind.Surface :
+                    kind=="sourceVertex" ? PreviewMeshSnap.Kind.SourceVertex : PreviewMeshSnap.Kind.TargetVertex;
+                var hit=mesh.Query(view.camera,go,revision,view.handles.Projection,
+                    new Vector2((float)args["x"],(float)args["y"]),mode);
+                RequireScope(view,args,go,revision,tree,true);
+                if (EditorApplication.timeSinceStartup>=expires) throw new CliException("Move probe expired.");
+                var result=new JObject {["kind"]=kind,["sequence"]=(long)args["sequence"],
+                    ["projection"]=view.handles.Projection,["hit"]=hit.Issue=="",["issue"]=hit.Issue};
+                if (hit.Issue=="")
+                {
+                    result["point"]=new JArray(hit.Point.x,hit.Point.y,hit.Point.z);
+                    result["triangle"]=hit.Triangle;
+                    if (hit.Vertex>=0) result["vertex"]=hit.Vertex;
+                }
+                return result;
+            }
+        }
+    }
+}
+#endif

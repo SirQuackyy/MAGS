@@ -152,18 +152,26 @@ namespace Studio.AgentBridge
 
         public bool Claim(JObject args,long now,long projection,long movedAt,long ack,Transform camera)
         {
+            if (!Matches(args,now,projection,movedAt,ack,camera) || (long)args["sequence"]<=consumed) return false;
+            consumed=(long)args["sequence"];
+            return true;
+        }
+
+        // Read-only queries have their own per-gesture watermark. They must
+        // not advance or reset the one-shot Align command's write authority.
+        public bool Matches(JObject args,long now,long projection,long movedAt,long ack,Transform camera)
+        {
             if (args["sequence"]?.Type!=JTokenType.Integer || args["capturedMs"]?.Type!=JTokenType.Integer ||
                 args["issuedMs"]?.Type!=JTokenType.Integer || args["ack"]?.Type!=JTokenType.Integer ||
                 args["projection"]?.Type!=JTokenType.Integer || !camera) return false;
             long seq=(long)args["sequence"],issued=(long)args["issuedMs"];
-            if (seq<=consumed || seq<=movedAt || issued<=0 || issued>now || now-issued>350) return false;
+            if (seq<=0 || seq<=movedAt || issued<=0 || issued>now || now-issued>350) return false;
             var view=views[seq%views.Length];
             if (view.seq!=seq || view.ms<=0 || view.ms!=(long)args["capturedMs"] ||
                 view.ms>issued || issued-view.ms>250 || now-view.ms>500 ||
                 projection<=0 || projection!=view.projection || projection!=(long)args["projection"] ||
                 ack!=view.ack || ack!=(long)args["ack"] ||
                 !camera.position.Equals(view.position) || !camera.rotation.Equals(view.rotation)) return false;
-            consumed=seq;
             return true;
         }
 

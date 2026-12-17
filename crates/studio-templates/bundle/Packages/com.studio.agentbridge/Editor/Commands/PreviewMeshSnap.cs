@@ -201,6 +201,9 @@ namespace Studio.AgentBridge
             return "";
         }
 
+        internal bool SameCamera(Camera cam) => cam && cam==camera && cam.cullingMask==mask &&
+            view.Equals(cam.worldToCameraMatrix) && projection.Equals(cam.projectionMatrix);
+
         bool Matches(PreviewMeshSnap fresh)
         {
             if (!camera || !selected || camera != fresh.camera || selected != fresh.selected ||

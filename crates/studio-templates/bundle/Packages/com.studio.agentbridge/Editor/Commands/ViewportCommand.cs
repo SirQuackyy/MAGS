@@ -106,7 +106,7 @@ namespace Studio.AgentBridge
 
     // A socket client only. The desktop creates a private directory, listens
     // once, checks the handshake and destroys its endpoint after acceptance.
-    internal sealed class ViewportCommand
+    internal sealed partial class ViewportCommand
     {
         const int MaxBytes = 1280 * 720 * 4;
         readonly int Width, Height, Bytes;
@@ -485,7 +485,14 @@ namespace Studio.AgentBridge
                         Interlocked.Exchange(ref packet,wantGame ? state&143 : 0);
                     }
                     if (!pending.TryTake(out var bytes,navigation && !idle ? 4 : 15)) continue;
-                    try { output.Write(bytes,0,Bytes+payloadOffset); }
+                    try
+                    {
+                        output.Write(bytes,0,Bytes+payloadOffset);
+                        // A queued capture may be superseded, dropped or never
+                        // sent. Only a delivered Scene projection can be queried.
+                        if (handles!=null && BitConverter.ToInt64(bytes,48)==0 && BitConverter.ToInt64(bytes,64)>0)
+                            delivered.Record(BitConverter.ToInt64(bytes,0));
+                    }
                     finally { pool.Enqueue(bytes); }
                 }
             }
@@ -787,7 +794,7 @@ namespace Studio.AgentBridge
                 if (navigation) Field(buffer,56,acknowledged);
                 if (axes) Project(buffer);
                 // Never align to a Game frame, surrogate drag or follow frame.
-                if (alignment!=null && !game && preview==null && follow.Stream<0)
+                if (alignment!=null && !game && preview==null && follow.Stream<0 && EditorObjects.SnapCameraCurrent(camera))
                     alignment.Record(sequence,captured,acknowledged,handles.Projection,camera.transform);
                 if (game)
                 {

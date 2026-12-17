@@ -64,6 +64,11 @@ namespace Studio.AgentBridge
         static int s_pid;
         static string s_bridgeVersion;
         static string s_currentRequestId;
+        // Positive authorization belongs to this desktop request on the
+        // dispatcher thread, never to an arbitrary nested editor_objects call.
+        [ThreadStatic] static JObject s_snapRequest;
+        internal static bool DesktopSnapRequest(JObject args) =>
+            args!=null && ReferenceEquals(s_snapRequest,args);
         static double s_lastConsoleFlush = double.MinValue;
 
         /// <summary>True when this Editor answers the mailbox (interactive Editor, or batch mode with -agentbridgeServe).</summary>
@@ -384,7 +389,7 @@ namespace Studio.AgentBridge
                 if (req.Command!="editor_objects" || req.Args?["editorEpoch"]?.Type!=JTokenType.String || (string)req.Args["editorEpoch"]!=Epoch) return false;
                 if (req.Args["action"]?.Type!=JTokenType.String) return false;
                 var action=(string)req.Args["action"];
-                if (action!="status" && !(action=="begin" && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
+                if (action!="status" && !(action=="begin" && req.Args["snapProbe"]==null && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
                     return false;
             }
             CommandEntry entry = CommandRegistry.Find(req.Command);
@@ -503,6 +508,8 @@ namespace Studio.AgentBridge
 
             List<string> previousSink = s_captureSink;
             string previousRequest = s_currentRequestId;
+            var previousSnap = s_snapRequest;
+            s_snapRequest = null;
             s_captureSink = logs;
             s_currentRequestId = req.Id;
             try
@@ -518,6 +525,13 @@ namespace Studio.AgentBridge
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="reviewDelete" || (string)req.Args["action"]=="deleteObject"))
                     throw new CliException("Hierarchy deletion requires the desktop.");
+                if (req.Command=="editor_objects" &&
+                    (req.Args["snapProbe"]!=null || (string)req.Args["action"]=="snapQuery"))
+                {
+                    if (req.Role!="studio" || exitOnComplete)
+                        throw new CliException("Snap probes require the attached desktop.");
+                    s_snapRequest=req.Args;
+                }
                 ret = entry.Invoke(req.Args);
             }
             catch (Exception e)
@@ -528,6 +542,7 @@ namespace Studio.AgentBridge
             {
                 s_captureSink = previousSink;
                 s_currentRequestId = previousRequest;
+                s_snapRequest = previousSnap;
             }
 
             if (error == null && ret is CliAsync job)
