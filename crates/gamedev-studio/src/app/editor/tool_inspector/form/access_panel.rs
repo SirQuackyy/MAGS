@@ -58,7 +58,9 @@ impl Form {
         (app.editor_visible()
             && app.editor_unobstructed()
             && app.editor.dock.context == tool_dock::ContextTab::Inputs
-            && form.access_visit.is_none()
+            // Locate can return to the original tool without using the
+            // Settings shortcut. Self::current already requires that tool's
+            // open detail. A dormant return link must not block a fresh click.
             && click.matches(
                 &app.nav.workflow_controls,
                 &app.editor.dock.visit_token,
@@ -107,6 +109,7 @@ impl Form {
             .on_click(cx.listener(move |app, _, w, cx| {
                 if Self::access_current(app, &key, &click).is_some_and(|f| f.access_role == open) {
                     if let Some(f) = app.editor.tool_form.as_mut() {
+                        f.access_visit = None;
                         f.access_role = next;
                         f.access_controls = Arc::new(());
                     }
@@ -173,6 +176,7 @@ impl Form {
                             .is_some_and(|f| f.access_role == Some(selected))
                         {
                             if let Some(f) = app.editor.tool_form.as_mut() {
+                                f.access_visit = None;
                                 f.access_role = Some(role);
                                 f.access_controls = Arc::new(());
                             }

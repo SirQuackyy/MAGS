@@ -62,6 +62,14 @@ fn current(app: &StudioApp) -> Option<(&Form, &Arc<Visit>)> {
     (app.tab == visit.help.page()
         && app.editor.tool_detail.is_none()
         && form.scope.same_project(app)
+        && app.backend.studio().is_none_or(|s| {
+            app.workspace_ui.owns_draft(&s)
+                && app
+                    .backend
+                    .engines
+                    .active()
+                    .is_some_and(|active| Arc::ptr_eq(&s, &active))
+        })
         && visit.matches(form.access_role, &form.key, &app.editor.dock.visit_token)
         && schema(form.scope.tab, form.scope.tool).is_some())
     .then_some((form, visit))
@@ -171,6 +179,9 @@ pub(in crate::app::editor::tool_inspector) fn back_to_form(
     cx: &Context<StudioApp>,
 ) -> Option<Div> {
     let (form, visit) = current(app)?;
+    if !visit.displayed_on(&app.nav.workflow_controls) {
+        return None;
+    }
     let stamp = Arc::downgrade(visit);
     let back = button("back-to-tool-form", "Return to inputs", ACCENT);
     #[cfg(debug_assertions)]
@@ -195,7 +206,10 @@ pub(in crate::app::editor::tool_inspector) fn back_to_form(
                 let Some((form, visit)) = current(app) else {
                     return;
                 };
-                if !can_leave(app, w) || !stamp.ptr_eq(&Arc::downgrade(visit)) {
+                if !can_leave(app, w)
+                    || !stamp.ptr_eq(&Arc::downgrade(visit))
+                    || !visit.displayed_on(&app.nav.workflow_controls)
+                {
                     return;
                 }
                 let destination = (form.scope.tab, form.scope.tool);

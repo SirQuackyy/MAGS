@@ -523,6 +523,9 @@ pub(super) struct Visit {
     role: Role,
     form: std::sync::Weak<()>,
     page: std::sync::Weak<()>,
+    // The destination gets its navigation stamp at first paint, after the
+    // originating click. Leaving via Home may not change the tool dock.
+    displayed: std::sync::OnceLock<std::sync::Weak<()>>,
 }
 
 impl Visit {
@@ -537,7 +540,14 @@ impl Visit {
             role,
             form: std::sync::Arc::downgrade(form),
             page: std::sync::Arc::downgrade(page),
+            displayed: Default::default(),
         }
+    }
+
+    pub(super) fn displayed_on(&self, page: &std::sync::Arc<()>) -> bool {
+        self.displayed
+            .get_or_init(|| std::sync::Arc::downgrade(page))
+            .ptr_eq(&std::sync::Arc::downgrade(page))
     }
 
     pub(super) fn matches(

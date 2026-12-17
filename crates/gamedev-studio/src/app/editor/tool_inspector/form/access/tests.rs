@@ -541,3 +541,23 @@ fn access_click_cannot_follow_a_form_across_visits_or_reopened_roles() {
     assert!(!old.matches(&page, &dock, &reopened));
     assert!(AccessClick::new(&page, &dock, &reopened).matches(&page, &dock, &reopened));
 }
+
+#[test]
+fn leaving_settings_outside_the_dock_expires_the_old_return_but_not_new_form_controls() {
+    use std::sync::Arc;
+    let form = Arc::new(());
+    let dock = Arc::new(());
+    let role = Role::IdeationGeneralist;
+    let visit = Visit::new(Help::Runtime, role, &form, &dock);
+    let first = Arc::new(());
+    assert!(visit.displayed_on(&first));
+    assert!(visit.displayed_on(&first));
+    let returned = Arc::new(());
+    assert!(visit.matches(Some(role), &form, &dock));
+    assert!(!visit.displayed_on(&returned));
+    let disclosure = Arc::new(());
+    let live = AccessClick::new(&returned, &dock, &disclosure);
+    assert!(live.matches(&returned, &dock, &disclosure));
+    let fresh = Visit::new(Help::Runtime, role, &form, &dock);
+    assert!(fresh.displayed_on(&returned));
+}
