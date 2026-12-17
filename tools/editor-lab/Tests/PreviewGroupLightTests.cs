@@ -47,16 +47,22 @@ public sealed class PreviewGroupLightTests
         editor=Find("EditorObjects");
         commands=Find("EditorSelectionLights");
         var asset=AssetDatabase.LoadAssetAtPath<GameObject>(Prefab);
-        first=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
-        second=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
-        third=new GameObject("Pier Lantern");
-        a=first.GetComponent<Light>();
-        b=second.GetComponent<Light>();
-        Assert.IsTrue(a && b && a.enabled && b.enabled && first.name==second.name);
-        Selection.objects=new Object[]{first,second};
-        State();
-        map=new[]{first,second,third}.ToDictionary(Id);
-        foreach (var step in Refresh("fixture setup")) yield return step;
+        // Subscribe before creating anything. Unity may defer hierarchyChanged
+        // past several rapid updates. The test must observe its own creation
+        // event before requesting the one and only review for this setup.
+        void CreateTwins()
+        {
+            first=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+            second=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+            third=new GameObject("Pier Lantern");
+            a=first.GetComponent<Light>();
+            b=second.GetComponent<Light>();
+            Assert.IsTrue(a && b && a.enabled && b.enabled && first.name==second.name);
+            Selection.objects=new Object[]{first,second};
+            State();
+            map=new[]{first,second,third}.ToDictionary(Id);
+        }
+        foreach (var step in Refresh("fixture setup",create:CreateTwins)) yield return step;
         beforeReview=scene.isDirty;
         armed=Review();
         foreach (var step in Refresh("review",armed)) yield return step;
@@ -107,16 +113,17 @@ public sealed class PreviewGroupLightTests
     // A runner yield or a read-only status request is not an Editor update.
     // Our listener is registered after the offer and observes the real guard
     // before, between and after its two independent main-thread callbacks.
-    IEnumerable Refresh(string phase,JObject request=null)
+    IEnumerable Refresh(string phase,JObject request=null,Action create=null)
     {
-        int selection=0,hierarchy=0,undo=0,updates=0;
+        int selection=0,hierarchy=0,undo=0,updates=0,quiet=0;
         bool early=false,settled=false;
-        void Selected() => selection++;
-        void Changed() => hierarchy++;
-        void Undone() => undo++;
+        void Selected() { selection++; quiet=0; }
+        void Changed() { hierarchy++; quiet=0; }
+        void Undone() { undo++; quiet=0; }
         void Updated()
         {
             updates++;
+            quiet++;
             if (request!=null && updates==1) early=Ready(request);
             if (request!=null && updates==2) settled=Ready(request);
         }
@@ -127,16 +134,15 @@ public sealed class PreviewGroupLightTests
         EditorApplication.update+=Updated;
         double start=EditorApplication.timeSinceStartup;
         string Diagnostic() =>
-            $"{phase}: updates={updates}, selection events={selection}, hierarchy events={hierarchy}, "+
+            $"{phase}: updates={updates}, quiet={quiet}, selection events={selection}, hierarchy events={hierarchy}, "+
             $"Undo events={undo}, selected={Selection.count}, active twin={Selection.activeObject==first || Selection.activeObject==second}, "+
             $"pending={commands.GetField("pending",Static).GetValue(null)!=null}, "+
             $"elapsed={EditorApplication.timeSinceStartup-start:F3}s";
         try
         {
-            int events;
+            create?.Invoke();
             do
             {
-                events=selection+hierarchy+undo;
                 int before=updates;
                 while (updates==before)
                 {
@@ -144,7 +150,7 @@ public sealed class PreviewGroupLightTests
                     yield return null;
                 }
                 if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
-            } while (updates<2 || (request==null && selection+hierarchy+undo!=events));
+            } while (request!=null ? updates<2 : quiet<2 || (create!=null && hierarchy==0));
             if (request!=null)
             {
                 Assert.IsFalse(early,"Armed after only one update. "+Diagnostic());
