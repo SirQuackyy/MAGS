@@ -66,6 +66,44 @@ def light_comparison(step, required):
     return True
 
 
+def unique(pairs):
+    data = dict(pairs)
+    need(len(data) == len(pairs), "Ambiguous shutdown evidence")
+    return data
+
+
+def check_anchor_paint(paint, before, *, failed):
+    counters = {"initialRevision", "elapsedMs", "busy", "inactive", "draws", "missingTitle",
+                "missingSearch", "lostFocus"}
+    need(type(paint) is dict and set(paint) == counters
+         and all(type(v) is int and v >= 0 for v in paint.values())
+         and type(before.get("revision")) is int and paint["initialRevision"] == before["revision"]
+         and paint["draws"] == paint["missingTitle"] + paint["missingSearch"] + paint["lostFocus"] + int(not failed)
+         and (not failed or (paint["elapsedMs"] >= 10000 and paint["busy"] + paint["inactive"] + paint["draws"] > 0)),
+         "Missing fresh active frame or inconsistent anchor diagnostics")
+
+
+def check_anchor_failure(log, before):
+    """A closed, failed pre-input replay permits read-only inspection only."""
+    lines = log.splitlines()
+    prefix = "MAGS_GROUP_ANCHOR_DRAIN "
+    need(len(lines) == 3 and re.fullmatch(r'MAGS_RECEIPT "select" ok=true ms=([0-9]+)', lines[0])
+         and lines[1].startswith(prefix) and lines[2] == "MAGS_GROUP_FAILED no active fresh paint at anchor",
+         "Not a single acknowledged pre-input selection")
+    proof = json.loads(lines[1][len(prefix):], object_pairs_hook=unique)
+    need(type(proof) is dict and set(proof) == {"workerClosed", "updatesEmpty", "waitMs", "revision", "tree",
+                                              "gestures", "mutations", "readOnly", "anchorPaint"}
+         and all(proof[k] is True for k in ("workerClosed", "updatesEmpty", "readOnly"))
+         and all(type(proof[k]) is int for k in ("waitMs", "revision", "tree", "gestures", "mutations"))
+         and proof["gestures"] == proof["mutations"] == 0 and 0 <= proof["waitMs"] <= 8000
+         and type(before.get("treeRevision")) is int and proof["tree"] == before["treeRevision"] > 0
+         and type(before.get("revision")) is int and proof["revision"] == before["revision"] + 1
+         and before.get("playing") is False and before.get("dirty") is False,
+         "Unknown selection, worker, input or mutation after anchor timeout")
+    check_anchor_paint(proof["anchorPaint"], before, failed=True)
+    return proof
+
+
 def check_shutdown(log):
     """No completion until the original overview receiver and every sender have exited."""
     markers = [line for line in log.splitlines() if line.startswith("MAGS_")]
@@ -76,11 +114,6 @@ def check_shutdown(log):
          and sum(line.startswith("MAGS_GROUP_DONE") for line in markers) == 1
          and not any(line.startswith(("MAGS_GROUP_FAILED", "MAGS_INPUT_TIMEOUT")) for line in markers),
          "Missing, repeated or out-of-order group shutdown")
-
-    def unique(pairs):
-        data = dict(pairs)
-        need(len(data) == len(pairs), "Ambiguous shutdown evidence")
-        return data
 
     restored = json.loads(markers[-3].split(" ", 1)[1], object_pairs_hook=unique)
     data = json.loads(markers[-2][len(prefix):], object_pairs_hook=unique)
@@ -115,7 +148,7 @@ def verify_trace(log, before, hold, require_light_comparison=False):
         elif line.startswith("MAGS_GROUP_DRAIN "):
             events.append("drained")
         elif line.startswith("MAGS_GROUP_STATE "):
-            row = json.loads(line.split(" ", 1)[1])
+            row = json.loads(line.split(" ", 1)[1], object_pairs_hook=unique)
             events.append(row["step"])
             steps.append(row)
         elif line.startswith("MAGS_"):
@@ -128,6 +161,10 @@ def verify_trace(log, before, hold, require_light_comparison=False):
                     "MAGS_GROUP_CLICK tree-first shift=false ctrl=false cmd=true", "selectGroup", "added",
                     "MAGS_GROUP_CLICK inspector-second shift=false ctrl=false cmd=false", "select",
                     "restored", "drained", "MAGS_GROUP_DONE"], "Unexpected, missing or reordered input or receipt")
+    # Retained pre-diagnostic traces remain inspectable. New runs must
+    # include the paint receipt before issuing their final independent read.
+    if "anchorPaint" in steps[0]:
+        check_anchor_paint(steps[0]["anchorPaint"], before, failed=False)
     prior = 0
     groups = []
     for s in steps:
@@ -206,6 +243,13 @@ def launch(app, out, root, env, read, light_edit=None):
             if child.poll() is None:
                 child.kill()
             timer.cancel()
+    if compare is None and light_edit is None:
+        # No additional Unity query and no automatic replay on failure.
+        # Export only after observing normal process exit and a drained worker.
+        proof = check_anchor_failure((out / "input.log").read_text(), json.loads((out / "before.json").read_text()))
+        clear_mailbox(root)
+        with (out / "anchor-failed.json").open("x") as marker:
+            json.dump(dict(childExit=0, desktopPid=child.pid, proof=proof), marker, indent=2)
     need(compare is not None, "No independent group readback")
     return compare
 
@@ -233,7 +277,8 @@ def run(args, light_edit=None):
              and Path(beat["projectPath"]).resolve(strict=True) == root, "Wrong attached Editor")
 
     with app.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        need(image.find(b"MAGS_GROUP_DRAIN") >= 0, "Use the development binary with comparison shutdown proof")
+        need(all(image.find(tag) >= 0 for tag in (b"MAGS_GROUP_DRAIN", b"MAGS_GROUP_ANCHOR_DRAIN")),
+             "Use the development binary with comparison and first-paint shutdown proof")
     clear_mailbox(root)
     attached()
     ping = call(root, "ping", {})
@@ -271,6 +316,7 @@ def run(args, light_edit=None):
         if light_edit is not None:
             trace, extra = light_edit.check(root, trace, before, args.hold_ms)
         steps, times = verify_trace(trace, before, args.hold_ms, getattr(args, "require_light_comparison", False))
+        need("anchorPaint" in steps[0], "No fresh active anchor frame receipt")
         after = read("snapshot")
         clear_mailbox(root)
         (out / "after.json").write_text(json.dumps(after, indent=2))

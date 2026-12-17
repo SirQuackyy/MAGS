@@ -53,21 +53,32 @@ impl StudioApp {
                 None => Err(anyhow::anyhow!("group worker was never verified")),
             };
             match (result, stopped) {
-                (Ok((lab, revision)), Ok(ms)) => {
+                (Ok((lab, revision, timeout)), Ok(ms)) => {
                     let clean = this.update(cx, |s, _| {
                         lab.valid(s)
                             && !s.editor.busy
+                            && (timeout.is_none() || s.editor.tree.search.is_none())
                             && restored(&s.editor.state, &lab.second, revision, lab.tree)
                     });
-                    if matches!(clean, Ok(true)) {
+                    if !matches!(clean, Ok(true)) {
+                        eprintln!("MAGS_GROUP_FAILED selection changed during shutdown");
+                    } else if let Some(paint) = timeout {
+                        // This receipt permits a separate read-only closure check.
+                        // It must never be interpreted as a successful comparison.
+                        println!(
+                            "MAGS_GROUP_ANCHOR_DRAIN {}",
+                            json!({"workerClosed":true,"updatesEmpty":true,"waitMs":ms,
+                                "revision":revision,"tree":lab.tree,"gestures":0,
+                                "mutations":0,"readOnly":true,"anchorPaint":paint})
+                        );
+                        println!("MAGS_GROUP_FAILED no active fresh paint at anchor");
+                    } else {
                         println!(
                             "MAGS_GROUP_DRAIN {}",
                             json!({"workerClosed":true,"updatesEmpty":true,"waitMs":ms,
                                 "revision":revision,"tree":lab.tree})
                         );
                         println!("MAGS_GROUP_DONE");
-                    } else {
-                        eprintln!("MAGS_GROUP_FAILED selection changed during shutdown");
                     }
                 }
                 (result, stopped) => {
@@ -141,12 +152,44 @@ fn restored(state: &Value, second: &str, revision: u64, tree: u64) -> bool {
         && state["dirty"] == false
 }
 
+// Count each reason separately. Never record paths, selection IDs or the
+// contents of focused text controls in a failed startup diagnostic.
+#[derive(Default)]
+struct AnchorPaint {
+    busy: u64,
+    inactive: u64,
+    draws: u64,
+    missing_title: u64,
+    missing_search: u64,
+    lost_focus: u64,
+}
+
+impl AnchorPaint {
+    fn evidence(&self, initial: u64, elapsed: Duration) -> Value {
+        json!({"initialRevision":initial,"elapsedMs":elapsed.as_millis() as u64,
+            "busy":self.busy,"inactive":self.inactive,"draws":self.draws,
+            "missingTitle":self.missing_title,"missingSearch":self.missing_search,
+            "lostFocus":self.lost_focus})
+    }
+}
+
+fn untouched_anchor(
+    state: &Value,
+    second: &str,
+    tree: u64,
+    initial: u64,
+    write: bool,
+) -> Option<u64> {
+    let revision = initial.checked_add(1)?;
+    (!write && restored(state, second, revision, tree)).then_some(revision)
+}
+
 async fn run(
     app: &WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
     root: PathBuf,
     worker: &mut Option<LabDrain>,
-) -> Result<(Lab, u64)> {
+) -> Result<(Lab, u64, Option<Value>)> {
     let first = std::env::var("MAGS_GROUP_FIRST")?;
     let second = std::env::var("MAGS_GROUP_SECOND")?;
     let epoch = std::env::var("MAGS_GROUP_EPOCH")?;
@@ -186,7 +229,7 @@ async fn run(
     };
     let write = edit::enabled(&lab)?;
     let start = Instant::now();
-    let (window, owner) = loop {
+    let (window, owner, initial) = loop {
         wait(cx, 130).await;
         ensure!(
             start.elapsed() < Duration::from_secs(20),
@@ -204,8 +247,9 @@ async fn run(
             }
             let e = &mut s.editor;
             let handle = e.windows.main?;
+            let initial = e.state["revision"].as_u64()?;
             e.object("select", json!({"id":lab.second}));
-            Some((handle, e.keys.clone()))
+            Some((handle, e.keys.clone(), initial))
         })? {
             break result;
         }
@@ -268,9 +312,32 @@ async fn run(
         ]);
     }
     steps.push(("restored", "", false, Modifiers::default()));
+    let mut paint = AnchorPaint::default();
+    let mut selected_revision = None;
     for (step, target, group, modifiers) in steps {
         let start = Instant::now();
         loop {
+            if step == "anchor" && start.elapsed() >= Duration::from_secs(10) {
+                let evidence = paint.evidence(initial, start.elapsed());
+                // The first input is below. Only this exact pre-gesture failure
+                // can prove an unmodified selection and qualify for closure.
+                let observed = app.update(cx, |s, _| {
+                    let e = &s.editor;
+                    if !lab.valid(s)
+                        || e.busy
+                        || e.tree.search.is_some()
+                        || e.windows.main != Some(window)
+                        || !Arc::ptr_eq(&e.keys, &owner)
+                    {
+                        return None;
+                    }
+                    untouched_anchor(&e.state, &lab.second, lab.tree, initial, write)
+                })?;
+                if let Some(revision) = observed {
+                    return Ok((lab, revision, Some(evidence)));
+                }
+                anyhow::bail!("unconfirmed anchor timeout {evidence}");
+            }
             ensure!(
                 start.elapsed() < Duration::from_secs(10),
                 "missing paint or response at {step}"
@@ -288,13 +355,55 @@ async fn run(
                 e.state["revision"].as_u64()
             })?;
             let Some(painted) = painted else {
+                paint.busy += 1;
                 wait(cx, 35).await;
                 continue;
             };
-            wait(cx, 160).await;
+            if step == "anchor" {
+                ensure!(
+                    *selected_revision.get_or_insert(painted) == painted,
+                    "anchor revision changed"
+                );
+                // Do not wait for the display link to schedule the first frame.
+                // Bind a single fresh draw to the acknowledged selection and
+                // inspect its bounds in this turn, without another Unity call.
+                app.update(cx, |s, _| -> Result<()> {
+                    let e = &s.editor;
+                    ensure!(
+                        lab.valid(s)
+                            && !e.busy
+                            && e.windows.main == Some(window)
+                            && Arc::ptr_eq(&e.keys, &owner)
+                            && e.tree.search.is_none()
+                            && restored(&e.state, &lab.second, painted, lab.tree),
+                        "owner or selection changed before anchor paint"
+                    );
+                    Ok(())
+                })??;
+                let active = cx.update_window(window, |_, w, app| -> Result<bool> {
+                    if !w.is_window_active() || app.active_window() != Some(window) {
+                        return Ok(false);
+                    }
+                    ensure!(
+                        w.pending_input().is_none() && !w.modifiers().modified(),
+                        "pending input at anchor"
+                    );
+                    w.refresh();
+                    w.draw(app).clear(app);
+                    Ok(true)
+                })??;
+                if !active {
+                    paint.inactive += 1;
+                    wait(cx, 75).await;
+                    continue;
+                }
+                paint.draws += 1;
+            } else {
+                wait(cx, 160).await;
+            }
             let ready=app.update(cx,|s,cx|->Result<_>{
                 let e=&s.editor;
-                if e.busy{return Ok(None);}
+                if e.busy{ensure!(step!="anchor","editor became busy during anchor paint");return Ok(None);}
                 ensure!(lab.valid_state(s,step=="disabled") && e.windows.main==Some(window) &&
                     Arc::ptr_eq(&e.keys,&owner),"lab changed at {step}");
                 let field=e.tree.search.clone();
@@ -321,6 +430,7 @@ async fn run(
                 let single=hits.get("single-object-title").is_some_and(|b|b.size.width>px(30.) && b.size.height>px(5.));
                 if !group && (!single || summary || hits.contains_key("group-object-title")
                     || hits.contains_key("inspector-first") || hits.contains_key("inspector-second")) {
+                    if step=="anchor" {paint.missing_title+=1;}
                     e.components.scroll.scroll_to_top_of_item(0);
                     cx.notify();
                     return Ok(None);
@@ -329,6 +439,7 @@ async fn run(
                 if step=="range" && !summary {e.components.scroll.scroll_to_top_of_item(0);cx.notify();return Ok(None);}
                 let hit=hits.get(target).copied();
                 if !target.is_empty() && hit.is_none() {
+                    if step=="anchor" {paint.missing_search+=1;}
                     if target=="inspector-second" {e.components.scroll.scroll_to_bottom();cx.notify();}
                     if target.starts_with("group-lights-") {e.components.scroll.scroll_to_top_of_item(0);cx.notify();}
                     return Ok(None);
@@ -353,14 +464,22 @@ async fn run(
                     "light":group.then(||number(rows,"light",None))});
                 Ok(Some((current,report,hit,field)))
             })??;
-            let Some((current, report, hit, field)) = ready else {
+            let Some((current, mut report, hit, field)) = ready else {
+                if step == "anchor" {
+                    wait(cx, 55).await;
+                }
                 continue;
             };
             if !cx.update_window(window, |_, w, cx| {
                 w.is_window_active() && cx.active_window() == Some(window)
             })? {
                 ensure!(step == "anchor", "window inactive at {step}");
+                paint.lost_focus += 1;
+                wait(cx, 75).await;
                 continue;
+            }
+            if step == "anchor" {
+                report["anchorPaint"] = paint.evidence(initial, start.elapsed());
             }
             if matches!(step, "range" | "review-again" | "undone") && hold > 0 {
                 if step == "range" {
@@ -480,7 +599,7 @@ async fn run(
             break;
         }
     }
-    Ok((lab, revision))
+    Ok((lab, revision, None))
 }
 
 fn ensure_ready(
@@ -509,6 +628,10 @@ fn comparison_drain_rechecks_the_exact_clean_single_selection() {
     let state = json!({"selection":{"id":"second","name":QUERY},"selectionGroup":null,
         "revision":17,"treeRevision":3,"dirty":false});
     assert!(restored(&state, "second", 17, 3));
+    assert_eq!(untouched_anchor(&state, "second", 3, 16, false), Some(17));
+    for (initial, write) in [(16, true), (17, false), (15, false), (u64::MAX, false)] {
+        assert_eq!(untouched_anchor(&state, "second", 3, initial, write), None);
+    }
     for (path, value) in [
         ("/selection/id", json!("first")),
         ("/selectionGroup", json!({"count":2})),
@@ -519,5 +642,6 @@ fn comparison_drain_rechecks_the_exact_clean_single_selection() {
         let mut changed = state.clone();
         *changed.pointer_mut(path).unwrap() = value;
         assert!(!restored(&changed, "second", 17, 3), "{path}");
+        assert_eq!(untouched_anchor(&changed, "second", 3, 16, false), None);
     }
 }

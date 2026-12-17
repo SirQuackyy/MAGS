@@ -180,5 +180,88 @@ class GroupReplayTests(unittest.TestCase):
                 verify_reads(before, steps, compare, dict(after, **{key: value}))
 
 
+class AnchorTests(unittest.TestCase):
+    def setUp(self):
+        from check_group_selection import check_anchor_failure
+        self.check = check_anchor_failure
+        self.before, _, _, self.log = fixture()
+        self.paint = dict(initialRevision=8, elapsedMs=10037, busy=3, inactive=8, draws=4,
+                          missingTitle=2, missingSearch=1, lostFocus=1)
+        self.proof = dict(workerClosed=True, updatesEmpty=True, waitMs=4, revision=9, tree=23,
+                          gestures=0, mutations=0, readOnly=True, anchorPaint=self.paint)
+
+    def failure(self, **overrides):
+        return '\n'.join(['MAGS_RECEIPT "select" ok=true ms=174',
+                           "MAGS_GROUP_ANCHOR_DRAIN " + json.dumps(dict(self.proof, **overrides)),
+                           "MAGS_GROUP_FAILED no active fresh paint at anchor"])
+
+    def test_only_single_acknowledged_selection_allows_failure_inspection(self):
+        log = self.failure()
+        self.assertEqual(self.check(log, self.before), self.proof)
+        with self.assertRaises(ValueError):
+            check_shutdown(log)
+        with self.assertRaises(ValueError):
+            verify_trace(log, self.before, 1800)
+        for bad in (self.log, log.replace("true ms", "false ms"), log.replace('"select"', '"selectGroup"'),
+                    log + "\nMAGS_GROUP_DONE", log + "\nMAGS_INPUT_TIMEOUT", log + "\n" + log.splitlines()[0],
+                    log.replace('{"workerClosed"', '{"waitMs": 4, "workerClosed"'),
+                    log.replace('MAGS_GROUP_ANCHOR_DRAIN', 'MAGS_GROUP_CLICK search-tree\nMAGS_GROUP_ANCHOR_DRAIN')):
+            with self.assertRaises(ValueError):
+                self.check(bad, self.before)
+
+    def test_wrong_revision_tree_owner_or_write_path_stops_without_recovery(self):
+        for change in (dict(gestures=1), dict(mutations=1), dict(mutations=False), dict(readOnly=1),
+                       dict(readOnly=False), dict(workerClosed=False), dict(updatesEmpty=False), dict(waitMs=8001),
+                       dict(waitMs=False), dict(revision=10), dict(revision=8), dict(tree=22), dict(extra=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(self.failure(**change), self.before)
+        for change in (dict(playing=True), dict(dirty=True), dict(revision=7), dict(treeRevision=22)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(self.failure(), dict(self.before, **change))
+
+    def test_no_paint_and_all_missing_bounds_are_distinct_from_a_success(self):
+        inactive = dict(self.paint, draws=0, missingTitle=0, missingSearch=0, lostFocus=0)
+        self.assertEqual(self.check(self.failure(anchorPaint=inactive), self.before)["anchorPaint"], inactive)
+        for change in (dict(initialRevision=7), dict(draws=5), dict(elapsedMs=9999), dict(missingTitle=-1),
+                       dict(busy=True), dict(lostFocus=0), dict(extra=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(self.failure(anchorPaint=dict(self.paint, **change)), self.before)
+
+    def test_anchor_success_needs_one_extra_draw_bound_to_original_revision(self):
+        def with_paint(paint):
+            return self.log.replace('"step": "anchor"', '"step": "anchor", "anchorPaint": ' + json.dumps(paint))
+        fresh = dict(self.paint, draws=5, elapsedMs=130)
+        self.assertEqual(verify_trace(with_paint(fresh), self.before, 1800)[0][0]["anchorPaint"], fresh)
+        for invalid in (self.paint, dict(fresh, initialRevision=9), dict(fresh, lostFocus=True)):
+            with self.assertRaises(ValueError):
+                verify_trace(with_paint(invalid), self.before, 1800)
+
+    def test_failure_receipt_requires_clean_child_exit_and_never_queries_unity(self):
+        import io
+        from unittest.mock import MagicMock, patch
+        from check_group_selection import launch
+        for exit_code, pending, marker in [(0, False, True), (1, False, False), (0, True, False)]:
+            with self.subTest(exit_code=exit_code, pending=pending), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                for name in ("inbox", "outbox"):
+                    (root / "Library/AgentBridge" / name).mkdir(parents=True)
+                if pending:
+                    (root / "Library/AgentBridge/outbox/delayed.json").write_text("still pending")
+                (root / "before.json").write_text(json.dumps(self.before))
+                process = MagicMock()
+                process.pid = 55
+                process.stdout = io.StringIO(self.failure() + "\n")
+                process.wait.return_value = process.poll.return_value = exit_code
+                with patch("check_group_selection.subprocess.Popen") as popen:
+                    popen.return_value.__enter__.return_value = process
+                    with self.assertRaises(ValueError):
+                        launch("fixture", root, root, {}, lambda *a, **k: self.fail("Unexpected Unity read"))
+                popen.assert_called_once()
+                self.assertEqual((root / "anchor-failed.json").exists(), marker)
+                if marker:
+                    self.assertEqual(json.loads((root / "anchor-failed.json").read_text()),
+                                     dict(childExit=0, desktopPid=55, proof=self.proof))
+
+
 if __name__ == "__main__":
     unittest.main()
