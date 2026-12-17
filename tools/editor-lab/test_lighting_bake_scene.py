@@ -16,7 +16,7 @@ SCOPE = "c" * 32
 def fixture():
     return dict(pid=PID, nonce="a" * 32, scene=bake.SCENE, guid="d" * 32,
                 sceneHash="e" * 64, metaHash="f" * 64, fingerprint="0" * 64,
-                running=False, assigned=False, hasData=False, clean=True, saves=0, starts=0,
+                initialLighting="detached-unity-20201", running=False, assigned=False, hasData=False, clean=True, saves=0, starts=0,
                 dirtyEvents=0, undos=0, observations=0)
 
 
@@ -121,8 +121,24 @@ class FirstBake(unittest.TestCase):
             self.assertEqual(seen, ["ping", bake.STATUS, "editor_objects"] + [bake.COMMAND] * 6 +
                              [bake.STATUS, "editor_objects"])
             self.assertEqual(proof["uniqueReviews"], 6)
+            self.assertEqual(proof["initialLighting"], "detached-unity-20201")
             self.assertFalse(proof["verifiedBakeOutput"])
             self.assertEqual(proof["bakesStarted"], 0)
+
+    def test_only_unchanged_empty_or_detached_builtin_receipts_are_accepted(self):
+        initial = fixture()
+        files = {bake.SCENE: initial["sceneHash"], bake.SCENE + ".meta": initial["metaHash"]}
+        for label in ("empty", "detached-unity-20201"):
+            ready = dict(initial, initialLighting=label)
+            bake.witness(ready, PID, initial["nonce"], files)
+            bake.witness(dict(ready, observations=8), PID, initial["nonce"], files, ready)
+        for label in (None, "", "detached-unity-20202", "cleared", "Assets/Data.asset", True):
+            with self.subTest(label=label), self.assertRaises(RuntimeError):
+                bake.witness(dict(initial, initialLighting=label), PID, initial["nonce"], files)
+        with self.assertRaises(RuntimeError):
+            bake.witness(dict(initial, initialLighting="empty", observations=1), PID, initial["nonce"], files, initial)
+        with self.assertRaises(RuntimeError):
+            bake.witness(dict(initial, hasData=True), PID, initial["nonce"], files)
 
     def test_rejects_mutated_or_unobserved_scene(self):
         ready = fixture()

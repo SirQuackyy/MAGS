@@ -156,6 +156,7 @@ def witness(value, pid, nonce, files, first=None):
     need(value["nonce"] == nonce and value["pid"] == pid and value["scene"] == SCENE and valid_hex(value["guid"])
          and value["sceneHash"] == files[SCENE] and value["metaHash"] == files[SCENE + ".meta"]
          and valid_hex(value["fingerprint"], 64) and value["clean"] is True
+         and value.get("initialLighting") in ("empty", "detached-unity-20201")
          and all(value[k] is False for k in ("running", "assigned", "hasData"))
          and all(type(value[k]) is int and value[k] == 0 for k in ("undos", "saves", "starts", "dirtyEvents")),
          "Changed scene, settings, lighting outputs, or observed Editor write")
@@ -270,7 +271,7 @@ def verify(root, pid, out):
     proof = dict(scope="attached first-bake review only", editorPid=pid, scene=SCENE,
                  sceneSha256=ready["sceneHash"], metaSha256=ready["metaHash"], fingerprint=ready["fingerprint"],
                  sceneFilesUnchanged=True, checkedAssets=len(files), observations=after["observations"],
-                 settingsAssigned=False, reviewSaves=0, reviewUndos=0, dirtyEvents=0, bakesStarted=0,
+                 initialLighting=ready["initialLighting"], settingsAssigned=False, reviewSaves=0, reviewUndos=0, dirtyEvents=0, bakesStarted=0,
                  verifiedBakeOutput=False, uniqueReviews=len(tickets), giMeshes=1, lightsChangedByPlan=1,
                  plans=plans, calls=calls)
     with (out / "verified.json").open("x") as stream:
