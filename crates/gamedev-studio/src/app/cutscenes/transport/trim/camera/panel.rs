@@ -403,7 +403,7 @@ impl Transport {
                 .child(format!("Playhead   {:.3} s", f.cursor)),
         );
         if enabled && !c.cues.is_empty() {
-            playhead = playhead.child(c.cue_strip(cx));
+            playhead = playhead.child(c.cue_strip(self, cx));
         } else {
             playhead = playhead.child(if review.is_some() {
                 "·  Previewing saved Unity keys"
