@@ -5,6 +5,7 @@ use std::io::Write;
 mod attached;
 mod audio_pair_input;
 mod color_input;
+mod element_input;
 mod flag_input;
 mod gradient;
 pub(in crate::app::editor::components) mod handoff_input;
@@ -181,6 +182,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_ELEMENT_EDIT").is_some() {
+        return element_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     if std::env::var_os("MAGS_AUDIO_PAIR").is_some() {
         return audio_pair_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }

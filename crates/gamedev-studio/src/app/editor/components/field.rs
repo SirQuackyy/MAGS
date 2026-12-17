@@ -275,7 +275,8 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        let preview_input = matches!(command["kind"].as_str(), Some("color" | rotation::KIND));
+        let preview_input = command["elementEdit"].is_object()
+            || matches!(command["kind"].as_str(), Some("color" | rotation::KIND));
         if preview_input || choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND | render_mask::KIND)) {
             // Clear a previous parse error only when the same live draft
             // actually changes. A focus notification must not hide a refusal.
@@ -439,10 +440,14 @@ impl StudioApp {
             }
             let text = input.text.clone();
             let prepared = (|| -> Result<()> {
-                ensure!(
-                    c.accepts(&d.ticket),
-                    "The selection changed. Cancel and reopen this field."
-                );
+                if request.get("elementEdit").is_some() {
+                    ensure!(c.accepts(&d.ticket), "Collection changed. Cancel and reopen this item.");
+                } else {
+                    ensure!(
+                        c.accepts(&d.ticket),
+                        "The selection changed. Cancel and reopen this field."
+                    );
+                }
                 ensure!(
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."

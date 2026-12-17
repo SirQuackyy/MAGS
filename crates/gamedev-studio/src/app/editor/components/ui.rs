@@ -1291,6 +1291,10 @@ impl Cards<'_> {
                 ("component-read", "Movement") if _action["key"] == "enum-fixture.route" => {
                     Some("component-read-handoff")
                 }
+                ("component-read", "Mixer") if _action["key"] == "enum-offline.mixer-b" => {
+                    Some("component-read-mixer-b")
+                }
+                ("property-edit", _) if _action["elementIndex"] == 13 => Some("property-edit-item-13"),
                 ("component-read", "Audio Source") => Some("component-read-source"),
                 ("component-read", "Camera") => Some("component-read-camera"),
                 ("component-read", "Light") => Some("component-read-light"),
