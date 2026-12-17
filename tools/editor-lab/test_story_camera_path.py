@@ -39,6 +39,20 @@ class PathTests(unittest.TestCase):
         self.assertEqual(states["undo"]["keys"], states["edit-race"]["keys"])
         self.assertEqual(states["finish"]["planKeys"], states["open"]["planKeys"])
 
+    def test_single_key_after_redo_keeps_translated_neighbors_through_cancel_and_reopen(self):
+        states = {row["before"]: row for row in trace()}
+        self.assertEqual(states["local"]["path"]["keys"][0]["offset"], [1., 2., 3.])
+        for step in ("all-again", "race-all"):
+            row = states[step]
+            self.assertIs(row["path"]["all"], False)
+            self.assertEqual(row["path"]["keys"], row["keys"])
+            self.assertIsNone(row["path"]["projected"])
+            for index, original in [(0, [1., 2., 3.]), (2, [10., 11., 12.])]:
+                with self.subTest(step=step, index=index), self.assertRaises(ValueError):
+                    events = trace()
+                    events[path.STEPS.index(step)]["path"]["keys"][index]["offset"] = original
+                    path.verify(events)
+
     def test_truncated_or_changed_input_and_history_are_rejected(self):
         with self.assertRaises(ValueError):
             path.verify(trace()[:-1])

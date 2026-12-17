@@ -64,11 +64,13 @@ def form(step):
     return None, None, None
 
 
-def keys(anchor, *, all_keys=True, clip=False):
-    x, y, z = anchor
-    return [{"t": 0., "offset": [x - 3., y - 3., z - 3.] if all_keys else [1., 2., 3.]},
+def keys(anchor, *, fixed_neighbors=None, clip=False):
+    # One-key edits keep the current draft's two neighbors. After Redo these
+    # are the translated endpoints even when the form reopens in one-key mode.
+    x, y, z = anchor if fixed_neighbors is None else fixed_neighbors
+    return [{"t": 0., "offset": [x - 3., y - 3., z - 3.]},
             {"t": 1.125 if clip else 1.125123, "offset": anchor},
-            {"t": 2.4, "offset": [x + 6., y + 6., z + 6.] if all_keys else [10., 11., 12.]}]
+            {"t": 2.4, "offset": [x + 6., y + 6., z + 6.]}]
 
 
 def expected(step, stale):
@@ -81,9 +83,10 @@ def expected(step, stale):
              else LIMIT if step in ("block", "x") else None)
     valid = not (marked or stale or error) if fields else None
     pose = list(map(float, fields[1:])) if valid else None
+    fixed = None if all_keys else anchor
     path = {"all": all_keys, "mode": "linear", "slot": HITS.get(step),
-            "keys": keys(pose, all_keys=all_keys) if valid else None,
-            "projected": keys(pose, all_keys=all_keys, clip=True) if valid and pose != anchor else None}
+            "keys": keys(pose, fixed_neighbors=fixed) if valid else None,
+            "projected": keys(pose, fixed_neighbors=fixed, clip=True) if valid and pose != anchor else None}
     return dict(before=step, scene=True, windowActive=True, busy=False, palette=False, active=active,
                 selected=int(step != "next") if active else None,
                 cursor=(0. if step == "next" else 1.125123) if active else None,
