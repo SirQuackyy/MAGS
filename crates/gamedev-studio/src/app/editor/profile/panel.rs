@@ -41,7 +41,7 @@ fn group(cmd: Command) -> usize {
     use Command::*;
     match cmd {
         Tool(_) | Frame | Follow | HandleCenter | HandleGlobal | AlignSelection => 0,
-        Undo | Redo | Save | SaveAs | Copy | Paste | Duplicate | CreateChild | Rename
+        Undo | Redo | Save | SaveAs | NewScene | OpenScene | Copy | Paste | Duplicate | CreateChild | Rename
         | SelectAllAssets => 1,
         Panel(_) | Page(_) | Console | Maximize | ToggleWindow => 2,
         OpenUnity | RunBuild | BuildPreview | BuildProfiles | Play | Pause | Step | PreviewPlayback | MusicMute

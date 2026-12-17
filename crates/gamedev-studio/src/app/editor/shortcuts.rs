@@ -1,4 +1,5 @@
 use super::*;
+mod documents;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -13,6 +14,8 @@ pub enum Command {
     Redo,
     Save,
     SaveAs,
+    NewScene,
+    OpenScene,
     Play,
     Pause,
     PreviewPlayback,
@@ -78,6 +81,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Redo, "Unity Redo", "ctrl-shift-z"),
     (Command::Save, "Save scene", "ctrl-s"),
     (Command::SaveAs, "Save scene as…", "ctrl-shift-s"),
+    (Command::NewScene, "New scene…", "ctrl-n"),
+    (Command::OpenScene, "Open scene…", "ctrl-o"),
     (Command::Play, "Play / Stop", "ctrl-p"),
     (Command::Playtests, "Playtest events", ""),
     (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
@@ -211,6 +216,8 @@ pub fn install(cx: &mut gpui::App) {
             Command::Palette | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
             Command::Save
             | Command::SaveAs
+            | Command::NewScene
+            | Command::OpenScene
             | Command::Undo
             | Command::Redo
             | Command::Copy
@@ -488,7 +495,7 @@ impl StudioApp {
             }
             return;
         }
-        if action.0 == Command::AlignSelection && !w.is_window_active() {
+        if matches!(action.0, Command::AlignSelection | Command::NewScene | Command::OpenScene) && !w.is_window_active() {
             return;
         }
         if matches!(action.0, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
@@ -681,7 +688,7 @@ impl StudioApp {
             }
             return;
         }
-        if cmd == Command::AlignSelection && (ev.prefer_character_input || !w.is_window_active()) {
+        if matches!(cmd, Command::AlignSelection | Command::NewScene | Command::OpenScene) && (ev.prefer_character_input || !w.is_window_active()) {
             return;
         }
         if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
@@ -745,6 +752,8 @@ impl StudioApp {
                 Tool(_)
                     | Command::Save
                     | Command::SaveAs
+                    | Command::NewScene
+                    | Command::OpenScene
                     | Command::Undo
                     | Command::Redo
                     | Command::Copy
@@ -769,6 +778,10 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
+            return;
+        }
+        if matches!(cmd, Command::NewScene | Command::OpenScene) {
+            self.scene_document(cmd, cx);
             return;
         }
         // Palette and menu actions share the keyboard's Scene ownership guards.

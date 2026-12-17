@@ -293,3 +293,22 @@ fn align_preserves_a_preexisting_binding_without_masking_follow_or_frame() {
     assert!(parse(br#"{"w":"ctrl-shift-f","ctrl-shift-f":"w"}"#).is_some());
     assert!(parse(br#"{"w":"ctrl-shift-f","e":"ctrl-shift-f"}"#).is_none());
 }
+
+#[test]
+fn scene_documents_yield_to_prior_custom_bindings_and_support_imported_swaps() {
+    let existing = parse(br#"{"w":"ctrl-o","e":"ctrl-n"}"#).unwrap();
+    assert_eq!(owner(&existing, "ctrl-o"), Some("w"));
+    assert_eq!(owner(&existing, "ctrl-n"), Some("e"));
+    assert_eq!(binding(&existing, "ctrl-n"), "");
+    assert_eq!(binding(&existing, "ctrl-o"), "");
+    let mut map = Remaps::new();
+    let bytes = input(vec![
+        entry("Main Menu/File/New Scene", 111, 2),
+        entry("File/Open Scene...", 110, 2),
+    ]);
+    let report = import::apply(&bytes, &mut map, false, "").unwrap();
+    assert_eq!(report.accepted.len(), 2);
+    assert_eq!(owner(&map, "ctrl-o"), Some("ctrl-n"));
+    assert_eq!(owner(&map, "ctrl-n"), Some("ctrl-o"));
+    assert!(valid(&map));
+}
