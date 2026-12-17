@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,6 +10,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 using Object=UnityEngine.Object;
 
 // Only instantiate the lab's known Light prefab in the runner's own scratch
@@ -24,13 +26,15 @@ public sealed class PreviewGroupLightTests
     Light a,b;
     Dictionary<string,GameObject> map;
     byte[] original;
+    JObject armed;
+    bool beforeReview;
     static Type Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
         .Select(assembly=>assembly.GetType("Studio.AgentBridge."+name)).Single(type=>type!=null);
     JObject State() => (JObject)editor.GetMethod("State",Static).Invoke(null,null);
     string Id(GameObject go) => (string)editor.GetMethod("Id",Static).Invoke(null,new object[]{go});
 
-    [SetUp]
-    public void SetUp()
+    [UnitySetUp]
+    public IEnumerator SetUp()
     {
         if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs") ||
             !File.Exists(Prefab) || EditorApplication.isPlayingOrWillChangePlaymode)
@@ -52,6 +56,15 @@ public sealed class PreviewGroupLightTests
         Selection.objects=new Object[]{first,second};
         State();
         map=new[]{first,second,third}.ToDictionary(Id);
+        // Let Unity deliver selection and hierarchy events from fixture setup
+        // before testing an offer that must survive an Inspector refresh.
+        yield return null;
+        yield return null;
+        beforeReview=scene.isDirty;
+        armed=Review();
+        yield return null;
+        yield return null;
+        AssertReady(armed);
     }
 
     [TearDown]
@@ -93,6 +106,11 @@ public sealed class PreviewGroupLightTests
         request["stage"]="apply";
         return request;
     }
+    void AssertReady(JObject request)
+    {
+        Assert.IsTrue((bool)commands.GetMethod("Ready",Static)
+            .Invoke(null,new object[]{(string)request["token"]}),"Expected a settled review");
+    }
     void Reject(JObject request)
     {
         var ex=Assert.Throws<TargetInvocationException>(()=>Run(request));
@@ -108,9 +126,8 @@ public sealed class PreviewGroupLightTests
     public void OneUndoRestoresBothPrefabLightsAndTheirInheritedValues()
     {
         Assert.IsFalse(Overridden(a) || Overridden(b));
-        var dirty=scene.isDirty;
-        var request=Review();
-        Assert.AreEqual(dirty,scene.isDirty);
+        var request=armed;
+        Assert.AreEqual(beforeReview,scene.isDirty);
         Assert.IsTrue(a.enabled && b.enabled);
         var response=Run(request);
         Assert.AreEqual(2,(int)response["changed"]);
@@ -124,17 +141,58 @@ public sealed class PreviewGroupLightTests
         CollectionAssert.AreEquivalent(new Object[]{first,second},Selection.objects);
     }
 
-    [Test]
-    public void MixedStatesOnlyAffectTheMemberThatNeedsAChange()
+    [UnityTest]
+    public IEnumerator MixedStatesOnlyAffectTheMemberThatNeedsAChange()
     {
+        Undo.IncrementCurrentGroup();
+        Undo.RecordObject(b,"Fixture Light");
         b.enabled=false;
         PrefabUtility.RecordPrefabInstancePropertyModifications(b);
+        Undo.FlushUndoRecordObjects();
+        Undo.IncrementCurrentGroup();
         Assert.IsTrue(Overridden(b));
+        yield return null;
+        yield return null;
         var request=Review(1);
+        yield return null;
+        yield return null;
+        AssertReady(request);
         Assert.AreEqual(1,(int)Run(request)["changed"]);
         Assert.IsTrue(!a.enabled && !b.enabled);
         Undo.PerformUndo();
         Assert.IsTrue(a.enabled && !b.enabled && !Overridden(a) && Overridden(b));
+        Undo.PerformUndo(); // undo only the preceding, separately recorded fixture setup
+        Assert.IsTrue(a.enabled && b.enabled && !Overridden(a) && !Overridden(b));
+    }
+
+    [UnityTest]
+    public IEnumerator SettledOfferCannotSurviveExternalSelectionAwayAndBack()
+    {
+        Selection.objects=new Object[]{first,third};
+        yield return null;
+        yield return null;
+        Selection.objects=new Object[]{first,second};
+        yield return null;
+        yield return null;
+        Reject(armed);
+        Assert.IsTrue(a.enabled && b.enabled && !Overridden(a) && !Overridden(b));
+    }
+
+    [Test]
+    public void ObservedCompetingSelectionInvalidatesEvenBeforeDeferredNotification()
+    {
+        Selection.objects=new Object[]{first,third};
+        State();
+        Selection.objects=new Object[]{first,second};
+        Reject(armed);
+        Assert.IsTrue(a.enabled && b.enabled);
+    }
+
+    [Test]
+    public void CannotConfirmDuringTheReviewCallback()
+    {
+        Reject(Review());
+        Assert.IsTrue(a.enabled && b.enabled);
     }
 
     [TestCase("cancel")]
@@ -149,7 +207,7 @@ public sealed class PreviewGroupLightTests
     [TestCase("revision")]
     public void GuardedFailuresNeverEditEitherTwin(string reason)
     {
-        var request=Review();
+        var request=armed;
         switch(reason)
         {
             case "cancel":
@@ -160,6 +218,8 @@ public sealed class PreviewGroupLightTests
             case "lost-token": request.Remove("token"); break;
             case "competing-offer": Review(); break;
             case "competing-selection":
+                // Reproduce the original same-callback race exactly.
+                request=Review();
                 Selection.objects=new Object[]{first,third};
                 Selection.objects=new Object[]{first,second};
                 break;
