@@ -383,6 +383,7 @@ mod tests {
             }),
             request: Some(Arc::new(())),
             report: Some(Report {
+                stamp: None,
                 module: true,
                 host: true,
                 disabled: 0,

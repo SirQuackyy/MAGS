@@ -16,6 +16,7 @@ impl Operation {
         match self {
             Self::Play(action) => action,
             Self::Tests => "EditMode",
+            Self::BuildOrder(_) => "Build scene order",
             Self::Still => "Camera still",
             Self::Console => "Console",
             Self::Objects(v) => match v["action"].as_str() {

@@ -145,6 +145,7 @@ fn camera_rows_flip_once_and_final_game_rows_stay_top_down() {
 #[derive(Clone, Debug)]
 enum Operation {
     Objects(Value),
+    BuildOrder(build_profile::Order),
     Play(&'static str),
     Console,
     Tests,
@@ -446,6 +447,7 @@ async fn work(
                         }
                     }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
+                    Operation::BuildOrder(order)=>order.apply(&editor,start).await,
                     Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
                     Operation::Console=>editor.request("console",json!({"limit":lower::CONSOLE_LIMIT})).await,
                     Operation::Tests=>editor.request("run_tests",json!({"mode":"EditMode"})).await,
@@ -1041,6 +1043,7 @@ impl Editor {
                         match &op {
                             Operation::Objects(v) => v["action"].as_str().unwrap_or("objects"),
                             Operation::Play(a) => a,
+                            Operation::BuildOrder(_) => "build_scene_order",
                             Operation::Console => "console",
                             Operation::Tests => "EditMode",
                             Operation::Still => "still",
@@ -1065,6 +1068,10 @@ impl Editor {
                         }
                     }
                 }
+                if let Operation::BuildOrder(order)=&op {
+                    self.finish_order(order,result);
+                    return;
+                }
                 self.message = self.with_save_notice(format!("Unity replied in {ms} ms"));
                 let v = match result {
                     Ok(v) => v,
@@ -1087,6 +1094,7 @@ impl Editor {
                     }
                 };
                 match op {
+                    Operation::BuildOrder(_) => unreachable!("handled by the profile receipt"),
                     Operation::Objects(args) => {
                         if args["action"] == "snapshot" {
                             self.rows = v["rows"].as_array().cloned().unwrap_or_default();

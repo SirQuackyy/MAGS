@@ -33,6 +33,7 @@ pub(super) struct Scene {
 
 #[derive(Debug)]
 pub(super) struct Report {
+    pub stamp: Option<String>,
     pub module: bool,
     pub host: bool,
     pub disabled: usize,
@@ -48,7 +49,7 @@ fn project_scene(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-fn parse(value: &Value, scope: &Scope) -> Option<Report> {
+pub(super) fn parse(value: &Value, scope: &Scope) -> Option<Report> {
     if value["schema"] != 1 || value["epoch"] != scope.epoch || value["target"] != scope.target.id()
     {
         return None;
@@ -78,6 +79,7 @@ fn parse(value: &Value, scope: &Scope) -> Option<Report> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some(Report {
+        stamp: value["orderStamp"].as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_owned),
         module: value["module"].as_bool()?,
         host: value["host"].as_bool()?,
         disabled: usize::try_from(value["disabled"].as_u64()?).ok()?,
@@ -137,6 +139,8 @@ pub(in crate::app::editor) struct Profile {
     pub(super) report: Option<Report>,
     pub(super) issue: Option<Issue>,
     pub(super) page: usize,
+    pub(super) review: Option<super::Order>,
+    pub(super) notice: Option<&'static str>,
 }
 impl Profile {
     fn accepts(&self, token: &Arc<()>, current: Option<&Scope>) -> bool {
@@ -250,7 +254,7 @@ impl StudioApp {
 mod tests {
     use super::*;
 
-    fn scope() -> Scope {
+    pub(super) fn scope() -> Scope {
         Scope {
             root: "fixture".into(),
             target: BuildTarget::Webgl,
@@ -389,3 +393,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(super) fn test_scope() -> Scope { tests::scope() }

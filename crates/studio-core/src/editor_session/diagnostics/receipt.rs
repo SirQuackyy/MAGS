@@ -10,7 +10,7 @@ const WAIT: &str =
 
 fn guarded(command: &str, args: &Value) -> bool {
     match command {
-        "run_tests" => true,
+        "run_tests" | "build_scene_order" => true,
         "play_mode" => args["action"] != "status",
         "editor_objects" => match args["action"].as_str() {
             Some(

@@ -1,6 +1,8 @@
 //! Preview a player destination using the same target rules as the build.
 //! A camera attached to a disposable lab does not grant a build workspace.
 mod chooser;
+mod order;
+pub(super) use order::Order;
 mod preflight;
 #[cfg(debug_assertions)]
 mod run_last;
@@ -501,7 +503,7 @@ impl StudioApp {
                     0xadb8c9,
                 ))
             }
-            Detail::Scenes => scene_list(e, report, active, cx),
+            Detail::Scenes => scene_list(e, report, active, !picker && !lab && !remote, cx),
         };
         card.child(summary).child(
             row()
@@ -525,6 +527,7 @@ fn scene_list(
     e: &Editor,
     report: Option<&Report>,
     active: Option<&str>,
+    writable: bool,
     cx: &mut Context<StudioApp>,
 ) -> Div {
     let Some(r) = report else {
@@ -541,6 +544,14 @@ fn scene_list(
         return list.child(label(
             "Add a scene in Unity → File → Build Profiles → Scene List.",
         ));
+    }
+    let ready=writable && !e.busy && e.drag.is_none() && e.state["dirty"]==false && e.profile_check.request.is_none()
+        && e.save_unconfirmed==false && r.stamp.is_some() && r.scenes.iter().all(|s|s.found && !s.dirty);
+    if let Some(notice)=e.profile_check.notice {list=list.child(label(notice));}
+    if let Some(review)=e.profile_check.review.as_ref().filter(|_|ready) {
+        list=list.child(order::review(review,cx));
+    } else if writable && !ready {
+        list=list.child(label("Shared order requires a compatible, idle Unity Editor and saved scenes. Profile overrides stay in Unity."));
     }
     let last = (r.scenes.len() - 1) / PAGE_SIZE;
     let page = e.profile_check.page.min(last);
@@ -588,7 +599,8 @@ fn scene_list(
                             0x9fbfff
                         }))
                         .child(status),
-                ),
+                )
+                .when(ready && e.profile_check.review.is_none(), |v| v.child(order::controls(e,r,i,cx))),
         );
     }
     if last > 0 {
