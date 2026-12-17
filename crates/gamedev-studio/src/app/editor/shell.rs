@@ -1000,7 +1000,7 @@ impl StudioApp {
             let right = col().child(inspection).when(e.mode != Mode::Playtest, |d| {
                 d.child(agent.h(px((height * 0.34).max(150.))))
             });
-            return Self::editor_pointer(right.size_full(), width, height, cx);
+            return Self::editor_pointer(right.size_full(), width, height, rail, cx);
         }
         let nav_active = e.picture.as_ref().is_some_and(|p| e.navigable(p.stream));
         let mut bar = strip()
@@ -1969,9 +1969,9 @@ impl StudioApp {
             .child(body)
             .when(e.diagnostics.open,|d|d.child(e.diagnostics.panel(e.busy,height,cx)))
             .child(status);
-        Self::editor_pointer(root, width, height, cx)
+        Self::editor_pointer(root, width, height, rail, cx)
     }
-    fn editor_pointer(root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    fn editor_pointer(root: Div, width: f32, height: f32, rail: f32, cx: &mut Context<Self>) -> Div {
         root.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
             if s.editor.windows.main == Some(w.window_handle()) && s.editor.camera_drag.is_some() {
                 let active = w.is_window_active() && s.focus.is_focused(w) && s.editor_unobstructed();

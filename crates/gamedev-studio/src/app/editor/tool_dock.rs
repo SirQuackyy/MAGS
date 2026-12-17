@@ -75,10 +75,6 @@ impl Placement {
 
 pub(super) struct Geometry {
     pub below: bool,
-    /// Left for a side-by-side panel or above for a vertical stack. Omitting
-    /// the default preserves the serialized bytes of older named layouts.
-    #[serde(default, skip_serializing_if = "is_trailing")]
-    pub leading: bool,
     pub context: f32,
     pub tool_width: f32,
     pub scene_width: f32,
