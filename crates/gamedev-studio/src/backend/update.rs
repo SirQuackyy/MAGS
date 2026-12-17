@@ -199,6 +199,10 @@ impl Backend {
         // The candidate performs a read-only service handshake. A failed or
         // incompatible candidate must never displace the existing owner.
         let mut candidate=payload.join(t.main_entry());
+        #[cfg(target_os="macos")]
+        if let up::InstallLayout::MacBundle(installed) = &layout {
+            check_update_identity(installed, &candidate)?;
+        }
         if candidate.is_dir(){candidate=candidate.join("Contents/MacOS/gamedev-studio")}
         for (root,_,_,_) in self.engines.loaded(){
             let result=tokio::time::timeout(Duration::from_secs(60),studio_proc::tokio_command(&candidate)
@@ -230,4 +234,25 @@ impl Backend {
         drain.commit();
         Ok(version)
     }
+}
+
+/// Match the current application's Keychain identity before executing the
+/// staged program or asking any live workflow to drain.
+#[cfg(target_os="macos")]
+fn check_update_identity(installed: &std::path::Path, candidate: &std::path::Path) -> Result<()> {
+    let shown = std::process::Command::new("/usr/bin/codesign")
+        .args(["--display", "-r-"]).arg(installed).output()?;
+    anyhow::ensure!(shown.status.success(), "Cannot identify the installed Mac signature");
+    let details = String::from_utf8(shown.stdout)?;
+    let errors = String::from_utf8(shown.stderr)?;
+    let requirement = details.lines().chain(errors.lines())
+        .find_map(|line| line.strip_prefix("designated => "))
+        .filter(|r| !r.is_empty())
+        .context("No Mac signing requirement found")?;
+    let result = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", "--deep", "-R", &format!("={requirement}")])
+        .arg(candidate).output()?;
+    anyhow::ensure!(result.status.success(),
+        "The update does not match this Mac's signing identity. The current app and session were kept.");
+    Ok(())
 }

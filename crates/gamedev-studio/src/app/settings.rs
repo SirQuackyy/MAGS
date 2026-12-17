@@ -404,7 +404,7 @@ impl StudioApp {
             if matches!(s.step,SignIn){
                 controls=controls.child(button("new-account","Create account",ACCENT).on_click(cx.listener(|app,_,_,cx|app.change_form(SignUp,cx))))
                     .child(button("reset-password","Forgot password?",MUTED).on_click(cx.listener(|app,_,_,cx|app.change_form(Forgot,cx))))
-                    .child(button("account-resume","Resume session",MUTED).on_click(cx.listener(|app,_,_,cx|app.account_action(account::Action::Resume,cx))));
+                    .child(button("account-resume","Resume session",MUTED).on_click(cx.listener(|app,_,_,cx|app.account_action(account::Action::Unlock,cx))));
             }else{
                 controls=controls.child(button("back-login","Back to sign in",MUTED).on_click(cx.listener(|app,_,_,cx|app.change_form(SignIn,cx))));
                 if matches!(s.step,Verify(_)){controls=controls.child(button("resend","Resend code",ACCENT).on_click(cx.listener(|app,_,_,cx|app.submit_auth(true,cx))));}
