@@ -19,6 +19,9 @@ namespace Studio.AgentBridge
         static string previous, generation;
         static GameObject target, lastSelection;
         static string gesture, previewOwner;
+        static long gestureRevision;
+        static Scene gestureScene;
+        static Transform gestureParent;
         static double expires;
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
         internal static PreviewHandleEdit PendingHandle { get; private set; }
@@ -54,7 +57,7 @@ namespace Studio.AgentBridge
             if (snapProbe!=null) return null;
 #endif
             if (Selection.count!=1 || !target || target!=Selection.activeGameObject || gesture==null ||
-                proposed!=gesture || revision!=expected || EditorApplication.timeSinceStartup>=expires ||
+                proposed!=gesture || gestureRevision!=expected || revision!=expected || EditorApplication.timeSinceStartup>=expires ||
                 EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 return null;
             State();
@@ -67,7 +70,7 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             if (snapProbe!=null) return;
 #endif
-            if (token==gesture && expected==revision && target)
+            if (token==gesture && expected==gestureRevision && expected==revision && target)
                 expires=EditorApplication.timeSinceStartup+12;
         }
 
@@ -86,6 +89,9 @@ namespace Studio.AgentBridge
             target=null;
             gesture=null;
             previewOwner=null;
+            gestureRevision=0;
+            gestureScene=default;
+            gestureParent=null;
             expires=0;
         }
 
@@ -261,8 +267,25 @@ namespace Studio.AgentBridge
             if (Application.isBatchMode || (string)args["editorEpoch"]!=Bridge.Epoch ||
                 JobStore.ExclusiveJob!=null || EditorApplication.isPlayingOrWillChangePlaymode!=EditorApplication.isPlaying)
                 throw new CliException("Editor changed or busy");
-            var state=State();
+            return RunReady(args);
+        }
+
+        // Only the command entry point admits requests. The EditMode fixture
+        // also exercises this body on the runner's private, unsaved scene.
+        static object RunReady(JObject args)
+        {
             var op=CliArgs.RequireStr(args,"action");
+            bool committing=op=="commit" && gesture!=null && gesture==(string)args["gesture"];
+            // A concurrent Inspector edit may still be queued for end of frame.
+            // Let Unity record it in its original group before reading revision.
+            if (committing) Undo.FlushUndoRecordObjects();
+            var state=State();
+            if (committing && (!target || gestureRevision!=revision || target.scene!=gestureScene ||
+                target.transform.parent!=gestureParent))
+            {
+                ClearGesture();
+                throw new CliException("Stale revision. Refresh selection.");
+            }
             if (op=="status")
             {
                 if ((bool?)args["componentOverview"]==true && state["selection"] is JObject && Selection.activeGameObject)
@@ -590,13 +613,19 @@ namespace Studio.AgentBridge
                 target=selected;
                 previewOwner=(string)args["owner"];
                 gesture=token;
+                gestureRevision=revision;
+                gestureScene=selected.scene;
+                gestureParent=selected.transform.parent;
                 expires=EditorApplication.timeSinceStartup+12;
                 state["gesture"]=gesture;
                 return state;
             }
             if (op!="commit" || target!=selected || gesture==null || (string)args["gesture"]!=gesture)
                 throw new CliException("Gesture expired or already consumed");
-            target=null; gesture=null;
+#if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+            var edit=PendingHandle;
+#endif
+            ClearGesture();
             var axis=CliArgs.Int(args,"axis",-1);
             var value=CliArgs.Float(args,"value",float.NaN);
             var field=CliArgs.RequireStr(args,"field");
@@ -604,10 +633,8 @@ namespace Studio.AgentBridge
                 (field!="rotation" && field!="position" && field!="scale" && field!="light"))
                 throw new CliException("Unsupported transform");
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
-            if (PendingHandle!=null)
+            if (edit!=null)
             {
-                var edit=PendingHandle;
-                PendingHandle=null;
                 int kind=field=="position" ? 1 : field=="rotation" ? 2 : field=="scale" ? 3 : 0;
                 if (!edit.Apply(selected.transform,kind,axis,value,true))
                     throw new CliException("Rejected a mismatched or invalid Scene handle.");
