@@ -292,11 +292,6 @@ impl Form {
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
-        if self.shown.is_some() && self.payload(cx).ok() == self.shown {
-            if let Some(report) = self.combat_panel(cx) {
-                panel = panel.child(report);
-            }
-        }
         let options = self.fields.iter().filter(|field| !field.required).count();
         for (i, field) in self.fields.iter().enumerate() {
             if !field.required && i == self.fields.len() - options {
@@ -476,6 +471,18 @@ impl Form {
     }
 }
 
+pub(super) fn comparison(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
+    let form = app.editor.tool_form.as_ref()?;
+    if form.combat.is_some()
+        && form.scope.current(app)
+        && form.shown.is_some()
+        && form.payload(cx).ok() == form.shown
+    {
+        return form.combat_panel(cx);
+    }
+    None
+}
+
 pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Div {
     if let Some(form) = app
         .editor
@@ -486,7 +493,45 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
         return form.view(app, cx);
     }
     let scope = Scope::capture(app, spec.id);
+    let example = scope.clone();
     col()
+        .when(spec.id == "ability_design", |panel| {
+            panel.child(
+                routes::measure_tool(
+                    "combat-example",
+                    true,
+                    button("ability-example", "Explore built-in example", MUTED),
+                    cx,
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if !example.current(app)
+                        || app
+                            .editor
+                            .tool_form
+                            .as_ref()
+                            .is_some_and(|f| f.scope.current(app))
+                    {
+                        return;
+                    }
+                    let mut form = Form::new(example.clone(), spec, cx);
+                    let Some(entry) = form.fields.iter().find(|f| f.name == "action") else {
+                        return;
+                    };
+                    entry.input.update(cx, |input, cx| {
+                        input.text = "template".into();
+                        cx.notify();
+                    });
+                    let Ok(payload) = form.payload(cx) else {
+                        return;
+                    };
+                    form.combat = combat::inspect(spec.id, &payload);
+                    form.shown = Some(payload);
+                    app.editor.tool_form = Some(form);
+                    w.focus(&app.pane_focus(w), cx);
+                    cx.notify();
+                })),
+            )
+        })
         .flex_none()
         .gap_1()
         .child(
@@ -497,7 +542,14 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
                 cx,
             )
             .on_click(cx.listener(move |app, _, w, cx| {
-                if scope.current(app) && schema(scope.tab, scope.tool).is_some() {
+                if scope.current(app)
+                    && schema(scope.tab, scope.tool).is_some()
+                    && !app
+                        .editor
+                        .tool_form
+                        .as_ref()
+                        .is_some_and(|f| f.scope.current(app))
+                {
                     let form = Form::new(scope.clone(), spec, cx);
                     let first = form.fields.first().filter(|field| {
                         choices(&FORMS[spec.id]["properties"][field.name]).is_empty()

@@ -145,10 +145,23 @@ impl Form {
     ) -> impl IntoElement {
         let key = Arc::downgrade(&self.key);
         let stamp = Arc::downgrade(&self.preview_key);
-        button(
-            ("ability-preview", id),
-            caption,
-            if selected { ACCENT } else { MUTED },
+        let target = match change {
+            Change::Level(20) => "combat-level",
+            Change::Target(Some(1)) => "combat-target",
+            Change::Ability(Some(0)) => "combat-ability",
+            Change::Ability(None) => "combat-all",
+            Change::Target(None) => "combat-reset",
+            _ => "",
+        };
+        routes::measure_tool(
+            target,
+            !target.is_empty(),
+            button(
+                ("ability-preview", id),
+                caption,
+                if selected { ACCENT } else { MUTED },
+            ),
+            cx,
         )
         .on_click(cx.listener(move |app, _, w, cx| {
             let Some(current) = Self::current(app, &key) else {
@@ -171,6 +184,21 @@ impl Form {
                 cx.notify()
             }
         }))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn comparison_state(
+        &self,
+        cx: &Context<StudioApp>,
+    ) -> Option<Value> {
+        let report = self.combat.as_ref()?.as_ref().ok()?;
+        let rows = report.rows();
+        let first = &rows.first()?.1;
+        Some(
+            json!({"example":report.example,"count":rows.len(),"level":report.level,
+            "target":first.archetype,"ability":first.ability,"dps":first.dps,"ttk":first.ttk_s,
+            "intact":self.payload(cx).ok()==self.shown && self.shown.as_deref()==Some(r#"{"action":"template"}"#)}),
+        )
     }
 
     pub(super) fn combat_panel(&self, cx: &mut Context<StudioApp>) -> Option<Div> {

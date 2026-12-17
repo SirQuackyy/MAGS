@@ -26,6 +26,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(950))
         .await;
+    let combat = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("combat");
     let form = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("form");
     let _ = this.update(cx, |app, cx| {
         if !app.editor.connected
@@ -48,6 +49,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ],
         Ok("reopen") => &["Favorites", "pin", "ctrl-1", "ctrl-k", "escape", "finish"],
         Ok("recent") => &["Recent", "finish"],
+        Ok("combat") => &[
+            "ctrl-k","type","enter","combat-example","combat-level","combat-target",
+            "combat-ability","combat-all","combat-reset","finish",
+        ],
         Ok("form") => &[
             "ctrl-k",
             "type",
@@ -82,6 +87,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                             "draft":if draft==pushed {"inserted"}else if draft=="Check the ability name" {"initial"}else{"unexpected"}});
                         println!("MAGS_FORM {trace}");
                     }
+                    if combat {
+                        let trace=json!({"step":step,"report":e.tool_form.as_ref().and_then(|f| f.comparison_state(cx)),
+                            "click":hit.is_some(),"empty":s.prompt.read(cx).text.is_empty()});
+                        println!("MAGS_COMBAT {trace}");
+                    }
                     let input=if step=="fill"{e.tool_form.as_ref()?.lab_input()?}else{s.palette_input.clone()};
                     Some((e.windows.main?,hit,input))
                 })else{break};
@@ -98,11 +108,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         if step == "finish" {
             break;
         }
-        if step == "form-add" {
+        if matches!(step,"form-add"|"combat-all") {
             cx.background_executor()
                 .timer(Duration::from_millis(2400))
                 .await;
         }
+        if step.starts_with("combat-") && hit.is_none() {break;}
         if matches!(
             step,
             "pin" | "Favorites" | "Recent" | "form-open" | "form-view" | "form-add"
@@ -118,6 +129,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                             None,
                             if step == "fill" {
                                 "LanternDash"
+                            } else if combat {
+                                "ability_design"
                             } else if form {
                                 "ability_build"
                             } else {

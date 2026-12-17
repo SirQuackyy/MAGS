@@ -223,6 +223,9 @@ impl StudioApp {
             }
         }
         if let Some(spec) = detail {
+            if let Some(comparison) = form::comparison(self, cx) {
+                contents = contents.child(comparison);
+            }
             if spec.id == "texture_tileable" {
                 let path = self
                     .editor
