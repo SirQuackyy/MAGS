@@ -68,6 +68,7 @@ impl Profile {
             // Cancel ownership of a pending reply before changing the target.
             *self = Profile {
                 chooser: Some(chooser),
+                settings: self.settings.take(),
                 ..Profile::default()
             };
         }
@@ -194,18 +195,13 @@ impl StudioApp {
             return;
         };
         let report = self.checked_profile();
-        let studio = self.backend.studio();
-        let remote = studio.as_ref().is_some_and(|s| s.build_runner().is_some());
-        let signing = studio.is_some()
-            && !self.ship.keystore.read(cx).text.trim().is_empty()
-            && (remote || self.ship.key_alias.read(cx).text.trim().is_empty());
-        let (detail, page) = if signing && chooser.target == BuildTarget::Android {
-            (Detail::Signing, 0)
-        } else if let Some(report) = report {
-            first_issue(report, chooser.target).map_or((Detail::Summary, 0), |b| (b.0, b.1))
-        } else {
-            (Detail::Support, 0)
-        };
+        let first = self.profile_facts(cx, chooser.target)
+            .and_then(|facts| facts.issue(chooser.target))
+            .or_else(|| report.and_then(|report| first_issue(report, chooser.target)));
+        let (detail, page) = first.map_or_else(
+            || if report.is_some() { (Detail::Summary, 0) } else { (Detail::Support, 0) },
+            |issue| (issue.0, issue.1),
+        );
         self.editor.profile_check.detail = detail;
         self.editor.profile_check.page = page;
     }

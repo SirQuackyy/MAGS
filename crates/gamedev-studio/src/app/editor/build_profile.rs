@@ -1,6 +1,7 @@
 //! Preview a player destination using the same target rules as the build.
 //! A camera attached to a disposable lab does not grant a build workspace.
 mod chooser;
+mod diagnostics;
 mod order;
 pub(super) use order::Order;
 mod preflight;
@@ -190,7 +191,9 @@ impl StudioApp {
         } else {
             selected
         };
-        let remote = studio.as_ref().is_some_and(|s| s.build_runner().is_some());
+        let facts = self.profile_facts(cx, selected);
+        let remote = facts.as_ref().is_some_and(diagnostics::Facts::remote);
+        let android = facts.as_ref().and_then(|f| f.android);
         let root = studio
             .as_ref()
             .map(|s| s.paths.root.as_path())
@@ -212,7 +215,7 @@ impl StudioApp {
             selected,
             &folder,
             name,
-            !lab && !remote && self.ship.app_bundle,
+            !remote && android.is_some_and(|a| a.bundle),
         );
         let profile = &e.profile_check;
         let scope = root
@@ -304,32 +307,32 @@ impl StudioApp {
                 .p_2()
                 .child(label(if lab {
                     "Example destination"
+                } else if selected == BuildTarget::Android && android.is_none() {
+                    "Destination unavailable"
                 } else if remote {
                     "Expected return location"
+                } else if selected == BuildTarget::Android {
+                    if facts.as_ref().is_some_and(|f|f.checked) {
+                        "Destination at last saved check"
+                    } else {
+                        "Draft destination · Build uses saved settings"
+                    }
                 } else {
                     "Expected destination"
                 }))
-                .child(div().text_color(rgb(0x9fbfff)).child(path)),
+                .child(div().text_color(rgb(0x9fbfff)).child(
+                    if !lab && selected == BuildTarget::Android && android.is_none() {
+                        "Check project.toml".to_owned()
+                    } else { path }
+                )),
         );
 
-        let alias = !lab && !self.ship.key_alias.read(cx).text.trim().is_empty();
-        let keystore = !lab && !self.ship.keystore.read(cx).text.trim().is_empty();
-        let signing_issue = selected == BuildTarget::Android && keystore && (remote || !alias);
-        let first = if signing_issue {
-            Some(Blocker(
-                Detail::Signing,
-                0,
-                if remote {
-                    "Signed Android builds require local Unity"
-                } else {
-                    "Add the Android key alias"
-                }
-                .into(),
-            ))
-        } else {
-            report.and_then(|r| first_issue(r, selected))
-        };
+        let first = facts.as_ref().and_then(|f| f.issue(selected))
+            .or_else(|| report.and_then(|r| first_issue(r, selected)));
         let mut action = row().flex_wrap();
+        if let Some(owner) = studio.as_ref().filter(|_| remote || selected == BuildTarget::Android) {
+            action = action.child(self.settings_check_control(owner, selected, picker, cx));
+        }
         if let Some(expected) = scope
             .as_ref()
             .filter(|_| !pending && !e.busy && e.drag.is_none())
@@ -378,7 +381,7 @@ impl StudioApp {
             ));
         } else {
             let hint = if remote {
-                "Runner checks unavailable here. Only committed HEAD will be sent."
+                "Last probe only. Runner builds use committed HEAD."
             } else if pending {
                 "Reading enabled scenes and player support…"
             } else if let Some(problem) = issue {
@@ -454,7 +457,7 @@ impl StudioApp {
                             "{} · {}",
                             &s[..8],
                             if remote {
-                                "Runner source"
+                                "Last local check · Runner uses committed HEAD"
                             } else {
                                 "Working tree may differ"
                             }
@@ -482,18 +485,21 @@ impl StudioApp {
                 } else {
                     "Use Unity Hub → Installs → Add modules for the attached Editor. Check activation in Unity Hub."
                 };
-                div()
+                let support = div()
                     .child(field("Module ID", selected.module_id().into(), 0xd5dce8))
                     .child(field("Player support", module.into(), 0xd5dce8))
                     .child(field("License", "Unverified".into(), 0xadb8c9))
-                    .child(label(note))
+                    .when(!remote, |d| d.child(label(note)));
+                match &facts {
+                    Some(facts) => facts.support(support),
+                    None => support,
+                }
             }
-            Detail::Signing => {
+            Detail::Signing => if let (BuildTarget::Android, Some(facts)) = (selected, &facts) {
+                facts.signing()
+            } else {
                 let note=match selected{
-                    BuildTarget::Android if keystore && remote=>"Use local Unity for a signed build. Keystore credentials stay on this computer.",
-                    BuildTarget::Android if keystore && !alias=>"Enter a key alias beside the keystore, then save the Android settings.",
-                    BuildTarget::Android if keystore=>"Keystore and alias entered. Check saved settings and credentials before a local signed build.",
-                    BuildTarget::Android=>"No custom keystore entered. Android uses debug signing. Configure a keystore for distribution.",
+                    BuildTarget::Android=>"Open a project to check the saved Android format and signing settings.",
                     BuildTarget::Ios=>"Unity exports an Xcode project. Choose a signing team and provisioning profile in Xcode.",
                     BuildTarget::Macos=>"Check Developer ID signing and notarization before distributing the app.",
                     BuildTarget::Windows64=>"Check the signing certificate before distributing an installer.",

@@ -132,6 +132,7 @@ pub(in crate::app::editor) struct Profile {
     #[cfg(debug_assertions)]
     pub(super) run_last: Option<super::run_last::Observer>,
     pub(super) chooser: Option<super::chooser::Chooser>,
+    pub(super) settings: Option<super::diagnostics::Check>,
     pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,
     pub(super) detail: Detail,
@@ -215,6 +216,7 @@ impl StudioApp {
         let token = Arc::new(());
         *p = Profile {
             chooser: p.chooser.take(),
+            settings: p.settings.take(),
             follow_issue,
             scope: Some(expected.clone()),
             request: Some(token.clone()),
