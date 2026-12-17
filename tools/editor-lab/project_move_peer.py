@@ -176,6 +176,45 @@ def verify(peer, trace):
     return events
 
 
+class PivotPeer(Peer):
+    """Exercise the local image guide against a disposable copy. All mutations are refused."""
+    def __init__(self, out, image):
+        need(image.is_file() and not image.is_symlink() and 0 < image.stat().st_size <= 8 << 20,
+             "Expected a small local PNG")
+        data = image.read_bytes()
+        need(data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= 8 << 20, "Expected PNG data")
+        super().__init__(out, False)
+        self.expected = initial()
+        self.expected[SOURCE] = data
+        (self.root / SOURCE).write_bytes(data)
+
+    def request(self, req, trace):
+        need(req["command"] == "ping" or req["args"].get("action") in {"snapshot", "status"},
+             "Pivot draft attempted to contact an importer")
+        return super().request(req, trace)
+
+    def verify_pivot(self, trace):
+        need("MAGS_MOVE_OFFLINE_FAILED" not in trace and self.snapshots == 1 and not self.plans
+             and not self.moves and self.pending is None, "Unexpected request for a draft pivot")
+        events = [json.loads(line.split(" ", 1)[1]) for line in trace.splitlines()
+                  if line.startswith("MAGS_PIVOT ")]
+        expected = [("project-pivot", None), ("pivot-image", [.5, .5]), ("pivot-feet", [.25, .75]),
+                    ("pivot-center", [.5, 0]), ("pivot-done", [.5, .5]), ("closed", None)]
+        need(len(events) == len(expected), "Incomplete pivot gesture")
+        for row, (step, value) in zip(events, expected):
+            need(row["step"] == step and
+                 (row["value"] is None if value is None else
+                  isinstance(row["value"], list) and len(row["value"]) == 2
+                  and all(type(a) in (float, int) and abs(a - b) < .001 for a, b in zip(row["value"], value))),
+                 "Pivot coordinates or ordering changed")
+        paths = list((self.root / "Assets").iterdir())
+        need(len(paths) == len(self.expected) and all(not p.is_symlink() and p.is_file()
+             and p.stat().st_nlink == 1 and self.expected.get(p.relative_to(self.root).as_posix()) == p.read_bytes()
+             for p in paths), "Source changed during pivot preview")
+        return dict(scope="GPUI local draft, no importer, simulated read-only bridge",
+                    events=events, unchanged=len(paths), sourceHash=sha(self.expected[SOURCE]))
+
+
 class FolderPeer(Peer):
     """Only snapshot, status and ping are valid. A draft must never request a plan."""
     def __init__(self, out):
@@ -213,18 +252,21 @@ class FolderPeer(Peer):
                     unchanged=len(expected), plans=0, moves=0)
 
 
-def run(out, binary, drift=False, folder_drop=False):
+def run(out, binary, drift=False, folder_drop=False, pivot_image=None):
+    need(not pivot_image or not (drift or folder_drop), "Select one replay")
     need(not (folder_drop and drift), "Folder drops cannot commit")
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
-    peer = FolderPeer(out) if folder_drop else Peer(out, drift)
+    peer = PivotPeer(out, pivot_image) if pivot_image else (FolderPeer(out) if folder_drop else Peer(out, drift))
     bridge = peer.bridge
     prefs = str(peer.root / "Library/Preferences")
     env = dict(PATH=os.defpath, HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs, LANG="en_US.UTF-8",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(peer.root), MAGS_CHECK_INPUT="asset-move-offline",
                MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_MOVE_NONCE=peer.nonce,
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if pivot_image:
+        env["MAGS_MOVE_PIVOT"] = "1"
     if folder_drop:
         env["MAGS_MOVE_DROP"] = "1"
     for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
@@ -262,6 +304,11 @@ def run(out, binary, drift=False, folder_drop=False):
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and not any((bridge / "inbox").glob("*.json")), "Exited with a pending request")
+    if pivot_image:
+        receipt = peer.verify_pivot(log.read_text())
+        (out / "verified.json").write_text(json.dumps(receipt, indent=2))
+        print("PASS native pivot preview, bottom-left coordinates and unchanged assets")
+        return
     if folder_drop:
         receipt = peer.verify_drop(log.read_text())
         (out / "verified.json").write_text(json.dumps(receipt, indent=2))

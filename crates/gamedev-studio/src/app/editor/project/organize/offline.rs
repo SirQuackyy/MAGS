@@ -145,6 +145,99 @@ fn moving(w: &mut Window, cx: &mut gpui::App, position: Position) {
     );
 }
 
+async fn pivot_replay(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    root: &Path,
+    nonce: &str,
+    window: gpui::AnyWindowHandle,
+) -> Result<()> {
+    let steps = [
+        ("project-pivot", None),
+        ("pivot-image", Some([0.5, 0.5])),
+        ("pivot-feet", Some([0.25, 0.75])),
+        ("pivot-center", Some([0.5, 0.])),
+        ("pivot-done", Some([0.5, 0.5])),
+        ("closed", None),
+    ];
+    for (name, expected) in steps {
+        this.update(cx, |s, cx| {
+            s.editor.lab_targets.borrow_mut().clear();
+            cx.notify();
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        let point = this.update(cx, |s, _| -> Result<Option<Position>> {
+            let e = &s.editor;
+            ensure!(
+                session(s, root, nonce)
+                    && e.project_focused()
+                    && !e.busy
+                    && e.project.form.is_none()
+                    && e.project.moving.is_none()
+                    && e.project.selected() == Some(Path::new(SOURCE)),
+                "changed pivot owner"
+            );
+            let p = e.project.peek.as_ref().context("no pivot preview")?;
+            let actual = p.pivot_sample();
+            ensure!(
+                match (actual, expected) {
+                    (None, None) => true,
+                    (Some([x, y]), Some([a, b])) => (x - a).abs() < 0.001 && (y - b).abs() < 0.001,
+                    _ => false,
+                },
+                "wrong draft at {name}"
+            );
+            println!("MAGS_PIVOT {}", json!({"step":name,"value":actual}));
+            if name == "closed" {
+                return Ok(None);
+            }
+            let b = e
+                .lab_targets
+                .borrow()
+                .get(name)
+                .copied()
+                .context("missing painted pivot control")?;
+            let at = if name == "pivot-image" {
+                gpui::point(
+                    b.origin.x + b.size.width * 0.25,
+                    b.origin.y + b.size.height * 0.25,
+                )
+            } else {
+                b.center()
+            };
+            Ok(Some(at))
+        })??;
+        if name == "pivot-feet" {
+            cx.background_executor()
+                .timer(Duration::from_millis(2700))
+                .await;
+        }
+        if let Some(point) = point {
+            ensure!(
+                this.update(cx, |s, _| session(s, root, nonce)
+                    && s.editor.project_focused())?,
+                "pivot session changed"
+            );
+            cx.update_window(window, |_, w, cx| -> Result<()> {
+                let sz = w.viewport_size();
+                ensure!(
+                    w.is_window_active()
+                        && point.x > px(0.)
+                        && point.y > px(0.)
+                        && point.x < sz.width
+                        && point.y < sz.height,
+                    "pivot control clipped"
+                );
+                mouse(w, cx, point, true, true);
+                Ok(())
+            })??;
+        }
+    }
+    Ok(())
+}
+
 async fn drop_on_folder(
     this: &gpui::WeakEntity<StudioApp>,
     cx: &mut gpui::AsyncApp,
@@ -351,6 +444,9 @@ async fn replay(
                 break result;
             }
         };
+        if i == 2 && std::env::var("MAGS_MOVE_PIVOT").as_deref() == Ok("1") {
+            return pivot_replay(this, cx, root, nonce, window).await;
+        }
         if folder && i == 2 {
             return drop_on_folder(this, cx, root, nonce, window).await;
         }

@@ -211,14 +211,17 @@ if __name__ == "__main__":
     parser.add_argument("--keys", action="store_true", help="Use F2, Escape and Return, then replace only the selected name stem")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--folder-drop", action="store_true", help="Drag to a folder and cancel the draft (offline only)")
+    parser.add_argument("--pivot-image", type=Path, help="Test the local origin guide with a copied PNG")
     args = parser.parse_args()
+    if args.pivot_image and (not args.offline or args.folder_drop or args.drift):
+        parser.error("--pivot-image needs --offline without --folder-drop or --drift")
     if args.folder_drop and (not args.offline or args.drift):
         parser.error("--folder-drop requires --offline without --drift")
     if args.offline:
         if args.project or args.keys:
             parser.error("--offline creates its own fixture and exercises both pointer and keyboard input")
         from project_move_peer import run as run_offline
-        run_offline(args.output, args.binary, args.drift, args.folder_drop)
+        run_offline(args.output, args.binary, args.drift, args.folder_drop, args.pivot_image)
     elif not args.project or args.drift:
         parser.error("Provide a marked Pier lab or use --offline with a new output folder")
     else:

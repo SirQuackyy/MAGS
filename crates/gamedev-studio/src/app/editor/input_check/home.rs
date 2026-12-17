@@ -70,6 +70,8 @@ impl StudioApp {
     ) -> Stateful<Div> {
         let mode = std::env::var("MAGS_CHECK_INPUT");
         if mode.as_deref() != Ok("context-pins")
+            && !(mode.as_deref() == Ok("asset-move-offline")
+                && std::env::var("MAGS_MOVE_PIVOT").as_deref() == Ok("1"))
             && !(mode.as_deref() == Ok("thread-switch")
                 && std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1")) {
             return view;

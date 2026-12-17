@@ -10,6 +10,7 @@ use std::sync::Weak;
 use studio_core::blueprint::AssetKind;
 use studio_core::gitops::inspection::{self, Pointer};
 mod pointer;
+mod pivot;
 
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub(super) struct Stamp {
@@ -165,6 +166,7 @@ pub(super) struct Peek {
     pub(super) path: PathBuf,
     pub(super) request: Arc<()>,
     preview: Option<Preview>,
+    pivot: Option<pivot::Pivot>,
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
     pub(super) stamp: Option<Stamp>,
@@ -292,8 +294,13 @@ impl Peek {
                 body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
             }
             Some(Preview::Photo(im, width, height)) => {
-                note = format!("{width} × {height}   ·   {note}");
-                body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
+                if let Some(pivot) = self.pivot {
+                    note = "Draft · click image".into();
+                    body = body.child(self.pivot_body(im.clone(), [*width,*height], pivot, cx));
+                } else {
+                    note = format!("{width} × {height}   ·   {note}");
+                    body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
+                }
             }
             Some(Preview::Clip(clip)) => {
                 note = clip.caption();
@@ -404,7 +411,10 @@ impl Peek {
                     .px_1()
                     .h(px(24.))
                     .child(label(note).flex_1().min_w_0().truncate().text_xs())
-                    .when(!is_pointer && variants::supported(&self.path), |d| {
+                    .when(self.pivot.is_none() && matches!(self.preview, Some(Preview::Photo(..))), |d| {
+                        d.child(self.pivot_start(cx))
+                    })
+                    .when(self.pivot.is_none() && !is_pointer && variants::supported(&self.path), |d| {
                         let src = self.path.clone();
                         d.child(
                             div()
@@ -487,6 +497,7 @@ impl Editor {
             path: path.clone(),
             request,
             preview: None,
+            pivot: None,
             handoff: Default::default(),
             viewer: None,
             stamp: None,
@@ -583,6 +594,7 @@ mod tests {
             path: PathBuf::from("Assets/Lantern.glb"),
             request: Arc::new(()),
             preview: None,
+            pivot: None,
             handoff: Default::default(),
             viewer: None,
             stamp: None,
