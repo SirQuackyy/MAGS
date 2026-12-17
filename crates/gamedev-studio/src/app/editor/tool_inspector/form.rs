@@ -1,5 +1,7 @@
 //! Local, session-bound drafts. The role-scoped tool and its own approval
 //! flow remain the only authority for execution.
+mod combat;
+
 use super::{
     contracts::{self, FORMS},
     *,
@@ -53,6 +55,8 @@ pub(in crate::app::editor) struct Form {
     fields: Vec<Entry>,
     show_options: bool,
     shown: Option<String>,
+    combat: Option<Result<combat::Report, String>>,
+    preview_key: Arc<()>,
     note: &'static str,
 }
 
@@ -128,7 +132,8 @@ impl Form {
                     TextInput::new(
                         cx,
                         &hint(schema),
-                        matches!(contracts::kind(schema), "array" | "object" | "JSON"),
+                        name == "toml"
+                            || matches!(contracts::kind(schema), "array" | "object" | "JSON"),
                     )
                 });
                 let observed = Arc::downgrade(&key);
@@ -141,6 +146,7 @@ impl Form {
                     {
                         if form.shown.is_some() && form.payload(cx).ok() != form.shown {
                             form.shown = None;
+                            form.combat = None;
                             form.note = ""
                         }
                         cx.notify();
@@ -160,6 +166,8 @@ impl Form {
             fields,
             show_options: spec.required == "-",
             shown: None,
+            combat: None,
+            preview_key: Arc::new(()),
             note: "",
         }
     }
@@ -284,6 +292,11 @@ impl Form {
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
+        if self.shown.is_some() && self.payload(cx).ok() == self.shown {
+            if let Some(report) = self.combat_panel(cx) {
+                panel = panel.child(report);
+            }
+        }
         let options = self.fields.iter().filter(|field| !field.required).count();
         for (i, field) in self.fields.iter().enumerate() {
             if !field.required && i == self.fields.len() - options {
@@ -345,6 +358,8 @@ impl Form {
                         .is_some_and(|f| f.payload(cx).as_ref() == Ok(&payload))
                     {
                         if let Some(form) = app.editor.tool_form.as_mut() {
+                            form.combat = combat::inspect(form.scope.tool, &payload);
+                            form.preview_key = Arc::new(());
                             form.shown = Some(payload.clone());
                             form.note = "";
                         }
