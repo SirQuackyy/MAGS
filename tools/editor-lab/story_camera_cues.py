@@ -1,6 +1,7 @@
 """Verify native cue seeking and key alignment in an isolated offline storyboard."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -49,6 +50,53 @@ STEPS = [
 ]
 
 
+# The key moves once, is undone, and remains available to Redo after frame navigation.
+FRAMES = [
+    ("voice",           None,  None,     None, None, None),
+    ("open",            None,  None,     None, None, None),
+    ("subframe-back",      1,  .117,     None,    0,    0),
+    ("insert",          None,  .100,     None,    0,    0),
+    ("draft-next",      None,  .100,     .100,    1,    0),
+    ("move",            None,  4/30,     .100,    1,    0),
+    ("undo",            None,  4/30,     4/30,    2,    0),
+    ("undo-back",       None,  4/30,     .100,    1,    1),
+    ("undo-next",       None,  .100,     .100,    1,    1),
+    ("frame-preview",   None,  4/30,     .100,    1,    1),
+    ("redo-back",       None,  4/30,     .100,    1,    1),
+    ("redo",            None,  .100,     .100,    1,    1),
+    ("discard",         None,  4/30,     4/30,    2,    0),
+    ("finish",          None,  None,     None, None, None),
+]
+FRAME_HITS = {"subframe-back": False, "draft-next": True, "undo-back": False,
+              "undo-next": True, "redo-back": False}
+
+
+def pair(value):
+    return type(value) is list and len(value) == 2 and all(
+        type(n) in (int, float) and math.isfinite(n) for n in value)
+
+
+def frame_target(row, step, cursor):
+    badge = {None: None, .117: "F 3+", .1: "F 3", 4/30: "F 4"}[cursor]
+    need(row.get("badge") == badge and row.get("windowActive") is True and pair(row.get("viewport")),
+         f"Wrong frame counter or inactive window before {step}")
+    width, height = row["viewport"]
+    need(720 <= width <= 8192 and 500 <= height <= 8192, "Wrong viewport")
+    hit = row.get("frameHit")
+    if step not in FRAME_HITS:
+        need(hit is None, "Unexpected frame click")
+        return
+    need(type(hit) is dict and set(hit) == {"forward", "xy", "rulerLeft", "cueLeft", "rulerTop"}
+         and hit["forward"] is FRAME_HITS[step] and pair(hit["xy"])
+         and pair([hit["rulerLeft"], hit["cueLeft"]]) and pair([hit["rulerTop"], 0]),
+         f"Wrong frame action before {step}")
+    x, y = hit["xy"]
+    back, forward = hit["rulerLeft"] - 50, hit["cueLeft"] - 15
+    need(10 <= back < forward <= width-10 and 115 <= forward-back <= 155
+         and 14 <= y <= height-44 and 17 <= hit["rulerTop"]-y < 38
+         and near(x, forward if hit["forward"] else back), f"Clipped or incorrect step at {step}")
+
+
 def same(actual, expected):
     if type(expected) is float:
         return near(actual, expected)
@@ -66,9 +114,10 @@ def positions(actual, times, step):
              and same(k["offset"], [0., 1.6, 1.4]), f"Wrong close-up position or clock before {step}")
 
 
-def verify(trace):
-    need(len(trace) == len(STEPS), "Incomplete cue replay")
-    for row, (step, index, cursor, middle, undo, redo) in zip(trace, STEPS):
+def verify(trace, frames=False):
+    steps = FRAMES if frames else STEPS
+    need(len(trace) == len(steps), "Incomplete cue replay")
+    for row, (step, index, cursor, middle, undo, redo) in zip(trace, steps):
         active = cursor is not None
         expected = dict(before=step, scene=True, playing=False, palette=False, busy=False, waveforms=1,
                         active=active, shot=int(step != "voice"), stale=False, notice=None,
@@ -77,8 +126,11 @@ def verify(trace):
                         selected=int(middle is not None) if active else None,
                         dirty=(middle is not None) if active else None,
                         cue=None if index is None else [index, *CUES[index]])
-        need(type(row) is dict and set(row) == set(expected) | {"keys", "planKeys"},
+        extra = {"frameHit", "viewport", "windowActive", "badge"} if frames else set()
+        need(type(row) is dict and set(row) == set(expected) | {"keys", "planKeys"} | extra,
              f"Incomplete camera state before {step}")
+        if frames:
+            frame_target(row, step, cursor)
         for key, value in expected.items():
             need(same(row[key], value), f"Wrong {key} before {step}")
         if active:
@@ -86,7 +138,8 @@ def verify(trace):
         else:
             need(row["keys"] is None, f"Unexpected draft before {step}")
         # Explicit keys add the blend pre-roll hold. The preset has only two.
-        positions(row["planKeys"], [0, 5.4] if middle is None else [0, .4, middle + .4, 5.4], step)
+        projected = .533 if frames and middle == 4/30 else .5 if frames and middle == .1 else None
+        positions(row["planKeys"], [0, 5.4] if middle is None else [0, .4, projected or middle + .4, 5.4], step)
 
 
 def parse(log):
@@ -110,6 +163,10 @@ def run(args):
         (root/marker).touch(exist_ok=False)
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_CUES="1",
                MAGS_CAMERA_PREVIEW_SECONDS=str(args.hold_seconds))
+    frames = getattr(args, "frames", False)
+    if frames:
+        (root/".mags-camera-frames").touch(exist_ok=False)
+        env["MAGS_CAMERA_FRAME_CHECK"] = "1"
     before, saved = snapshot(root), revision(script)
     log = out/"input.log"
     with log.open("x") as stream:
@@ -131,12 +188,16 @@ def run(args):
                     app.kill()
                     app.wait(timeout=4)
     trace = parse(log)
-    verify(trace)
+    verify(trace, frames)
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before
          and saved == revision(script) and originals == [revision(p) for p in inputs], "Unexpected project write")
     report = dict(scope="native disconnected GPUI", observations=len(trace), shot="beacon",
-                  trigger="Lamp.Dim", timelineSeconds=4.8, shotSeconds=2.4, clipSeconds=2.8,
                   observedSaves=0, sourcesUnchanged=True, historyVerified=True)
+    if frames:
+        report.update(frameClicks=len(FRAME_HITS), shotFrames=[3, 4], redoAfterSeek=True,
+                      cameraKeySeconds=4/30, projectedClipSeconds=.533, captureStep="frame-preview")
+    else:
+        report.update(trigger="Lamp.Dim", timelineSeconds=4.8, shotSeconds=2.4, clipSeconds=2.8)
     with (out/"result.json").open("x") as f:
         print(json.dumps(report, indent=2), file=f)
     print(f"Passed {len(trace)} disconnected camera cue observations and verified discard")
@@ -148,4 +209,5 @@ if __name__ == "__main__":
         cli.add_argument(name, type=Path)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--hold-seconds", type=int, default=3)
+    cli.add_argument("--frames", action="store_true", help="Step the camera playhead around an undone key move")
     run(cli.parse_args())
