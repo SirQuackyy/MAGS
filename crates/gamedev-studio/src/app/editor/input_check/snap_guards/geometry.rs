@@ -14,6 +14,7 @@ struct Harness<'a> {
     this: &'a gpui::WeakEntity<StudioApp>,
     window: gpui::AnyWindowHandle,
     pane: &'a gpui::FocusHandle,
+    plan: bool,
 }
 
 impl Harness<'_> {
@@ -101,7 +102,7 @@ impl Harness<'_> {
                 args["treeRevision"] = baseline["treeRevision"].clone();
                 args["scene"] = json!(SCENE);
                 args["stream"] = json!(view.stream);
-                args["axis"] = json!(0);
+                args["axis"] = json!(if self.plan { 1 } else { 0 });
                 if action == "snapQuery" {
                     args["capturedMs"] = json!(view.captured);
                     args["issuedMs"] = json!(issued);
@@ -135,7 +136,18 @@ pub(super) async fn run(
             && flag.metadata()?.len() == marker.len() as u64
             && std::fs::read(&flag)? == marker
     );
+    let plan = std::env::var("MAGS_SNAP_PLAN").as_deref() == Ok("1");
+    if plan {
+        // Keep this opt-in extension off every unverified bridge.
+        let marker = lab.root.join(".mags-snap-plan");
+        ensure!(
+            marker.canonicalize()? == marker
+                && marker.metadata()?.len() == 7
+                && std::fs::read(&marker)? == b"plan-v1"
+        );
+    }
     let h = Harness {
+        plan,
         lab,
         this,
         window,
@@ -167,6 +179,28 @@ pub(super) async fn run(
             let snap=&reply["snap"];
             sequence=snap["sequence"].as_u64().context("Missing sequence")?;
             println!("MAGS_GEOMETRY_QUERY {}",json!({"kind":kind,"x":x,"y":y,"sequence":sequence,"hit":snap["hit"],"issue":snap["issue"],"point":snap["point"],"triangle":snap["triangle"],"vertex":snap["vertex"]}));
+        }
+        if plan {
+            for (kind,x,y,expected) in [
+                ("targetVertex",0.196039,0.731181,"offAxis"),
+                ("surface",0.5495986482474646,0.6258030918702095,""),
+            ] {
+                let source=h.projected(cx,&selected,sequence,json!({"kind":"sourceVertex","x":0.552646,"y":0.395582,"gesture":token})).await?;
+                let src=&source["snap"];
+                ensure!(src["hit"]==true);
+                let from=src["sequence"].as_u64().context("Missing source frame")?;
+                let reply=h.projected(cx,&selected,from,json!({"kind":kind,"x":x,"y":y,"gesture":token,"planMove":1})).await?;
+                let dst=&reply["snap"];
+                sequence=dst["sequence"].as_u64().context("Missing destination frame")?;
+                let candidate=&dst["moveCandidate"];
+                ensure!(candidate["sourceSequence"]==from && candidate["issue"]==expected && candidate["axis"]==1 && candidate["global"]==false);
+                if expected.is_empty() {
+                    let near=|v:&Value,t:f64|v.as_f64().is_some_and(|x|(x-t).abs()<0.00002);
+                    let p=&candidate["position"];
+                    ensure!(near(&candidate["value"],-2.24) && near(&p[0],0.) && near(&p[1],-2.24) && near(&p[2],0.));
+                }
+                println!("MAGS_GEOMETRY_PLAN {}",json!({"source":src["point"],"target":dst["point"],"sequence":sequence,"kind":kind,"candidate":candidate}));
+            }
         }
         Ok(())
     }

@@ -43,6 +43,13 @@ impl Query {
                     .all(|k| q[*k].as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))),
             "A fresh painted Scene frame and a current Move gesture are required."
         );
+        if let Some(flag) = q.get("planMove") {
+            ensure!(
+                flag.as_u64() == Some(1)
+                    && matches!(q["kind"].as_str(), Some("surface" | "targetVertex")),
+                "Only a destination can request a Move candidate."
+            );
+        }
         let age = q["issuedMs"]
             .as_u64()
             .unwrap()
@@ -88,6 +95,45 @@ impl Query {
             None => false,
         };
         ensure!(valid, "Unity returned an incomplete geometry result.");
+        match (q.get("planMove"), result.get("moveCandidate")) {
+            (None, None) => {}
+            (Some(_), Some(plan)) => {
+                let issue = plan["issue"]
+                    .as_str()
+                    .context("Missing snap candidate status.")?;
+                ensure!(
+                    plan["axis"] == q["axis"]
+                        && plan["global"].is_boolean()
+                        && plan["global"] == v["handleModes"]["global"],
+                    "Move basis changed."
+                );
+                if let Some(seq) = plan.get("sourceSequence") {
+                    ensure!(
+                        seq.as_u64()
+                            .is_some_and(|n| n > 0 && n < q["sequence"].as_u64().unwrap()),
+                        "Source must precede the destination."
+                    );
+                }
+                if issue.is_empty() {
+                    ensure!(
+                        result["hit"] == true
+                            && plan["sourceSequence"].is_u64()
+                            && plan["value"].as_f64().is_some_and(|v| v.abs() <= 100_000.)
+                            && plan["position"].as_array().is_some_and(|xyz| xyz.len() == 3
+                                && xyz
+                                    .iter()
+                                    .all(|x| x.as_f64().is_some_and(|v| (v as f32).is_finite()))),
+                        "Unity returned an invalid Move candidate."
+                    );
+                } else {
+                    ensure!(
+                        plan.get("value").is_none() && plan.get("position").is_none(),
+                        "Refused Move carried an unexpected transform."
+                    );
+                }
+            }
+            _ => anyhow::bail!("Unexpected or unavailable Move candidate."),
+        }
         Ok(())
     }
 }
@@ -100,6 +146,39 @@ mod tests {
         let q = json!({"editorEpoch":"e","session":token,"gesture":token,"id":"GlobalObjectId_1","scene":"Assets/Pier.unity","revision":1,"treeRevision":2,"sequence":32,"projection":3,"axis":0,"capturedMs":1000,"issuedMs":1100,"ack":0,"kind":"sourceVertex","x":0.0,"y":1.0});
         let v = json!({"epoch":"e","playing":false,"selection":{"id":q["id"],"scene":q["scene"]},"revision":1,"treeRevision":2,"cameraFollow":{"session":token,"ack":0},"snap":{"hit":true,"issue":"","kind":"sourceVertex","sequence":32,"projection":3,"point":[0.1,0.2,-3.0],"triangle":8,"vertex":0}});
         (q, v)
+    }
+
+    #[test]
+    fn a_move_plan_cannot_restore_a_prior_hit_or_cross_coordinate_spaces() {
+        let (mut q, mut v) = pair();
+        q["planMove"] = json!(1);
+        assert!(Query::checked(&q).is_err());
+        q["kind"] = json!("targetVertex");
+        v["snap"]["kind"] = q["kind"].clone();
+        v["handleModes"] = json!({"global":false});
+        let ticket = Query::checked(&q).unwrap();
+        assert!(ticket.verify(&v).is_err());
+        let plan = json!({"axis":0,"global":false,"sourceSequence":31,"issue":"","value":1.,"position":[1.,0.,0.]});
+        v["snap"]["moveCandidate"] = plan.clone();
+        ticket.verify(&v).unwrap();
+        for (field, invalid) in [
+            ("axis", json!(1)),
+            ("global", json!(true)),
+            ("sourceSequence", json!(32)),
+            ("sourceSequence", json!(0)),
+            ("value", json!(100001)),
+            ("position", json!([0., 1.])),
+            ("issue", json!("offAxis")),
+        ] {
+            let mut bad = v.clone();
+            bad["snap"]["moveCandidate"][field] = invalid;
+            assert!(ticket.verify(&bad).is_err(), "{field}");
+        }
+        v["snap"]["moveCandidate"] =
+            json!({"axis":0,"global":false,"sourceSequence":31,"issue":"offAxis"});
+        ticket.verify(&v).unwrap();
+        q.as_object_mut().unwrap().remove("planMove");
+        assert!(Query::checked(&q).unwrap().verify(&v).is_err());
     }
 
     #[test]
