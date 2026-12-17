@@ -404,7 +404,7 @@ namespace Studio.AgentBridge
                     if (command!="add" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
-                    EditorInspectorEdit.ApplyGuarded(go,args,()=>
+                    var addedComponent=EditorInspectorEdit.ApplyGuarded(go,args,()=>
                     {
                         if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
                             (string)args["id"]!=Id(go) || (string)args["editorEpoch"]!=Bridge.Epoch ||
@@ -424,7 +424,8 @@ namespace Studio.AgentBridge
                                 read["key"]=args["key"];
                                 read["propertyPage"]=args["propertyPage"] ?? 0;
                             }
-                            state["inspector"]=EditorInspector.Read(go,read);
+                            state["inspector"]=command=="add" ? EditorInspector.ReadAdded(go,addedComponent)
+                                : EditorInspector.Read(go,read);
                         }
                         catch (Exception) { state["inspectorError"]="Change applied. Refresh to inspect the result."; }
                     }

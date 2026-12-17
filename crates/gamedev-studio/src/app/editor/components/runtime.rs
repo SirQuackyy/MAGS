@@ -324,6 +324,62 @@ mod tests {
     }
 
     #[test]
+    fn added_card_is_revealed_once_and_never_rebound_to_a_duplicate_or_another_owner() {
+        let ty = "UnityEngine.BoxCollider, UnityEngine.PhysicsModule";
+        for case in ["fresh", "legacy", "other", "duplicate"] {
+            let (mut e, requests) = fixture();
+            e.state["playing"] = json!(false);
+            e.state["inspector"] = json!({"signature":"old","page":0,"pages":1,"count":1,
+                "components":[{"key":"only.1","type":"UnityEngine.BoxCollider"}]});
+            e.components.update(&e.state, true);
+            let token = e.components.token.clone();
+            e.send_inspector_request(
+                &token,
+                json!({"op":"add","type":ty,"page":0,"signature":"old"}),
+            );
+            let (op, start) = requests.try_recv().unwrap();
+            let mut result = e.state.clone();
+            result["revision"] = json!(10);
+            result["componentEdited"] = json!(true);
+            result["inspectorStamp"] = json!("new");
+            let mut added = json!({"signature":"new","count":2,"page":0,"pages":1,"focusSlot":2,
+                "components":[{"key":"only.1","type":"UnityEngine.BoxCollider"},
+                    {"key":"only.2","type":"UnityEngine.BoxCollider","hidden":false,"missing":false}],
+                "added":{"slot":2,"key":"only.2","type":ty},
+                "detail":{"key":"only.2","page":0,"pages":1,"properties":[]}});
+            match case {
+                "duplicate" => added["detail"]["key"] = json!("only.1"),
+                "other" => result["selection"]["id"] = json!("other"),
+                "legacy" => {
+                    for field in ["detail", "focusSlot", "added"] {
+                        added[field] = Value::Null;
+                    }
+                }
+                _ => {}
+            }
+            result["inspector"] = added;
+            e.received(Reply::Result(op, Ok(result), start));
+            e.components.update(&e.state, true);
+            assert_eq!(e.state["selection"]["id"], "second");
+            assert_eq!(
+                e.components.reveal_slot.get(),
+                (case == "fresh").then_some(2),
+                "{case}"
+            );
+            if case == "fresh" {
+                assert_eq!(e.components.data["detail"]["key"], "only.2");
+                assert!(e.components.notice.contains("#2"));
+            } else {
+                assert!(e.components.data["detail"].is_null(), "{case}");
+            }
+            assert!(
+                !e.components.pending && !e.busy && requests.is_empty(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn stale_read_is_not_reinstalled_by_the_next_editor_update() {
         for playing in [true, false] {
             for race in [

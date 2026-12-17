@@ -585,7 +585,9 @@ namespace Studio.AgentBridge
 
         internal static void Apply(GameObject go,JObject args) => ApplyGuarded(go,args,null);
 
-        internal static void ApplyGuarded(GameObject go,JObject args,Action attached)
+        // Only Add returns a component. Preserve the exact instance from
+        // Undo.AddComponent, even when several slots have the same type.
+        internal static Component ApplyGuarded(GameObject go,JObject args,Action attached)
         {
             try
             {
@@ -626,7 +628,7 @@ namespace Studio.AgentBridge
                         added=Undo.AddComponent(go,type);
                         Added();
                     },Added,Verify);
-                    return;
+                    return added;
                 }
                 var c=EditorInspector.Resolve(go,key);
                 Require(ComponentIssue(c));
@@ -643,8 +645,8 @@ namespace Studio.AgentBridge
                 }
                 switch (op)
                 {
-                    case "set": Set(c,args,VerifyPage); return;
-                    case "revert": Revert(c,args,VerifyPage); return;
+                    case "set": Set(c,args,VerifyPage); return null;
+                    case "revert": Revert(c,args,VerifyPage); return null;
                     case "toggle":
                         Require(ToggleIssue(c));
                         bool enabled=Flag(args["value"]);
@@ -664,7 +666,7 @@ namespace Studio.AgentBridge
                             if (PrefabUtility.IsPartOfPrefabInstance(c))
                                 PrefabUtility.RecordPrefabInstancePropertyModifications(c);
                         },Toggled,VerifyPage);
-                        return;
+                        return null;
                     case "remove":
                         Require(RemoveIssue(c));
                         var remaining=go.GetComponents<Component>().Where(p=>p!=c).ToArray();
@@ -678,7 +680,7 @@ namespace Studio.AgentBridge
                             Undo.DestroyObjectImmediate(c);
                             Removed();
                         },Removed,Verify);
-                        return;
+                        return null;
                     default: throw new CliException("Unknown Inspector edit.");
                 }
             }

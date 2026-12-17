@@ -87,7 +87,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || args["op"] != "read" {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add")) {
             return Some(result);
         }
         let panel = &self.components;
@@ -100,6 +100,38 @@ impl Editor {
             || args["id"] != self.state["selection"]["id"]
         {
             return None;
+        }
+        if args["op"] == "add" {
+            return Some(result.and_then(|mut state| {
+                // Even an error-shaped page should never install another
+                // session or another object's selection in the shared state.
+                if panel.origin != identity(&state)
+                    || self.state["revision"] != args["revision"]
+                    || !state["selectionGroup"].is_null()
+                    || state["revision"]
+                        .as_u64()
+                        .zip(args["revision"].as_u64())
+                        .is_none_or(|(now, before)| now <= before)
+                {
+                    return Err(ChangedRead.into());
+                }
+                if !added::matches(&panel.data, args, &state) {
+                    // Do not turn an acknowledged write into an automatic
+                    // retry or leave a possibly unrelated component editable.
+                    if let Some(fields) = state.as_object_mut() {
+                        fields.remove("inspector");
+                        fields.remove("inspectorStamp");
+                        fields.remove("catalog");
+                        let note = if fields.get("componentEdited").is_some_and(|v| v == true) {
+                            "Added in Unity. Refresh to verify which component."
+                        } else {
+                            "Add not confirmed. Check Unity before trying again."
+                        };
+                        fields.insert("inspectorError".into(), json!(note));
+                    }
+                }
+                Ok(state)
+            }));
         }
         if let Ok(state) = &result {
             if panel.origin != identity(state)

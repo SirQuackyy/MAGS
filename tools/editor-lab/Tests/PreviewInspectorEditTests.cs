@@ -499,6 +499,50 @@ public class PreviewInspectorEditTests
     }
 
     [Test]
+    public void AddedDuplicateOpensItsActualSecondPageAndUndoRestoresTheOrderedOriginals()
+    {
+        for (int i=0;i<6;i++) go.AddComponent<BoxCollider>();
+        var slots=go.GetComponents<Component>();
+        Assert.AreEqual(8,slots.Length);
+        var add=Request(null,"add",",\"type\":"+Quote(typeof(BoxCollider).AssemblyQualifiedName));
+        var added=(Component)Call(edit,"ApplyGuarded",go,add,null);
+        Assert.IsTrue(added && !slots.Contains(added));
+        var page=(JObject)Call(read,"ReadAdded",go,added);
+        Assert.AreEqual(9,(int)page["count"]);
+        Assert.AreEqual(2,(int)page["pages"]);
+        Assert.AreEqual(1,(int)page["page"]);
+        Assert.AreEqual(9,(int)page["focusSlot"]);
+        Assert.AreEqual(9,(int)page["added"]["slot"]);
+        Assert.AreEqual(typeof(BoxCollider).AssemblyQualifiedName,(string)page["added"]["type"]);
+        Assert.AreEqual(Key(added),(string)page["added"]["key"]);
+        Assert.AreEqual(Key(added),(string)page["components"][0]["key"]);
+        Assert.AreEqual(Key(added),(string)page["detail"]["key"]);
+        Assert.AreEqual(Signature(go,Key(added)),(string)page["signature"]);
+        Undo.PerformUndo();
+        Assert.IsFalse(added);
+        CollectionAssert.AreEqual(slots,go.GetComponents<Component>());
+        Rejected(()=>Call(read,"ReadAdded",go,added));
+    }
+
+    [Test]
+    public void AddedReadRefusesAnotherOwnerAndDoesNotExposeAHiddenComponent()
+    {
+        var other=new GameObject("Other fixture owner");
+        SceneManager.MoveGameObjectToScene(other,scene);
+        try
+        {
+            var foreign=other.AddComponent<BoxCollider>();
+            Rejected(()=>Call(read,"ReadAdded",go,foreign));
+            box.hideFlags=HideFlags.HideInInspector;
+            var page=(JObject)Call(read,"ReadAdded",go,box);
+            Assert.AreEqual(2,(int)page["focusSlot"]);
+            Assert.IsTrue((bool)page["components"][1]["hidden"]);
+            Assert.IsNull(page["detail"]);
+        }
+        finally { Object.DestroyImmediate(other); }
+    }
+
+    [Test]
     public void DependenciesTransformAndWrongTypesFailBeforeMutation()
     {
         Rejected(()=>Apply(Request(go.transform,"remove")));
