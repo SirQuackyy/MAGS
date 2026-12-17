@@ -4,8 +4,6 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>Confirm that it’s you before signing a computer into your MAGS account.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Capture a photo or video to attach to a project task.</string>
 	<key>NSMicrophoneUsageDescription</key>

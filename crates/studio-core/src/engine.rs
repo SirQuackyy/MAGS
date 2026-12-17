@@ -295,7 +295,12 @@ impl Studio {
         studio.recover_empty_inspections();
         studio.recover_planning()?;
         studio.db.reconcile_retries()?;
-        studio.refresh_integrations().await;
+        // A bound host must publish its lease before the account can sync.
+        // Scanning integrations here can outlast the startup deadline. Its
+        // ordinary poller will pick up that work after verification.
+        if studio.integrations_ready() {
+            studio.refresh_integrations().await;
+        }
         studio.start_pollers();
         let owner=studio.paths.root.clone();
         tokio::task::spawn_blocking(move ||{
@@ -675,13 +680,14 @@ impl Studio {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
                 s.sweep_sessions();
-                if s.draining() { continue; }
+                if !s.integrations_ready() { continue; }
                 // A long-running feature must not starve a different, completed
                 // candidate. Use the ordinary reservations and Unity queue.
                 if let Err(e) = s.service_integrations().await {
                     s.log(Level::Warn, "revalidation", format!("{e:#}"));
                 }
-                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                // The preceding await may span a disconnect, wake or handoff.
+                if s.integrations_ready() && s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
                 }
             }

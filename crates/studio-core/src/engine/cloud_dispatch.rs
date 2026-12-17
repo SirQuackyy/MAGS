@@ -151,6 +151,25 @@ impl Control {
         self.fence_waits.clear();
     }
 
+    fn project_hold(&self) -> Option<&'static str> {
+        match &self.enrollment {
+            Enrollment::Invalid => {
+                Some("Cannot verify workflow admission · reconnect the original project account")
+            }
+            Enrollment::Required(_) if self.settlement_only => {
+                Some("Project transfer in progress. Sending saved results only.")
+            }
+            Enrollment::Required(_) if self.callback.is_none() => {
+                Some("Waiting for a verified desktop control connection")
+            }
+            _ => None,
+        }
+    }
+
+    fn integrations_ready(&self, now: i64) -> bool {
+        self.session.current(now) && self.project_hold().is_none()
+    }
+
     fn block(&mut self) {
         self.invalidate();
         self.registration.reset();
@@ -396,23 +415,21 @@ impl Studio {
             .current(crate::db::now_ms())
     }
 
+    // Running integrations can invoke Unity, repair agents and merge checks.
+    // A settlement-only connection must remain usable for receipt delivery
+    // without allowing new work. Local projects still start immediately.
+    pub(super) fn integrations_ready(&self) -> bool {
+        !self.draining()
+            && !self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+            && self.dispatch_control.read().integrations_ready(crate::db::now_ms())
+    }
+
     pub(super) fn dispatch_holds(
         &self,
         idea: &str,
     ) -> (Option<&'static str>, HashMap<String, &'static str>) {
         let state = self.dispatch_control.read();
-        let hold = match &state.enrollment {
-            Enrollment::Invalid => {
-                Some("Cannot verify workflow admission · reconnect the original project account")
-            }
-            Enrollment::Required(_) if state.settlement_only => {
-                Some("Project transfer in progress. Sending saved results only.")
-            }
-            Enrollment::Required(_) if state.callback.is_none() => {
-                Some("Waiting for a verified desktop control connection")
-            }
-            _ => None,
-        };
+        let hold = state.project_hold();
         let now = Instant::now();
         let reasons = state
             .waits
@@ -706,6 +723,10 @@ fn reason(error: DispatchError) -> &'static str {
         DispatchError::Fenced => "The old request was blocked. A new start still needs approval.",
     }
 }
+
+#[cfg(test)]
+#[path = "integration_session_tests.rs"]
+mod integration_session_tests;
 
 #[cfg(test)]
 #[path = "cloud_dispatch_tests.rs"]
