@@ -229,7 +229,10 @@ impl Form {
         );
         let args = match self.payload(cx).as_deref() {
             Ok(r#"{"action":"template"}"#) => json!({"action":"template"}),
-            Ok(r#"{"action":"save"}"#) => json!({"action":"save"}),
+            Err(message) if message == "Provide toml or set"
+                && self.access_arguments(cx) == json!({"action":"save"})
+                && self.fields.iter().filter(|f| f.name != "action")
+                    .all(|f| self.read(f, cx) == Ok(None)) => json!({"action":"save"}),
             _ => anyhow::bail!("unexpected or composing form"),
         };
         let spec = schema(self.scope.tab, self.scope.tool)

@@ -5,6 +5,7 @@ mod access_panel;
 mod access_settings;
 pub(super) use access_settings::back_to_form;
 mod combat;
+mod required;
 mod sound;
 
 use super::{
@@ -209,6 +210,7 @@ impl Form {
                 args.insert(entry.name.into(), v);
             }
         }
+        required::check(self.scope.tool, &args)?;
         contracts::encode(&FORMS[self.scope.tool], args)
     }
 
@@ -219,7 +221,7 @@ impl Form {
             .filter(|form| key.ptr_eq(&Arc::downgrade(&form.key)) && form.scope.current(app))
     }
 
-    fn field(&self, i: usize, entry: &Entry, cx: &mut Context<StudioApp>) -> Div {
+    fn field(&self, i: usize, entry: &Entry, group: Option<&[&str]>, cx: &mut Context<StudioApp>) -> Div {
         let prop = &FORMS[self.scope.tool]["properties"][entry.name];
         let choices = choices(prop);
         let mut item = col().flex_none().min_w_0().gap_1().child(
@@ -227,10 +229,11 @@ impl Form {
                 .gap_1()
                 .flex_wrap()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(entry.name))
-                .child(label(if entry.required {
-                    "Required"
-                } else {
-                    "Optional"
+                .child(label(match group {
+                    Some([_]) => "Required for this action".to_owned(),
+                    Some(fields) => format!("Use {}", fields.join(" or ")),
+                    None if entry.required => "Required".to_owned(),
+                    None => "Optional".to_owned(),
                 })),
         );
         if let Some(desc) = prop["description"].as_str().filter(|s| !s.is_empty()) {
@@ -320,38 +323,52 @@ impl Form {
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
-        let options = self.fields.iter().filter(|field| !field.required).count();
+        // Keep the original input entities, values and IDs when an action
+        // changes which fields are essential. The access report must remain
+        // usable even if the newly selected action is incomplete.
+        let action = self.fields.iter().find(|f| f.name == "action")
+            .and_then(|f| self.read(f, cx).ok().flatten());
+        let groups = required::groups(self.scope.tool,
+            action.as_ref().and_then(Value::as_str).unwrap_or(""));
+        let mut optional = Vec::new();
         for (i, field) in self.fields.iter().enumerate() {
-            if !field.required && i == self.fields.len() - options {
-                let filled = self.fields[i..]
-                    .iter()
-                    .filter(|f| !f.input.read(cx).text.trim().is_empty())
-                    .count();
-                let key = Arc::downgrade(&self.key);
-                let title = if self.show_options {
-                    "Hide optional inputs"
-                } else {
-                    "Show optional inputs"
-                };
-                panel = panel.child(
-                    button(
-                        "tool-options",
-                        format!("{title} · {filled}/{options}"),
-                        MUTED,
-                    )
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if Self::current(app, &key).is_some() {
-                            if let Some(form) = app.editor.tool_form.as_mut() {
-                                form.show_options = !form.show_options
-                            }
-                            w.focus(&app.pane_focus(w), cx);
-                            cx.notify();
-                        }
-                    })),
-                );
+            let group = groups.iter().copied().find(|group| group.contains(&field.name));
+            if field.required || group.is_some() {
+                panel = panel.child(self.field(i, field, group, cx));
+            } else {
+                optional.push((i, field));
             }
-            if field.required || self.show_options {
-                panel = panel.child(self.field(i, field, cx));
+        }
+        let options = optional.len();
+        if options > 0 {
+            let filled = optional.iter()
+                .filter(|(_,f)| !f.input.read(cx).text.trim().is_empty()).count();
+            let key = Arc::downgrade(&self.key);
+            let title = if self.show_options {
+                "Hide optional inputs"
+            } else {
+                "Show optional inputs"
+            };
+            panel = panel.child(
+                button(
+                    "tool-options",
+                    format!("{title} · {filled}/{options}"),
+                    MUTED,
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if Self::current(app, &key).is_some() {
+                        if let Some(form) = app.editor.tool_form.as_mut() {
+                            form.show_options = !form.show_options
+                        }
+                        w.focus(&app.pane_focus(w), cx);
+                        cx.notify();
+                    }
+                })),
+            );
+            if self.show_options {
+                for (i, field) in optional {
+                    panel = panel.child(self.field(i, field, None, cx));
+                }
             }
         }
         if FORMS[self.scope.tool]["properties"]
