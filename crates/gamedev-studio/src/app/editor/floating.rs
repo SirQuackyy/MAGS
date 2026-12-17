@@ -85,6 +85,11 @@ pub(super) struct Windows {
     opening: [bool; 3],
     changed: Option<Instant>,
 }
+impl Windows {
+    pub(super) fn retire_pending_bounds(&mut self) {
+        self.changed = None;
+    }
+}
 pub(super) struct Pane {
     pub handle: AnyWindowHandle,
     pub focus: FocusHandle,
@@ -147,7 +152,9 @@ impl Editor {
             .is_some_and(|t| t.elapsed() > Duration::from_millis(350))
         {
             self.windows.changed = None;
-            self.save_layout();
+            // Automatic clamping (or an initial OS-reported size) must not
+            // replace the one-step undo for the action that opened the window.
+            self.persist_layout(false);
         }
         for group in [Hierarchy, Inspector, Assets] {
             let i = group as usize;

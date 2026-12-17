@@ -3,16 +3,13 @@
 use super::*;
 #[cfg(debug_assertions)]
 mod replay;
+use super::storage::Source;
 use crate::widgets::{
     button,
     theme::{ACCENT, MUTED, WARN},
     InputEvent, TextInput,
 };
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Path,
-};
+use std::path::Path;
 
 const MAX_SAVES: usize = 24;
 
@@ -47,12 +44,15 @@ impl Snapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shelf {
+    #[serde(skip)]
+    source: Source,
     version: u8,
     rows: Vec<Snapshot>,
 }
 impl Default for Shelf {
     fn default() -> Self {
         Self {
+            source: Source::New,
             version: 1,
             rows: vec![],
         }
@@ -93,41 +93,19 @@ impl Shelf {
         Ok(())
     }
     fn load(path: &Path) -> Result<Self> {
-        match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Ok(m) if m.is_file() && m.len() <= 65_536 => (),
-            _ => anyhow::bail!("Invalid saved layout file"),
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 65536, "Saved layouts too large");
-        let value: Self = serde_json::from_slice(&bytes)?;
-        value.validate()?;
+        let (mut value, source) = storage::read::<Self>(path)?;
+        value.source = source;
         Ok(value)
     }
     fn commit(&self, path: &Path, next: &Self) -> Result<()> {
-        next.validate()?;
-        let dir = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Invalid preferences folder"))?;
-        fs::create_dir_all(dir)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))?;
-        lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("Layouts are being saved. Reopen the list."))?;
-        ensure!(
-            Self::load(path)?.eq(self),
-            "Saved layouts changed. Reopen the list."
-        );
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        temp.write_all(&serde_json::to_vec_pretty(next)?)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
+        storage::commit(path, self.source, next, false)?;
         Ok(())
+    }
+}
+impl storage::Preference for Shelf {
+    const LIMIT: usize = 65_536;
+    fn validate(&self) -> Result<()> {
+        Shelf::validate(self)
     }
 }
 
@@ -135,6 +113,7 @@ impl Shelf {
 pub(in crate::app::editor) struct Library {
     form: Option<Form>,
     previous: Option<Snapshot>,
+    pub(super) unsaved: bool,
 }
 struct Form {
     input: Entity<TextInput>,
@@ -147,6 +126,12 @@ struct Form {
     focus: bool,
 }
 impl Library {
+    pub(super) fn remember(&mut self, old: Layouts, new: Layouts) {
+        let prior = Snapshot::new(String::new(), old);
+        if prior != Snapshot::new(String::new(), new) {
+            self.previous = Some(prior);
+        }
+    }
     pub(in crate::app::editor) fn open(&self) -> bool {
         self.form.is_some()
     }
@@ -163,6 +148,9 @@ enum Action {
     Apply(usize),
     Preset(Mode),
     Revert,
+    RepairShelf,
+    RepairPresets,
+    Reload,
     Reset,
     Cancel,
 }
@@ -249,6 +237,52 @@ impl StudioApp {
         }
         match action {
             Action::Cancel => (),
+            Action::RepairShelf => {
+                let Some(shelf) = &form.shelf else { return };
+                if !Library::path()
+                    .is_some_and(|p| storage::commit(&p, shelf.source, shelf, true).is_ok())
+                {
+                    form.error =
+                        Some("Recovery stopped. Reopen Layouts to review the files.".into());
+                    return;
+                }
+                e.message = "Saved layouts repaired. Original file retained.".into();
+            }
+            Action::Reload | Action::RepairPresets => {
+                let Some(path) = Layouts::path() else { return };
+                let mut fresh = Layouts::load(&path);
+                if fresh.source == Source::Blocked {
+                    form.error = Some("The layout file cannot be read safely.".into());
+                    return;
+                }
+                if matches!(action, Action::RepairPresets)
+                    && (fresh.source != e.layouts.source || fresh.write(&path, true).is_err())
+                {
+                    form.error = Some("Repair stopped. Reload to check the saved layout.".into());
+                    return;
+                }
+                let old = e.layouts;
+                // Reload and repair must not implicitly resave any stale edits
+                // or write defaults into a newer or damaged file.
+                e.windows.retire_pending_bounds();
+                e.reconcile(false, cx);
+                e.layouts = fresh;
+                e.install_layout(fresh.active);
+                e.library.remember(old, fresh);
+                e.library.unsaved = false;
+                if old.active != fresh.active {
+                    e.panel = if fresh.active == Mode::Playtest {
+                        Panel::Game
+                    } else {
+                        Panel::Scene
+                    };
+                    self.go_tab(if fresh.active == Mode::Review {
+                        Tab::Review
+                    } else {
+                        Tab::Home
+                    });
+                }
+            }
             Action::ReviewRemoval(i) => {
                 if form.rename.is_none()
                     && form.shelf.as_ref().is_some_and(|s| s.rows.get(i).is_some())
@@ -275,6 +309,11 @@ impl StudioApp {
             }
             Action::Save => {
                 let Some(shelf) = &form.shelf else { return };
+                if shelf.source.repairable() {
+                    form.error =
+                        Some("Repair the saved layouts file before editing copies.".into());
+                    return;
+                }
                 let mut next = shelf.clone();
                 let name = form.input.read(cx).text.trim().to_owned();
                 if let Some(i) = form.rename {
@@ -410,6 +449,11 @@ impl StudioApp {
         let scroll = form.scroll.clone();
         let input = form.input.clone();
         let error = form.error.clone();
+        let shelf_source = form
+            .shelf
+            .as_ref()
+            .map(|f| f.source)
+            .unwrap_or(Source::Blocked);
         let entries = form
             .shelf
             .as_ref()
@@ -498,74 +542,135 @@ impl StudioApp {
                 ),
             );
         }
-        let panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .w(px(466.))
-            .max_w_full()
-            .max_h(px((f32::from(w.viewport_size().height) - 58.).max(130.)))
-            .bg(rgb(0x20242c))
-            .border_1()
-            .border_color(rgb(0x465269))
-            .rounded_lg()
-            .shadow_lg()
-            .text_sm()
-            .child(
-                row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Layouts"),
-                    )
-                    .child(action_button(
-                        "close-layouts",
-                        "Close",
-                        MUTED,
-                        Action::Cancel,
-                        cx,
-                    )),
-            )
-            .child(presets)
-            .child(
-                row()
-                    .child(label("SAVED ON THIS DEVICE").text_xs().flex_1())
-                    .child(label(format!("{} / {MAX_SAVES}", entries.len())).text_xs()),
-            )
-            .child(items)
-            .when_some(
-                remove.and_then(|i| entries.get(i).map(|row| (i, row))),
-                |d, (i, row)| {
-                    d.child(div().text_sm().text_color(rgb(WARN)).child(format!(
-                        "Remove “{}” from this device? Your current layout will stay open.",
-                        row.name
-                    )))
-                    .child(
-                        shell::row()
-                            .child(action_button(
-                                "cancel-removal",
-                                "Keep layout",
-                                MUTED,
-                                Action::Cancel,
-                                cx,
-                            ))
-                            .child(action_button(
-                                "confirm-removal",
-                                "Remove saved copy",
-                                WARN,
-                                Action::ConfirmRemoval(i),
-                                cx,
-                            )),
-                    )
-                },
-            )
-            .when(remove.is_none(), |d| {
-                d.child(
+        let panel =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .w(px(466.))
+                .max_w_full()
+                .max_h(px((f32::from(w.viewport_size().height) - 58.).max(130.)))
+                .bg(rgb(0x20242c))
+                .border_1()
+                .border_color(rgb(0x465269))
+                .rounded_lg()
+                .shadow_lg()
+                .text_sm()
+                .child(
                     row()
-                        .child(div().flex_1().min_w_0().child(input))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Layouts"),
+                        )
                         .child(action_button(
+                            "close-layouts",
+                            "Close",
+                            MUTED,
+                            Action::Cancel,
+                            cx,
+                        )),
+                )
+                .child(presets)
+                .when(remove.is_none() && rename.is_none(), |d| {
+                    let source = self.editor.layouts.source;
+                    let mut d = d;
+                    for (id, title, source, repair) in [
+                        (
+                            "repair-presets",
+                            "Current layout",
+                            source,
+                            Action::RepairPresets,
+                        ),
+                        (
+                            "repair-shelf",
+                            "Saved copies",
+                            shelf_source,
+                            Action::RepairShelf,
+                        ),
+                    ] {
+                        if let Some(note) = source.note() {
+                            d = d.child(
+                                row()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(rgb(WARN))
+                                            .child(format!("{title} · {note}")),
+                                    )
+                                    .when(source.repairable(), |d| {
+                                        d.child(action_button(
+                                            id,
+                                            if matches!(source, Source::Damaged(_)) {
+                                                "Reset file"
+                                            } else {
+                                                "Repair"
+                                            },
+                                            WARN,
+                                            repair,
+                                            cx,
+                                        ))
+                                    }),
+                            );
+                        }
+                    }
+                    d.when(self.editor.library.unsaved, |d| {
+                        d.child(
+                            row()
+                                .child(
+                                    label("Session only · Reload discards unsaved layout changes")
+                                        .text_xs()
+                                        .flex_1(),
+                                )
+                                .child(action_button(
+                                    "reload-layouts",
+                                    "Reload",
+                                    ACCENT,
+                                    Action::Reload,
+                                    cx,
+                                )),
+                        )
+                    })
+                })
+                .child(
+                    row()
+                        .child(label("SAVED ON THIS DEVICE").text_xs().flex_1())
+                        .child(label(format!("{} / {MAX_SAVES}", entries.len())).text_xs()),
+                )
+                .child(items)
+                .when_some(
+                    remove.and_then(|i| entries.get(i).map(|row| (i, row))),
+                    |d, (i, row)| {
+                        d.child(div().text_sm().text_color(rgb(WARN)).child(format!(
+                            "Remove “{}” from this device? Your current layout will stay open.",
+                            row.name
+                        )))
+                        .child(
+                            shell::row()
+                                .child(action_button(
+                                    "cancel-removal",
+                                    "Keep layout",
+                                    MUTED,
+                                    Action::Cancel,
+                                    cx,
+                                ))
+                                .child(action_button(
+                                    "confirm-removal",
+                                    "Remove saved copy",
+                                    WARN,
+                                    Action::ConfirmRemoval(i),
+                                    cx,
+                                )),
+                        )
+                    },
+                )
+                .when(remove.is_none(), |d| {
+                    d.child(row().child(div().flex_1().min_w_0().child(input)).child(
+                        action_button(
                             "save-layout",
                             if rename.is_some() {
                                 "Rename"
@@ -575,14 +680,14 @@ impl StudioApp {
                             ACCENT,
                             Action::Save,
                             cx,
-                        )),
-                )
-            })
-            .when_some(error, |d, text| {
-                d.child(div().text_xs().text_color(rgb(WARN)).child(text))
-            })
-            .when(remove.is_none(), |d| {
-                d.child(
+                        ),
+                    ))
+                })
+                .when_some(error, |d, text| {
+                    d.child(div().text_xs().text_color(rgb(WARN)).child(text))
+                })
+                .when(remove.is_none(), |d| {
+                    d.child(
                     label(
                         "↑ ↓ select · Enter opens a saved layout or saves a new name · Esc closes",
                     )
@@ -616,7 +721,7 @@ impl StudioApp {
                             ))
                         }),
                 )
-            });
+                });
         Some(
             div()
                 .absolute()
@@ -635,6 +740,7 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn named_layouts_preserve_other_modes_and_never_rewrite_a_stale_shelf() {
         let d = tempfile::tempdir().unwrap();
@@ -647,7 +753,8 @@ mod tests {
         one.rows.push(Snapshot::new("Lighting".into(), prefs));
         empty.commit(&p, &one).unwrap();
         let read = Shelf::load(&p).unwrap();
-        assert_eq!(read, one);
+        assert_eq!(read.rows, one.rows);
+        let one = read.clone();
         let mut other = Layouts::default();
         other.ratios[2].right = 0.22;
         read.rows[0].apply(&mut other);
@@ -658,7 +765,9 @@ mod tests {
         renamed.rows[0].name = "Lighting study".into();
         one.commit(&p, &renamed).unwrap();
         assert!(one.commit(&p, &empty).is_err());
-        assert_eq!(Shelf::load(&p).unwrap(), renamed);
+        let saved = Shelf::load(&p).unwrap();
+        assert_eq!(saved.rows, renamed.rows);
+        let renamed = saved;
         let mut duplicate = renamed.clone();
         duplicate
             .rows
@@ -666,6 +775,46 @@ mod tests {
         assert!(renamed.commit(&p, &duplicate).is_err());
         assert_eq!(Shelf::load(&p).unwrap(), renamed);
     }
+    #[test]
+    fn named_recovery_retains_exact_original_and_refuses_an_unreviewed_change() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("named.json");
+        let empty = Shelf::load(&p).unwrap();
+        let mut first = empty.clone();
+        first
+            .rows
+            .push(Snapshot::new("Lighting".into(), Layouts::default()));
+        empty.commit(&p, &first).unwrap();
+        fs::write(&p, b"truncated").unwrap();
+        let restored = Shelf::load(&p).unwrap();
+        assert_eq!(restored.rows, first.rows);
+        assert!(restored.source.repairable());
+        assert!(restored.commit(&p, &empty).is_err());
+        fs::write(&p, b"different").unwrap();
+        assert!(storage::commit(&p, restored.source, &restored, true).is_err());
+        let newer = Shelf::load(&p).unwrap();
+        storage::commit(&p, newer.source, &newer, true).unwrap();
+        assert_eq!(Shelf::load(&p).unwrap().rows, first.rows);
+        assert_eq!(
+            fs::read(p.with_extension("json.damaged")).unwrap(),
+            b"different"
+        );
+    }
+
+    #[test]
+    fn outside_picker_layout_undo_skips_noop_saves() {
+        let mut library = Library::default();
+        let old = Layouts::default();
+        let mut next = old;
+        next.tools[0].below = true;
+        library.remember(old, next);
+        library.remember(next, next);
+        let target = library.previous.take().unwrap();
+        target.apply(&mut next);
+        assert_eq!(next, old);
+        assert!(library.previous.is_none());
+    }
+
     #[test]
     fn reject_incompatible_or_corrupt_layouts_without_clobbering_them() {
         let d = tempfile::tempdir().unwrap();
@@ -686,7 +835,13 @@ mod tests {
         assert!(valid_name("3D · 照明"));
         for data in [r#"{"version":2,"rows":[]}"#, "{"] {
             fs::write(&p, data).unwrap();
-            assert!(Shelf::load(&p).is_err());
+            if data == "{" {
+                let broken = Shelf::load(&p).unwrap();
+                assert!(matches!(broken.source, Source::Damaged(_)));
+                assert!(broken.commit(&p, &Shelf::default()).is_err());
+            } else {
+                assert!(Shelf::load(&p).is_err());
+            }
             assert!(Shelf::default().commit(&p, &Shelf::default()).is_err());
             assert_eq!(fs::read_to_string(&p).unwrap(), data);
         }

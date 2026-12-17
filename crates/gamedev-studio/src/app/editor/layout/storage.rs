@@ -1,0 +1,253 @@
+//! Device-local preferences. Never follow a file symlink, rotate an invalid
+//! primary into the good backup, or replace data read by a different instance.
+use super::*;
+use anyhow::{anyhow, bail};
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+type Hash = [u8; 32];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Source {
+    #[default]
+    New,
+    Current(Hash),
+    Backup(Option<Hash>, Hash),
+    Damaged(Hash),
+    Blocked,
+}
+
+impl Source {
+    pub(super) fn repairable(self) -> bool {
+        matches!(self, Self::Backup(..) | Self::Damaged(_))
+    }
+    pub(super) fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Backup(..) => Some("Using the last good backup. Repair keeps the damaged file."),
+            Self::Damaged(_) => {
+                Some("File damaged. Reset keeps the damaged file and uses defaults.")
+            }
+            Self::Blocked => Some("Unreadable or newer format. Left untouched."),
+            _ => None,
+        }
+    }
+}
+
+pub(super) trait Preference: Default + Serialize + DeserializeOwned {
+    const LIMIT: usize;
+    fn validate(&self) -> Result<()>;
+    fn migrate(&mut self) {}
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    version: u8,
+    sha256: String,
+    json: String,
+}
+
+fn bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && m.len() <= limit as u64 => {}
+        _ => bail!("Unsafe or oversized preferences file"),
+    }
+    let mut b = Vec::new();
+    fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut b)?;
+    ensure!(b.len() <= limit, "Preferences changed while reading");
+    Ok(Some(b))
+}
+
+fn hash(b: &[u8]) -> Hash {
+    Sha256::digest(b).into()
+}
+
+// Keep the v1 wire format readable by earlier desktops. A recognized old
+// document can omit fields, but a new field must not silently disappear when
+// an earlier desktop saves. This includes nested tool and window preferences.
+fn known_keys(value: &Value, shape: &Value) -> bool {
+    match (value, shape) {
+        (Value::Object(a), Value::Object(b)) => a
+            .iter()
+            .all(|(k, x)| b.get(k).is_some_and(|y| known_keys(x, y))),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| known_keys(x, y))
+        }
+        _ => true,
+    }
+}
+
+fn decode<T: Preference>(b: &[u8]) -> Result<Option<T>> {
+    let Ok(doc) = serde_json::from_slice::<Value>(b) else {
+        return Ok(None);
+    };
+    ensure!(
+        doc.get("version").and_then(Value::as_u64) == Some(1),
+        "Unsupported preferences version"
+    );
+    if let Some(revision) = doc.get("presetRevision") {
+        ensure!(
+            revision.as_u64().is_some_and(|v| v <= 2),
+            "Unsupported preset revision"
+        );
+    }
+    // A well-formed but unrecognized shape may belong to a newer client.
+    let mut value: T = serde_json::from_slice(b)?;
+    ensure!(
+        known_keys(&doc, &serde_json::to_value(&value)?),
+        "Unknown preference fields"
+    );
+    value.migrate();
+    Ok(value.validate().is_ok().then_some(value))
+}
+
+fn backup<T: Preference>(path: &Path) -> Result<Option<(T, Hash)>> {
+    let Some(data) = bytes(&path.with_extension("json.bak"), T::LIMIT * 6 + 256)? else {
+        return Ok(None);
+    };
+    let copy: Backup = serde_json::from_slice(&data)?;
+    ensure!(
+        copy.version == 1
+            && copy.json.len() <= T::LIMIT
+            && format!("{:x}", Sha256::digest(copy.json.as_bytes())) == copy.sha256,
+        "Damaged layout backup"
+    );
+    let value =
+        decode::<T>(copy.json.as_bytes())?.ok_or_else(|| anyhow!("Invalid layout backup"))?;
+    Ok(Some((value, hash(&data))))
+}
+
+fn inspect<T: Preference>(path: &Path, raw: Option<&[u8]>) -> Result<(T, Source)> {
+    if let Some(b) = raw {
+        if let Some(value) = decode::<T>(b)? {
+            return Ok((value, Source::Current(hash(b))));
+        }
+    }
+    if let Some((value, digest)) = backup::<T>(path)? {
+        return Ok((value, Source::Backup(raw.map(hash), digest)));
+    }
+    Ok((
+        T::default(),
+        raw.map_or(Source::New, |b| Source::Damaged(hash(b))),
+    ))
+}
+
+pub(super) fn read<T: Preference>(path: &Path) -> Result<(T, Source)> {
+    inspect(path, bytes(path, T::LIMIT)?.as_deref())
+}
+
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn publish(path: &Path, data: &[u8], replace: bool) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("Missing preferences directory"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    if replace {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
+    sync_dir(dir)
+}
+
+fn rotate<T: Preference>(path: &Path, b: &[u8]) -> Result<()> {
+    // Validate any existing sidecar before replacement. Never overwrite
+    // another format, a link or an unverified file at the backup name.
+    let exists = backup::<T>(path)?.is_some();
+    let copy = Backup {
+        version: 1,
+        sha256: format!("{:x}", Sha256::digest(b)),
+        json: std::str::from_utf8(b)?.into(),
+    };
+    publish(
+        &path.with_extension("json.bak"),
+        &serde_json::to_vec(&copy)?,
+        exists,
+    )
+}
+
+// Return the previous confirmed settings for layout-only Undo. A failed
+// directory flush can leave the new file installed. A future stale revision
+// check will then refuse to replay the change.
+pub(super) fn commit<T: Preference>(
+    path: &Path,
+    expected: Source,
+    next: &T,
+    repair: bool,
+) -> Result<(T, Source)> {
+    next.validate()?;
+    ensure!(
+        expected != Source::Blocked && expected.repairable() == repair,
+        "Review layout recovery before saving"
+    );
+    let data = serde_json::to_vec_pretty(next)?;
+    ensure!(
+        data.len() <= T::LIMIT && decode::<T>(&data)?.is_some(),
+        "Invalid layout"
+    );
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("Missing preferences folder"))?;
+    fs::create_dir_all(dir)?;
+    let lock_path = path.with_extension("lock");
+    if let Ok(m) = fs::symlink_metadata(&lock_path) {
+        ensure!(m.is_file(), "Invalid layout lock");
+    }
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock()
+        .map_err(|_| anyhow!("Another window is saving layouts"))?;
+    let old = bytes(path, T::LIMIT)?;
+    let (previous, current) = inspect::<T>(path, old.as_deref())?;
+    ensure!(
+        expected == current,
+        "Layouts changed. Reload before saving."
+    );
+    if let Some(b) = &old {
+        if repair {
+            // Never discard or overwrite the user's damaged original.
+            let damaged = path.with_extension("json.damaged");
+            match bytes(&damaged, T::LIMIT)? {
+                Some(prior) => ensure!(prior == *b, "A different damaged copy is already kept"),
+                None => publish(&damaged, b, false)?,
+            }
+        } else {
+            if b == &data {
+                return Ok((previous, current));
+            }
+            rotate::<T>(path, b)?;
+        }
+    }
+    ensure!(bytes(path, T::LIMIT)? == old, "Layout changed during save");
+    if repair {
+        ensure!(read::<T>(path)?.1 == expected, "Recovery copy changed");
+    }
+    publish(path, &data, old.is_some())?;
+    if current == Source::New {
+        // The first confirmed save also needs a recoverable copy, but never
+        // publish unconfirmed data as a fallback before the primary exists.
+        rotate::<T>(path, &data)?;
+    }
+    Ok((previous, Source::Current(hash(&data))))
+}
