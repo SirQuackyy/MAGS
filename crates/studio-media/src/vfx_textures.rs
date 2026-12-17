@@ -172,25 +172,6 @@ pub fn render_sketch(sprites: &[SketchSprite], bounds: [f32; 4], additive: bool,
     Ok(out.to_path_buf())
 }
 
-/// ffmpeg arguments turning `frame_000.png`, `frame_001.png`, … in `dir` into a looping GIF.
-pub fn gif_from_frames_args(dir: &Path, fps: u32, out: &Path) -> Vec<String> {
-    vec![
-        "-y".into(),
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-framerate".into(),
-        fps.clamp(1, 60).to_string(),
-        "-i".into(),
-        dir.join("frame_%03d.png").to_string_lossy().into_owned(),
-        "-vf".into(),
-        "split[a][b];[a]palettegen=reserve_transparent=0[p];[b][p]paletteuse".into(),
-        "-loop".into(),
-        "0".into(),
-        out.to_string_lossy().into_owned(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,7 +218,6 @@ mod tests {
         let bg = img.get_pixel(1, 95);
         let lit = img.pixels().filter(|p| p[0] > bg[0] + 40).count();
         assert!(lit > 50, "sprites drawn ({lit})");
-        let args = gif_from_frames_args(Path::new("/tmp/f"), 12, Path::new("/tmp/o.gif"));
-        assert!(args.iter().any(|a| a.ends_with("frame_%03d.png")) && args.iter().any(|a| a.contains("palettegen")) && args.last().unwrap() == "/tmp/o.gif");
+
     }
 }

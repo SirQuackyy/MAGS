@@ -7,7 +7,7 @@
 //! * `vfx_presets` — presets and `Design/vfx/<name>.toml` specs (list / get / validate / save /
 //!   new from a preset) with a per-platform budget.
 //! * `vfx_build` / `vfx_preview` — a Shuriken prefab in the Editor; preview frames as a contact
-//!   sheet (and a GIF when ffmpeg is available).
+//!   sheet, individual timed frames and an optional GIF.
 //!
 //! Wiring (tools.rs): `list(role)` appends [`list`]; `dispatch` routes names for which
 //! [`handles`] is true to [`dispatch`]. Role allowlists live in `studio-core/src/roles.rs`.
@@ -15,11 +15,11 @@
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::Arc;
 use studio_core::animator::{self, AnimatorSpec};
 use studio_core::vfx::{self, Platform, VfxSpec};
 use studio_core::Role;
+use studio_media::vfx_capture::{Capture, Request};
 
 pub struct AnimVfxTool {
     pub name: &'static str,
@@ -79,7 +79,7 @@ pub const TOOLS: &[AnimVfxTool] = &[
     },
     AnimVfxTool {
         name: "vfx_preview",
-        description: "Simulate a built effect (vfx_build first) at evenly spaced times and render the frames into a contact sheet PNG (plus an animated GIF with gif:true when ffmpeg is installed). Returns the image paths, particle counts per frame and the budget with the real texture sizes.",
+        description: "Simulate a built effect (vfx_build first) at evenly spaced times and render the frames into a contact sheet PNG (plus an animated GIF with gif:true). Returns the verified contact sheet, individually inspectable frames with sample times and particle counts, and the budget with the real texture sizes. Each request keeps its own set.",
         schema: || obj(json!({
             "name": {"type":"string"},
             "frames": {"type":"integer","description":"2..48 (default 8)"},
@@ -388,46 +388,36 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         "vfx_preview" => {
             let n = s(&a, "name").context("name is required")?;
             let (_, plan) = vfx_spec_entry(&ctx, n)?;
-            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(8) as usize;
-            let size = a.get("size").and_then(Value::as_u64).unwrap_or(320).clamp(64, 1024);
+            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(8).clamp(2, 48) as usize;
+            let size = a.get("size").and_then(Value::as_u64).unwrap_or(320).clamp(64, 1024) as u32;
             let times = vfx::preview_times(&plan, frames);
-            let mut r = ctx.bridge().call("vfx_preview", json!({"prefab": plan.prefab_path, "times": times, "size": size}), &ctx.bridge_opts(180)).await?.into_result()?;
-            let paths: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
-            if paths.is_empty() {
-                bail!("no frames were rendered: {}", r["frames"]);
-            }
-            let dir = ctx.previews_dir("vfx").join(&plan.name);
-            let sheet = dir.join("contact-sheet.png");
-            let (p2, s2) = (paths.clone(), sheet.clone());
-            tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&p2, 4, 1600, &s2)).await??;
-            r["sheet"] = json!(sheet.to_string_lossy().replace('\\', "/"));
-            if a.get("gif").and_then(Value::as_bool) == Some(true) {
-                r["gif"] = match make_gif(&paths, &dir).await {
-                    Ok(g) => json!(g.to_string_lossy().replace('\\', "/")),
-                    Err(e) => json!({"error": format!("{e:#}")}),
-                };
-            }
+            let reply = ctx.bridge().call(
+                "vfx_preview",
+                json!({"prefab": plan.prefab_path, "times": times, "size": size}),
+                &ctx.bridge_opts(180),
+            ).await?;
+            let id = reply.id.clone();
+            let reply = reply.into_result()?;
+            let folder = ctx.previews_dir("vfx").join(&plan.name);
+            let gif = a.get("gif").and_then(Value::as_bool) == Some(true);
+            let owner = Arc::clone(&ctx);
+            let prefab = plan.prefab_path.clone();
+            let capture = tokio::task::spawn_blocking(move || {
+                Capture::compose(
+                    &owner.worktree,
+                    &owner.project,
+                    folder.strip_prefix(&owner.project)?,
+                    Request { prefab: &prefab, size, times: &times, bridge_id: Some(&id), gif },
+                    reply,
+                )
+            }).await??;
+            let mut r = capture.publish()?;
             let tex = r["textures"].as_array().and_then(|t| t.iter().filter_map(|x| x["width"].as_u64().max(x["height"].as_u64())).max()).map(|v| v as u32);
             r["budget"] = budgets(&plan, &[Platform::Mobile, Platform::Desktop], tex);
             Ok(r)
         }
         other => bail!("unknown tool `{other}`"),
     }
-}
-
-/// Frames → `frame_NNN.png` in a fresh folder → GIF (ffmpeg palettegen/paletteuse).
-async fn make_gif(frames: &[PathBuf], dir: &std::path::Path) -> Result<PathBuf> {
-    let ff = studio_media::trailer::Ffmpeg::resolve(None).context("ffmpeg not found — install it (Toolchain) for GIFs; the contact sheet is still written")?;
-    let seq = dir.join("frames");
-    let _ = std::fs::remove_dir_all(&seq);
-    std::fs::create_dir_all(&seq)?;
-    for (i, f) in frames.iter().enumerate() {
-        std::fs::copy(f, seq.join(format!("frame_{i:03}.png")))?;
-    }
-    let out = dir.join("preview.gif");
-    let args = studio_media::vfx_textures::gif_from_frames_args(&seq, 10, &out);
-    tokio::task::spawn_blocking(move || ff.run(&args, std::time::Duration::from_secs(60))).await??;
-    Ok(out)
 }
 
 #[cfg(test)]
