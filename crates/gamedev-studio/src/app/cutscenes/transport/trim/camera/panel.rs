@@ -164,12 +164,15 @@ impl Transport {
         cx: &mut Context<StudioApp>,
     ) -> impl IntoElement {
         let plan = self.source.as_ref().unwrap().2.clone();
-        let index = self.shot();
+        let index = self.camera_owner();
+        let selected = self.key_lane.current();
         let locked = plan.shots[index].camera.follow;
         button(
             "camera-edit",
             if locked {
                 "Tracking · Locked"
+            } else if selected.is_some() {
+                "Edit key"
             } else {
                 "Camera keys"
             },
@@ -183,7 +186,8 @@ impl Transport {
                 let t = &s.cutscene_ui.transport;
                 if t.draft.is_some()
                     || t.mix.open
-                    || t.shot() != index
+                    || t.camera_owner() != index
+                    || t.key_lane.current() != selected
                     || !t
                         .source
                         .as_ref()

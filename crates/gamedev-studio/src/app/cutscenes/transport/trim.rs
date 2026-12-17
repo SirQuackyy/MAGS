@@ -334,6 +334,7 @@ impl Transport {
         source::save(root, rel, d.base(), &text)?;
         self.draft = None;
         self.saved = Some(text.into());
+        self.key_lane = Default::default();
         self.notice = Some("Saved to script · Unity unchanged".into());
         Ok(())
     }
