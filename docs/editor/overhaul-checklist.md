@@ -234,12 +234,14 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 - [x] In the disposable Mac lab, verify Follow by keyboard, menu and palette. Confirm Center/Pivot and Global/Local with the attached Editor. Preserve identity, scene hashes and clean state.
 - [ ] Complete reparent, reorder, lock, hide, mixed values, override comparison, reset, Save As across multiple loaded scenes and unsupported handoff.
 - [x] In a disposable attached Editor, read the installed component catalog and properties, search for a project script, distinguish Rigidbody and Rigidbody 2D, and cancel a proposed addition. Verify one Box Collider field edit through GPUI and one Unity Undo, including the original signature, source hashes and dirty state.
+- [x] From the Camera URP Volume Trigger, use GPUI Find to select the second of two same-name saved lanterns. Retain scene and source hashes. Reject stale signatures, wrong twins and shifted fields.
+- [x] Navigate Add Component with 13 native key events across two pages. Enter opens review, repeated Enter does not add and Escape closes the review and picker.
 - [ ] Match the Unity Inspector across installed components and custom scripts. Verify ordered component and field pages, missing scripts, enable, edit, reset, add, remove, dependency checks, prefab overrides, multi-object editing, native drawers and one Undo per action. Preserve a labeled Unity handoff when a drawer cannot run in GPUI.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -250,13 +252,15 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 - [x] In a live Unity lab, exercise Ctrl and Cmd Create Child, one Undo per operation, both Save As chords, cancel and reopening the original scene. Verify the same 47 stable IDs and original file hashes.
 - [x] Use F2 in Hierarchy and Project. Exercise draft cancellation and Unity Undo for a prefab, then use Return and Escape during a Project asset move review.
 - [x] In the Mac lab, align the saved Pier to a fresh Scene frame using Ctrl+Shift+F and Cmd+Shift+F. Check one Unity Undo per action, pose and dirty-state restoration, and no writes from Inspector focus, held keys or IME input.
+- [x] Exercise Ctrl and Cmd New/Open Scene in GPUI with a scripted modern Editor. Check explicit cancellation, bounded dialog requests and refusal on the older bridge.
+- [ ] Verify Unity's actual scene picker and all-scenes Save, Discard and Cancel flows, including reimport and activation changes.
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
 - [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
 - [ ] Test a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus. Repeat menu history with an active native drag.
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  combined64/nav74/studio75a-align/verified.json · combined64/nav74/studio75a-align-cmd/verified.json · combined64/nav69/dev69g/child.log · combined64/nav69/confirmed.log · combined64/nav69/final-check.log · combined64/nav69/return.log · combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  combined64/studio77a-modern-after-reference/observations.json · combined64/studio77a-legacy-after-reference/observations.json · combined64/nav74/studio75a-align/verified.json · combined64/nav74/studio75a-align-cmd/verified.json · combined64/nav69/dev69g/child.log · combined64/nav69/confirmed.log · combined64/nav69/final-check.log · combined64/nav69/return.log · combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -930,8 +934,8 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K09 | Edit · Find | Ctrl+F | Cmd+F | Focus search in the active panel. Do not launch a project-wide action. | partial · hierarchy3.log and final9-lower.log · Hierarchy, Project and Console Find. Return from thumbnail, clear filter and expand stack. |
 | K10 | Document · Save | Ctrl+S | Cmd+S | Save the active scene, prefab stage or focused document. No Git action. | partial · panels-final.log · scene Save only |
 | K11 | Document · Save As | Ctrl+Shift+S | Cmd+Shift+S | Open destination chooser. Never commit or publish. Migrate the old SavePoint binding. | partial · combined64/nav69/chooser.log · combined64/nav69/chooser2.log · Ctrl and Cmd opened the native chooser. Confirmed the new scene and Cancel against Unity. Stale receipt checks use a fixture. |
-| K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
-| K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K12 | Document · New scene | Ctrl+N | Cmd+N | Prompt for unsaved changes. Route to the attached project. | partial · combined64/studio77a-modern-after-reference/observations.json + studio77a-legacy-after-reference/observations.json · GPUI Ctrl and Cmd input with scripted Editor and cancel. Legacy sent zero dialogs. Native Unity picker still open. |
+| K13 | Document · Open scene | Ctrl+O | Cmd+O | Pick an eligible project asset and protect dirty scenes. | partial · combined64/studio77a-modern-after-reference/observations.json + studio77a-legacy-after-reference/observations.json · GPUI Ctrl and Cmd input with scripted Editor and cancel. Legacy sent zero dialogs. Native Unity picker still open. |
 | K14 | Hierarchy / Project · Rename selection | F2 | Return / F2 | Begin inline rename. Return is a macOS alias. Preserve object ID or asset GUID. | partial · combined64/rename-unity/native1/input.log · Attached prefab rename, cancellation, native Undo and Redo. combined64/assetkey/dev69a.log · Project F2, Mac Return, draft and review Escape, extension and GUID preserved after path reuse. |
 | K15 | Hierarchy / Project · Delete selection | Delete | Cmd+Delete | Use Unity object Undo or explicit asset deletion with recovery and confirmation as appropriate. No text-field leakage. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
 | K16 | Hierarchy / Project · Create empty GameObject | Ctrl+Shift+N | Cmd+Shift+N | Use only in the scene or hierarchy context. Respect selection and prefab restrictions. | partial · combined64/nav69/dev69g/child.log · Each modifier created one child with one Unity Undo. Project and Inspector rejected creation. All 47 stable IDs returned. |
