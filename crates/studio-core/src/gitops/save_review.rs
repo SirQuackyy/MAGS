@@ -110,7 +110,9 @@ fn base(root: &Path) -> Result<Base> {
     {
         return Err(Failure::Unsupported);
     }
-    if repo.state() != RepositoryState::Clean
+    if !repo.path().join("mags-resolve.pending").symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        || repo.state() != RepositoryState::Clean
         || repo.index().map_err(|_| Failure::Git)?.has_conflicts()
     {
         return Err(Failure::Unmerged);
