@@ -519,6 +519,8 @@ namespace Studio.AgentBridge
             {
                 if (req.Args["editorEpoch"] != null && (string)req.Args["editorEpoch"] != Epoch)
                     throw new CliException("Editor session changed. Refresh before continuing.");
+                if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Animator cue lookup requires the attached desktop.");
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="newScene" || (string)req.Args["action"]=="openScene"))
                     throw new CliException("Scene dialogs require the desktop.");

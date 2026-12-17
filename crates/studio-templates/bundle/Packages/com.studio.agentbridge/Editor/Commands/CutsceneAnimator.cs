@@ -1,0 +1,172 @@
+#if STUDIO_HAS_TIMELINE
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Studio.AgentBridge
+{
+    // Read the controller asset, never the running Animator state. Transitions
+    // are references to a condition, not a prediction about which state plays.
+    internal sealed class CutsceneAnimator
+    {
+        const int TriggerLimit = 64, PerTrigger = 8, LabelBytes = 192;
+        readonly JArray triggers = new JArray();
+        readonly Dictionary<string, JArray> labels = new Dictionary<string, JArray>(StringComparer.Ordinal);
+        readonly Dictionary<AnimatorState, string> states = new Dictionary<AnimatorState, string>();
+        readonly HashSet<AnimatorStateMachine> visited = new HashSet<AnimatorStateMachine>();
+        readonly List<(string from, AnimatorTransitionBase[] edges)> groups =
+            new List<(string, AnimatorTransitionBase[])>();
+        int statesLeft = 1024, edgesLeft = 2048, conditionsLeft = 4096, labelsLeft = 128;
+        bool truncated;
+
+        static bool Text(string s, int max) => !string.IsNullOrWhiteSpace(s) && s.Length <= max &&
+            Encoding.UTF8.GetByteCount(s) <= max && !s.Any(char.IsControl) && s == s.Trim();
+        static bool Segment(string s) => !string.IsNullOrWhiteSpace(s) && s == s.Trim() &&
+            s != "." && s != ".." && !s.Contains("\\") && !s.Contains(":") && !s.StartsWith("~", StringComparison.Ordinal);
+        static bool Label(string s, int max) => Text(s, max) && Segment(s) && !s.Contains("/");
+        static bool PathText(string path, int max) => Text(path, max) && path.Split('/').All(Segment);
+        static bool CueName(string s) => !string.IsNullOrEmpty(s) && s.Length <= 64 &&
+            s.All(c => c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+                c == '.' || c == '-' || c == '_');
+
+        [CliCommand("cutscene_animator", Description = "Read Trigger parameters and transition hints from one active-scene Animator.")]
+        public static object Read(JObject args)
+        {
+            if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isUpdating || EditorApplication.isCompiling ||
+                !StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()))
+                throw new CliException("Open the main scene in the attached Editor and wait for Edit Mode.");
+            if (args == null || args.Count > 3 || args["target"]?.Type != JTokenType.String ||
+                args.Properties().Any(p => (p.Name != "target" && p.Name != "scenePath" && p.Name != "editorEpoch") ||
+                    p.Value.Type != JTokenType.String))
+                throw new CliException("Provide an exact Animator hierarchy path and optional active scene.");
+            if (args["editorEpoch"] != null && (string)args["editorEpoch"] != Bridge.Epoch)
+                throw new CliException("Editor session changed. Refresh before continuing.");
+            string target = (string)args["target"], expected = (string)args["scenePath"];
+            if (!PathText(target, 256)) throw new CliException("Use a hierarchy path such as Characters/Hero.");
+            var scene = SceneManager.GetActiveScene();
+            if (!scene.IsValid() || !scene.isLoaded || EditorSceneManager.IsPreviewScene(scene))
+                throw new CliException("Open the scene containing this Animator first.");
+            string path = scene.path ?? "";
+            if ((path.Length != 0 && (!PathText(path, 512) || path.Contains("#") || !path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                    !path.EndsWith(".unity", StringComparison.Ordinal))) || (!string.IsNullOrEmpty(expected) && expected != path))
+                throw new CliException("The active scene does not match the script. Open its scene in Unity first.");
+
+            var issue = CutsceneBuilder.ResolveAnimator(SceneContainer.ForScene(scene), target, out _, out var controller, 8192);
+            if (issue != null) throw new CliException("Animator lookup: " + issue + ".");
+            var lookup = new CutsceneAnimator();
+            string name = controller.name;
+            if (!Label(name, 128)) { name = "Animator Controller"; lookup.truncated = true; }
+            lookup.Parameters(controller.parameters);
+            if (lookup.labels.Count != 0) lookup.Transitions(controller);
+            return new JObject {
+                ["target"] = target, ["scenePath"] = path, ["epoch"] = Bridge.Epoch,
+                ["controller"] = name, ["triggers"] = lookup.triggers, ["truncated"] = lookup.truncated
+            };
+        }
+
+        void Parameters(AnimatorControllerParameter[] parameters)
+        {
+            // Checking only a prefix could miss a colliding parameter elsewhere
+            // in this controller. An unverified name must never be offered.
+            if (parameters.Length > 1024) { truncated = true; return; }
+            var seen = new HashSet<int>();
+            var duplicates = new HashSet<int>();
+            foreach (var p in parameters) if (!seen.Add(p.nameHash)) duplicates.Add(p.nameHash);
+            foreach (var p in parameters)
+            {
+                if (p.type != AnimatorControllerParameterType.Trigger) continue;
+                if (labels.Count >= TriggerLimit) { truncated = true; break; }
+                if (!CueName(p.name) || duplicates.Contains(p.nameHash)) { truncated = true; continue; }
+                var list = new JArray();
+                labels.Add(p.name, list);
+                triggers.Add(new JObject { ["name"] = p.name, ["transitions"] = list });
+            }
+        }
+
+        void Transitions(AnimatorController controller)
+        {
+            var layers = controller.layers;
+            if (layers.Length > 16) truncated = true;
+            foreach (var layer in layers.Take(16))
+            {
+                if (layer.syncedLayerIndex >= 0 || (layers.Length > 1 && !Label(layer.name, LabelBytes)))
+                { truncated = true; continue; }
+                Visit(layer.stateMachine, layers.Length > 1 ? layer.name + " › " : "", 0);
+            }
+            foreach (var group in groups)
+            {
+                bool solo = group.edges.Any(t => t && t.solo);
+                foreach (var t in group.edges)
+                {
+                    if (!t) { truncated = true; continue; }
+                    if (t.mute || (solo && !t.solo)) continue;
+                    var conditions = t.conditions;
+                    if (conditions.Length > conditionsLeft) { truncated = true; return; }
+                    conditionsLeft -= conditions.Length;
+                    foreach (var condition in conditions)
+                    {
+                        if (!CueName(condition.parameter) || !labels.TryGetValue(condition.parameter, out var list)) continue;
+                        if (condition.mode != AnimatorConditionMode.If || !t.destinationState ||
+                            !states.TryGetValue(t.destinationState, out var to))
+                        { truncated = true; continue; }
+                        string text = group.from + " → " + to;
+                        if (list.Any(s => (string)s == text)) continue;
+                        if (!Text(text, LabelBytes) || list.Count >= PerTrigger || labelsLeft == 0)
+                        { truncated = true; continue; }
+                        list.Add(text);
+                        labelsLeft--;
+                    }
+                }
+            }
+        }
+
+        void Group(string from, AnimatorTransitionBase[] edges)
+        {
+            if (edges.Length == 0) return;
+            if (edges.Length > edgesLeft) { truncated = true; edgesLeft = 0; return; }
+            edgesLeft -= edges.Length;
+            groups.Add((from, edges));
+        }
+
+        void Visit(AnimatorStateMachine machine, string prefix, int depth)
+        {
+            if (!machine || depth > 8 || visited.Count >= 128 || !visited.Add(machine) ||
+                Encoding.UTF8.GetByteCount(prefix) > LabelBytes)
+            { truncated = true; return; }
+            Group(prefix + "Any State", machine.anyStateTransitions);
+            Group(prefix + "Entry", machine.entryTransitions);
+            var children = machine.states;
+            if (children.Length > statesLeft) truncated = true;
+            foreach (var child in children.Take(statesLeft))
+            {
+                statesLeft--;
+                var state = child.state;
+                if (!state || !Label(state.name, LabelBytes) || states.ContainsKey(state))
+                { truncated = true; continue; }
+                string name = prefix + state.name;
+                states.Add(state, name);
+                Group(name, state.transitions);
+            }
+            var nested = machine.stateMachines;
+            if (nested.Length > 128) truncated = true;
+            foreach (var child in nested.Take(128))
+            {
+                var next = child.stateMachine;
+                if (!next || !Label(next.name, LabelBytes) || visited.Count >= 128)
+                { truncated = true; continue; }
+                string name = prefix + next.name;
+                Group(name, machine.GetStateMachineTransitions(next));
+                Visit(next, name + " › ", depth + 1);
+            }
+        }
+    }
+}
+#endif

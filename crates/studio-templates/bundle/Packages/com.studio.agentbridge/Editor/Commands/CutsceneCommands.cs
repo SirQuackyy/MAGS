@@ -702,16 +702,19 @@ namespace Studio.AgentBridge
 
         // Each segment must identify one scene object. Transform.Find silently
         // picks one of two same-name siblings, even when both own Animators.
-        static string TriggerIssue(SceneContainer container, string path, string parameter, out Animator animator)
+        internal static string ResolveAnimator(SceneContainer container, string path, out Animator animator,
+            out UnityEditor.Animations.AnimatorController controller, int remaining = int.MaxValue)
         {
             animator = null;
+            controller = null;
             if (string.IsNullOrWhiteSpace(path) || path.Length > 256 || path.Contains("\\") ||
                 path.Split('/').Any(s => s.Length == 0 || s == "." || s == ".."))
                 return "choose an exact root-to-object hierarchy path";
-            if (string.IsNullOrWhiteSpace(parameter)) return "choose a named Trigger parameter";
             Transform parent = null;
             foreach (var part in path.Split('/'))
             {
+                remaining -= parent ? parent.childCount : container.PrefabRoot ? 1 : container.Scene.rootCount;
+                if (remaining < 0) return "too many siblings to verify this hierarchy path";
                 var nodes = parent == null ? container.Roots.Select(g => g.transform) : parent.Cast<Transform>();
                 var matches = nodes.Where(t => t.name == part).Take(2).ToArray();
                 if (matches.Length == 0) return "target not found. Check the hierarchy path";
@@ -725,8 +728,16 @@ namespace Studio.AgentBridge
             // or inactive actor. Read the actual controller asset instead.
             for (int i = 0; i < 8 && runtime is AnimatorOverrideController over; i++)
                 runtime = over.runtimeAnimatorController;
-            if (!(runtime is UnityEditor.Animations.AnimatorController controller) || !controller)
-                return "assign an Animator Controller to the target";
+            controller = runtime as UnityEditor.Animations.AnimatorController;
+            return controller ? null : "assign an Animator Controller to the target";
+        }
+
+        static string TriggerIssue(SceneContainer container, string path, string parameter, out Animator animator)
+        {
+            animator = null;
+            if (string.IsNullOrWhiteSpace(parameter)) return "choose a named Trigger parameter";
+            var issue = ResolveAnimator(container, path, out animator, out var controller);
+            if (issue != null) return issue;
             var hash = Animator.StringToHash(parameter);
             var found = controller.parameters.Where(p => p.nameHash == hash).Take(2).ToArray();
             if (found.Length != 1 || found[0].name != parameter)

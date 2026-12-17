@@ -309,5 +309,209 @@ public sealed class TimelineTriggerBindingTests
         Assert.AreEqual(1, reaction.GetPersistentEventCount());
         StringAssert.Contains("kept", warnings);
     }
+
+    [Serializable]
+    sealed class ProbeTrigger
+    {
+        public string name = null;
+        public string[] transitions = null;
+    }
+
+    [Serializable]
+    sealed class ProbeReply
+    {
+        public string target = null, scenePath = null, epoch = null, controller = null;
+        public bool truncated = false;
+        public ProbeTrigger[] triggers = null;
+    }
+
+    string Epoch => (string)addSignals.DeclaringType.Assembly.GetType("Studio.AgentBridge.Bridge")
+        .GetProperty("Epoch", Static).GetValue(null);
+
+    ProbeReply Inspect(string target, string extra = "")
+    {
+        // Resolve by the same registered name that ping advertises. The test
+        // asmdef has no compile-time reference to AgentBridge or Newtonsoft.
+        var registry = addSignals.DeclaringType.Assembly.GetType("Studio.AgentBridge.CommandRegistry");
+        var entry = registry.GetMethod("Find", Static).Invoke(null, new object[] { "cutscene_animator" });
+        Assert.NotNull(entry);
+        var invoke = entry.GetType().GetMethod("Invoke");
+        var json = invoke.GetParameters().Single().ParameterType;
+        var request = json.GetMethod("Parse", new[] { typeof(string) }).Invoke(null,
+            new object[] { "{'target':'" + target + "'" + extra + "}" });
+        return JsonUtility.FromJson<ProbeReply>(invoke.Invoke(entry, new[] { request }).ToString());
+    }
+
+    void Declines(string target, string extra, string reason)
+    {
+        var error = Assert.Throws<TargetInvocationException>(() => Inspect(target, extra));
+        Assert.AreEqual("CliException", error.InnerException.GetType().Name);
+        StringAssert.Contains(reason, error.InnerException.Message);
+    }
+
+    // The live command deliberately rejects preview scenes. Use an owned
+    // hierarchy in the marked runner's untitled scene, or a blank additive
+    // scratch scene when the clean North Pier fixture is loaded.
+    void WithActiveActor(Action<Animator, string> test)
+    {
+        var previous = SceneManager.GetActiveScene();
+        Assert.IsTrue(previous.IsValid() && previous.isLoaded && !EditorSceneManager.IsPreviewScene(previous) &&
+            !Directory.Exists(".git") && !File.Exists(".git") &&
+            (string.IsNullOrEmpty(previous.path) || (previous.path == "Assets/North Pier.unity" && !previous.isDirty)));
+        var priorRoots = previous.GetRootGameObjects();
+        var selected = Selection.objects;
+        var scratch = previous;
+        GameObject parent = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(previous.path))
+            {
+                scratch = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.IsTrue(SceneManager.SetActiveScene(scratch));
+            }
+            Assert.IsTrue(string.IsNullOrEmpty(scratch.path));
+            string name = "MagsProbe_" + Guid.NewGuid().ToString("N");
+            parent = new GameObject(name);
+            Assert.AreEqual(scratch, parent.scene);
+            var gate = new GameObject("Gate");
+            gate.transform.SetParent(parent.transform, false);
+            var actor = gate.AddComponent<Animator>();
+            actor.runtimeAnimatorController = controller;
+            test(actor, name + "/Gate");
+        }
+        finally
+        {
+            if (parent) Object.DestroyImmediate(parent);
+            if (scratch != previous && scratch.IsValid() && scratch.isLoaded)
+            {
+                Assert.IsTrue(SceneManager.SetActiveScene(previous));
+                Assert.IsTrue(EditorSceneManager.CloseScene(scratch, true));
+            }
+            Selection.objects = selected;
+            Assert.AreEqual(previous, SceneManager.GetActiveScene());
+            CollectionAssert.AreEqual(priorRoots, previous.GetRootGameObjects());
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void LookupReturnsOnlyCueTriggersOnTheExactInactiveActorWithoutMutation(bool useOverride)
+    {
+        WithActiveActor((actor, path) => {
+            if (useOverride)
+            {
+                overrides = new AnimatorOverrideController(controller);
+                actor.runtimeAnimatorController = overrides;
+            }
+            actor.gameObject.SetActive(false);
+            var original = actor.runtimeAnimatorController;
+            var active = SceneManager.GetActiveScene();
+            var roots = active.GetRootGameObjects();
+            var selected = Selection.objects;
+            bool dirty = active.isDirty, assetDirty = EditorUtility.IsDirty(controller);
+            int undo = Undo.GetCurrentGroup();
+            var reply = Inspect(path, ",'scenePath':'','editorEpoch':'" + Epoch + "'");
+            Assert.AreEqual(path, reply.target);
+            Assert.AreEqual("", reply.scenePath);
+            Assert.AreEqual(Epoch, reply.epoch);
+            Assert.AreEqual(controller.name, reply.controller);
+            Assert.IsFalse(reply.truncated);
+            CollectionAssert.AreEquivalent(new[] { "Open", "Close" }, reply.triggers.Select(t => t.name).ToArray());
+            CollectionAssert.AreEqual(new[] { "Any State → Opened" }, reply.triggers.Single(t => t.name == "Open").transitions);
+            Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitions);
+            Assert.AreSame(original, actor.runtimeAnimatorController);
+            Assert.IsFalse(actor.gameObject.activeSelf);
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty, active.isDirty);
+            Assert.AreEqual(assetDirty, EditorUtility.IsDirty(controller));
+            CollectionAssert.AreEqual(roots, active.GetRootGameObjects());
+            CollectionAssert.AreEqual(selected, Selection.objects);
+        });
+    }
+
+    [Test]
+    public void LookupShowsNestedConditionalRoutesAndSkipsMutedTransitions()
+    {
+        var sub = controller.layers[0].stateMachine.AddStateMachine("Latch");
+        var source = sub.AddState("Idle");
+        var transition = source.AddTransition(sub.AddState("Closed"));
+        transition.AddCondition(AnimatorConditionMode.If, 0, "Close");
+        transition.AddCondition(AnimatorConditionMode.If, 0, "Enabled");
+        var muted = source.AddTransition(sub.AddState("Unused"));
+        muted.AddCondition(AnimatorConditionMode.If, 0, "Close");
+        muted.mute = true;
+        WithActiveActor((_, path) => {
+            var reply = Inspect(path);
+            CollectionAssert.AreEqual(new[] { "Latch › Idle → Latch › Closed" },
+                reply.triggers.Single(t => t.name == "Close").transitions);
+        });
+    }
+
+    [Test]
+    public void LookupRefusesUnsafePathsWrongSceneSessionAndUnsupportedArguments()
+    {
+        WithActiveActor((_, path) => {
+            foreach (string bad in new[] { "/Gate", "C:/Secret", "Root/./Gate", "Root/../Gate", "Root//Gate",
+                "Root/ Gate", "Root /Gate", "Root/Gate/", new string('x', 257), new string('é', 129) })
+                Declines(bad, "", "hierarchy path");
+            Declines(path.ToLowerInvariant(), "", "not found");
+            Declines(path, ",'scenePath':'Assets/North Pier.unity'", "active scene");
+            Declines(path, ",'editorEpoch':'expired'", "session changed");
+            Declines(path, ",'save':true", "exact Animator");
+            Declines(path, ",'scenePath':null", "exact Animator");
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void LookupCountsInactiveDuplicatesAtEveryHierarchyLevel(bool duplicateRoot)
+    {
+        WithActiveActor((actor, path) => {
+            var duplicate = new GameObject(duplicateRoot ? actor.transform.parent.name : "Gate");
+            try
+            {
+                if (!duplicateRoot) duplicate.transform.SetParent(actor.transform.parent, false);
+                duplicate.SetActive(false);
+                Declines(path, "", "ambiguous");
+            }
+            finally { Object.DestroyImmediate(duplicate); }
+        });
+    }
+
+    [Test]
+    public void LookupDistinguishesMissingControllerMissingAnimatorAndAnEmptyTriggerList()
+    {
+        WithActiveActor((actor, path) => {
+            actor.runtimeAnimatorController = null;
+            Declines(path, "", "assign an Animator Controller");
+            Declines(actor.transform.parent.name, "", "add an Animator");
+            var empty = AnimatorController.CreateAnimatorControllerAtPath(folder + "/NoTriggers.controller");
+            empty.AddParameter("Speed", AnimatorControllerParameterType.Float);
+            actor.runtimeAnimatorController = empty;
+            var result = Inspect(path);
+            Assert.IsEmpty(result.triggers);
+            Assert.IsFalse(result.truncated);
+        });
+    }
+
+    [Test]
+    public void LookupMarksUnsupportedNamesAndBoundedTriggerAndTransitionListsPartial()
+    {
+        controller.AddParameter("Not a cue token", AnimatorControllerParameterType.Trigger);
+        WithActiveActor((_, path) => {
+            var filtered = Inspect(path);
+            Assert.IsTrue(filtered.truncated);
+            Assert.AreEqual(2, filtered.triggers.Length);
+            for (int i = 0; i < 65; i++)
+                controller.AddParameter("Extra_" + i, AnimatorControllerParameterType.Trigger);
+            var machine = controller.layers[0].stateMachine;
+            for (int i = 0; i < 10; i++)
+                machine.defaultState.AddTransition(machine.AddState("Close_" + i)).AddCondition(AnimatorConditionMode.If, 0, "Close");
+            var result = Inspect(path);
+            Assert.IsTrue(result.truncated);
+            Assert.AreEqual(64, result.triggers.Length);
+            Assert.AreEqual(8, result.triggers.Single(t => t.name == "Close").transitions.Length);
+        });
+    }
 }
 #endif
