@@ -42,6 +42,18 @@ pub struct OriginSnapshot {
     /// The net tree delta only when HEAD == cached and the bare branch
     /// is a verified linear advance. None never implies zero changes.
     pub changes: Option<Vec<OriginChange>>,
+    /// Independent of the tracking comparison. None means a linear update
+    /// from the checked-out commit was not proved, never "up to date".
+    pub pull: Option<PullPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullPreview {
+    /// A hypothetical fast-forward of this branch only. No Git command runs.
+    pub commits: usize,
+    /// Complete net change set from HEAD, or None if unsafe to enumerate.
+    /// This is not a prediction about arbitrary configured merge helpers.
+    pub files: Option<Vec<OriginChange>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -330,6 +342,11 @@ struct Source {
 }
 
 impl OriginReview {
+    /// Credential-free identifier for disambiguating identically named projects.
+    pub fn project_fingerprint(&self) -> &str {
+        &self.binding
+    }
+
     fn recheck(&self, root: &Path) -> Result<PathBuf, OriginIssue> {
         let root = root.canonicalize().map_err(|_| OriginIssue::Changed)?;
         let repo = Repository::open(&root).map_err(|_| OriginIssue::Changed)?;
@@ -380,6 +397,7 @@ impl OriginReview {
         let mut id = source.tip;
         let mut recent = Vec::new();
         let mut linear_ahead = None;
+        let mut checkout_distance = None;
         let mut checked = Vec::new();
         // Prove short, linear updates only. Stop at a merge, history boundary
         // or oversized commit rather than traversing a whole project graph.
@@ -390,11 +408,20 @@ impl OriginReview {
             verified_commit(&db, id)?;
             checked.push(id);
             let c = source.repo.find_commit(id).map_err(|_| Unreadable)?;
-            if id.to_string() == self.cached {
+            // Fetch may already have moved the tracking ref to the origin
+            // while the checked-out branch is still behind it. The two
+            // distances must come from one bounded, verified parent chain.
+            let hex = id.to_string();
+            if hex == self.local {
+                checkout_distance = Some(distance);
+            }
+            if hex == self.cached {
                 linear_ahead = Some(distance);
+            }
+            if linear_ahead.is_some() && checkout_distance.is_some() {
                 break;
             }
-            if recent.len() < 4 {
+            if linear_ahead.is_none() && recent.len() < 4 {
                 recent.push((id.to_string(), label(c.summary_bytes().unwrap_or_default())));
             }
             if c.parent_count() != 1 {
@@ -402,7 +429,10 @@ impl OriginReview {
             }
             id = c.parent_id(0).map_err(|_| Unreadable)?;
         }
-        let changes = net::preview(self, root, &path, &source, linear_ahead)?;
+        // A missing or rewritten tracking ancestor is not proof of a safe
+        // Pull. Never recommend rebasing, merging or forcing either branch.
+        let pull_ahead = linear_ahead.and(checkout_distance);
+        let files = net::preview(self, root, &path, &source, pull_ahead)?;
         between();
         let check = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
         if source.identity != check.identity || source.tip != check.tip {
@@ -416,23 +446,38 @@ impl OriginReview {
         }
         // Re-open the source, verify each contributing tree again, and
         // compare the local risk categories before publishing any path.
-        if changes.is_some()
-            && net::preview(self, root, &path, &check, linear_ahead).map_err(|_| Changed)?
-                != changes
+        if files.is_some()
+            && net::preview(self, root, &path, &check, pull_ahead).map_err(|_| Changed)? != files
         {
             return Err(Changed);
         }
-        if changes.is_some() {
+        if files.is_some() {
             let end = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
             if end.identity != source.identity || end.tip != source.tip {
                 return Err(Changed);
             }
         }
+        // Preserve the cached-ref delta contract. When HEAD differs from
+        // tracking, the checkout delta must never be labelled as Fetch.
+        let changes = if self.local == self.cached {
+            files.clone()
+        } else {
+            None
+        };
+        let pull = pull_ahead.map(|commits| PullPreview {
+            commits,
+            files: if commits == 0 {
+                Some(Vec::new())
+            } else {
+                files
+            },
+        });
         Ok(OriginSnapshot {
             tip,
             linear_ahead,
             recent,
             changes,
+            pull,
         })
     }
 }

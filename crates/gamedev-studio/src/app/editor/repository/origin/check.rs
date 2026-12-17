@@ -107,6 +107,8 @@ pub(in crate::app::editor::repository) async fn run(
     let mut activated = false;
     let refresh = std::env::var("MAGS_ORIGIN_REFRESH").as_deref() == Ok("1");
     let impact = std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1");
+    let pull = std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1");
+    ensure!(!pull || impact, "Pull replay requires painted impact proof");
     let mut previously_checked = None;
     let mut steps = vec!["ctrl-0", "left", "preview", "recheck", "receipt"];
     if refresh {
@@ -183,8 +185,10 @@ pub(in crate::app::editor::repository) async fn run(
                     ensure!(
                         current_plan(e).is_some_and(|p| marked_origin(root, p)
                             && p.branch == "pier"
-                            && p.local == p.cached)
-                            && e.repo.as_ref().is_some_and(|r| r.upstream == Some((0, 0)))
+                            && (p.local != p.cached) == pull)
+                            && e.repo
+                                .as_ref()
+                                .is_some_and(|r| r.upstream == Some((0, if pull { 2 } else { 0 })))
                             && b.view == if key == "left" { 0 } else { 4 },
                         "Wrong branch or view at {key}"
                     );

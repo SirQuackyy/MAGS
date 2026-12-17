@@ -136,7 +136,7 @@ impl StudioApp {
             let title = if result.is_some() {
                 "Recheck origin"
             } else {
-                "Preview local origin"
+                "Preview origin and Pull"
             };
             let shown = plan.clone();
             let proof=format!("Local bare repository · read only\nSource   refs/heads/{}\nCached   refs/remotes/{}\nCheckout   {}\nCached revision   {}\nOrigin URL SHA-256   {}",plan.branch,origin,plan.local,plan.cached,plan.origin_id);
@@ -165,7 +165,7 @@ impl StudioApp {
         }
         let Some((_, _, at, receipt)) = result else {
             return panel.child(label(
-                "Inspect origin commits and file risk   ·   No fetch or sync",
+                "Inspect Fetch and fast-forward Pull   ·   No transfer or checkout",
             ));
         };
         let snapshot = match receipt {
@@ -176,6 +176,17 @@ impl StudioApp {
             "{}   ·   {}s ago",
             summary(snapshot),
             at.elapsed().as_secs()
+        );
+        let project = e
+            .link
+            .as_ref()
+            .and_then(|link| link.root.file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.chars().any(char::is_control))
+            .unwrap_or("Project");
+        let identity = format!(
+            "Project   {project}\nProject path SHA-256   {}\nBranch   refs/heads/{}\nCheckout   {}\nCached   {}\nOrigin   {}\nOrigin URL SHA-256   {}\nOnly a fast-forward is modelled. No merge, rebase, submodule checkout or archive update.",
+            plan.project_fingerprint(), plan.branch, plan.local, plan.cached, snapshot.tip, plan.origin_id,
         );
         panel = panel
             .child(
@@ -188,13 +199,12 @@ impl StudioApp {
             .child(
                 div()
                     .id("preview-origin-commits")
-                    .tooltip(crate::app::perf::tip(format!(
-                        "Cached   {}\nOrigin   {}",
-                        plan.cached, snapshot.tip
-                    )))
+                    .truncate()
+                    .tooltip(crate::app::perf::tip(identity))
                     .child(format!(
-                        "Cached {}    →    Origin {}",
-                        short(&plan.cached),
+                        "Pull   ·   {project} / {}   ·   HEAD {}    →    Origin {}",
+                        plan.branch,
+                        short(&plan.local),
                         short(&snapshot.tip)
                     )),
             );
@@ -309,6 +319,7 @@ mod tests {
             linear_ahead,
             recent: vec![],
             changes: None,
+            pull: None,
         };
         assert_eq!(summary(&snapshot(Some(0))), "Origin matched the cached ref");
         assert_eq!(summary(&snapshot(Some(1))), "1 new commit at origin");

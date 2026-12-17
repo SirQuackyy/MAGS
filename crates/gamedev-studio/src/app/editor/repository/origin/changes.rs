@@ -32,24 +32,26 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut panel = col().gap_1().flex_none();
-        if receipt.linear_ahead == Some(0) {
-            return panel;
-        }
         let e = &self.editor;
         let Some(repo) = e.repo.as_ref() else {
             return panel;
         };
         let state = &e.repo_browser.origin;
-        if plan.local != plan.cached {
-            return panel.child(
-                label("Origin file risk unknown. Local and cached tips differ.")
-                    .text_color(rgb(AMBER)),
-            );
-        }
-        let Some(files) = &receipt.changes else {
+        let Some(pull) = &receipt.pull else {
             return panel
                 .child(
-                    label("Origin file risk unavailable. Inspect the history and paths in Git.")
+                    label("Pull unavailable. Could not verify a linear history for this checkout.")
+                        .text_color(rgb(AMBER)),
+                )
+                .child(compare::Compare::origin_warnings(repo, e));
+        };
+        if pull.commits == 0 {
+            return panel.child(label("No incoming change at this check. No Pull was run."));
+        }
+        let Some(files) = &pull.files else {
+            return panel
+                .child(
+                    label("Pull file risk unavailable. Inspect the history and paths in Git.")
                         .text_color(rgb(AMBER)),
                 )
                 .child(compare::Compare::origin_warnings(repo, e));
@@ -60,7 +62,8 @@ impl StudioApp {
         let deleted = files.iter().filter(|f| f.change == "Deleted").count();
         let risks = files.iter().filter(|f| summary_line(f).1).count();
         let summary = format!(
-            "Origin vs cached   ·   Paths {count}   ·   Deleted {deleted}   ·   Review {risks}"
+            "Fast-forward only   ·   {} commit{}   ·   {count} paths   ·   {deleted} deleted   ·   Review {risks}",
+            pull.commits, if pull.commits == 1 { "" } else { "s" },
         );
         panel = panel.child(label(summary).when(risks > 0, |d| d.text_color(rgb(AMBER))));
         if at.elapsed() > Duration::from_secs(15) {
@@ -73,7 +76,7 @@ impl StudioApp {
             let (message, blocked) = summary_line(file);
             let title = format!("{}    {}", file.change, file.path);
             let evidence = format!(
-                "{}\nCached   {}\nOrigin   {}\n{}",
+                "{}\nHEAD   {}\nOrigin   {}\n{}",
                 file.path,
                 proof(&file.before),
                 proof(&file.after),
@@ -93,12 +96,16 @@ impl StudioApp {
                 .child(label(message.clone()).when(blocked, |d| d.text_color(rgb(AMBER))));
             #[cfg(debug_assertions)]
             let line = if count == 1 && std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1") {
-                state.measure_change(
-                    line,
-                    json!({"title":title,"evidence":message,"warn":blocked,
+                let mut proof = json!({"title":title,"evidence":message,"warn":blocked,
                     "before":file.before, "after":file.after, "count":count,
-                    "cachedTransfer":repo.details.as_ref().is_some_and(|d|d.transfer.is_some())}),
-                )
+                    "cachedTransfer":repo.details.as_ref().is_some_and(|d|d.transfer.is_some())});
+                if std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1") {
+                    proof["pull"] = json!({"project":plan.project_fingerprint(),
+                        "branch":plan.branch, "local":plan.local, "origin":receipt.tip,
+                        "commits":pull.commits, "deleted":deleted, "risks":risks,
+                        "cachedDelta":receipt.changes.is_some()});
+                }
+                state.measure_change(line, proof)
             } else {
                 line
             };
