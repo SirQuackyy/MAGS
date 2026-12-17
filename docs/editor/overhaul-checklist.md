@@ -235,6 +235,8 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 
 In an attached Editor, filtering the Hierarchy to two identically named lanterns, then Shift-selecting, compared exactly those instances. The Inspector marked X and Z as mixed. Ctrl and Cmd toggles and a separate Unity readback matched the selection. This covers comparison only.
 
+Two same-named prefab lights can be reviewed together. A live nine-click replay canceled the first review, disabled the exact pair once, then restored both with one Ctrl+Z. Unity confirmed a clean scene and unchanged source files. The combined suite covered ancestor visibility and picking locks. General edits across mixed component types remain open.
+
 - [x] Compare a Light intensity override with its prefab source on the second of two lanterns. Cancel, confirm a single-field revert, then undo the revert and the original change separately. Recheck the ordered hierarchy, source files and clean scene.
 - [x] Group loaded scenes, fold and unfold, filter by scene and ancestor, reveal parent and selection, and preserve identity across reordered results in a protocol fixture.
 - [ ] Verify handles under non-uniform parent transforms, clipping and mixed-DPI resizing. Add selection outline, multi-select and scene header controls.
@@ -254,7 +256,7 @@ In an attached Editor, filtering the Hierarchy to two identically named lanterns
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -431,7 +433,9 @@ The attached Timeline suite passed 102 EditMode cases after matching both fixtur
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
-A fixed camera rendered both sun settings over 42 meshes. The native divider, Apply and Restore matched nine independent Unity observations. A separate preset check verified the scene stayed clean after Save and that an unsaved Restore remained dirty. Linked prefab Undo needs its own proof.
+A fixed camera rendered both sun settings over 42 meshes. The native divider, Apply and Restore matched nine independent Unity observations. A separate preset check verified the scene stayed clean after Save and that an unsaved Restore remained dirty. The linked instance is checked separately.
+
+The exact linked sun was reviewed with an existing intensity override, a separate bounce override and a sibling instance. With selection fixed, two named Unity Undo entries restored the original and left the scene clean. Switching selection before Undo remains unverified. A separate 113-case Timeline run checked Auto, Linear, Hold, custom curves and explicit animation lengths.
 
 - [x] Read changed XYZ camera keys from Unity. Detect a second edit before confirmation, keep the draft untouched until review, then verify Undo, Redo, one save and reopen. Keep unsupported interpolation and hand-authored tracks intact.
 - [x] Open the second Music layer from the Inspector, view its three-second source waveform paused beside a saved Scene, and return to the same cue and layer with Escape. The two decoded stems and project hashes were checked in the Mac fixture at `b2bfdc8`.
@@ -464,7 +468,7 @@ A fixed camera rendered both sun settings over 42 meshes. The native divider, Ap
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -491,6 +495,8 @@ Transfer compares incoming and outgoing committed files against a shared Git bas
 
 The native transfer view compared 12 Git blob digests across four rows. A synthetic protocol-1 peer reported active scene, selected scene and unavailable scene scope independently. These were read-only previews.
 
+A 24-step desktop replay downloaded one LFS object, observed an independent failure on the other and required a fresh Missing check and explicit retry for the second file. Both source and cache identity for the first object were unchanged during repair. A separate offline panel replay blocked a duplicate click and displayed five simulated outcomes. The file origin, simulated service and connected service are distinct scopes.
+
 - [x] Check isolated Git and LFS previews, external helper refusal, replaced locks, lost save acknowledgements and an already staged index in disposable Git tests.
 - [x] Review a missing LFS object by its branch, commit, full digest, size and origin. Refuse changed targets, unsupported configuration, damaged download and cache replacement. Independently recheck the saved object.
 - [x] Open Git save point from Workspace or the palette. Inspect text and binary changes, cancel, refuse a changed file and confirm the new candidate. Check the actual parent, tree and committed LFS pointer with a private preview cache.
@@ -500,7 +506,7 @@ The native transfer view compared 12 Git blob digests across four rows. A synthe
 
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
-**Evidence**  pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  pass100/partial-l/verified.json · pass100/sections-l/manual.jsonl · pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
