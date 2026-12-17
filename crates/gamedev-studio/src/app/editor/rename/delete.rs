@@ -264,7 +264,7 @@ impl StudioApp {
         } else if !d.failed && d.offer.is_none() && self.editor.busy && self.editor.connected {
             "Checking the selected object in Unity…".into()
         } else if d.failed {
-            "Unity could not verify this object. Check for hidden children or protected components in Unity.".into()
+            "Unity could not verify this object. Check visibility and picking on the object and its parents, then check for children or protected components.".into()
         } else {
             "This review is no longer current. Cancel and review the selection again.".into()
         };
@@ -298,7 +298,7 @@ impl StudioApp {
                         .bg(rgb(0x202731))
                         .border_1()
                         .border_color(rgb(0x435672))
-                        .child("Delete this GameObject?")
+                        .child(if d.failed { "Delete unavailable" } else { "Delete this GameObject?" })
                         .child(
                             div()
                                 .id("review-delete-details")
