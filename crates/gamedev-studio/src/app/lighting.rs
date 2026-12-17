@@ -7,6 +7,7 @@ mod rig;
 mod trial;
 mod study;
 mod review;
+mod bake;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Result};
@@ -17,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use studio_core::events::Level;
 use studio_core::lighting::{self, AmbientMode, BakeMode, BakeQuality, LightAudit, LightBudget, LightInfo, LightingPreset};
-use studio_core::unity::{CallOptions, UnityBridge};
 use studio_media::exposure::Exposure;
 
 /// Cells per slider bar.
@@ -61,7 +61,10 @@ pub struct LightingUi {
     pub bake_mode: BakeMode,
     pub bake_quality: BakeQuality,
     pub baking: bool,
-    pub bake_progress: f32,
+    bake_proposal: Option<bake::Proposal>,
+    bake_notice: Option<(bool, String)>,
+    bake_project: Option<std::sync::Weak<studio_core::engine::Studio>>,
+    pub bake_progress: Option<f32>,
     pub bake_started: Option<std::time::Instant>,
     pub status: Option<(bool, String)>,
 }
@@ -112,7 +115,10 @@ impl LightingUi {
             bake_mode: BakeMode::Mixed,
             bake_quality: BakeQuality::Draft,
             baking: false,
-            bake_progress: 0.0,
+            bake_proposal: None,
+            bake_notice: None,
+            bake_project: None,
+            bake_progress: None,
             bake_started: None,
             status: None,
         }
@@ -147,18 +153,6 @@ pub fn cell_value(i: usize, cells: usize, lo: f32, hi: f32, step: f32) -> f32 {
     } else {
         v
     }
-}
-
-fn opts(secs: u64) -> CallOptions {
-    CallOptions { timeout: Duration::from_secs(secs), role: "studio".into(), allow_batch: false }
-}
-
-fn bridge(root: &Path, editor: Option<PathBuf>) -> Result<UnityBridge> {
-    let b = UnityBridge::new(root, editor);
-    if !b.is_online() {
-        bail!("Unity is not connected — open the project in the Editor (Agent Bridge installed), then try again");
-    }
-    Ok(b)
 }
 
 fn shot(frame: image::RgbaImage) -> Shot {
@@ -262,6 +256,8 @@ impl StudioApp {
             return false;
         }
         ui.bake_started = None;
+        ui.bake_proposal = None;
+        ui.bake_notice = None;
         if root.is_none() || root != ui.loaded_for {
             ui.clear_comparison(cx);
             ui.status = Some((false, "Project changed during this operation. Check Unity before retrying.".into()));
@@ -376,54 +372,6 @@ impl StudioApp {
         );
     }
 
-    fn lighting_bake(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.lighting_root() else { return };
-        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking || self.lighting.study.is_some() { return; }
-        let owner = self.lighting.owner.clone();
-        let poll_owner = owner.clone();
-        let editor = self.backend.config().unity.editor_path.clone();
-        let mut args = lighting::bake_settings(self.lighting.bake_mode, self.lighting.bake_quality);
-        args["save"] = json!(true);
-        self.lighting.baking = true;
-        self.lighting.bake_progress = 0.0;
-        self.lighting.bake_started = Some(std::time::Instant::now());
-        let (root2, editor2) = (root.clone(), editor.clone());
-        self.env_bg(
-            async move {
-                let b = bridge(&root, editor)?;
-                b.call("lighting_bake", args, &opts(3600)).await?.into_result()
-            },
-            cx,
-            move |app, r, cx| {
-                if !app.finish_lighting(&owner, cx) { return; }
-                app.lighting.status = Some(match r {
-                    Ok(v) => (true, format!("baked in {} s — {} lightmap(s){}", v["seconds"], v["lightmaps"], v["warnings"].as_array().filter(|w| !w.is_empty()).map(|w| format!(" — {}", w.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))).unwrap_or_default())),
-                    Err(e) => (false, format!("bake failed: {e:#}")),
-                });
-            },
-        );
-        // poll progress while the bake runs
-        let backend = self.backend.clone();
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let running = this.update(cx, |app, _| app.owns_lighting(&poll_owner) && app.lighting.baking).unwrap_or(false);
-            if !running {
-                break;
-            }
-            let (r, e) = (root2.clone(), editor2.clone());
-            let h = backend.rt.spawn(async move { UnityBridge::new(&r, e).call("lighting_bake_status", json!({}), &opts(10)).await.ok()?.into_result().ok() });
-            let progress = h.await.ok().flatten();
-            let _ = this.update(cx, |app, cx| {
-                if !app.owns_lighting(&poll_owner) || !app.lighting.baking { return; }
-                if let Some(p) = progress.and_then(|v| v["progress"].as_f64()) {
-                    app.lighting.bake_progress = p as f32;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn lighting_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
@@ -439,6 +387,12 @@ impl StudioApp {
         if self.lighting.outcome.as_ref().is_some_and(|o| !self.sun_current(&o.project)) {
             self.lighting.clear_comparison(cx);
             self.lighting.status = None;
+        }
+        if self.lighting.bake_project.as_ref().is_some_and(|project| !self.sun_current(project)) {
+            self.lighting.bake_progress = None;
+            self.lighting.bake_project = None;
+            self.lighting.bake_proposal = None;
+            self.lighting.bake_notice = None;
         }
         if self.lighting.presets.is_empty() { self.lighting_reload(cx); }
         let trial = self.editor_visible().then(|| self.lighting_trial(cx));
@@ -589,34 +543,7 @@ impl StudioApp {
                 .child(primary("lt-probes", "Place probes & save", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.lighting_probes(&place, false, cx))))
                 .child(button("lt-probes-x", "Remove Studio probes & save", MUTED).on_click(cx.listener(move |this, _, _, cx| this.lighting_probes(&clear, true, cx))));
         }
-        let mut bake_row = div().flex().flex_wrap().gap_1().items_center();
-        for (m, label) in [(BakeMode::Realtime, "Realtime"), (BakeMode::Mixed, "Mixed"), (BakeMode::Baked, "Fully baked")] {
-            bake_row = bake_row.child(button(SharedString::from(format!("lt-bm-{label}")), label, if ui.bake_mode == m { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                this.lighting.bake_mode = m;
-                cx.notify();
-            })));
-        }
-        bake_row = bake_row.child(div().w(px(10.)));
-        for (q, label) in [(BakeQuality::Draft, "Draft"), (BakeQuality::Medium, "Medium"), (BakeQuality::High, "High")] {
-            bake_row = bake_row.child(button(SharedString::from(format!("lt-bq-{label}")), label, if ui.bake_quality == q { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                this.lighting.bake_quality = q;
-                cx.notify();
-            })));
-        }
-        if ui.baking {
-            let secs = ui.bake_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-            let pct = (ui.bake_progress * 100.0).clamp(0.0, 100.0);
-            bake_row = bake_row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(200.)).h(px(10.)).rounded_sm().bg(rgb(BORDER)).child(div().h_full().w(px(2.0 * pct)).rounded_sm().bg(rgb(OK))))
-                    .child(div().text_xs().text_color(rgb(TEXT)).child(format!("Baking… {pct:.0}% · {secs} s"))),
-            );
-        } else if can {
-            bake_row = bake_row.child(primary("lt-bake", "Bake lighting", WARN).on_click(cx.listener(|this, _, _, cx| this.lighting_bake(cx))));
-        }
+        let bake_row = self.bake_controls(can, cx);
 
         // ---- results
         let mut results = div().flex().flex_col().gap_1();

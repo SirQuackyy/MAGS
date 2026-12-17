@@ -12,7 +12,8 @@ fn guarded(command: &str, args: &Value) -> bool {
     match command {
         "ping" | "console" | "scene_graph" | "screenshot" | "build_preflight" | "viewport_open"
         | "viewport_close" => false,
-        "lighting_snapshot" => false,
+        "lighting_snapshot" | "lighting_bake_status" => false,
+        "lighting_bake_reviewed" => args["op"] != "review",
         "lighting_study" => args["op"] != "compare",
         "play_mode" => args["action"] != "status",
         "editor_objects" => match args["action"].as_str() {
@@ -150,6 +151,8 @@ mod tests {
     fn scope_covers_new_writes_while_diagnostic_reads_stay_available() {
         for (name, args) in [
             ("lighting_study", json!({"op":"compare"})),
+            ("lighting_bake_reviewed", json!({"op":"review"})),
+            ("lighting_bake_status", json!({"ticket":"reviewed"})),
             ("editor_objects", json!({"action":"assetPlan"})),
             ("editor_objects", json!({"action":"inspect","op":"fields"})),
             ("play_mode", json!({"action":"status"})),
@@ -161,6 +164,8 @@ mod tests {
         }
         for (name, args) in [
             ("future_mutation", json!({})),
+            ("lighting_bake_reviewed", json!({"op":"start"})),
+            ("lighting_bake_reviewed", json!({})),
             ("lighting_study", json!({"op":"restore"})),
             ("editor_objects", json!({"action":"inspect","op":"remove"})),
             ("editor_objects", json!({"action":"openScene"})),

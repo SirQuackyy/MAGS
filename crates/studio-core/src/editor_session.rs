@@ -29,6 +29,10 @@ pub struct EditorSession {
 }
 
 fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
+    check_heartbeat(root, h, now, false)
+}
+
+fn check_heartbeat(root: &Path, h: &Heartbeat, now: i64, bake_progress: bool) -> Result<()> {
     ensure!(
         h.protocol == PROTOCOL && h.pid != 0,
         "Incompatible Editor heartbeat"
@@ -43,7 +47,10 @@ fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
         "Wrong Unity project"
     );
     ensure!(
-        !h.is_compiling && !h.is_updating && h.busy_job_id.is_none(),
+        !h.is_compiling
+            && !h.is_updating
+            && (!bake_progress || !h.is_playing)
+            && (h.busy_job_id.is_none() || bake_progress),
         "Unity busy"
     );
     Ok(())
@@ -93,8 +100,20 @@ impl EditorSession {
         self.commands.contains(name)
     }
     pub fn validate(&self) -> Result<Heartbeat> {
+        self.validate_for("", &Value::Null)
+    }
+    fn validate_for(&self, name: &str, args: &Value) -> Result<Heartbeat> {
         let h = self.bridge.heartbeat().context("Unity offline")?;
-        check(&self.bridge.project, &h, crate::db::now_ms())?;
+        // The exclusive bake itself occupies the Editor. Only a read of
+        // this ticket may poll during it. The Editor verifies the owner.
+        let progress = name == "lighting_bake_status"
+            && self.supports("lighting_bake_status")
+            && self.supports("lighting_bake_reviewed")
+            && self.epoch.as_ref().is_some_and(|e| !e.is_empty())
+            && args["ticket"].as_str().is_some_and(|s| {
+                s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())
+            });
+        check_heartbeat(&self.bridge.project, &h, crate::db::now_ms(), progress)?;
         ensure!(
             h.pid == self.pid && h.unity_version == self.version,
             "Editor restarted"
@@ -175,7 +194,7 @@ impl EditorSession {
             name != "editor_objects" || !Self::scene_dialog(&args),
             "Use the guarded scene dialog."
         );
-        self.validate()?;
+        self.validate_for(name, &args)?;
         diagnostics::note("Heartbeat verified");
         ensure!(self.supports(name), "Unsupported by attached AgentBridge");
         if let Some(epoch) = &self.epoch {
@@ -222,6 +241,8 @@ impl EditorSession {
                 "editor_objects" if dialog => SAVE_DIALOG_SECONDS,
                 "run_tests" => 120,
                 "lighting_study" if args["op"] == "compare" => 40,
+                "lighting_bake_reviewed" if args["op"] == "start" => 3600,
+                "lighting_bake_reviewed" => 30,
                 "lighting_probes" => 300,
                 "lighting_snapshot" | "lighting_apply_reviewed" | "lighting_restore_reviewed" => 180,
                 "play_mode" => 45,
@@ -271,6 +292,58 @@ mod tests {
         assert!(!EditorSession::save_dialog(
             &json!({"action":"rename","expectedEpoch":"shown"})
         ));
+    }
+
+    #[test]
+    fn only_reviewed_bake_progress_can_poll_a_busy_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap();
+        let mut session = EditorSession {
+            bridge: UnityBridge::new(project.clone(), None),
+            pid: 71,
+            epoch: Some("shown".into()),
+            version: "fixture".into(),
+            commands: BTreeSet::from(["lighting_bake_status".into(), "lighting_bake_reviewed".into()]),
+            stream_owner: String::new(),
+        };
+        let mailbox = session.bridge.mailbox();
+        std::fs::create_dir_all(&mailbox).unwrap();
+        let live = json!({"protocol":PROTOCOL, "pid":71, "unityVersion":"fixture",
+            "projectPath":project, "utcMs":crate::db::now_ms(), "busyJobId":"bake"});
+        let pulse = |h: &Value| {
+            std::fs::write(mailbox.join("heartbeat.json"), h.to_string()).unwrap();
+        };
+        let ticket = json!({"ticket":"a".repeat(32)});
+        let status = "lighting_bake_status";
+        pulse(&live);
+        assert!(session.validate_for(status, &ticket).is_ok());
+        assert!(session.validate().is_err());
+        for (name, args) in [
+            (status, json!({})),
+            (status, json!({"ticket":"!".repeat(32)})),
+            ("lighting_bake_reviewed", json!({"op":"start"})),
+            ("editor_objects", ticket.clone()),
+        ] {
+            assert!(session.validate_for(name, &args).is_err());
+        }
+        for (field, bad) in [
+            ("projectPath", json!(mailbox)),
+            ("pid", json!(72)),
+            ("unityVersion", json!("other")),
+            ("utcMs", json!(0)),
+            ("isPlaying", json!(true)),
+            ("isCompiling", json!(true)),
+            ("isUpdating", json!(true)),
+        ] {
+            let mut changed = live.clone();
+            changed[field] = bad;
+            pulse(&changed);
+            assert!(session.validate_for(status, &ticket).is_err(), "{field}");
+        }
+        pulse(&live);
+        session.commands.remove("lighting_bake_reviewed");
+        assert!(session.validate_for(status, &ticket).is_err());
+        assert!(!mailbox.join("inbox").exists());
     }
 
     // Use a real disposable mailbox, with no process or editor behind it.
