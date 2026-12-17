@@ -60,7 +60,6 @@ fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
     let e = &s.editor;
     s.backend.studio().is_none()
         && s.tab == Tab::Home
-        && s.editor_unobstructed()
         && e.lab.as_deref() == Some(root)
         && isolated(root, nonce)
         && e.link
@@ -83,6 +82,49 @@ fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
         && e.camera_drag.is_none()
 }
 
+// The real editor_unobstructed() intentionally blocks shortcuts for *any*
+// field. During this replay only the reviewed Route picker may own input.
+// In particular, a stale picker still holds the old list until Escape.
+fn expected_picker(i: usize, command: Option<&Value>) -> bool {
+    if !matches!(i, 3..=6 | 8..=11 | 14..=15) {
+        return command.is_none();
+    }
+    let options = if i < 14 {
+        ["Start", "First", "Second", "Last"]
+    } else {
+        ["Start", "First", "Last", "Second"]
+    };
+    command.is_some_and(|cmd| {
+        cmd["op"] == "edit"
+            && cmd["key"] == KEY
+            && cmd["path"] == "route"
+            && cmd["kind"] == "enum"
+            && cmd["enumChoice"] == 1
+            && cmd["value"] == 0
+            && cmd["options"] == json!(options)
+    })
+}
+
+fn clear_for_picker(s: &StudioApp) -> bool {
+    let e = &s.editor;
+    if !e.components.field_open() {
+        return s.editor_unobstructed();
+    }
+    e.enabled
+        && e.rename.is_none()
+        && e.delete_review.is_none()
+        && !s.keyboard_open()
+        && !s.layout_picker_open()
+        && !s.palette_open
+        && !s.onboarding.open
+        && s.diff_review.is_none()
+        && s.nav.repair_preview.is_none()
+        && s.scene_merge.open.is_none()
+        && s.balance.sheet.is_none()
+        && e.components.confirm.is_none()
+        && e.components.catalog.is_null()
+}
+
 async fn replay(
     this: &WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
@@ -103,7 +145,11 @@ async fn replay(
         );
         if let Some(owner) = this.update(cx, |s, _| {
             let e = &s.editor;
-            if !session(s, root, nonce) || e.busy || e.state["revision"] != 1 {
+            if !session(s, root, nonce)
+                || !s.editor_unobstructed()
+                || e.busy
+                || e.state["revision"] != 1
+            {
                 return None;
             }
             Some((
@@ -119,6 +165,7 @@ async fn replay(
             }
         }
     };
+    let mut owner = None;
     for (i, step) in [
         "ctrl-3",
         "open",
@@ -167,6 +214,10 @@ async fn replay(
                 ensure!(session(s, root, nonce) && e.windows.main == Some(window)
                     && channel.upgrade().is_some_and(|tx| e.link.as_ref().is_some_and(|l| tx.same_channel(&l.send))),
                     "Fixture owner changed before {step}");
+                ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
+                    "Unexpected active window or overlay before {step}");
+                ensure!(expected_picker(i, c.field.as_ref().map(|d| &d.command)),
+                    "Unexpected field or menu order before {step}");
                 if e.busy || c.pending || (step == "stale-apply" && e.state["revision"] == 1) {
                     return Ok(None);
                 }
@@ -226,6 +277,13 @@ async fn replay(
                 break ready;
             }
         };
+        if matches!(i, 3 | 8 | 14) {
+            owner = field.clone();
+        } else if field.is_some() {
+            ensure!(field == owner, "Input owner replaced before {step}");
+        } else {
+            owner = None;
+        }
         cx.update_window(window, |_, w, cx| -> Result<()> {
             let focused = field.as_ref().map_or_else(
                 || pane.is_focused(w),
@@ -287,4 +345,36 @@ async fn replay(
     }
     println!("MAGS_ENUM_DONE");
     Ok(())
+}
+
+#[test]
+fn replay_only_accepts_the_original_menu_until_the_stale_draft_is_closed() {
+    let original = json!({"op":"edit","key":KEY,"kind":"enum","enumChoice":1,
+        "path":"route","value":0,"options":["Start","First","Second","Last"]});
+    let mut fresh = original.clone();
+    fresh["options"] = json!(["Start", "First", "Last", "Second"]);
+    for i in 0..=16 {
+        assert_eq!(
+            expected_picker(i, Some(&original)),
+            matches!(i, 3..=6 | 8..=11)
+        );
+        assert_eq!(expected_picker(i, Some(&fresh)), matches!(i, 14..=15));
+        assert_eq!(
+            expected_picker(i, None),
+            matches!(i, 0..=2 | 7 | 12 | 13 | 16)
+        );
+    }
+    for key in [
+        "op",
+        "key",
+        "path",
+        "kind",
+        "enumChoice",
+        "value",
+        "options",
+    ] {
+        let mut wrong = original.clone();
+        wrong[key] = Value::Null;
+        assert!(!expected_picker(3, Some(&wrong)));
+    }
 }
