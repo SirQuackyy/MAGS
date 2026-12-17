@@ -7,6 +7,8 @@
 //! restores the files and reverts the Codex thread to just before the turn
 //! that followed the checkpoint (`thread/revert`).
 
+pub mod review;
+
 use crate::db::{CheckpointRow, Db};
 use anyhow::{Context, Result};
 use git2::{build::CheckoutBuilder, IndexAddOption, Oid, Repository, ResetType, Signature};

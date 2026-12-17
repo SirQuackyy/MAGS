@@ -81,6 +81,7 @@ pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
 mod phone_merge;
+mod rewind_review;
 mod merge_checks;
 mod checked_merge;
 mod checked_discard;
@@ -2495,46 +2496,6 @@ impl Studio {
                 self.db.set_task_status(idea, &n.id, TaskStatus::AwaitingReview)?;
             }
         }
-        Ok(())
-    }
-
-    // ---------------------------------------------------------- time travel
-
-    /// "Rewind to step X": restore files and revert the agent thread.
-    pub async fn rewind(self: Arc<Self>, checkpoint_id: i64) -> Result<()> {
-        let cp = self.db.checkpoint(checkpoint_id)?.context("checkpoint not found")?;
-        if self.running.lock().contains(&(cp.idea_id.clone(), cp.task_id.clone())) {
-            bail!("task {} is running; pause or wait before rewinding", cp.task_id);
-        }
-        if cp.worktree == self.paths.root {
-            bail!("this checkpoint was taken in your main project folder; rewinding it would reset your own branch — only agent worktree checkpoints can be rewound");
-        }
-        checkpoint::restore_files(&cp.worktree, &cp.commit_oid)?;
-        let _ = self.db.meta_set(&format!("merge-done:{}", cp.idea_id), "");
-        let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{}", cp.idea_id)]).map(|_| ()));
-        if let Some(plan) = checkpoint::rewind_plan(&cp) {
-            let server = self.server().await?;
-            server.thread_revert(&plan.thread_id, &plan.before_turn_id).await.context("thread/revert")?;
-        }
-        let mut dag = self.load_dag(&cp.idea_id)?;
-        let mut reset = vec![cp.task_id.clone()];
-        let mut frontier = vec![cp.task_id.clone()];
-        while let Some(t) = frontier.pop() {
-            let deps: Vec<String> = dag.nodes().filter(|n| n.deps.contains(&t)).map(|n| n.id.clone()).collect();
-            for d in deps {
-                if !reset.contains(&d) {
-                    reset.push(d.clone());
-                    frontier.push(d);
-                }
-            }
-        }
-        for t in &reset {
-            dag.set_status(t, TaskStatus::Pending);
-            self.db.set_task_status(&cp.idea_id, t, TaskStatus::Pending)?;
-        }
-        self.log(Level::Info, "checkpoint", format!("rewound {}/{} to step {} ({}); reset {} task(s)", cp.idea_id, cp.task_id, cp.step, cp.label, reset.len()));
-        self.emit(StudioEvent::Dag { idea: cp.idea_id.clone(), nodes: dag.nodes().cloned().collect() });
-        tokio::spawn(self.clone().execute(cp.idea_id));
         Ok(())
     }
 
