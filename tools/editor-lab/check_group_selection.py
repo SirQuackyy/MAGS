@@ -118,7 +118,7 @@ def verify_reads(before, steps, compare, after):
          "Wrong exact member, revision or hierarchy after the final Inspector click")
 
 
-def launch(app, out, root, env, read):
+def launch(app, out, root, env, read, light_edit=None):
     compare = None
     with (out / "input.log").open("x") as log, subprocess.Popen(
             [app], cwd=out, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -131,6 +131,8 @@ def launch(app, out, root, env, read):
                     continue
                 log.write(line.replace(str(root), "<Lab>").replace(str(out), "<evidence>"))
                 log.flush()
+                if light_edit is not None:
+                    light_edit.observe(line, read, child.pid, out)
                 if line.startswith("MAGS_GROUP_PREVIEW "):
                     need(compare is None, "Repeated preview")
                     print(f"Selection comparison visible in desktop PID {child.pid}", flush=True)
@@ -145,7 +147,7 @@ def launch(app, out, root, env, read):
     return compare
 
 
-def run(args):
+def run(args, light_edit=None):
     root = args.lab.resolve(strict=True)
     app = args.binary.resolve(strict=True)
     out = args.out.resolve()
@@ -193,11 +195,17 @@ def run(args):
                MAGS_DISABLE_STREAM="1", MAGS_GROUP_FIXTURE="pier-twins-v1", MAGS_GROUP_FIRST=first,
                MAGS_GROUP_SECOND=second, MAGS_GROUP_PID=str(args.pid), MAGS_GROUP_EPOCH=ping["epoch"],
                MAGS_GROUP_TREE=str(before["treeRevision"]), MAGS_GROUP_HOLD_MS=str(args.hold_ms))
+    extra = {}
+    if light_edit is not None:
+        light_edit.arm(root, before, args, env)
     try:
-        compare = launch(app, out, root, env, read)
+        compare = launch(app, out, root, env, read, light_edit)
         after = read("snapshot")
         (out / "after.json").write_text(json.dumps(after, indent=2))
-        steps, times = verify_trace((out / "input.log").read_text(), before, args.hold_ms)
+        trace = (out / "input.log").read_text()
+        if light_edit is not None:
+            trace, extra = light_edit.check(root, trace, before, args.hold_ms)
+        steps, times = verify_trace(trace, before, args.hold_ms)
         verify_reads(before, steps, compare, after)
     finally:
         final = fingerprint(root)
@@ -206,6 +214,7 @@ def run(args):
     result = dict(verified="live local", clicks=5, nativeStates=len(steps), receiptsMs=times,
                   filteredRange=True, toggles=["Ctrl", "Cmd"], exactTwin=2, mixed=["X", "Z"],
                   independentStatus=True, edits=0, saved=False, dirty=False, sourceUnchanged=True)
+    result.update(extra)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 
