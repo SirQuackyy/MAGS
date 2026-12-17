@@ -174,31 +174,28 @@ impl Owner {
     }
     fn owns(&self, app: &StudioApp, w: &Window, tab: Tab) -> Result<()> {
         let e = &app.editor;
-        ensure!(
-            app.backend.studio().is_none()
-                && app.editor_visible()
-                && app.tab == tab
-                && e.mode == Mode::Studio
-                && e.panel == Panel::Scene
-                && !e.connected
-                && e.peer.is_none()
-                && e.link.as_ref().is_some_and(|link| link.root == self.root)
-                && e.picture.is_none()
-                && e.still.is_none()
-                && e.cached.is_some()
-                && !e.dock.expanded
-                && !e.capture
-                && e.camera_drag.is_none()
-                && e.drag.is_none()
-                && e.windows.main == Some(self.window)
-                && w.window_handle() == self.window
-                && !self.lost.get()
-                && Arc::ptr_eq(&self.keys, &e.keys)
-                && self.keys.load(Ordering::Relaxed) == 0
-                && e.lab.as_ref() == Some(&self.root)
-                && clean(&self.root),
-            "owner, saved Scene or workspace changed"
-        );
+        ensure!(app.backend.studio().is_none(), "unexpected attached Studio");
+        ensure!(app.editor_visible(), "editor hidden");
+        ensure!(app.tab == tab, "active tool changed");
+        ensure!(e.mode == Mode::Studio, "layout mode changed");
+        ensure!(e.panel == Panel::Scene, "Scene panel changed");
+        ensure!(!e.connected, "unexpected connection");
+        ensure!(e.peer.is_none(), "unexpected peer");
+        ensure!(e.link.as_ref().is_some_and(|link| link.root == self.root), "linked project changed");
+        ensure!(e.picture.is_none(), "live picture replaced the fixture");
+        ensure!(e.still.is_none(), "still request active");
+        ensure!(e.cached.is_some(), "saved Scene missing");
+        ensure!(!e.dock.expanded, "unexpected expanded dock");
+        ensure!(!e.capture, "Game input captured");
+        ensure!(e.camera_drag.is_none(), "camera drag active");
+        ensure!(e.drag.is_none(), "object drag active");
+        ensure!(e.windows.main == Some(self.window), "main window replaced");
+        ensure!(w.window_handle() == self.window, "secondary window received event");
+        ensure!(!self.lost.get(), "window deactivated");
+        ensure!(Arc::ptr_eq(&self.keys, &e.keys), "navigation owner replaced");
+        ensure!(self.keys.load(Ordering::Relaxed) == 0, "movement key still active");
+        ensure!(e.lab.as_ref() == Some(&self.root), "fixture owner changed");
+        ensure!(clean(&self.root), "workspace marker or preferences changed");
         Ok(())
     }
 
