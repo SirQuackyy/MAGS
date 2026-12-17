@@ -190,7 +190,11 @@ final class WorkspaceUITests:XCTestCase {
         button("Changes").tap()
         XCTAssertTrue(app.staticTexts["Required checks"].waitForExistence(timeout:15))
         shot("Merge review")
-        button("merge.file.Assets/UI/Salvage/PickupLabel.cs").tap()
+        let file=app.buttons["merge.file.Assets/UI/Salvage/PickupLabel.cs"].firstMatch
+        let review=app.collectionViews.firstMatch
+        for _ in 0..<4 where !file.exists || !file.isHittable {review.swipeUp()}
+        XCTAssertTrue(file.exists && file.isHittable,"Expected the verified file in the scrollable changes list")
+        file.tap()
         _=button("Wrap lines")
         button("Wrap lines").tap()
         button("Wrap lines").tap()
