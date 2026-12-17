@@ -40,6 +40,206 @@ fn revision(c: &Connection, idea: &str) -> rusqlite::Result<String> {
 fn activity_digest(state:&str, stamp:&str, version:&str) -> String {
     Sha256::digest(format!("{state}\n{stamp}\n{version}").as_bytes()).iter().map(|v|format!("{v:02x}")).collect()
 }
+
+// A phone can send a hold for the exact state just before an authorized
+// start. Keep only a contiguous suffix of starts which are *still running*.
+// The durable per-grant receipt is independent of this bounded, disposable
+// history. Losing any evidence removes the exception, never the normal CAS.
+const MAX_STARTS: usize = 64;
+const BINDING: &str = "mags-authorized-dispatch-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    before: String,
+    task: String,
+    nonce: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Starts {
+    scope: String,
+    cursor: i64,
+    after: String,
+    starts: Vec<Start>,
+}
+
+fn start_key(idea: &str) -> String {
+    format!("dispatch-holds-v1:{idea}")
+}
+
+fn used(nonce: &str) -> String {
+    format!("dispatch-used-v1:{nonce}")
+}
+
+fn digest(value: impl Serialize) -> Result<String> {
+    Ok(Sha256::digest(serde_json::to_vec(&value)?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+impl Starts {
+    // Shape rotates on graph edits, cursor advances on status/attempt ABA.
+    // The scheduler's global policy still fences new claims. After a claim,
+    // scoped triggers invalidate its bridge on that workflow's owner, gate,
+    // plan or hold edits without invalidating unrelated workflows.
+    fn scope(c: &Connection, idea: &str) -> Result<Option<(String, i64)>> {
+        let row = c
+            .query_row(
+                "SELECT v.shape,v.cursor,p.schema_version,i.seq,i.created_ms,i.blueprint,m.value
+             FROM scheduler_versions v JOIN ideas i ON i.id=v.idea
+             JOIN pragma_schema_version p
+             JOIN meta m ON m.key=?2
+             WHERE v.idea=?1 AND i.gate='approved' AND length(m.value)>0
+               AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN (
+                   'mags-cancelled:'||?1,'mags-deleted:'||?1,'discarded:'||?1))",
+                params![idea, BINDING],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(1)?,
+                        (
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                            r.get::<_, String>(6)?,
+                        ),
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(cursor, generation)| Ok((digest((idea, generation))?, cursor)))
+            .transpose()
+    }
+
+    fn live(&self, c: &Connection, idea: &str) -> Result<bool> {
+        let Some(last) = self.starts.last() else {
+            return Ok(false);
+        };
+        if self.starts.len() > MAX_STARTS || self.cursor < self.starts.len() as i64 {
+            return Ok(false);
+        }
+        let Some((scope, cursor)) = Self::scope(c, idea)? else {
+            return Ok(false);
+        };
+        if self.scope != scope || self.cursor != cursor {
+            return Ok(false);
+        }
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='mags-control:'||?1 AND value=?2)",
+            params![idea, last.nonce],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let mut proof = c.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM scheduler_delta d
+             JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task
+             JOIN meta m ON m.key=?4 AND m.value=?5
+             WHERE d.idea=?1 AND d.cursor=?2 AND d.task=?3
+               AND d.status='running' AND t.status='running' AND d.attempts=t.attempts)",
+        )?;
+        let mut unique = std::collections::BTreeSet::new();
+        for (offset, start) in self.starts.iter().rev().enumerate() {
+            let position = cursor - offset as i64;
+            if !unique.insert(&start.task)
+                || !proof.query_row(
+                    params![
+                        idea,
+                        position,
+                        start.task,
+                        used(&start.nonce),
+                        digest((&scope, position, start))?
+                    ],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn load(c: &Connection, idea: &str, current: Option<&str>) -> Result<Option<Self>> {
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1 AND length(CAST(value AS BLOB))<=65536",
+                [start_key(idea)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(history) = raw.and_then(|s| serde_json::from_str::<Self>(&s).ok()) else {
+            return Ok(None);
+        };
+        let matches = match current {
+            Some(stamp) => history.after == stamp,
+            None => history.after == revision(c, idea)?,
+        };
+        Ok((matches && history.live(c, idea)?).then_some(history))
+    }
+
+    fn save(&mut self, c: &Connection, idea: &str) -> Result<()> {
+        self.after = revision(c, idea)?;
+        c.execute(
+            "INSERT OR REPLACE INTO meta VALUES(?1,?2)",
+            params![start_key(idea), serde_json::to_string(self)?],
+        )?;
+        Ok(())
+    }
+
+    fn covers(&self, c: &Connection, idea: &str, before: &str, task: Option<&str>) -> Result<bool> {
+        let Some(offset) = self.starts.iter().position(|s| s.before == before) else {
+            return Ok(false);
+        };
+        let Some(id) = task else { return Ok(true) };
+        if self.starts[offset..].iter().any(|s| s.task == id) {
+            return Ok(true);
+        }
+        // If only its siblings started, the uninterrupted cursor proof
+        // establishes that this pending task is still the one displayed.
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2
+               AND status IN ('pending','ready'))",
+            params![idea, id],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+// Recording a running worker's thread also updates the time in the legacy
+// phone stamp. Carry a verified history over exactly this bookkeeping write
+// inside the same transaction. Never restamp an already stale history.
+pub(super) fn record_thread(
+    conn: &mut Connection,
+    idea: &str,
+    task: &str,
+    update: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let prior = has(&tx, &start_key(idea))?;
+    let history = if prior {
+        Starts::load(&tx, idea, None)?
+    } else {
+        None
+    };
+    update(&tx)?;
+    if let Some(mut h) = history.filter(|h| h.starts.iter().any(|s| s.task == task)) {
+        if h.live(&tx, idea)? {
+            h.save(&tx, idea)?;
+            return Ok(tx.commit()?);
+        }
+    }
+    if prior {
+        // Once broken, no timestamp rollback can resurrect this chain.
+        tx.execute("DELETE FROM meta WHERE key=?", [start_key(idea)])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn park(c: &Connection, idea: &str, id: &str) -> rusqlite::Result<()> {
     let n=c.execute("UPDATE tasks SET status='paused',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('ready','pending','running')",params![idea,id,now_ms()])?;
     if n > 0 {
@@ -67,8 +267,20 @@ impl Db {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let flag = key(idea, task);
         if let Some((ticket, digest)) = request {
-            if has(&tx, ticket)? || revision(&tx, idea)? != digest {
+            if has(&tx, ticket)? {
                 return Ok(None);
+            }
+            let current = revision(&tx, idea)?;
+            if current != digest {
+                if !pause {
+                    return Ok(None);
+                }
+                let Some(starts) = Starts::load(&tx, idea, Some(&current))? else {
+                    return Ok(None);
+                };
+                if !starts.covers(&tx, idea, digest, task)? {
+                    return Ok(None);
+                }
             }
         }
         if has(&tx, &flag)? == pause
@@ -127,6 +339,7 @@ impl Db {
                 tx.execute("DELETE FROM meta WHERE key=?", [mine])?;
             }
         }
+        tx.execute("DELETE FROM meta WHERE key=?", [start_key(idea)])?;
         let stamp = uuid::Uuid::new_v4().to_string();
         tx.execute(
             "INSERT OR REPLACE INTO meta VALUES(?,?)",
@@ -154,16 +367,128 @@ impl Db {
         self.claim_checked(idea,id,version,true)
     }
 
-    fn claim_checked(&self, idea: &str, id: &str, version: &scheduler::Version, approved: bool) -> Result<bool> {
+    fn claim_checked(
+        &self,
+        idea: &str,
+        id: &str,
+        version: &scheduler::Version,
+        approved: bool,
+    ) -> Result<bool> {
+        self.try_admit(|c| Self::claim_row(c, idea, id, version, approved, None))
+    }
+
+    pub(crate) fn dispatch_stamp(&self, idea: &str) -> Result<String> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let stamp = revision(&tx, idea)?;
+            tx.commit()?;
+            Ok(stamp)
+        })
+    }
+
+    /// Consume an authorized dispatch exactly once, in the same transaction
+    /// as the ordinary eligibility CAS. The deadline check must be local.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_authorized(
+        &self,
+        idea: &str,
+        id: &str,
+        version: &scheduler::Version,
+        stamp: &str,
+        nonce: &str,
+        expected_binding: &str,
+        expected_attempt: u32,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        if expected_binding.is_empty()
+            || !uuid::Uuid::parse_str(nonce).is_ok_and(|u| !u.is_nil() && u.to_string() == nonce)
+        {
+            return Ok(false);
+        }
+        self.try_admit(|c| {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if has(&tx, &used(nonce))? || revision(&tx, idea)? != stamp
+                || !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND attempts=?3)",
+                    params![idea, id, expected_attempt], |r| r.get::<_, bool>(0),
+                )? {
+                return Ok(false);
+            }
+            let prior = Starts::load(&tx, idea, Some(stamp))?;
+            if !Self::claim_row(&tx, idea, id, version, true, Some(expected_binding))? {
+                return Ok(false);
+            }
+            let Some((scope, cursor)) = Starts::scope(&tx, idea)? else { return Ok(false) };
+            if version.cursor.checked_add(1) != Some(cursor) {
+                return Ok(false);
+            }
+            let mut starts = prior.map_or_else(Vec::new, |h| h.starts);
+            if starts.len() == MAX_STARTS {
+                starts.remove(0);
+            }
+            let start = Start { before: stamp.into(), task: id.into(), nonce: nonce.into() };
+            tx.execute(
+                "INSERT INTO meta VALUES(?1,?2)",
+                params![used(nonce), digest((&scope, cursor, &start))?],
+            )?;
+            // Make a subsequent retry a different generation even if the
+            // clock repeats and all visible task fields return to old values.
+            tx.execute(
+                "INSERT OR REPLACE INTO meta VALUES(?1,?2)",
+                params![format!("mags-control:{idea}"), nonce],
+            )?;
+            starts.push(start);
+            let mut history = Starts { scope, cursor, after: String::new(), starts };
+            if !history.live(&tx, idea)? {
+                return Ok(false);
+            }
+            history.save(&tx, idea)?;
+            if !fresh() {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    fn try_admit(&self, attempt: impl FnOnce(&mut Connection) -> Result<bool>) -> Result<bool> {
         // Admission is optional work. Back off immediately if the writer is
         // busy rather than delaying a cancellation or checkpoint behind it.
-        let Some(c)=self.conn.try_lock() else { return Ok(false) };
+        let Some(mut c) = self.conn.try_lock() else {
+            return Ok(false);
+        };
         c.busy_timeout(std::time::Duration::ZERO)?;
-        let result=c.execute("UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')
+        let result = attempt(&mut c);
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        match result {
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<rusqlite::Error>()
+                        .and_then(|e| e.sqlite_error_code()),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                Ok(false)
+            }
+            other => other,
+        }
+    }
+
+    fn claim_row(
+        c: &Connection,
+        idea: &str,
+        id: &str,
+        version: &scheduler::Version,
+        approved: bool,
+        binding: Option<&str>,
+    ) -> Result<bool> {
+        let changed = c.execute("UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')
             AND EXISTS (SELECT 1 FROM scheduler_versions WHERE idea=?1 AND shape=?6 AND cursor=?7)
             AND (SELECT policy FROM scheduler_epoch WHERE singleton=1)=?8
             AND (SELECT schema_version FROM pragma_schema_version)=?9
             AND (?10=0 OR EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved'))
+            AND ((?11 IS NULL AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?12))
+              OR EXISTS(SELECT 1 FROM meta WHERE key=?12 AND value=?11))
             AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?4,?5,'mags-cancelled:'||?1,'mags-deleted:'||?1,
                 'mags-drain:'||?1||'/'||?2,'discarded:'||?1,'service-drain-v2'))
             AND NOT EXISTS (SELECT 1 FROM resource_wait WHERE idea_id=?1 AND task_id=?2 AND ready_ms>?3)
@@ -171,12 +496,8 @@ impl Db {
             AND (thread_id IS NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task-tree:'||?1||':'||?2)
                 OR NOT EXISTS (SELECT 1 FROM tasks peer WHERE peer.idea_id=?1 AND peer.status='running' AND peer.role=tasks.role AND peer.thread_id IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task-tree:'||?1||':'||peer.task_id)))",
-            params![idea,id,now_ms(),key(idea,None),key(idea,Some(id)),version.shape,version.cursor,version.policy,version.schema,approved]);
-        c.busy_timeout(std::time::Duration::from_secs(10))?;
-        match result {
-            Err(e) if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => Ok(false),
-            r => Ok(r? == 1),
-        }
+            params![idea,id,now_ms(),key(idea,None),key(idea,Some(id)),version.shape,version.cursor,version.policy,version.schema,approved,binding,BINDING])?;
+        Ok(changed == 1)
     }
 
     /// Settle an interrupted worker once, including a quit during Pause or
@@ -209,6 +530,10 @@ impl Db {
             )?;
         }
         tx.execute("DELETE FROM meta WHERE key=?", [drain])?;
+        if (status != "running" || requested || restart)
+            && has(&tx, &start_key(idea))? && Starts::load(&tx, idea, None)?.is_none() {
+            tx.execute("DELETE FROM meta WHERE key=?", [start_key(idea)])?;
+        }
         tx.commit()?;
         Ok(requested || status != "running")
     }
@@ -276,6 +601,7 @@ impl Db {
             }
         }
         tx.execute("UPDATE review_items SET status='superseded',decided_ms=? WHERE idea_id=? AND status IN ('pending','sent-back')",params![now_ms(),idea])?;
+        tx.execute("DELETE FROM meta WHERE key=?", [start_key(idea)])?;
         tx.execute(
             "INSERT INTO meta VALUES(?,'1')",
             [if remove { deleted } else { cancelled }],
@@ -327,6 +653,335 @@ mod tests {
             .0
             .status
     }
+
+    const OWNER: &str = "owner/project";
+    fn authorized_start(db: &Db, idea: &str, task: &str, nonce: &str) -> Result<bool> {
+        db.reserve_authorized(
+            idea,
+            task,
+            &db.scheduler_view(idea)?.version,
+            &db.dispatch_stamp(idea)?,
+            nonce,
+            OWNER,
+            0,
+            || true,
+        )
+    }
+
+    #[test]
+    fn authorized_dispatch_is_atomic_and_never_reuses_a_receipt() -> Result<()> {
+        let (_dir, db, id) = fixture();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let version = db.scheduler_view(&id)?.version;
+        let before = db.dispatch_stamp(&id)?;
+        assert_eq!(db.account_activity()?[0]["stamp"], before);
+        assert!(!authorized_start(&db, &id, "t1", &nonce)?);
+        db.meta_set(BINDING, OWNER)?;
+        assert!(!db.reserve_version(&id, "t1", &version)?);
+        assert!(!db.reserve_authorized(&id, "t1", &version, &before, &nonce, OWNER, 1, || true)?);
+        for (stamp, binding, fresh) in [
+            ("stale", OWNER, true),
+            (before.as_str(), "other/project", true),
+            (before.as_str(), OWNER, false),
+        ] {
+            assert!(!db.reserve_authorized(
+                &id,
+                "t1",
+                &version,
+                stamp,
+                &nonce,
+                binding,
+                0,
+                || fresh
+            )?);
+            assert_eq!(status(&db, &id, "t1"), TaskStatus::Pending);
+            assert_eq!(db.dispatch_stamp(&id)?, before);
+            assert!(db.meta_get(&used(&nonce))?.is_none());
+            assert!(db.meta_get(&start_key(&id))?.is_none());
+        }
+        assert!(!authorized_start(&db, &id, "t1", "invalid")?);
+        assert!(authorized_start(&db, &id, "t1", &nonce)?);
+        assert_ne!(before, db.dispatch_stamp(&id)?);
+        assert!(!authorized_start(&db, &id, "t2", &nonce)?);
+        db.settle_pause(&id, "t1", true)?;
+        assert_eq!(status(&db, &id, "t1"), TaskStatus::Pending);
+        let reopened = Db::open(db.path())?;
+        assert!(!authorized_start(&reopened, &id, "t1", &nonce)?);
+        assert!(reopened.meta_get(&used(&nonce))?.is_some());
+        assert!(reopened.meta_get(&start_key(&id))?.is_none());
+        assert_eq!(status(&reopened, &id, "t0"), TaskStatus::Done);
+        Ok(())
+    }
+
+    #[test]
+    fn holds_cross_only_proven_parallel_starts_and_thread_bookkeeping() -> Result<()> {
+        for target in [None, Some("t1"), Some("t2")] {
+            let (_dir, db, id) = fixture();
+            let companion = Db::open(db.path())?;
+            db.meta_set(BINDING, OWNER)?;
+            let original = companion.dispatch_stamp(&id)?;
+            assert!(authorized_start(
+                &db,
+                &id,
+                "t1",
+                &uuid::Uuid::new_v4().to_string()
+            )?);
+            db.set_task_thread(&id, "t1", "session-1", None)?;
+            let intermediate = db.dispatch_stamp(&id)?;
+            assert!(companion
+                .change_pause(&id, Some("unknown"), true, Some(("missing", &original)))?
+                .is_none());
+            assert!(authorized_start(
+                &db,
+                &id,
+                "t2",
+                &uuid::Uuid::new_v4().to_string()
+            )?);
+            db.set_task_thread(&id, "t2", "session-2", Some("turn"))?;
+            db.set_task_thread(&id, "t1", "session-1", Some("turn-2"))?;
+            assert!(companion
+                .change_pause(&id, Some("t1"), true, Some(("older-start", &intermediate)))?
+                .is_none());
+            assert!(companion
+                .end_workflow(&id, false, Some(("cancel", &original)))?
+                .is_none());
+            assert!(companion
+                .end_workflow(&id, true, Some(("delete", &original)))?
+                .is_none());
+            let request = Some(("phone-hold", original.as_str()));
+            let mut drain = companion.change_pause(&id, target, true, request)?.unwrap();
+            drain.sort();
+            assert_eq!(drain, target.map_or(vec!["t1", "t2"], |t| vec![t]));
+            assert!(companion
+                .change_pause(&id, target, true, request)?
+                .is_none());
+            assert_eq!(db.meta_get("phone-hold")?.as_deref(), Some("started"));
+            assert!(db.meta_get(&start_key(&id))?.is_none());
+            assert!(companion
+                .change_pause(&id, target, false, Some(("resume", &original)))?
+                .is_none());
+            for task in ["t1", "t2"] {
+                let paused = target.is_none() || target == Some(task);
+                assert_eq!(db.settle_pause(&id, task, false)?, paused);
+                assert_eq!(
+                    status(&db, &id, task),
+                    if paused {
+                        TaskStatus::Paused
+                    } else {
+                        TaskStatus::Running
+                    }
+                );
+            }
+            assert_eq!(status(&db, &id, "t0"), TaskStatus::Done);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_sibling_hold_survives_an_unrelated_workflow_policy_change() -> Result<()> {
+        let (_dir, db, id) = fixture();
+        let other = db.create_idea("Other", "test", "feature", None)?;
+        db.set_gate(&other, GateState::Approved)?;
+        let tasks: Vec<_> = db.tasks(&id)?.into_iter().map(|row| row.0).collect();
+        db.upsert_tasks(&other, &tasks)?;
+        db.meta_set(BINDING, OWNER)?;
+        let shown = db.dispatch_stamp(&id)?;
+        assert!(authorized_start(
+            &db,
+            &id,
+            "t1",
+            &uuid::Uuid::new_v4().to_string()
+        )?);
+        let pending = db.scheduler_view(&id)?.version;
+        let after = db.dispatch_stamp(&id)?;
+        assert!(db.change_pause(&other, None, true, None)?.is_some());
+        db.meta_set(&format!("output-v1:{other}:t0"), "published")?;
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO decision_v2 VALUES(?1,'t2','v1','requested','approved',1)",
+                [&other],
+            )
+        })?;
+        assert_ne!(pending.policy, db.scheduler_view(&id)?.version.policy);
+        // Global admission stays fenced even though only the other workflow
+        // changed. Only the original phone hold can cross the proven start.
+        assert!(!db.reserve_authorized(
+            &id,
+            "t2",
+            &pending,
+            &after,
+            &uuid::Uuid::new_v4().to_string(),
+            OWNER,
+            0,
+            || true
+        )?);
+        assert_eq!(
+            db.change_pause(&id, Some("t2"), true, Some(("hold", &shown)))?,
+            Some(vec![])
+        );
+        assert_eq!(status(&db, &id, "t2"), TaskStatus::Paused);
+        assert_eq!(status(&db, &id, "t1"), TaskStatus::Running);
+        assert!(!authorized_start(
+            &db,
+            &id,
+            "t2",
+            &uuid::Uuid::new_v4().to_string()
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_hold_guards_reinstall_and_reject_local_policy_aba() -> Result<()> {
+        let (_dir, db, id) = fixture();
+        db.with(|c| {
+            c.execute_batch(
+                "DROP TRIGGER dispatch_hold_meta_insert;
+            DROP TRIGGER dispatch_hold_owner_documents_v2_delete;",
+            )
+        })?;
+        let db = Db::open(db.path())?;
+        db.meta_set(BINDING, OWNER)?;
+        for event in ["plan", "output", "cross-input", "pause", "owner", "binding"] {
+            let before = db.dispatch_stamp(&id)?;
+            let nonce = uuid::Uuid::new_v4().to_string();
+            assert!(authorized_start(&db, &id, "t1", &nonce)?);
+            let after = db.dispatch_stamp(&id)?;
+            match event {
+                "binding" => {
+                    db.meta_delete(BINDING)?;
+                    db.meta_set(BINDING, OWNER)?;
+                }
+                "owner" => {
+                    db.with(|c| c.execute(
+                        "INSERT INTO owner_documents_v2 VALUES(?1,'t1','v1','ref','body','owner',NULL)", [&id],
+                    ))?;
+                    db.with(|c| c.execute("DELETE FROM owner_documents_v2 WHERE idea=?1", [&id]))?;
+                }
+                _ => {
+                    let key = match event {
+                        "plan" => format!("plan-v1:{id}"),
+                        "output" => format!("output-v1:{id}:t1"),
+                        "cross-input" => format!("cross-input-v1:{id}/t2"),
+                        _ => format!("mags-pause:{id}/t2"),
+                    };
+                    db.meta_set(&key, "intervention")?;
+                    db.meta_delete(&key)?;
+                }
+            }
+            assert_eq!(db.dispatch_stamp(&id)?, after);
+            assert!(db.meta_get(&start_key(&id))?.is_none(), "{event}");
+            assert!(db.meta_get(&used(&nonce))?.is_some(), "{event}");
+            assert!(
+                db.change_pause(&id, Some("t2"), true, Some(("hold", &before)))?
+                    .is_none(),
+                "{event}"
+            );
+            db.settle_pause(&id, "t1", true)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn holds_refuse_aba_unproven_starts_owner_changes_and_damaged_history() -> Result<()> {
+        for event in [
+            "status",
+            "attempt",
+            "graph",
+            "gate",
+            "control",
+            "receipt",
+            "binding",
+            "delta",
+            "history",
+            "completion",
+        ] {
+            let (_dir, db, id) = fixture();
+            db.meta_set(BINDING, OWNER)?;
+            let before = db.dispatch_stamp(&id)?;
+            let nonce = uuid::Uuid::new_v4().to_string();
+            assert!(authorized_start(&db, &id, "t1", &nonce)?);
+            let started = db.dispatch_stamp(&id)?;
+            match event {
+                "status" | "attempt" | "graph" | "gate" => {
+                    // Preserve every field in the phone stamp, including ms.
+                    let (table, field, changed, restored) = match event {
+                        "status" => ("tasks", "status", "'pending'", "'running'"),
+                        "attempt" => ("tasks", "attempts", "attempts+1", "attempts-1"),
+                        "graph" => (
+                            "tasks",
+                            "title",
+                            "title||'x'",
+                            "substr(title,1,length(title)-1)",
+                        ),
+                        _ => ("ideas", "gate", "'rejected'", "'approved'"),
+                    };
+                    let target = if table == "tasks" {
+                        "idea_id=?1 AND task_id='t1'"
+                    } else {
+                        "id=?1"
+                    };
+                    for expr in [changed, restored] {
+                        db.with(|c| {
+                            c.execute(
+                                &format!("UPDATE {table} SET {field}={expr} WHERE {target}"),
+                                [&id],
+                            )
+                        })?;
+                    }
+                    assert_eq!(db.dispatch_stamp(&id)?, started);
+                }
+                "control" => db.meta_set(&format!("mags-control:{id}"), "replaced")?,
+                "receipt" => db.meta_delete(&used(&nonce))?,
+                "binding" => db.meta_set(BINDING, "other/project")?,
+                "delta" => {
+                    db.with(|c| c.execute("DELETE FROM scheduler_delta WHERE idea=?", [&id]))?;
+                }
+                "history" => db.meta_set(&start_key(&id), "{bad json")?,
+                "completion" => db.finish_task(&id, "t1", TaskStatus::Done, "saved")?,
+                _ => unreachable!(),
+            }
+            // A later thread write must not make a previously invalid proof live.
+            db.set_task_thread(&id, "t1", "late-thread", None)?;
+            assert!(
+                db.change_pause(&id, None, true, Some(("hold", &before)))?
+                    .is_none(),
+                "{event}"
+            );
+            assert!(!db.manually_paused(&id, None)?);
+            assert_eq!(status(&db, &id, "t0"), TaskStatus::Done);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_phone_hold_before_start_invalidates_both_the_grant_and_stale_resume() -> Result<()> {
+        let (_dir, db, id) = fixture();
+        db.meta_set(BINDING, OWNER)?;
+        let version = db.scheduler_view(&id)?.version;
+        let stamp = db.dispatch_stamp(&id)?;
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let claim =
+            || db.reserve_authorized(&id, "t1", &version, &stamp, &nonce, OWNER, 0, || true);
+        assert_eq!(
+            db.change_pause(&id, Some("t1"), true, Some(("hold", &stamp)))?,
+            Some(vec![])
+        );
+        assert!(!claim()?);
+        assert!(db
+            .change_pause(&id, Some("t1"), false, Some(("resume", &stamp)))?
+            .is_none());
+        assert!(authorized_start(
+            &db,
+            &id,
+            "t2",
+            &uuid::Uuid::new_v4().to_string()
+        )?);
+        assert!(db.change_pause(&id, Some("t1"), false, None)?.is_some());
+        assert!(!claim()?);
+        assert!(db.meta_get(&used(&nonce))?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn account_activity_retains_oldest_running_and_exact_pause_digests() {
         let (_dir,db,id)=fixture();

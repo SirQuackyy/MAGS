@@ -49,6 +49,7 @@ impl Studio {
         let mut eligible = Vec::new();
         let ready: HashSet<&str> = ready.iter().map(String::as_str).collect();
         let session_ready = self.session_ready();
+        let (dispatch_hold, task_holds) = self.dispatch_holds(idea);
         let storage_low = self.storage_low.load(std::sync::atomic::Ordering::Acquire);
         let gate_open = matches!(self.gate.status(),crate::resilience::GateStatus::Open);
         let capacity_waiting = self.capacity_waiting();
@@ -73,6 +74,8 @@ impl Studio {
                 "Waiting for budget approval".into()
             } else if storage_low {
                 "Low disk space · free at least 2 GiB for checkpoints".into()
+            } else if let Some(hold) = dispatch_hold {
+                hold.into()
             } else if !session_ready {
                 "Waiting for desktop reconnection".into()
             } else if view.held {
@@ -89,6 +92,8 @@ impl Studio {
                 "Agent capacity recovering · automatic retry".into()
             } else if !ready.contains(n.id.as_str()) {
                 "Waiting for the previous checkpoint to finish".into()
+            } else if let Some(reason) = task_holds.get(&n.id) {
+                (*reason).into()
             } else if let Some((r, at)) = view.waits.get(&n.id) {
                 if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
                     format!("Waiting for {r} · automatic retry")

@@ -7,6 +7,9 @@ mod pickup;
 #[path = "sync_health.rs"]
 mod sync_health;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
+#[path = "task_admission.rs"]
+mod task_admission;
+#[cfg(any(target_os="macos",target_os="linux",windows))]
 #[path = "merge_wire.rs"]
 mod merge_wire;
 #[cfg(all(test,any(target_os="macos",target_os="linux",windows)))]
@@ -42,6 +45,8 @@ struct Connection {
     owner_epoch: u64,
     probe: Option<uuid::Uuid>,
     adapter_id: Option<uuid::Uuid>,
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
+    admission: task_admission::Admission,
     last_tick: Option<std::time::SystemTime>,
     #[cfg(any(target_os="macos",target_os="linux",windows))]
     companion_open: bool,
@@ -574,15 +579,26 @@ impl StudioApp {
                         if linked || bound.is_none(){
                             let caption=if linked{"Disconnect folder".to_string()}else{format!("Sync workflows from {}",root.file_name().unwrap_or_default().to_string_lossy())};
                             row=row.child(button(("account-bind",i as u64),caption,if linked{MUTED}else{ACCENT}).on_click(cx.listener(move |this,_,_,cx|{
-                                if this.settings.account_busy || this.settings.account.owner!=owner || this.settings.account.selected.as_ref()!=Some(&id) || !this.backend.studio().is_some_and(|s|s.paths.root==root){return}
-                                let result=if linked{account::unbind(&root,&owner,&id)}else{account::bind(&root,&owner,&id)};
+                                if this.settings.account_busy || this.settings.account.owner!=owner || this.settings.account.selected.as_ref()!=Some(&id){return}
+                                let Some(engine)=this.backend.studio().filter(|s|s.paths.root==root) else {return};
+                                // Serialize the explicit binding change with the last authenticated
+                                // inspection. A reply from an old probe must not re-enroll this folder.
+                                let mut map=this.settings.connections.lock().unwrap();
+                                let result=if linked {
+                                    engine.unlink_dispatch_authorizer(&owner,&id)
+                                } else {
+                                    engine.set_session_ready(false);
+                                    let saved=account::bind(&root,&owner,&id);
+                                    if saved.is_err() && !account::has_binding(&root) && !engine.requires_dispatch_authorizer(){
+                                        engine.use_local_session();
+                                    }
+                                    saved
+                                };
+                                if result.is_ok(){map.remove(&root);}
+                                drop(map);
                                 if result.is_ok(){
                                     this.backend.cancel_restore();
                                     this.settings.resume.cancel();
-                                    this.settings.connections.lock().unwrap().remove(&root);
-                                    if let Some(engine)=this.backend.engines.get(&root){
-                                        if linked {engine.use_local_session();} else {engine.set_session_ready(false);}
-                                    }
                                 }
                                 this.settings.account_note=if result.is_err(){"Could not change this folder connection. Refresh first."}else if linked{"Disconnected. Local files are unchanged."}else{"Connecting your workflow history…"}.into();
                                 cx.notify()
@@ -1044,33 +1060,44 @@ impl SessionHost {
     }
     pub(crate) fn tick(&self,root:&std::path::Path){
         let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
+        let mut map=self.connections.lock().unwrap();
         let Some(identity)=account::binding(root) else {
-            if account::has_binding(root) || self.connections.lock().unwrap().remove(root).is_some() {
+            let removed = map.remove(root);
+            if account::has_binding(root) || removed.is_some() || studio.requires_dispatch_authorizer() {
                 // A missing binding file is not permission to fall back to
                 // offline execution. Explicit disconnect resets local policy.
                 studio.set_session_ready(false);
+                #[cfg(any(target_os="macos",target_os="linux",windows))]
+                if let Some(mut old)=removed {old.admission.ended(&studio);}
             }
             return
         };
         let now=std::time::SystemTime::now();
         let epoch=account::epoch();
-        let mut map=self.connections.lock().unwrap();
         let view=map.entry(root.to_owned()).or_default();
         let reset=view.owner.as_ref()!=Some(&identity) || view.owner_epoch!=epoch
             || view.last_tick.is_some_and(|stamp|crate::worker::needs_recheck(stamp,now));
         if reset {
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            view.admission.ended(&studio);
             *view=Connection{owner:Some(identity.clone()),owner_epoch:epoch,..Default::default()};
             studio.set_session_ready(false);
         }
         view.last_tick=Some(now);
+        #[cfg(any(target_os="macos",target_os="linux",windows))]
+        view.admission.expire(&studio);
         if view.disconnected || studio_core::config::account_migration_held(root) {
             studio.set_session_ready(false);
             view.connected=false;
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            view.admission.observed(&studio,None);
             return;
         }
         if view.verification.is_some_and(|t|!now.duration_since(t).is_ok_and(|d|d<std::time::Duration::from_secs(90))) {
             studio.set_session_ready(false);
             view.connected=false;
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            view.admission.observed(&studio,None);
         }
         let start=!view.watch_open && !view.retry_at.is_some_and(|t|t>now);
         let probe=uuid::Uuid::new_v4();
@@ -1083,14 +1110,27 @@ impl SessionHost {
         let state=self.connections.clone();
         let handle=self.backend.rt.handle().clone();
         self.backend.rt.spawn_blocking(move||{
-            let ok=account::sync(studio.clone(),handle).is_ok()
-                && account::epoch()==epoch && account::binding(&path).as_ref()==Some(&identity)
+            let current=||account::epoch()==epoch && account::binding(&path).as_ref()==Some(&identity)
                 && !studio_core::config::account_migration_held(&path) && !studio.draining();
+            let ok=account::sync(studio.clone(),handle, |inspection,proof| {
+                let mut map=state.lock().unwrap();
+                anyhow::ensure!(current(), "Project session changed");
+                let Some(v)=map.get_mut(&path).filter(|v|v.probe==Some(probe)
+                    && v.owner_epoch==epoch && v.owner.as_ref()==Some(&identity) && !v.disconnected)
+                    else {anyhow::bail!("Account inspection superseded")};
+                let ready=account::task_authority(inspection,studio.requires_dispatch_authorizer(),
+                    ||studio.enroll_dispatch_authorizer(&identity.0,&identity.1))?;
+                #[cfg(any(target_os="macos",target_os="linux",windows))]
+                v.admission.observed(&studio,proof.filter(|_|ready));
+                Ok(())
+            }).is_ok() && current();
             if let Some(v)=state.lock().unwrap().get_mut(&path).filter(|v|v.probe==Some(probe)
                 && v.owner_epoch==epoch && v.owner.as_ref()==Some(&identity)){
                 v.watch_open=false;
                 v.connected=ok && !v.disconnected;
                 let now=std::time::SystemTime::now();
+                #[cfg(any(target_os="macos",target_os="linux",windows))]
+                if !v.connected {v.admission.observed(&studio,None);}
                 studio.set_session_ready(v.connected);
                 if v.connected {
                     v.verification=Some(now);v.failures=0;
@@ -1146,6 +1186,9 @@ impl SessionHost {
                     .env("MAGS_ELEVEN_V4","1").env("MAGS_COMPOSER_V2","1")
                     .env("MAGS_DEVLOG_V1","1").env("MAGS_PAUSE_V1","1").env("MAGS_STEP_CONTRACT_V1","1").env("MAGS_HANDOFF_V1","1")
                     .env("MAGS_DESKTOP_REVIEW_V2","1").env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1")
+                    // Advertise support so late enrollment needs no process
+                    // restart. Only the service inspection can opt in.
+                    .env("MAGS_TASK_ADMIT_V1","1")
                     .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
                 let mut watching=false;
                 let mut review_pipe=child.stdin.take();
@@ -1162,6 +1205,14 @@ impl SessionHost {
                         && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
+                    if line.starts_with("MAGS_TASK_OWNER") {
+                        let mut map=state.lock().unwrap();
+                        let Some(view)=map.get_mut(&root).filter(|v|v.owns_adapter(adapter_id,epoch,&expected))
+                            else {return Ok(())};
+                        anyhow::ensure!(view.admission.pulse(&studio,&state,adapter_id,&expected,epoch,&line),
+                            "Desktop writer changed");
+                        continue;
+                    }
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){
                         anyhow::ensure!(nonce.len()==36&&nonce.bytes().all(|v|v.is_ascii_hexdigit()||v==b'-'));
                         let key=expected.clone();
@@ -1333,10 +1384,17 @@ impl SessionHost {
                     }
                 }
 
-                anyhow::ensure!(child.wait().await?.success());
+                // EOF ends writer confirmation immediately, even if a helper
+                // is still waiting for input or a network callback to finish.
+                if let Some(v)=state.lock().unwrap().get_mut(&root).filter(|v|v.adapter_id==Some(adapter_id)) {
+                    v.admission.ended(&studio);
+                }
+                drop(review_pipe);
+                anyhow::ensure!(tokio::time::timeout(std::time::Duration::from_secs(3),child.wait()).await??.success());
                 Ok(())
             }.await;
             if let Some(v)=state.lock().unwrap().get_mut(&root).filter(|v|v.owner_epoch==epoch && v.owner.as_ref()==Some(&expected) && v.adapter_id==Some(adapter_id)) {
+                v.admission.ended(&studio);
                 v.companion_open=false;
                 v.adapter_id=None;
                 v.health=SyncHealth::default();

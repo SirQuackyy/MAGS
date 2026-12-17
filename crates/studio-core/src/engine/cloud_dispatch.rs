@@ -1,0 +1,508 @@
+//! Cloud enrollment is durable and independent of connectivity. A successful
+//! account probe permits synchronization. Only a one-use grant for this exact
+//! candidate can cross the worker claim boundary of an enrolled checkout.
+use super::*;
+use crate::db::scheduler::Version;
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+use uuid::Uuid;
+
+const MARKER: &str = "mags-authorized-dispatch-v1";
+const LEASE: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct DispatchIntent {
+    pub id: String,
+    pub idea: String,
+    pub task: String,
+    pub attempt: u32,
+    pub version: String,
+    pub stamp: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchError {
+    Conflict,
+    Unavailable,
+    Denied,
+}
+
+/// The application binds this callback to one project, writer, feed and
+/// desktop generation. It must verify the complete echo and the 15s TTL.
+/// A timeout or a lost response is never an admission.
+pub type DispatchAuthorizer = dyn Fn(
+        DispatchIntent,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DispatchError>> + Send>>
+    + Send
+    + Sync;
+
+enum Enrollment {
+    Legacy,
+    Required(String),
+    Invalid,
+}
+
+pub(super) struct Control {
+    session: AdmissionSession,
+    enrollment: Enrollment,
+    callback: Option<Arc<DispatchAuthorizer>>,
+    generation: watch::Sender<()>,
+    waits: HashMap<(String, String), (Instant, DispatchError)>,
+}
+
+fn binding(root: &Path) -> Result<Option<String>> {
+    let file =
+        crate::config::account_binding_path(root).context("Account configuration unavailable")?;
+    let info = match file.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    anyhow::ensure!(
+        info.is_file() && info.len() == 73,
+        "Invalid account binding"
+    );
+    let text = std::fs::read_to_string(file)?;
+    let (owner, project) = text.split_once('/').context("Invalid account binding")?;
+    anyhow::ensure!(
+        [owner, project]
+            .iter()
+            .all(|s| Uuid::parse_str(s).is_ok_and(|id| id.to_string() == *s)),
+        "Invalid account binding"
+    );
+    Ok(Some(text))
+}
+
+impl Control {
+    pub(super) fn load(db: &Db, root: &Path) -> Self {
+        Self::from_binding(db, binding(root))
+    }
+
+    fn from_binding(db: &Db, external: Result<Option<String>>) -> Self {
+        let enrollment = match (db.meta_get(MARKER), &external) {
+            (Ok(None), Ok(_)) => Enrollment::Legacy,
+            (Ok(Some(value)), Ok(Some(current))) if &value == current => {
+                Enrollment::Required(value)
+            }
+            _ => Enrollment::Invalid,
+        };
+        // A restored database can predate enrollment. No bound engine may
+        // start from a default local session before the first account probe.
+        let session = if matches!(enrollment, Enrollment::Legacy) && matches!(external, Ok(None)) {
+            AdmissionSession::Local
+        } else {
+            AdmissionSession::Disconnected
+        };
+        Self {
+            session,
+            enrollment,
+            callback: None,
+            generation: watch::channel(()).0,
+            waits: HashMap::new(),
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.generation.send_replace(());
+        self.waits.clear();
+    }
+
+    fn block(&mut self) {
+        self.invalidate();
+        self.callback = None;
+        self.enrollment = Enrollment::Invalid;
+        self.session = AdmissionSession::Disconnected;
+    }
+
+    fn enroll(&mut self, db: &Db, expected: &str, current: Result<Option<String>>) -> Result<()> {
+        if current.ok().flatten().as_deref() != Some(expected)
+            || matches!(&self.enrollment, Enrollment::Required(old) if old != expected)
+        {
+            self.block();
+            bail!("Check the project account binding before enabling workflow starts.");
+        }
+        if matches!(&self.enrollment, Enrollment::Required(_)) {
+            if db.meta_get(MARKER).ok().flatten().as_deref() == Some(expected) {
+                return Ok(());
+            }
+            self.block();
+            bail!("Workflow admission record changed. Reconnect the original account.");
+        }
+        // Close the legacy gate before writing. A failed or ambiguous commit
+        // must not restore legacy dispatch in this process.
+        self.block();
+        let saved = db.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
+                [MARKER, expected],
+            )?;
+            c.query_row("SELECT value FROM meta WHERE key=?1", [MARKER], |r| {
+                r.get::<_, String>(0)
+            })
+        })?;
+        anyhow::ensure!(
+            saved == expected,
+            "Workflow starts belong to another project binding."
+        );
+        self.enrollment = Enrollment::Required(saved);
+        Ok(())
+    }
+}
+
+struct Grant {
+    intent: DispatchIntent,
+    start: Instant,
+    wall: i64,
+}
+
+impl Grant {
+    fn matches(&self, idea: &str, task: &str, version: &Version) -> bool {
+        self.intent.idea == idea
+            && self.intent.task == task
+            && self.intent.version == digest(version)
+    }
+    fn fresh(&self) -> bool {
+        self.start.elapsed() < LEASE
+            && (0..LEASE.as_millis() as i64)
+                .contains(&crate::db::now_ms().saturating_sub(self.wall))
+    }
+}
+
+fn digest(v: &Version) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"mags-task-admission-v1\0");
+    hash.update(v.shape.as_bytes());
+    for part in [v.cursor, v.policy, v.schema] {
+        hash.update(part.to_be_bytes());
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Deliberately not Clone. A proof is consumed by a single conditional claim.
+/// The transaction also records the nonce, protecting retries after restart.
+pub(super) struct Proof {
+    generation: watch::Receiver<()>,
+    grant: Option<Grant>,
+}
+
+impl Studio {
+    pub fn requires_dispatch_authorizer(&self) -> bool {
+        !matches!(self.dispatch_control.read().enrollment, Enrollment::Legacy)
+    }
+
+    pub fn enroll_dispatch_authorizer(&self, owner: &str, project: &str) -> Result<()> {
+        let expected = format!("{owner}/{project}");
+        let mut state = self.dispatch_control.write();
+        let result = state.enroll(&self.db, &expected, binding(&self.paths.root));
+        drop(state);
+        self.wake.notify_waiters();
+        result
+    }
+
+    /// Install once per authenticated adapter generation. Replacing or
+    /// revoking the callback fences all outstanding work, even on A→B→A.
+    pub fn set_dispatch_authorizer(&self, callback: Option<Arc<DispatchAuthorizer>>) {
+        let mut state = self.dispatch_control.write();
+        state.invalidate();
+        state.callback = callback.filter(|_| matches!(state.enrollment, Enrollment::Required(_)));
+        drop(state);
+        self.wake.notify_waiters();
+    }
+
+    /// Losing an account session stops new starts without cancelling workers.
+    pub fn set_session_ready(&self, ready: bool) {
+        let now = crate::db::now_ms();
+        let mut state = self.dispatch_control.write();
+        let changed = state.session.current(now) != ready;
+        if !ready || !state.session.current(now) || matches!(state.session, AdmissionSession::Local)
+        {
+            state.invalidate();
+        }
+        state.session = if ready {
+            AdmissionSession::Verified(now)
+        } else {
+            AdmissionSession::Disconnected
+        };
+        drop(state);
+        if changed {
+            self.wake.notify_waiters();
+        }
+    }
+
+    /// Only the account owner's explicit, matching unlink may erase an
+    /// enrollment. Check both copies before touching either one. If the host
+    /// dies between unlink and COMMIT, the retained DB marker blocks startup.
+    pub fn unlink_dispatch_authorizer(&self, owner: &str, project: &str) -> Result<()> {
+        let expected = format!("{owner}/{project}");
+        self.unlink_checked(&expected, || {
+            if binding(&self.paths.root)?.as_deref() != Some(&expected) {
+                return Ok(false);
+            }
+            let file = crate::config::account_binding_path(&self.paths.root)
+                .context("Account configuration unavailable")?;
+            std::fs::remove_file(file)?;
+            Ok(true)
+        })
+    }
+
+    fn unlink_checked(&self, expected: &str, unlink: impl FnOnce() -> Result<bool>) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut state = self.dispatch_control.write();
+        let strict = !matches!(state.enrollment, Enrollment::Legacy);
+        let matched = !matches!(&state.enrollment, Enrollment::Required(old) if old != expected);
+        state.block();
+        let removed = self.db.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let marker: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key=?1", [MARKER], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if !matched
+                || (strict && marker.is_none())
+                || marker.as_deref().is_some_and(|v| v != expected)
+            {
+                return Ok(false);
+            }
+            tx.execute(
+                "DELETE FROM meta WHERE key=?1 OR key GLOB 'dispatch-holds-v1:*'",
+                [MARKER],
+            )?;
+            if !matches!(unlink(), Ok(true)) {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })?;
+        anyhow::ensure!(
+            removed,
+            "Could not verify the original project binding. Reconnect before unlinking."
+        );
+        state.enrollment = Enrollment::Legacy;
+        state.session = AdmissionSession::Local;
+        drop(state);
+        self.wake.notify_waiters();
+        Ok(())
+    }
+
+    /// Legacy hosts may reset only a genuinely unbound, unenrolled session.
+    pub fn use_local_session(&self) {
+        let mut state = self.dispatch_control.write();
+        state.invalidate();
+        state.callback = None;
+        if matches!(state.enrollment, Enrollment::Legacy)
+            && matches!(binding(&self.paths.root), Ok(None))
+            && matches!(self.db.meta_get(MARKER), Ok(None))
+        {
+            state.session = AdmissionSession::Local;
+        } else {
+            state.session = AdmissionSession::Disconnected;
+        }
+        drop(state);
+        self.wake.notify_waiters();
+    }
+
+    pub fn session_ready(&self) -> bool {
+        self.dispatch_control
+            .read()
+            .session
+            .current(crate::db::now_ms())
+    }
+
+    pub(super) fn dispatch_holds(
+        &self,
+        idea: &str,
+    ) -> (Option<&'static str>, HashMap<String, &'static str>) {
+        let state = self.dispatch_control.read();
+        let hold = match &state.enrollment {
+            Enrollment::Invalid => {
+                Some("Cannot verify workflow admission · reconnect the original project account")
+            }
+            Enrollment::Required(_) if state.callback.is_none() => {
+                Some("Waiting for a verified desktop control connection")
+            }
+            _ => None,
+        };
+        let now = Instant::now();
+        let reasons = state
+            .waits
+            .iter()
+            .filter(|((i, _), (until, _))| i == idea && *until > now)
+            .map(|((_, task), (_, kind))| (task.clone(), reason(*kind)))
+            .collect();
+        (hold, reasons)
+    }
+
+    fn wait_for_dispatch(&self, proof: &Proof, idea: &str, task: &str, why: DispatchError) {
+        let mut state = self.dispatch_control.write();
+        if !matches!(proof.generation.has_changed(), Ok(false)) {
+            return;
+        }
+        let now = Instant::now();
+        state.waits.retain(|_, (until, _)| *until > now);
+        let seconds = match why {
+            DispatchError::Conflict => 4,
+            DispatchError::Unavailable => 15,
+            DispatchError::Denied => 12,
+        };
+        state.waits.insert(
+            (idea.to_owned(), task.to_owned()),
+            (now + Duration::from_secs(seconds), why),
+        );
+        drop(state);
+        let _ = self
+            .db
+            .explain_dispatch(idea, &[(task.to_owned(), reason(why).to_owned())].into());
+    }
+
+    pub(super) async fn authorized_worker(
+        &self,
+        idea: &str,
+        task: &str,
+        shape: &str,
+    ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit, Version, Proof)>> {
+        let (mut proof, callback) = {
+            let state = self.dispatch_control.read();
+            let callback = match &state.enrollment {
+                Enrollment::Legacy => None,
+                Enrollment::Required(_) if state.callback.is_some() => state.callback.clone(),
+                _ => return Ok(None),
+            };
+            (
+                Proof {
+                    generation: state.generation.subscribe(),
+                    grant: None,
+                },
+                callback,
+            )
+        };
+        let Some((permit, version)) = self.wait_worker(idea, task, shape).await? else {
+            return Ok(None);
+        };
+        let Some(callback) = callback else {
+            return Ok(Some((permit, version, proof)));
+        };
+        // Confirm nomination and local gates first, then give all capacity
+        // back while calling the service. Another workflow may run meanwhile.
+        drop(permit);
+        let Some(suspended) = self.admission.lock().suspend(idea, task) else {
+            return Ok(None);
+        };
+        self.wake.notify_waiters();
+        let intent = {
+            let view = self.db.scheduler_view(idea)?;
+            if version != view.version || !matches!(proof.generation.has_changed(), Ok(false)) {
+                return Ok(None);
+            }
+            let Some(node) = view.dag.get(task) else {
+                return Ok(None);
+            };
+            DispatchIntent {
+                id: Uuid::new_v4().to_string(),
+                idea: idea.to_owned(),
+                task: task.to_owned(),
+                attempt: node.attempts,
+                version: digest(&version),
+                stamp: self.db.dispatch_stamp(idea)?,
+            }
+        };
+        let grant = Grant {
+            intent,
+            start: Instant::now(),
+            wall: crate::db::now_ms(),
+        };
+        let timeout = tokio::time::sleep(LEASE);
+        tokio::pin!(timeout);
+        let result = tokio::select! {
+            biased;
+            _ = proof.generation.changed() => return Ok(None),
+            _ = &mut timeout => Err(DispatchError::Unavailable),
+            result = callback(grant.intent.clone()) => result,
+        };
+        if let Err(why) = result {
+            self.wait_for_dispatch(&proof, idea, task, why);
+            return Ok(None);
+        }
+        if !grant.fresh() {
+            return Ok(None);
+        }
+        let candidate = tokio::select! {
+            biased;
+            _ = proof.generation.changed() => return Ok(None),
+            _ = &mut timeout => return Ok(None),
+            result = self.wait_worker(idea,task,shape) => result?,
+        };
+        let Some((permit, current)) = candidate else {
+            return Ok(None);
+        };
+        if current != version || !grant.fresh() {
+            return Ok(None);
+        }
+        self.admission.lock().restore(suspended);
+        proof.grant = Some(grant);
+        Ok(Some((permit, version, proof)))
+    }
+
+    pub(super) fn claim_dispatch(
+        &self,
+        idea: &str,
+        task: &str,
+        version: &Version,
+        proof: Proof,
+    ) -> Result<bool> {
+        let mut signals = self.pause_signals.lock();
+        let state = self.dispatch_control.read();
+        if !matches!(proof.generation.has_changed(), Ok(false))
+            || !state.session.current(crate::db::now_ms())
+            || self.storage_low.load(gate_atomic::Ordering::Acquire)
+            || self.draining()
+            || self.shutting_down.load(gate_atomic::Ordering::Acquire)
+            || !matches!(self.gate.status(), crate::resilience::GateStatus::Open)
+        {
+            return Ok(false);
+        }
+        let claimed = self
+            .budget
+            .admit(idea, || match (&state.enrollment, proof.grant) {
+                (Enrollment::Legacy, None) => self.db.reserve_version(idea, task, version),
+                (Enrollment::Required(binding), Some(grant))
+                    if grant.matches(idea, task, version) && grant.fresh() =>
+                {
+                    self.db.reserve_authorized(
+                        idea,
+                        task,
+                        version,
+                        &grant.intent.stamp,
+                        &grant.intent.id,
+                        binding,
+                        grant.intent.attempt,
+                        || {
+                            grant.fresh()
+                                && state.session.current(crate::db::now_ms())
+                                && !self.draining()
+                                && !self.shutting_down.load(gate_atomic::Ordering::Acquire)
+                        },
+                    )
+                }
+                _ => Ok(false),
+            })?;
+        if claimed {
+            signals.insert((idea.to_owned(), task.to_owned()), watch::channel(false).0);
+        }
+        Ok(claimed)
+    }
+}
+
+fn reason(error: DispatchError) -> &'static str {
+    match error {
+        DispatchError::Conflict => "Waiting for the latest phone controls · automatic retry",
+        DispatchError::Unavailable => {
+            "Workflow authorization unavailable · reconnecting automatically"
+        }
+        DispatchError::Denied => "Desktop dispatch not authorized · verify the project connection",
+    }
+}
+
+#[cfg(test)]
+#[path = "cloud_dispatch_tests.rs"]
+mod tests;

@@ -609,7 +609,7 @@ impl Db {
     }
 
     pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
-        self.with(|c| {
+        pause::record_thread(&mut self.conn.lock(), idea, task, |c| {
             c.execute(
                 "UPDATE tasks SET thread_id=?3, last_turn_id=COALESCE(?4,last_turn_id), updated_ms=?5 WHERE idea_id=?1 AND task_id=?2",
                 params![idea, task, thread, turn, now_ms()],

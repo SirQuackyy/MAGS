@@ -93,4 +93,77 @@ CREATE TRIGGER IF NOT EXISTS scheduler_meta_update AFTER UPDATE ON meta
 CREATE TRIGGER IF NOT EXISTS scheduler_meta_delete AFTER DELETE ON meta
  WHEN OLD.key GLOB 'task-links-v1:*' OR OLD.key GLOB 'cross-input-v1:*' OR OLD.key GLOB 'plan-v1:*' OR OLD.key GLOB 'output-v1:*' OR OLD.key GLOB 'mags-pause:*' OR OLD.key GLOB 'mags-cancelled:*' OR OLD.key GLOB 'mags-deleted:*' OR OLD.key GLOB 'mags-drain:*'
  BEGIN UPDATE scheduler_epoch SET policy=policy+1 WHERE singleton=1; END;
+
+-- One-way exception for a phone hold racing an authorized start. Never
+-- grant a start from this history. Each triggering write invalidates only
+-- the affected workflow(s), using indexed meta keys, including ABA changes.
+-- These triggers are installed on every writer open, including upgrades.
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_ideas_insert AFTER INSERT ON ideas
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_ideas_update AFTER UPDATE OF id,seq,gate,blueprint,created_ms,constraints ON ideas
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.id,'dispatch-holds-v1:'||NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_ideas_delete AFTER DELETE ON ideas
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_review_items_insert AFTER INSERT ON review_items
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||NEW.idea_id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_review_items_update AFTER UPDATE ON review_items
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea_id,'dispatch-holds-v1:'||NEW.idea_id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_review_items_delete AFTER DELETE ON review_items
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea_id); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_decision_v2_insert AFTER INSERT ON decision_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||NEW.idea); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_decision_v2_update AFTER UPDATE ON decision_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea,'dispatch-holds-v1:'||NEW.idea); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_decision_v2_delete AFTER DELETE ON decision_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_owner_documents_v2_insert AFTER INSERT ON owner_documents_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||NEW.idea); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_owner_documents_v2_update AFTER UPDATE ON owner_documents_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea,'dispatch-holds-v1:'||NEW.idea); END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_owner_documents_v2_delete AFTER DELETE ON owner_documents_v2
+ BEGIN DELETE FROM meta WHERE key IN ('dispatch-holds-v1:'||OLD.idea); END;
+
+-- Canonical policy keys are <kind>:<idea>, optionally followed by /task
+-- or :task. IDs have no slash/colon. Extract the ID, then do a point delete.
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_meta_insert AFTER INSERT ON meta
+ WHEN substr(NEW.key,1,instr(NEW.key,':')-1) IN ('task-links-v1','cross-input-v1','plan-v1','output-v1','mags-pause','mags-control',
+      'mags-cancelled','mags-deleted','mags-drain','discarded')
+ BEGIN
+  DELETE FROM meta WHERE key='dispatch-holds-v1:'||(
+   SELECT substr(tail,1,instr(tail||':',':')-1)
+   FROM (SELECT replace(substr(NEW.key,instr(NEW.key,':')+1), '/', ':') AS tail));
+ END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_meta_update AFTER UPDATE ON meta
+ WHEN substr(OLD.key,1,instr(OLD.key,':')-1) IN ('task-links-v1','cross-input-v1','plan-v1','output-v1','mags-pause','mags-control',
+      'mags-cancelled','mags-deleted','mags-drain','discarded')
+   OR substr(NEW.key,1,instr(NEW.key,':')-1) IN ('task-links-v1','cross-input-v1','plan-v1','output-v1','mags-pause','mags-control',
+      'mags-cancelled','mags-deleted','mags-drain','discarded')
+ BEGIN
+  DELETE FROM meta WHERE key='dispatch-holds-v1:'||(
+   SELECT substr(tail,1,instr(tail||':',':')-1)
+   FROM (SELECT replace(substr(OLD.key,instr(OLD.key,':')+1), '/', ':') AS tail));
+  DELETE FROM meta WHERE key='dispatch-holds-v1:'||(
+   SELECT substr(tail,1,instr(tail||':',':')-1)
+   FROM (SELECT replace(substr(NEW.key,instr(NEW.key,':')+1), '/', ':') AS tail));
+ END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_meta_delete AFTER DELETE ON meta
+ WHEN substr(OLD.key,1,instr(OLD.key,':')-1) IN ('task-links-v1','cross-input-v1','plan-v1','output-v1','mags-pause','mags-control',
+      'mags-cancelled','mags-deleted','mags-drain','discarded')
+ BEGIN
+  DELETE FROM meta WHERE key='dispatch-holds-v1:'||(
+   SELECT substr(tail,1,instr(tail||':',':')-1)
+   FROM (SELECT replace(substr(OLD.key,instr(OLD.key,':')+1), '/', ':') AS tail));
+ END;
+
+-- A changed local account binding invalidates all predecessor stamps but
+-- leaves the single-use grant receipts intact across future re-enrollment.
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_binding_insert AFTER INSERT ON meta
+ WHEN NEW.key='mags-authorized-dispatch-v1'
+ BEGIN DELETE FROM meta WHERE key GLOB 'dispatch-holds-v1:*'; END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_binding_update AFTER UPDATE ON meta
+ WHEN OLD.key='mags-authorized-dispatch-v1' OR NEW.key='mags-authorized-dispatch-v1'
+ BEGIN DELETE FROM meta WHERE key GLOB 'dispatch-holds-v1:*'; END;
+CREATE TRIGGER IF NOT EXISTS dispatch_hold_binding_delete AFTER DELETE ON meta
+ WHEN OLD.key='mags-authorized-dispatch-v1'
+ BEGIN DELETE FROM meta WHERE key GLOB 'dispatch-holds-v1:*'; END;
 COMMIT;

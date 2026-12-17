@@ -44,6 +44,8 @@ mod resource_wait;
 mod task_inputs;
 mod diagnosis;
 mod dispatch;
+mod cloud_dispatch;
+pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent};
 mod parallel_tasks;
 mod evidence;
 mod qa_hold;
@@ -120,7 +122,7 @@ impl AdmissionSession {
 pub struct Studio {
     _project_lease: ProjectLease,
     draining: admission_gate::AdmissionGate,
-    session_ready: RwLock<AdmissionSession>,
+    dispatch_control: RwLock<cloud_dispatch::Control>,
     storage_low: std::sync::atomic::AtomicBool,
     shutting_down: std::sync::atomic::AtomicBool,
     pub paths: ProjectPaths,
@@ -241,7 +243,7 @@ impl Studio {
         let studio = Arc::new(Self {
             _project_lease: lease,
             draining: Default::default(),
-            session_ready: Default::default(),
+            dispatch_control: RwLock::new(cloud_dispatch::Control::load(&db, &root)),
             storage_low: Default::default(),
             shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
@@ -1835,26 +1837,6 @@ impl Studio {
 
     // ------------------------------------------------------------ scheduler
 
-    /// For account-backed hosts only. Losing a session pauses admission,
-    /// without cancelling active workers or touching their checkpoints.
-    pub fn set_session_ready(&self, ready: bool) {
-        let now = crate::db::now_ms();
-        let latest = if ready { AdmissionSession::Verified(now) } else { AdmissionSession::Disconnected };
-        let prior = std::mem::replace(&mut *self.session_ready.write(), latest);
-        if prior.current(now) != ready { self.wake.notify_waiters(); }
-    }
-
-    /// Only an explicit unlink can convert an account-backed host to local.
-    pub fn use_local_session(&self) {
-        *self.session_ready.write() = AdmissionSession::Local;
-        self.wake.notify_waiters();
-    }
-
-    pub fn session_ready(&self) -> bool {
-        self.session_ready.read().current(crate::db::now_ms())
-    }
-
-
     fn load_dag(&self, idea: &str) -> Result<Dag> {
         let prefix=format!("mags-pause:{idea}/");
         let holds=self.db.meta_prefixed(&prefix)?;
@@ -2012,7 +1994,7 @@ impl Studio {
                     break;
                 }
                 warned_deadlock = false;
-                let (permit,version)=match self.wait_worker(&idea,&t,&shape).await{
+                let (permit,version,proof)=match self.authorized_worker(&idea,&t,&shape).await{
                     Ok(Some(permit))=>permit,
                     Ok(None)=>{ self.withdraw_nomination(&idea,&t); continue; }
                     Err(e)=>{self.withdraw_nomination(&idea,&t);self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
@@ -2032,21 +2014,7 @@ impl Studio {
                     }
                     if !workers.insert((idea.clone(),t.clone())){continue}
                 }
-                let claimed = {
-                    let mut signals = self.pause_signals.lock();
-                    let connected=self.session_ready.read();
-                    let result = if !connected.current(crate::db::now_ms()) || self.storage_low.load(std::sync::atomic::Ordering::Acquire)
-                        || self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
-                        || !matches!(self.gate.status(),crate::resilience::GateStatus::Open) {
-                        Ok(false)
-                    } else {
-                        self.budget.admit(&idea, || self.db.reserve_version(&idea,&t,&version))
-                    };
-                    if matches!(result,Ok(true)) {
-                        signals.insert((idea.clone(),t.clone()),watch::channel(false).0);
-                    }
-                    result
-                };
+                let claimed = self.claim_dispatch(&idea, &t, &version, proof);
                 if !matches!(claimed, Ok(true)) {
                     self.running.lock().remove(&(idea.clone(), t.clone()));
                     drop(admission);
@@ -3106,6 +3074,7 @@ impl Studio {
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::Release);
+        self.dispatch_control.write().invalidate();
         self.wake.notify_waiters();
         // Aborting only schedules cancellation. Join the pollers so another
         // instance cannot race the final project lease held by a sleeping poller.

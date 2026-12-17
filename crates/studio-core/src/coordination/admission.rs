@@ -119,6 +119,10 @@ pub fn pool(n: &TaskNode) -> &'static str {
 pub fn age_ms() -> i64 {
     crate::db::now_ms()
 }
+/// A pending network request owns no capacity, paths, or queue position.
+/// Keep the original nomination score for a fresh, conditional reservation.
+pub(crate) struct Suspended(Vec<(Key, Bid)>);
+
 pub struct Lease {
     key: Key,
     queue: Arc<Mutex<Queue>>,
@@ -191,6 +195,24 @@ impl Queue {
     pub(crate) fn defer(&mut self, idea: &str) {
         // A feature-limit race needs a new offer, not a lost queue position.
         self.waiting.retain(|(i, _), _| i != idea);
+    }
+
+    pub(crate) fn suspend(&mut self, idea: &str, task: &str) -> Option<Suspended> {
+        if !self.waiting.contains_key(&(idea.to_owned(), task.to_owned())) {
+            return None;
+        }
+        // Only one scheduling loop owns this workflow. None of its other
+        // bids can be taken until the pending request has returned.
+        Some(Suspended(self.waiting.extract_if(.., |(i, _), _| i == idea).collect()))
+    }
+
+    pub(crate) fn restore(&mut self, Suspended(bids): Suspended) {
+        let now = age_ms();
+        for (key, mut bid) in bids {
+            bid.first = bid.first.min(now);
+            bid.seen = now;
+            self.waiting.insert(key, bid);
+        }
     }
 
     /// A resource or checkpoint can change while a nominated worker is

@@ -122,3 +122,64 @@ impl Studio {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod dispatch_hold_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pre_start_companion_hold_drains_the_claimed_worker_once() -> Result<()> {
+        let dir = crate::worktree::tests::init_repo();
+        let (events, _) = crate::events::channel();
+        let studio = Studio::open(dir.path(), StudioConfig::default(), events).await?;
+        let db = &studio.db;
+        let idea = db.create_idea("game", "test", "feature", None)?;
+        db.set_gate(&idea, GateState::Approved)?;
+        let dag = blueprint::quick_edit_blueprint("edit").to_dag()?;
+        let task = dag.nodes().next().unwrap().clone();
+        db.upsert_tasks(&idea, std::slice::from_ref(&task))?;
+        db.meta_set("mags-authorized-dispatch-v1", "owner/project")?;
+        let stamp = db.dispatch_stamp(&idea)?;
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let request = uuid::Uuid::new_v4().to_string();
+        let (sender, mut drain) = tokio::sync::watch::channel(false);
+        {
+            let mut signals = studio.pause_signals.lock();
+            assert!(db.reserve_authorized(
+                &idea,
+                &task.id,
+                &db.scheduler_view(&idea)?.version,
+                &stamp,
+                &nonce,
+                "owner/project",
+                task.attempts,
+                || true,
+            )?);
+            signals.insert((idea.clone(), task.id.clone()), sender);
+        }
+        db.set_task_thread(&idea, &task.id, "session", Some("turn"))?;
+        let pause = || {
+            studio.clone().companion_request(
+                request.clone(),
+                "pause-task".into(),
+                task.id.clone(),
+                idea.clone(),
+                stamp.clone(),
+            )
+        };
+        pause().await?;
+        assert!(drain.has_changed()? && *drain.borrow_and_update());
+        pause().await?;
+        assert!(!drain.has_changed()?);
+        assert_eq!(
+            db.meta_get(&format!("mags-desktop-run:{request}"))?
+                .as_deref(),
+            Some("started")
+        );
+        assert!(db.settle_pause(&idea, &task.id, false)?);
+        assert_eq!(db.tasks(&idea)?[0].0.status, TaskStatus::Paused);
+        studio.pause_signals.lock().remove(&(idea, task.id));
+        studio.shutdown().await;
+        Ok(())
+    }
+}

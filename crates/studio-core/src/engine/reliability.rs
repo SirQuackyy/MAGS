@@ -15,6 +15,8 @@ impl Studio {
             self.draining.close(),
             "A transfer is already pending"
         );
+        // A later abort must not revive responses issued before the handoff.
+        self.dispatch_control.write().invalidate();
         if let Err(e) = self.db.meta_set("service-drain-v2", &crate::db::now_ms().to_string()) {
             self.draining.reopen();
             return Err(e);

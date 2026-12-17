@@ -297,18 +297,29 @@ fn call_once<T>(
 }
 
 fn call(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<Value> {
-    let url = format!("{API}/{path}");
+    Ok(serde_json::from_str(&call_text(access, path, body)?)?)
+}
+
+pub(super) fn build_post(path: &str, auth: String, body: Value)
+    -> (ureq::RequestBuilder<ureq::typestate::WithBody>, String) {
+    let post = agent()
+        .post(format!("{API}/{path}"))
+        .header("Authorization", auth)
+        .header("Content-Type", "application/json");
+    (post, body.to_string())
+}
+
+fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
-        Some(v) => agent()
-            .post(url)
-            .header("Authorization", auth)
-            .header("Content-Type", "application/json")
-            .send(v.to_string()),
-        None => agent().get(url).header("Authorization", auth).call(),
+        Some(v) => {
+            let (post, text) = build_post(path, auth, v);
+            post.send(text)
+        }
+        None => agent().get(format!("{API}/{path}")).header("Authorization", auth).call(),
     }, reject_access)?;
     ensure!(r.status() == 200);
-    Ok(serde_json::from_str(&r.body_mut().read_to_string()?)?)
+    Ok(r.body_mut().read_to_string()?)
 }
 #[derive(Default)]
 pub struct ModelChoice {
@@ -938,11 +949,6 @@ pub fn bind(root: &Path, owner: &str, id: &str) -> Result<()> {
     result?;
     Ok(())
 }
-pub fn unbind(root: &Path, owner: &str, id: &str) -> Result<()> {
-    ensure!(binding(root) == Some((owner.into(), id.into())));
-    std::fs::remove_file(binding_file(root)?)?;
-    Ok(())
-}
 fn check_project(me: &Value, a: &str, p: &str) -> Result<()> {
     ensure!(me["accountId"].as_str() == Some(a));
     ensure!(projects(me)?
@@ -1016,8 +1022,82 @@ where F:FnMut(u64)->Result<Value> {
     Ok(result)
 }
 
+/// Fingerprint of the exact grant used by the verified project inspection.
+/// No access or refresh token is retained in the UI or scheduler callback.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DispatchProof {
+    lease: LeaseId,
+    pub(super) scope: String,
+}
+
+fn task_proof(me: &Value, project: &str, target: &str, state: &Value, lease: &LeaseId)
+    -> Option<DispatchProof> {
+    if state["projectId"] != project || state["target"] != target
+        || state["online"] != true || state["current"] != true {
+        return None;
+    }
+    let mut rows = me["projects"].as_array()?.iter().filter(|r| r["projectId"] == project);
+    let row = rows.next()?;
+    let name = row["workspace"].as_str()?;
+    if rows.next().is_some() || row["status"] != "READY" || !super::valid_workspace(name) {
+        return None;
+    }
+    Some(DispatchProof { lease: lease.clone(), scope: primary_scope(name) })
+}
+
+// Use the authenticated primary workspace, never a linked folder's scope.
+pub(super) fn primary_scope(name: &str) -> String {
+    let digest = Sha256::digest(format!("mags-workspace-v1/{name}").as_bytes());
+    digest[..20].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn control_window(clock: u64, until: u64) -> Result<Duration> {
+    ensure!(until > clock && until - clock <= 20);
+    // serverTime is truncated to whole seconds. If it was sampled just
+    // before rollover, the final advertised second is already unavailable.
+    Ok(Duration::from_secs(until - clock - 1))
+}
+
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
+pub(super) fn admit_task(
+    proof: &DispatchProof,
+    path: &str,
+    body: Value,
+    current: impl Fn() -> bool,
+) -> Result<String> {
+    ensure!(current() && epoch() == proof.lease.epoch, "Task ownership changed");
+    let (grant, _) = authorize(None, false)?;
+    // Credential access can outlive the callback's deadline. A changed lease
+    // must be inspected before it can be used for a new task.
+    ensure!(grant.id == proof.lease && current(), "Task authorization expired");
+    call_text(&grant, path, Some(body))
+}
+
+pub(super) fn task_authority(
+    state: &Value,
+    required: bool,
+    enroll: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let version = state.get("taskAdmission");
+    let ready = state.get("taskAdmissionReady");
+    if required || version.is_some() || ready.is_some() {
+        // Pin first. A missing, malformed or newer service reply must never
+        // accidentally reopen the legacy scheduling path.
+        enroll()?;
+    }
+    match (version, ready) {
+        (None, None) => Ok(false),
+        (Some(v), Some(Value::Bool(ready))) if v == "v1" => Ok(*ready),
+        _ => bail!("Unsupported task admission response"),
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(super) fn sync(
+    engine: Engine,
+    rt: tokio::runtime::Handle,
+    inspected: impl FnOnce(&Value, Option<DispatchProof>) -> Result<()>,
+) -> Result<()> {
     let session_epoch = epoch();
     let root = &engine.paths.root;
     let (a, p) = binding(root).context("no project")?;
@@ -1042,8 +1122,12 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     let path = format!("projects/{p}/studio");
     let target=me["devices"].as_array().and_then(|ds|ds.iter().find(|d|d["current"]==true))
         .and_then(|d|d["id"].as_str()).context("unregistered desktop")?;
-    let state = call(&token, &path, Some(json!({"op":"inspect","target":target})))?;
+    let state = call(&token, &path, Some(json!({"op":"inspect","target":target,"taskAdmission":"v1"})))?;
     ensure!(state["projectId"] == p);
+    session()?;
+    // The session host serializes enrollment with explicit unlink. Check
+    // here even if another desktop owns the legacy summary or we are held.
+    inspected(&state, task_proof(&me, &p, target, &state, &token.id))?;
     // The old compact summary has a single writer. The complete Companion
     // protocol uses independent feed IDs, receipts and leases on each Mac.
     // Never publish over that writer or consume its outstanding request.
@@ -1072,9 +1156,8 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
                 if !commands.is_empty() {
                     let clock=auth["serverTime"].as_u64().context("server time")?;
                     let until=auth["authorizedUntil"].as_u64().context("authorization expiry")?;
-                    ensure!(until>clock && until-clock<=20);
                     // Include request transit time. A slow response cannot extend authority.
-                    grant_deadline=Some((asked, Duration::from_secs(until-clock)));
+                    grant_deadline=Some((asked, control_window(clock,until)?));
                 }
                 commands.clone()
             }
@@ -1088,9 +1171,6 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
             let stamp=field(&req,"stamp")?;
             ensure!(Uuid::parse_str(&id)?.to_string()==id && req["state"]=="waiting"
                 && matches!(op.as_str(),"pause-workflow"|"resume-workflow"|"pause-auto"|"resume-auto"));
-            if let Some((asked, ttl))=grant_deadline {
-                if !Clock::now().within(asked, ttl) {break;}
-            } else if req["expires"].as_i64().unwrap_or(0)<=studio_core::db::now_ms()/1000 { continue; }
             session()?;
             ensure!(!studio_core::config::account_migration_held(root));
             let local = if req["scoped"]==true {
@@ -1099,6 +1179,9 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
                 Uuid::from_slice(&hash[..16])?.to_string()
             } else {id.clone()};
             let ticket=format!("mags-desktop-run:{local}");
+            if let Some((asked, ttl))=grant_deadline {
+                if !Clock::now().within(asked, ttl) {break;}
+            } else if req["expires"].as_i64().unwrap_or(0)<=studio_core::db::now_ms()/1000 { continue; }
             let result=if matches!(op.as_str(),"pause-auto"|"resume-auto") {
                 ensure!(idea=="automation");
                 if !configured {"stale".into()} else {engine.db.account_auto_request(&ticket,op=="pause-auto")?}
@@ -1165,13 +1248,64 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     Ok(())
 }
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn sync(_: Engine, _: tokio::runtime::Handle) -> Result<()> {
+pub(super) fn sync(_: Engine, _: tokio::runtime::Handle,
+    _: impl FnOnce(&Value, Option<DispatchProof>) -> Result<()>) -> Result<()> {
     bail!("unsupported platform")
 }
 #[cfg(test)]
 mod wake_tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn task_admission_requires_primary_workspace_live_on_current_desktop() {
+        let me=json!({"projects":[{"projectId":"p","status":"READY","workspace":"test-project"}]});
+        let head=json!({"projectId":"p","target":"d","online":true,"current":true});
+        let check=|m:&Value,s:&Value|task_proof(m,"p","d",s,&LeaseId::new("sample",3));
+        assert_eq!(check(&me,&head).unwrap().scope,"2e77a9966ece9e52caa649429af55edc03aca330");
+        for (field,value) in [("target",json!("other")),("projectId",json!("q")),
+            ("online",json!(false)),("current",json!(false))] {
+            let mut other=head.clone();
+            other[field]=value;
+            assert!(check(&me,&other).is_none());
+        }
+        let mut invalid=me.clone();
+        invalid["projects"][0]["workspace"]=json!("../other");
+        assert!(check(&invalid,&head).is_none());
+        let duplicated=json!({"projects":[me["projects"][0],me["projects"][0]]});
+        assert!(check(&duplicated,&head).is_none());
+    }
+
+    #[test]
+    fn integer_second_control_grants_do_not_claim_partial_final_second() {
+        let t=base();
+        assert!(!t.within(t,control_window(100,101).unwrap()));
+        let ttl=control_window(100,120).unwrap();
+        assert!(advance(t,18,18).within(t,ttl));
+        assert!(!advance(t,19,19).within(t,ttl));
+        assert!(control_window(100,100).is_err());
+        assert!(control_window(100,121).is_err());
+    }
+
+    #[test]
+    fn task_admission_enrolls_before_readiness_and_never_downgrades_on_omission() {
+        assert!(!task_authority(&json!({}), false, || panic!("legacy enrollment")).unwrap());
+        let pinned = Cell::new(0);
+        let enroll = || { pinned.set(pinned.get() + 1); Ok(()) };
+        for ready in [false,true] {
+            let reply=json!({"taskAdmission":"v1","taskAdmissionReady":ready});
+            assert_eq!(task_authority(&reply, false, enroll).unwrap(),ready);
+            assert!(task_authority(&reply, true, || bail!("binding changed")).is_err());
+        }
+        assert!(!task_authority(&json!({}),true,enroll).unwrap());
+        assert_eq!(pinned.get(),3);
+        for invalid in [json!({"taskAdmission":"v2","taskAdmissionReady":true}),
+            json!({"taskAdmission":"v1"}),json!({"taskAdmissionReady":true}),
+            json!({"taskAdmission":"v1","taskAdmissionReady":1}),json!({"taskAdmission":null})] {
+            assert!(task_authority(&invalid, false, enroll).is_err());
+        }
+        assert_eq!(pinned.get(),8);
+    }
 
     fn base() -> Clock {
         Clock { wall: Duration::from_secs(10_000), monotonic: Instant::now() }
