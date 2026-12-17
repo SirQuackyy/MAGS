@@ -318,6 +318,9 @@ impl StudioApp {
                 .then(Default::default),
             #[cfg(debug_assertions)]
             enum_hit: ((choice.is_some()
+                || (command["kind"] == render_mask::KIND
+                    && self.editor.state["renderEditFixture"] == true
+                    && std::env::var("MAGS_RENDERING_EDIT").as_deref() == Ok("1"))
                 || (command["kind"] == flags::KIND
                     && std::env::var("MAGS_SCRIPT_FLAGS").as_deref() == Ok("1"))
                 || (command["kind"] == layers::KIND
