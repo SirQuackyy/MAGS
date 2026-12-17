@@ -8,6 +8,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 pub(super) enum Target {
     Main,
     Rail,
+    Filter,
     Palette,
     Name,
     Remove(usize),
@@ -19,6 +20,7 @@ impl Target {
         match self {
             Self::Main => "main",
             Self::Rail => "rail",
+            Self::Filter => "filter",
             Self::Palette => "palette",
             Self::Name => "name",
             Self::Remove(_) => "remove",
@@ -195,6 +197,14 @@ impl Owner {
         let focused = match target {
             Target::Main => app.editor_unobstructed() && app.focus.is_focused(w),
             Target::Rail => app.editor_unobstructed() && e.rail_has_focus(w),
+            Target::Filter => {
+                app.editor_unobstructed()
+                    && e.tool_row_focused(app.tab)
+                    && e.search.field.as_ref().is_some_and(|input| {
+                        let filter = input.read(cx);
+                        !filter.composition_pending() && filter.focus_handle().is_focused(w)
+                    })
+            }
             Target::Palette => {
                 app.palette_open && form.is_none() && field.focus_handle().is_focused(w)
             }

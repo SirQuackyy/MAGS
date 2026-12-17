@@ -103,10 +103,19 @@ def verify(rows, phase, previous=None):
 
 
 def run(args):
+    if args.tools:
+        from layout_tool_row import MENU as phases, verify as check
+        feature = "toolAssets"
+    else:
+        phases, check, feature = MENU, verify, "wideAssets"
+    observations = 0
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(k) >= 0 for k in (b"assets-reopen", b"asset-row-span", b"asset-row-scene",
              b".mags-asset-row", b"MAGS_LAYOUT ")), "Use the development Studio asset row binary")
+        if args.tools:
+            need(all(image.find(k) >= 0 for k in (b"tools-reopen", b"tool-assets-toggle", b"tool-row-page",
+                 b"tool-row-camera", b"tool-row-lower")), "Use the development Studio tool row binary")
     need(not os.path.lexists(args.output) and 0 <= args.hold_seconds <= 8, "Choose fresh output and 0–8 seconds")
     out = args.output.resolve()
     root = prepare(out, args.still)
@@ -120,26 +129,29 @@ def run(args):
     active = root/ACTIVE
     shelf = active.with_name("editor-named-layouts.json")
     prior = frozen = None
-    for phase in MENU:
+    for phase in phases:
+        if args.tools:
+            env["MAGS_EDITOR_START"] = "lighting" if phase=="tools-save" else "materials"
         log = out/f"{phase}.log"
         with log.open("x") as stream:
             subprocess.run([binary], env=dict(env, MAGS_LAYOUT_PHASE=phase), cwd=out, timeout=60,
                            check=True, stdout=stream, stderr=subprocess.STDOUT)
         rows = checked_rows(phase, log.read_text(errors="replace"))
-        prior = verify(rows, phase, prior)
+        prior = check(rows, phase, prior)
+        observations += len(rows)
         need(before == files(root) and digest(binary) == exe and digest(root/STILL) == digest(args.still),
              "Changed source or binary")
         need(active.stat().st_size < 16384 and json.loads(active.read_bytes()) == prior["saved"]
              and str(active.stat().st_mtime_ns) == prior["modified"], "Late layout write")
         need(shelf.stat().st_size < 65536, "Oversized named copy")
         names = json.loads(shelf.read_bytes())["rows"]
-        need(len(names) == 1 and names[0]["name"] == "Panorama" and names[0]["wideAssets"] is True
+        need(len(names) == 1 and names[0]["name"] == "Panorama" and names[0][feature] is True
              and names[0]["ratios"] == prior["saved"]["ratios"][0], "Named layout mismatch")
         identity = (digest(shelf), shelf.stat().st_mtime_ns, shelf.stat().st_ino)
         need(frozen in (None, identity), "Named layout rewritten")
         frozen = identity
         print(f"Verified {phase} with {len(rows)} observations", flush=True)
-    result = dict(observations=len(SAVE)+len(REOPEN), savedAndReopened=True, undo=True, cancelled=True,
+    result = dict(observations=observations, feature=feature, savedAndReopened=True, undo=True, cancelled=True,
                   sourceSHA256=digest(root/STILL), binarySHA256=exe, namedSHA256=frozen[0], activeSHA256=digest(active))
     with (out/"verified.json").open("x") as f:
         json.dump(result, f, indent=2)
@@ -151,4 +163,5 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--hold-seconds", type=int, default=0)
+    parser.add_argument("--tools", action="store_true", help="Keep Project and Console below Lighting, then reopen on Materials")
     run(parser.parse_args())

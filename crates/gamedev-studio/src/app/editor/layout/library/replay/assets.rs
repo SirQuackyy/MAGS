@@ -81,7 +81,11 @@ fn lab(s: &StudioApp) -> bool {
     let local = |p: &Path| p.canonicalize().as_deref().ok() == Some(p);
     let prefs = root.join("Library/Preferences/gamedev-studio");
     s.backend.studio().is_none()
-        && s.tab == Tab::Home
+        && match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+            Ok("tools-save") => s.tab == Tab::Lighting,
+            Ok("tools-reopen") => s.tab == Tab::Materials,
+            _ => s.tab == Tab::Home,
+        }
         && e.mode == Mode::Studio
         && e.layouts.active == Mode::Studio
         && !e.connected
@@ -191,7 +195,7 @@ impl Editor {
         if self.lab.is_none()
             || !matches!(
                 std::env::var("MAGS_LAYOUT_PHASE").as_deref(),
-                Ok("assets-save" | "assets-reopen")
+                Ok("assets-save" | "assets-reopen" | "tools-save" | "tools-reopen")
             )
         {
             return None;
@@ -227,12 +231,17 @@ pub(super) fn state(
         return None;
     }
     let e = &s.editor;
+    let tools = phase.starts_with("tools-");
     let wide = if phase == "assets-save" {
         i >= 10
     } else {
-        matches!(i, 0 | 1 | 11..=16 | 21)
+        !tools && matches!(i, 0 | 1 | 11..=16 | 21)
     };
-    let console = phase == "assets-save" && i >= 11;
+    let console = match phase {
+        "tools-save" => (12..=15).contains(&i),
+        "tools-reopen" => i >= 2,
+        _ => phase == "assets-save" && i >= 11,
+    };
     if wide != e.layouts.wide_assets
         || e.lower
             != if console {
@@ -248,7 +257,7 @@ pub(super) fn state(
         map.get(key)
             .map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::from))
     };
-    let main = expected(phase, i)? == Target::Main;
+    let main = !tools && expected(phase, i)? == Target::Main;
     if main
         && [
             "asset-row-span",
@@ -304,10 +313,13 @@ pub(super) fn state(
     if let Some(form) = e.library.form.as_ref() {
         let rows = &form.shelf.as_ref()?.rows;
         if form.error.is_some()
-            || if phase == "assets-save" {
+            || if phase.ends_with("-save") {
                 !rows.is_empty()
             } else {
-                rows.len() != 1 || rows[0].name != "Panorama" || !rows[0].wide_assets
+                rows.len() != 1
+                    || rows[0].name != "Panorama"
+                    || rows[0].wide_assets == tools
+                    || rows[0].tool_assets != tools
             }
         {
             return None;
@@ -315,7 +327,7 @@ pub(super) fn state(
         if step == "enter"
             && form.moves.is_none()
             && form.input.read(cx).text
-                != if phase == "assets-save" {
+                != if phase.ends_with("-save") {
                     "Panorama"
                 } else {
                     ""
@@ -323,6 +335,9 @@ pub(super) fn state(
         {
             return None;
         }
+    }
+    if tools {
+        return super::tool_assets::state(s, cx, phase, i, step, console, saved, modified);
     }
     Some(json!({
         "wide":wide,"console":console,"lower":bounds("asset-row-pane"),"button":bounds("asset-row-span"),

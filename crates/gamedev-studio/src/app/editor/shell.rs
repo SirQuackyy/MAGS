@@ -1856,6 +1856,10 @@ impl StudioApp {
                     .px_2()
                     .child(label(single).truncate()),
             );
+            #[cfg(debug_assertions)]
+            let tool = tool.relative().children(e.asset_row_mark("tool-row-page"));
+            #[cfg(debug_assertions)]
+            let camera = camera.relative().children(e.asset_row_mark("tool-row-camera"));
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
             let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
             let mut panes = row()
@@ -1914,6 +1918,8 @@ impl StudioApp {
                 };
             }
             if let Some(h) = tool_row {
+                #[cfg(debug_assertions)]
+                let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
                 let lower = lower.h(px(h)).flex_none().overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
                         s.editor.focus_tool_row(s.tab);

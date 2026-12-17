@@ -1,6 +1,7 @@
 //! Input only in a marked, offline project with a private preferences folder.
 use super::*;
 mod assets;
+mod tool_assets;
 mod guard;
 #[cfg(target_os = "macos")]
 mod previews;
@@ -61,6 +62,8 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let steps: &[&str] = match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+        Ok("tools-save") => tool_assets::SAVE,
+        Ok("tools-reopen") => tool_assets::REOPEN,
         Ok("assets-save") => assets::SAVE,
         Ok("assets-reopen") => assets::REOPEN,
         Ok("rail") => &[
@@ -239,7 +242,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.update(|app| app.quit());
         return;
     };
-    let asset_row = phase.starts_with("assets-");
+    let asset_row = phase.starts_with("assets-") || phase.starts_with("tools-");
     if asset_row && !assets::prepare(&this,cx,&owner).await {
         guard::report(&phase,0,"setup","missing-asset-owner",guard::Target::Main);
         cx.update(|app|app.quit());
@@ -251,7 +254,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .timer(Duration::from_millis(330))
                 .await;
         }
-        let expected = assets::expected(&phase,i).unwrap_or_else(||guard::expected(&phase, steps, i));
+        let expected = assets::expected(&phase,i)
+            .or_else(||tool_assets::expected(&phase,i))
+            .unwrap_or_else(||guard::expected(&phase, steps, i));
         let fail = |reason: &str| guard::report(&phase, i, step, reason, expected);
         let Ok(Some((mut state, hit, input))) = this.update(cx, |app, cx| {
             let e = &app.editor;
@@ -259,9 +264,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 return None;
             }
             let form = e.library.form.as_ref();
-            let input = form
-                .map(|f| f.input.clone())
-                .unwrap_or_else(|| app.palette_input.clone());
+            let input = if expected == guard::Target::Filter {
+                e.search.field.clone()?
+            } else {
+                form.map(|f| f.input.clone()).unwrap_or_else(|| app.palette_input.clone())
+            };
             let menu=form.and_then(|f|f.moves.as_ref());
             let tree=e.lab_targets.borrow().get("layout-tree").copied();
             let details=e.lab_targets.borrow().get("layout-details").copied();
@@ -301,6 +308,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             step,
             "move-panel"
                 | "asset-row-span"
+                | "tool-assets-toggle"
                 | "resize-assets"
                 | "rail-toggle"
                 | "rail-browse"
@@ -350,6 +358,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             }
             let text = match step {
                 "draft" => Some("Panorama"),
+                "asset-query" => Some("Pier"),
                 "layouts" => Some("Manage layouts"),
                 "new" => Some("Lighting"),
                 "duplicate" => Some("LIGHTING"),

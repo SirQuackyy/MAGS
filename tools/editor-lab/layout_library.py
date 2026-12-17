@@ -39,6 +39,7 @@ def checked_rows(phase, trace):
             raise ValueError(f"Conflicting layout controls at {phase} input {i}")
         expected = ("menu" if r["move"] is not None else "remove" if r["remove"] is not None
                     else "name" if r["panel"] else "palette" if r["palette"]
+                    else "filter" if phase == "tools-save" and i in (13,14)
                     else "rail" if phase == "rail" and (2 <= i <= 12 or i == 14) else "main")
         if r.get("focus") != expected or (r["step"] in ("tab", "move-panel") and expected != "name"):
             raise ValueError(f"Expected {expected} focus at {phase} input {i}")

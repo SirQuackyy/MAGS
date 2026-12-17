@@ -1,0 +1,137 @@
+//! Real GPUI input on the existing disconnected layout lab. Two processes,
+//! two distinct tool pages and no real project, Editor or provider.
+use super::*;
+use guard::Target;
+use moves::Move;
+
+pub(super) const SAVE: &[&str] = &[
+    "ctrl-k",
+    "layouts",
+    "enter",
+    "tab",
+    "end",
+    "up",
+    "up",
+    "up",
+    "escape",
+    "escape",
+    "tool-assets-toggle",
+    "ctrl-shift-c",
+    "ctrl-f",
+    "asset-query",
+    "escape",
+    "ctrl-5",
+    "ctrl-k",
+    "layouts",
+    "enter",
+    "draft",
+    "enter",
+    "finish",
+];
+pub(super) const REOPEN: &[&str] = &[
+    "ctrl-5",
+    "ctrl-shift-c",
+    "tool-assets-toggle",
+    "ctrl-k",
+    "layouts",
+    "enter",
+    "tab",
+    "end",
+    "up",
+    "up",
+    "up",
+    "up",
+    "enter",
+    "ctrl-k",
+    "layouts",
+    "enter",
+    "tab",
+    "end",
+    "enter",
+    "ctrl-k",
+    "layouts",
+    "enter",
+    "enter",
+    "finish",
+];
+
+pub(super) fn expected(phase: &str, i: usize) -> Option<Target> {
+    use Group::{GamePreview, Hierarchy, ScenePreview};
+    use Target::*;
+    Some(match (phase, i) {
+        ("tools-save", 0 | 10..=12 | 15 | 16 | 21) | ("tools-reopen", 0..=3 | 13 | 19 | 23) => Main,
+        ("tools-save", 13 | 14) => Filter,
+        ("tools-save", 1 | 2 | 17 | 18) | ("tools-reopen", 4 | 5 | 14 | 15 | 20 | 21) => Palette,
+        ("tools-save", 3 | 9 | 19 | 20) | ("tools-reopen", 6 | 16 | 22) => Name,
+        ("tools-save", 4) | ("tools-reopen", 7 | 17) => Menu(Move::Window(Hierarchy, true)),
+        ("tools-save", 5) | ("tools-reopen", 9) => Menu(Move::Window(GamePreview, true)),
+        ("tools-save", 6) | ("tools-reopen", 10) => Menu(Move::Window(ScenePreview, true)),
+        ("tools-save", 7) => Menu(Move::KeepTab(Tab::Lighting, true)),
+        ("tools-reopen", 11) => Menu(Move::KeepTab(Tab::Materials, true)),
+        ("tools-save", 8) | ("tools-reopen", 12) => Menu(Move::ToolAssets(true)),
+        ("tools-reopen", 8 | 18) => Menu(Move::Undo),
+        _ => return None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn state(
+    s: &StudioApp,
+    cx: &Context<StudioApp>,
+    phase: &str,
+    i: usize,
+    step: &str,
+    console: bool,
+    saved: Option<Value>,
+    modified: Option<String>,
+) -> Option<Value> {
+    let e = &s.editor;
+    let target = expected(phase, i)?;
+    let active = if phase == "tools-save" {
+        i >= 11
+    } else {
+        matches!(i,0..=2|13..=18|23)
+    };
+    if e.layouts.tool_assets != active
+        || e.tool_row_visible(s.tab) != active
+        || e.dock.history.first() != Some(&s.tab)
+        || e.dock.moving.is_some()
+        || e.dock.scene_focus
+        || e.layouts.wide_assets
+        || !e.layouts.tools[0].tabs.is_empty()
+    {
+        return None;
+    }
+    let filter = e.search.field.as_ref().map(|f| f.read(cx).text.clone());
+    let focus = e.tool_row_focused(s.tab);
+    if match (phase, i) {
+        ("tools-save", 13) => filter.as_deref() != Some(""),
+        ("tools-save", 14) => filter.as_deref() != Some("Pier"),
+        _ => filter.is_some(),
+    } || matches!(
+        (phase, i),
+        ("tools-save", 12..=16) | ("tools-reopen", 1 | 2)
+    ) && !focus
+    {
+        return None;
+    }
+    let map = e.lab_targets.borrow();
+    let bounds = |key: &str| {
+        map.get(key)
+            .map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::from))
+    };
+    let scene = bounds("tool-row-camera");
+    let page = bounds("tool-row-page");
+    let button = bounds("tool-assets-toggle");
+    let lower = bounds("tool-row-lower");
+    if matches!(target, Target::Main | Target::Filter)
+        && (scene.is_none() || page.is_none() || button.is_none() || lower.is_some() != active)
+    {
+        return None;
+    }
+    Some(json!({
+        "step":step,"tool":nav::meta(s.tab).id,"open":active,"console":console,
+        "filter":filter,"ownsRow":focus,"scene":scene,"page":page,"button":button,"lower":lower,
+        "still":e.cached.as_ref()?.label(false),"bottom":e.bottom,"saved":saved,"modified":modified,
+    }))
+}
