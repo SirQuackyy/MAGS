@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import time
 import wave
 
 from review_inputs import ART, MODELS, fingerprint, need, prepare
@@ -88,8 +89,25 @@ def run(args):
         env["MAGS_CHECK_AUDIO_CUE"] = "1"
     log = out / "input.log"
     with log.open("x") as output:
-        subprocess.run([args.binary.resolve()], cwd=out, env=env, timeout=50, check=True,
-                       stdout=output, stderr=subprocess.STDOUT)
+        launch = dict(cwd=out, env=env, stdout=output, stderr=subprocess.STDOUT)
+        if args.capture:
+            with subprocess.Popen([args.binary.resolve()], **launch) as desktop:
+                try:
+                    deadline = time.monotonic() + 30
+                    while desktop.poll() is None and time.monotonic() < deadline:
+                        if '"step":"right"' in log.read_text(errors="replace"):
+                            subprocess.run([args.capture.resolve(strict=True), str(desktop.pid), out/"cue.png"],
+                                           check=True, timeout=5, stdout=subprocess.DEVNULL)
+                            break
+                        time.sleep(.06)
+                    need(desktop.wait(timeout=25)==0 and (out/"cue.png").is_file(),
+                         "Native cue review or capture failed")
+                finally:
+                    if desktop.poll() is None:
+                        desktop.kill()
+                        desktop.wait(timeout=5)
+        else:
+            subprocess.run([args.binary.resolve()], **launch, timeout=50, check=True)
     after = fingerprint(root)
     (out / "after").write_text(after)
     need(before == after, "Reviewed assets changed")
@@ -107,4 +125,8 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--cue", action="store_true")
-    run(parser.parse_args())
+    parser.add_argument("--capture", type=Path, help="Capture the visible cue during the native A/B replay")
+    args = parser.parse_args()
+    if args.capture and not args.cue:
+        parser.error("--capture needs --cue")
+    run(args)
