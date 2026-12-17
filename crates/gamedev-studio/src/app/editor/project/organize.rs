@@ -138,7 +138,25 @@ pub(super) async fn locate(
     Ok(serde_json::from_value(reply["paths"].clone())?)
 }
 
+// A Project card can be replaced while a pointer is down. Use a new GPUI
+// element ID for every form and review transition, and reject old callbacks
+// even if the new selection has the same source path and proposed name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MoveControls(usize);
+
+impl MoveControls {
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn accepts(self, current: Self, painted_review: bool, reviewed: bool, committing: bool) -> bool {
+        self == current && !committing && painted_review == reviewed
+    }
+}
+
 pub(super) struct MoveForm {
+    controls: MoveControls,
     window: gpui::AnyWindowHandle,
     source: PathBuf,
     epoch: String,
@@ -160,6 +178,7 @@ impl MoveForm {
         let field = self.field.clone();
         let source = self.source.clone();
         let epoch = self.epoch.clone();
+        let controls = self.controls;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, w, cx| {
                 let Some(owner) = owner.upgrade() else { return };
@@ -175,7 +194,7 @@ impl MoveForm {
                     || !field.read(cx).focus_handle().is_focused(w)
                     || !e.project.form.as_ref().is_some_and(|form| {
                         form.window == window && form.field == field && form.source == source
-                            && form.review.is_some() && !form.committing
+                            && controls.accepts(form.controls, true, form.review.is_some(), form.committing)
                     })
                 {
                     return;
@@ -248,6 +267,7 @@ impl MoveForm {
         } else {
             panel = panel.child(self.field.clone());
         }
+        let controls = self.controls;
         let ready = self.review.is_some();
         let pending = self.checking || self.committing;
         let note = if self.committing {
@@ -307,14 +327,15 @@ impl MoveForm {
                     .when(!self.committing, |d| {
                         d.child(
                             div()
-                                .id("move-cancel")
+                                .id(("move-cancel", controls.0))
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
                                 .hover(|d| d.bg(rgb(0x384255)))
                                 .child("Cancel")
-                                .on_click(cx.listener(|s, _, w, cx| {
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if !s.owns_move_controls(controls, ready, w) { return; }
                                     s.editor.project.form = None;
                                     w.focus(&s.pane_focus(w), cx);
                                     cx.notify();
@@ -324,13 +345,15 @@ impl MoveForm {
                     .when(!pending && ready, |d| {
                         d.child(
                             div()
-                                .id("move-edit")
+                                .id(("move-edit", controls.0))
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
                                 .child("Edit")
-                                .on_click(cx.listener(|s, _, w, cx| {
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if !s.owns_move_controls(controls, ready, w) { return; }
                                     if let Some(f) = s.editor.project.form.as_mut() {
+                                        f.controls = MoveControls::fresh();
                                         f.review = None;
                                         w.focus(&f.field.read(cx).focus_handle(), cx);
                                     }
@@ -341,7 +364,7 @@ impl MoveForm {
                     .when(!pending, |d| {
                         d.child(
                             div()
-                                .id("move-next")
+                                .id(("move-next", controls.0))
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
@@ -350,7 +373,9 @@ impl MoveForm {
                                 .hover(|d| d.bg(rgb(0x366bea)))
                                 .child(if ready { "Move in Unity" } else { "Review" })
                                 .on_click(cx.listener(move |s, _, w, cx| {
+                                    if !s.owns_move_controls(controls, ready, w) { return; }
                                     w.focus(&s.pane_focus(w), cx);
+                                    s.editor.panel = Panel::Project;
                                     s.review_asset_move(ready, cx);
                                 })),
                         )
@@ -419,6 +444,22 @@ impl Editor {
 }
 
 impl StudioApp {
+    fn owns_move_controls(&self, controls: MoveControls, reviewed: bool, w: &Window) -> bool {
+        let e = &self.editor;
+        w.is_window_active()
+            && self.tab == Tab::Home
+            && e.lower == Panel::Project
+            && !e.capture
+            && self.editor_unobstructed()
+            && self.project_owns_window(w)
+            && !e.project.multiple()
+            && e.project.form.as_ref().is_some_and(|f| {
+                f.window == w.window_handle()
+                    && controls.accepts(f.controls, reviewed, f.review.is_some(), f.committing)
+                    && e.project.selected() == Some(f.source.as_path())
+            })
+    }
+
     pub(in crate::app::editor) fn start_asset_move(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         if !e.project_move_available() || e.project.form.is_some() {
@@ -477,7 +518,9 @@ impl StudioApp {
         .detach();
         w.focus(&field.read(cx).focus_handle(), cx);
         e.project.suspend(cx);
+        e.panel = Panel::Project;
         e.project.form = Some(MoveForm {
+            controls: MoveControls::fresh(),
             window: handle,
             source,
             epoch,
@@ -492,6 +535,7 @@ impl StudioApp {
         cx.notify();
     }
     fn review_asset_move(&mut self, apply: bool, cx: &mut Context<Self>) {
+        if !self.editor_unobstructed() || self.editor.capture { return; }
         let e = &mut self.editor;
         if !e.project_move_available() || self.tab != Tab::Home || e.lower != Panel::Project {
             return;
@@ -507,6 +551,8 @@ impl StudioApp {
             return;
         };
         if form.checking || form.committing || apply != form.review.is_some() || epoch != form.epoch
+            || !e.project.peek.as_ref().is_some_and(|p| p.path == form.source
+                && p.guid.as_ref() == Some(&form.guid) && p.stamp.as_ref() == Some(&form.stamp))
         {
             return;
         }
@@ -524,6 +570,7 @@ impl StudioApp {
         let stamp = form.stamp.clone();
         let field = form.field.clone();
         let plan = form.review.clone();
+        form.controls = MoveControls::fresh();
         form.checking = !apply;
         form.committing = apply;
         form.notice.clear();
@@ -533,7 +580,18 @@ impl StudioApp {
         }
         let dest = to.clone();
         let expected = epoch.clone();
+        let lab = e.lab.clone();
+        let backend = Arc::downgrade(&self.backend);
+        let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
         let task = self.backend.rt.spawn(async move {
+            let current = || backend.upgrade().is_some_and(|b| {
+                let active = b.studio();
+                scene_dispatch::same_project(
+                    &root, lab.as_deref(), owner.as_ref(),
+                    active.as_ref().map(|s| (s.paths.root.as_path(), s)),
+                )
+            });
+            ensure!(current(), "Project changed. Reconnect before moving.");
             let s=session(&root,&epoch).await?;
             let from=from.as_path();
             ensure!(peek::stamp(&root,from).as_ref()==Some(&stamp) && settings::identity(&root,from).as_ref()==Some(&id),"Asset changed. Refresh Project.");
@@ -545,7 +603,9 @@ impl StudioApp {
                     && r["epoch"]==epoch && r["sha256"]==sha && r["importer"]==importer,
                     "Review changed. Inspect the asset and importer in Unity.");
                 confirmed["action"]=json!("assetMove");
+                ensure!(current(), "Project changed. Reconnect before moving.");
                 let done=s.request("editor_objects",confirmed).await?;
+                ensure!(current(), "Move unconfirmed. Check the original project.");
                 verify_moved_asset(&root,from,&dest,&id,&epoch,&importer,&done)?;
                 done
             } else {
@@ -596,6 +656,7 @@ impl StudioApp {
                         return;
                     };
                     f.checking = false;
+                    f.controls = MoveControls::fresh();
                     if !same || f.field.read(cx).text != text {
                         f.notice = "Details changed. Review again.".into();
                     } else {
@@ -618,6 +679,21 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_controls_cannot_confirm_a_repainted_form_or_replacement_review() {
+        let editing = MoveControls::fresh();
+        let checking = MoveControls::fresh();
+        let review = MoveControls::fresh();
+        let replacement = MoveControls::fresh();
+        assert!(editing.accepts(editing, false, false, false));
+        assert!(review.accepts(review, true, true, false));
+        assert!(!editing.accepts(checking, false, false, false));
+        assert!(!editing.accepts(review, false, true, false));
+        assert!(!review.accepts(review, false, true, false));
+        assert!(!review.accepts(replacement, true, true, false));
+        assert!(!review.accepts(review, true, true, true));
+    }
+
     #[test]
     fn move_receipt_checks_retained_importer_and_vacated_source_even_on_an_older_bridge() {
         use std::fs;
