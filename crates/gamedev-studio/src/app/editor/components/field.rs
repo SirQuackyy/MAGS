@@ -120,7 +120,12 @@ fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
         let n = value.as_str().unwrap_or_default().parse::<f64>()?;
         request["numberBits"] = json!(format!("{:016x}", n.to_bits()));
     }
-    request["op"] = json!("set");
+    if request.get("elementEdit").is_some() {
+        request["op"] = json!(element::OP);
+        request.as_object_mut().unwrap().remove("label");
+    } else {
+        request["op"] = json!("set");
+    }
     request["value"] = value;
     Ok(())
 }
@@ -468,6 +473,10 @@ impl StudioApp {
                     request = json!({"op":"catalog","page":0,"query":text.trim()});
                 } else {
                     prepare_field_edit(&mut request, &text)?;
+                    if request["op"] == element::OP {
+                        ensure!(element::valid(&c.data, &request),
+                            "Enter a different value or reopen this collection.");
+                    }
                 }
                 Ok(())
             })();

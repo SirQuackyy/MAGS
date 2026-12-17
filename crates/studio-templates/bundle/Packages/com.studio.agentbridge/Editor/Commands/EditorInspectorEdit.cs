@@ -585,6 +585,50 @@ namespace Studio.AgentBridge
                 a.Select((v,i)=>(double)v==(double)b[i]).All(equal=>equal);
         }
 
+        static void SetElement(Component c,JObject args,Action guard)
+        {
+            int index=EditorInspector.CheckElement(c,args);
+            var go=c.gameObject;
+            string key=(string)args["key"], parent=(string)args["elementEdit"]["parent"];
+            string kind=(string)args["kind"];
+            using var so=new SerializedObject(c);
+            using var array=so.FindProperty(parent);
+            if (array==null || index>=array.arraySize ||
+                EditorInspector.ElementDigest(array,kind)!=(string)args["elementEdit"]["digest"])
+                throw new CliException("Collection changed. Reopen this item.");
+            var others=OtherFields(so,parent);
+            using var item=array.GetArrayElementAtIndex(index);
+            if (item==null || item.propertyPath!=(string)args["path"])
+                throw new CliException("Collection index changed. Refresh Inspector.");
+            string before=EditorInspector.ElementDigest(array,kind,index);
+            Assign(item,kind,args["value"]);
+            string expected=EditorInspector.ElementDigest(array,kind,index);
+            if (before==null || expected==null || expected==before)
+                throw new CliException("Enter a different supported value.");
+            void Verify()
+            {
+                guard();
+                if (!c || c.gameObject!=go || EditorInspector.CheckElement(c,args)!=index)
+                    throw new CliException("The reviewed collection is stale.");
+            }
+            void Readback()
+            {
+                if (!c || c.gameObject!=go || EditorInspector.Key(c)!=key)
+                    throw new CliException("Component changed during this edit.");
+                using var current=new SerializedObject(c);
+                using var values=current.FindProperty(parent);
+                var rest=OtherFields(current,parent);
+                if (EditorInspector.ElementDigest(values,kind,index)!=expected ||
+                    others.Count!=rest.Count || others.Any(kv=>!rest.TryGetValue(kv.Key,out var v) || v!=kv.Value))
+                    throw new CliException("Unity changed other fields. Review this item in Unity.");
+            }
+            GroupChange(go,"MAGS Edit "+parent+"["+index+"]",()=>
+            {
+                if (!so.ApplyModifiedProperties()) throw new CliException("Unity rejected the collection edit.");
+                Readback();
+            },Readback,Verify);
+        }
+
         static void Set(Component c,JObject args,Action guard)
         {
             var path=Text(args,"path",512);
@@ -802,6 +846,8 @@ namespace Studio.AgentBridge
                     throw new CliException("Open the separate structural review in Add Component.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);
+                if (op!="setElement" && (args["elementEdit"]!=null || args["elementIndex"]!=null))
+                    throw new CliException("Collection review does not match this action.");
                 if (op!="revert" && args["layerReview"]!=null)
                     throw new CliException("A prefab layer comparison can only revert its own override.");
                 var key=op=="add" ? "" : Text(args,"key",1024);
@@ -855,6 +901,7 @@ namespace Studio.AgentBridge
                 }
                 switch (op)
                 {
+                    case "setElement": SetElement(c,args,Verify); return null;
                     case "set": Set(c,args,VerifyPage); return null;
                     case "revert": Revert(c,args,VerifyPage); return null;
                     case "toggle":

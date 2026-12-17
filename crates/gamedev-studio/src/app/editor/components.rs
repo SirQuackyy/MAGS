@@ -14,6 +14,7 @@ mod check;
 pub(super) use check::drain::Owner as LabDrain;
 mod choices;
 mod color;
+mod element;
 mod field;
 mod field_find;
 mod flags;
@@ -319,6 +320,12 @@ impl Components {
             self.protection.is_null(),
             "Show and unlock the object and its parents in Unity."
         );
+        if action == element::OP {
+            ensure!(element::valid(&self.data, &q), "This item changed. Reopen the collection.");
+            return Ok(q);
+        }
+        ensure!(q.get("elementEdit").is_none() && q.get("elementIndex").is_none(),
+            "Reopen the collection to edit this item.");
         if matches!(action.as_str(), pair::URP | pair::AUDIO) {
             let Some(pair)=pair::grant(&q) else {
                 anyhow::bail!("Reopen the review for both components.");

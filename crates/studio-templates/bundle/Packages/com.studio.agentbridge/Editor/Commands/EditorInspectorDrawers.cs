@@ -74,7 +74,7 @@ namespace Studio.AgentBridge
             static bool Registered(HashSet<Type> types,Type type) =>
                 types.Contains(type) || (type.IsGenericType && types.Contains(type.GetGenericTypeDefinition()));
 
-            bool Matches(Type type)
+            internal bool Matches(Type type)
             {
                 if (Registered(exact,type)) return true;
                 for (var parent=type.BaseType;parent!=null;parent=parent.BaseType)
@@ -100,6 +100,9 @@ namespace Studio.AgentBridge
         }
 
         static Registry registry;
+        // Array drawers can be registered on the element itself.
+        internal static bool OwnsElement(Type type) => (registry??=new Registry()).Matches(type);
+
         internal static bool Owns(SerializedProperty p)
         {
             var owner=p.serializedObject.targetObject;

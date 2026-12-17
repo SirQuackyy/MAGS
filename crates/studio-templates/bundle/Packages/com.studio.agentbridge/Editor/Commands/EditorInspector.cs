@@ -809,8 +809,8 @@ namespace Studio.AgentBridge
 
         static bool Descend(SerializedProperty p) => p.depth < MaxDepth && Group(p);
 
-        // Only this walk is used for write authorization. The extra read-only
-        // rows below never participate, even when they hold supported scalars.
+        // Ordinary writes use this walk. Inline preview rows are read-only.
+        // Collection item edits require a separate, freshly verified page.
         static int Walk(SerializedObject so, Func<SerializedProperty, int, bool> visit)
         {
             int count = 0;

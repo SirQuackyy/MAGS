@@ -247,7 +247,11 @@ impl Cards<'_> {
                     "property-parent-path",
                     text(detail, "parentPath"),
                 ))
-                .child(label("Read only  ·  Edit nested values in Unity"));
+                .child(label(if element::request(&components.data, 0).is_some() {
+                    "Edit values here · Resize in Unity"
+                } else {
+                    "Read only  ·  Edit nested values in Unity"
+                }));
         }
         let found = &detail["fieldFind"];
         let filtering = found.is_object();
@@ -428,7 +432,8 @@ impl Cards<'_> {
                 value.clone()
             };
             let missing = kind == "reference" && p["referenceStatus"] == "missing";
-            let editable = !nested && !incomplete && can_edit(key, p);
+            let item = nested.then(|| element::request(&components.data, index)).flatten();
+            let editable = item.is_some() || (!nested && !incomplete && can_edit(key, p));
             let browse = components.browse_child(index);
             let badge = prefab::property(p);
             let overridden = badge.as_ref().is_some_and(|b| b.color == ACCENT);
@@ -613,8 +618,8 @@ impl Cards<'_> {
                 } else {
                     format!("Edit {name}  ·  {caption}")
                 };
-                let mut action = request(key, p, true).unwrap_or_default();
-                if let Some(slot) = slot.filter(|_| action["op"] == "edit") {
+                let mut action = item.or_else(|| request(key, p, true)).unwrap_or_default();
+                if let Some(slot) = slot.filter(|_| !nested && action["op"] == "edit") {
                     // Retain the visible slot when a modal covers the component list.
                     action["label"] = json!(format!("#{slot}  ·  {}", compact_name(name)));
                 }

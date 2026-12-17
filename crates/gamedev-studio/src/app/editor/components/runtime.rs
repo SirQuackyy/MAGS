@@ -57,6 +57,7 @@ impl Editor {
         // current selection. Reject injected command or target overrides.
         if !self.components.accepts(ticket)
             || !self.components.valid_field_request(&request)
+            || (request["op"] == element::OP && !element::valid(&self.components.data, &request))
             || (scoped_offer(&request)
                 && (!matches_offer(&self.components.catalog, &request)
                     || !owns_offer(&self.state, &request)))

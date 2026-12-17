@@ -443,8 +443,12 @@ namespace Studio.AgentBridge
                                 ["query"]=((string)args["type"]).Split(',')[0], ["page"]=0 });
                         return state;
                     }
-                    if (command!="add" && command!="addUrp" && command!="addAudioFilter" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
+                    if (command!="add" && command!="addUrp" && command!="addAudioFilter" && command!="remove" && command!="toggle" && command!="set" && command!="setElement" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
+                    if (command=="setElement" && (args["revision"]?.Type!=JTokenType.Integer ||
+                        args["editorEpoch"]?.Type!=JTokenType.String || (string)args["editorEpoch"]!=Bridge.Epoch ||
+                        args["id"]?.Type!=JTokenType.String))
+                        throw new CliException("Refresh the collection in the attached Editor.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
                     var pair=command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner)
                         : command=="addAudioFilter" ? InspectorCatalog.AddAudioPair(go,args,VerifyStructuralOwner) : null;
@@ -470,6 +474,7 @@ namespace Studio.AgentBridge
                             }
                             state["inspector"]=command=="addAudioFilter" ? InspectorCatalog.ReadAudioPair(go,pair)
                                 : pair!=null ? InspectorCatalog.ReadUrpPair(go,pair)
+                                : command=="setElement" ? EditorInspector.ReadEditedElement(go,args)
                                 : command=="add" ? EditorInspector.ReadAdded(go,addedComponent)
                                 : EditorInspector.Read(go,read);
                         }

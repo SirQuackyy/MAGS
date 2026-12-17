@@ -88,7 +88,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | pair::URP | pair::AUDIO)) {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | pair::URP | pair::AUDIO | element::OP)) {
             return Some(result);
         }
         let panel = &self.components;
@@ -101,6 +101,15 @@ impl Editor {
             || args["id"] != self.state["selection"]["id"]
         {
             return None;
+        }
+        if args["op"] == element::OP {
+            return Some(result.and_then(|state| {
+                ensure!(panel.origin == identity(&state)
+                    && self.state["revision"] == args["revision"]
+                    && element::matches(&panel.data, args, &state),
+                    "Collection change unconfirmed. Check Unity and refresh.");
+                Ok(state)
+            }));
         }
         if scoped_offer(args) {
             return Some(result.and_then(|state| {

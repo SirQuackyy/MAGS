@@ -54,4 +54,14 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     [HideInInspector] public RenderingLayerMask hiddenEffects = 0x80000001u;
     [Tooltip("Use Unity for attributed fields")] public RenderingLayerMask specialEffects = 0x80000001u;
 #endif
+
+    public int[] checkpoints = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+    [SerializeField] float[] gains = { .75f, .25f };
+    public bool[] gates = { false, true };
+    public Vector2[] offsets = { Vector2.one };
+    public System.Collections.Generic.List<Vector3> waypoints =
+        new System.Collections.Generic.List<Vector3> { Vector3.zero, Vector3.one };
+    public Vector4[] weights = { Vector4.zero };
+    [Tooltip("Use Unity for attributed collections.")] public int[] specialItems = { 4, 5 };
+    [HideInInspector] public int[] secretItems = { 6, 7 };
 }

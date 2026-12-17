@@ -469,4 +469,206 @@ public sealed class MagsInspectorProbeTests
                 Assert.IsTrue(AssetDatabase.DeleteAsset(name), "Could not remove owned fixture prefab.");
         }
     }
+
+    JObject Browse(string path, int index, int componentPage=0)
+    {
+        for (int page=0; page<80; page++)
+        {
+            var panel=(JObject)Call(read,"Read",go,new JObject {
+                ["key"]=key,["page"]=componentPage,["propertyPage"]=page
+            });
+            var detail=panel["detail"];
+            var fields=(JArray)detail["properties"];
+            for (int i=0; i<fields.Count; i++)
+            {
+                if ((string)fields[i]["path"]!=path) continue;
+                Assert.AreEqual(true,(bool?)fields[i]["browseChildren"],path);
+                var route=new JObject { ["signature"]=panel["signature"], ["sourcePage"]=page,
+                    ["index"]=i, ["trail"]=new JArray() };
+                return (JObject)Call(read,"Read",go,new JObject {
+                    ["key"]=key,["page"]=componentPage,["propertyPage"]=index/12,["nested"]=route
+                });
+            }
+            if (page+1>=(int)detail["pages"]) break;
+        }
+        Assert.Fail("No visible collection "+path);
+        return null;
+    }
+
+    JObject Item(JObject panel,int index,JToken value)
+    {
+        var detail=panel["detail"];
+        var row=detail["properties"][index%12];
+        Assert.AreEqual(false,(bool?)row["editable"],"Legacy readers require a read-only row.");
+        Assert.AreEqual(index,(int?)row["elementIndex"]);
+        Assert.AreEqual(1,(int?)detail["elementEdit"]?["version"]);
+        return new JObject {
+            ["op"]="setElement", ["key"]=key, ["kind"]=row["kind"], ["path"]=row["path"], ["value"]=value,
+            ["signature"]=panel["signature"], ["page"]=panel["page"], ["propertyPage"]=detail["page"],
+            ["nested"]=detail["nested"], ["elementEdit"]=detail["elementEdit"], ["elementIndex"]=index
+        };
+    }
+
+    [TestCase("checkpoints",13,"int","-23")]
+    [TestCase("gains",0,"float","0.125")]
+    [TestCase("gates",1,"bool","false")]
+    [TestCase("offsets",0,"vector2","[1.5,-2.5]")]
+    [TestCase("waypoints",1,"vector3","[4.5,0.25,-1.5]")]
+    [TestCase("weights",0,"vector4","[2.5,1.25,-3.5,0.5]")]
+    public void PlainScriptItemRetainsItsRouteAndUndoesExactlyOnce(string path,int index,string kind,string literal)
+    {
+        var panel=Browse(path,index);
+        var before=panel["detail"];
+        var request=Item(panel,index,JToken.Parse(literal));
+        Assert.AreEqual(kind,(string)request["kind"]);
+        Assert.AreEqual(2,(int)request["elementEdit"]["slot"]);
+        Apply(JObject.Parse(request.ToString()));
+        var result=(JObject)Call(read,"ReadEditedElement",go,request);
+        var detail=result["detail"];
+        Assert.AreEqual(index/12,(int)detail["page"]);
+        Assert.AreEqual(before["nested"]["sourcePage"],detail["nested"]["sourcePage"]);
+        Assert.AreEqual(before["elementCount"],detail["elementCount"]);
+        Assert.AreEqual(result["signature"],detail["nested"]["signature"]);
+        Assert.AreNotEqual(panel["signature"],result["signature"]);
+        Assert.AreNotEqual(before["elementEdit"]["digest"],detail["elementEdit"]["digest"]);
+        Assert.IsTrue(JToken.DeepEquals(request["value"],detail["properties"][index%12]["value"]));
+        Assert.AreEqual(43,Actual("untouched"));
+        Reject(()=>Apply(request));
+        Undo.PerformUndo();
+        var restored=Browse(path,index);
+        Assert.AreEqual(before["elementEdit"]["digest"],restored["detail"]["elementEdit"]["digest"]);
+        Assert.AreEqual(panel["signature"],restored["signature"]);
+    }
+
+    [Test]
+    public void PagedCollectionRejectsReordersForgedRoutesAndLateSiblingChanges()
+    {
+        var request=Item(Browse("checkpoints",13),13,73);
+        int group=Undo.GetCurrentGroup();
+        void Refuse(string name,JToken value)
+        {
+            var wrong=(JObject)request.DeepClone();
+            if (value==null) wrong.Remove(name); else wrong[name]=value;
+            Reject(()=>Apply(wrong));
+        }
+        foreach (var name in new[]{"nested","elementEdit","elementIndex","signature","propertyPage","page","kind"})
+            Refuse(name,null);
+        Refuse("page",1);
+        Refuse("propertyPage",0);
+        Refuse("elementIndex",12);
+        Refuse("path","checkpoints.Array.data[12]");
+        Refuse("path","secretItems.Array.data[1]");
+        Refuse("kind","float");
+        Refuse("value",13);
+        Refuse("value",1.75);
+        Refuse("op","set");
+        Refuse("expectedSlots","extra");
+        foreach (string field in new[]{"slot","count","parent","key","digest","version"})
+        {
+            var wrong=(JObject)request.DeepClone();
+            wrong["elementEdit"][field]=999;
+            Reject(()=>Apply(wrong));
+        }
+        foreach (string field in new[]{"index","sourcePage","trail"})
+        {
+            var wrong=(JObject)request.DeepClone();
+            wrong["nested"][field]=999;
+            Reject(()=>Apply(wrong));
+        }
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        int[] values=(int[])Actual("checkpoints");
+        (values[0],values[1])=(values[1],values[0]);
+        Reject(()=>Apply(request));
+        var fresh=Browse("checkpoints",13);
+        request["signature"]=fresh["signature"];
+        request["nested"]=fresh["detail"]["nested"];
+        Reject(()=>Apply(request)); // A newer signature alone cannot authorize the old array.
+        var current=Item(fresh,13,73);
+        bool raced=false;
+        Reject(()=>Call(edit,"ApplyGuarded",go,current,(Action)(()=>{
+            raced=true;
+            ((int[])Actual("checkpoints"))[0]=93;
+        })));
+        Assert.IsTrue(raced);
+        Assert.AreEqual(93,((int[])Actual("checkpoints"))[0]);
+        Assert.AreEqual(13,((int[])Actual("checkpoints"))[13]);
+        Assert.AreEqual(7,((int[])Actual("secretItems"))[1]);
+    }
+
+    [Test]
+    public void CollectionEditingExcludesDrawersLargeArraysAndUnsupportedDeclarations()
+    {
+        foreach (var path in new[]{"specialItems","identifiers","poses"})
+            Assert.IsNull(Browse(path,0)["detail"]["elementEdit"],path);
+        var request=Item(Browse("checkpoints",13),13,73);
+        probe.GetField("checkpoints").SetValue(target,new int[257]);
+        var large=Browse("checkpoints",256);
+        Assert.AreEqual(257,(int)large["detail"]["elementCount"]);
+        Assert.IsNull(large["detail"]["elementEdit"]);
+        Reject(()=>Apply(request));
+        Reject(()=>Apply(Request("checkpoints.Array.data[0]","int",7)));
+        Assert.AreEqual(0,((int[])Actual("checkpoints"))[0]);
+    }
+
+    [Test]
+    public void NinthSlotArrayCannotBeRedirectedToTheIdenticalFirstScript()
+    {
+        var original=target;
+        string firstKey=key;
+        for (int i=0;i<6;i++) go.AddComponent<BoxCollider>();
+        target=go.AddComponent(probe);
+        key=(string)Call(read,"Key",target);
+        var request=Item(Browse("checkpoints",13,1),13,43);
+        Assert.AreEqual(9,(int)request["elementEdit"]["slot"]);
+        var wrong=(JObject)request.DeepClone();
+        wrong["key"]=firstKey;
+        wrong["page"]=0;
+        wrong["signature"]=(string)Call(read,"Signature",go,firstKey);
+        wrong["nested"]["signature"]=wrong["signature"];
+        Reject(()=>Apply(wrong));
+        Apply(request);
+        Assert.AreEqual(43,((int[])Actual("checkpoints"))[13]);
+        Assert.AreEqual(13,((int[])probe.GetField("checkpoints").GetValue(original))[13]);
+        Undo.PerformUndo();
+        Assert.AreEqual(13,((int[])Actual("checkpoints"))[13]);
+    }
+
+    [Test]
+    public void PrefabArrayEditStaysOnOneInstanceAndPreservesSourceBytes()
+    {
+        var name="Assets/MagsInspectorItems_"+Guid.NewGuid().ToString("N")+".prefab";
+        Assert.IsFalse(File.Exists(name) || File.Exists(name+".meta"));
+        Assert.IsEmpty(AssetDatabase.AssetPathToGUID(name));
+        string guid=null;
+        try
+        {
+            var prefab=PrefabUtility.SaveAsPrefabAsset(go,name,out bool created);
+            Assert.IsTrue(created && prefab);
+            guid=AssetDatabase.AssetPathToGUID(name);
+            Assert.IsNotEmpty(guid);
+            var bytes=File.ReadAllBytes(name);
+            Use((GameObject)PrefabUtility.InstantiatePrefab(prefab,scene));
+            var before=Browse("checkpoints",13);
+            Assert.AreEqual("inherited",(string)before["detail"]["properties"][1]["prefabOrigin"]);
+            Apply(Item(before,13,81));
+            var after=Browse("checkpoints",13);
+            Assert.AreEqual("override",(string)after["detail"]["properties"][1]["prefabOrigin"]);
+            Assert.AreEqual("inherited",(string)after["detail"]["properties"][0]["prefabOrigin"]);
+            Assert.AreEqual(81,((int[])Actual("checkpoints"))[13]);
+            Assert.AreEqual(13,((int[])probe.GetField("checkpoints").GetValue(prefab.GetComponent(probe)))[13]);
+            Undo.PerformUndo();
+            Assert.AreEqual("inherited",(string)Browse("checkpoints",13)["detail"]["properties"][1]["prefabOrigin"]);
+            Assert.AreEqual(13,((int[])Actual("checkpoints"))[13]);
+            CollectionAssert.AreEqual(bytes,File.ReadAllBytes(name));
+        }
+        finally
+        {
+            if (target) Undo.ClearUndo(target);
+            if (go) Undo.ClearUndo(go);
+            if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
+            scene=default;
+            if (!string.IsNullOrEmpty(guid) && AssetDatabase.GUIDToAssetPath(guid)==name)
+                Assert.IsTrue(AssetDatabase.DeleteAsset(name),"Could not remove owned probe prefab.");
+        }
+    }
 }
