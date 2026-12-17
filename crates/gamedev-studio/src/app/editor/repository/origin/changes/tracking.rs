@@ -38,7 +38,7 @@ impl StudioApp {
         let state = &self.editor.repo_browser.origin;
         let generation = state.generation.clone();
         let (page, tracking) = (state.page, state.tracking);
-        div()
+        let button = div()
             .id("preview-tracking-ref")
             .cursor_pointer()
             .text_color(rgb(ACCENT))
@@ -55,7 +55,10 @@ impl StudioApp {
                 shown.page = 0;
                 shown.tracking = !tracking;
                 cx.notify();
-            }))
+            }));
+        #[cfg(debug_assertions)]
+        let button = state.measure_tracking(button);
+        button
     }
 
     pub(in super::super) fn tracking_paths(
@@ -94,13 +97,26 @@ impl StudioApp {
                     proof(&file.before),
                     proof(&file.after)
                 );
-                panel = panel.child(
+                let title = format!("{}    {}", file.change, file.path);
+                let line = div().child(
                     div()
                         .id(("tracking-path", index))
                         .truncate()
                         .tooltip(crate::app::perf::tip(evidence))
-                        .child(format!("{}    {}", file.change, file.path)),
+                        .child(title.clone()),
                 );
+                #[cfg(debug_assertions)]
+                let line = if files.len() == 1
+                    && std::env::var("MAGS_ORIGIN_TRACKING").as_deref() == Ok("1")
+                {
+                    self.editor.repo_browser.origin.measure_change(line,
+                        json!({"title":title,"from":plan.cached,"to":snapshot.tip,
+                               "before":file.before,"after":file.after,"commits":snapshot.linear_ahead,
+                               "count":files.len(),"summary":tracking_summary(snapshot).0}))
+                } else {
+                    line
+                };
+                panel = panel.child(line);
             }
             panel = self.origin_pages(panel, files.len().div_ceil(PAGE_SIZE).max(1), at, cx);
         }

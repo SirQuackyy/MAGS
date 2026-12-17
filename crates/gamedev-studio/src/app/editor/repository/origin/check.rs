@@ -26,6 +26,12 @@ impl Preview {
         })
     }
 
+    pub(super) fn measure_tracking(&self, button:gpui::Stateful<Div>)->gpui::Stateful<Div> {
+        if std::env::var("MAGS_ORIGIN_TRACKING").as_deref()!=Ok("1") {return button;}
+        let point=self.tracking_bounds.clone();
+        measured(button,move |bounds|point.set(Some(bounds)))
+    }
+
     pub(super) fn measure_change(&self, row: Div, evidence: Value) -> Div {
         let proof = self.change_paint.clone();
         let ticket = self.generation.clone();
@@ -113,6 +119,7 @@ pub(in crate::app::editor::repository) async fn run(
     let impact = std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1");
     let pull = std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1");
     let push = std::env::var("MAGS_ORIGIN_PUSH").as_deref() == Ok("1");
+    let tracking = std::env::var("MAGS_ORIGIN_TRACKING").as_deref() == Ok("1");
     let fork = std::env::var("MAGS_ORIGIN_FORK").as_deref() == Ok("1");
     let stale = std::env::var("MAGS_ORIGIN_STALE").as_deref() == Ok("1");
     ensure!(
@@ -134,6 +141,7 @@ pub(in crate::app::editor::repository) async fn run(
         "Independent refusal replay required"
     );
     ensure!(!fork || (push && !stale && !refresh && blocked.is_none()), "Independent divergence replay required");
+    ensure!(!tracking || fork,"Tracking replay needs fork");
     let ahead = if pull {
         (0, 2)
     } else if push {
@@ -155,6 +163,7 @@ pub(in crate::app::editor::repository) async fn run(
             "updated",
         ]);
     }
+    if tracking { steps.extend(["tracking","back"]); }
     steps.extend(["right", "left", "return"]);
     for (n, key) in steps.into_iter().enumerate() {
         if key == "recover" {
@@ -167,6 +176,7 @@ pub(in crate::app::editor::repository) async fn run(
         this.update(cx, |app, cx| {
             app.editor.repo_browser.origin.painted.borrow_mut().take();
             app.editor.repo_browser.origin.refresh_bounds.take();
+            app.editor.repo_browser.origin.tracking_bounds.take();
             app.editor
                 .repo_browser
                 .origin
@@ -290,6 +300,21 @@ pub(in crate::app::editor::repository) async fn run(
                         previously_checked = e.repo_checked;
                         return Ok(Some(Some((bounds, data))));
                     }
+                    if tracking && matches!(key,"receipt"|"tracking"|"back") {
+                        if b.origin.tracking != (key=="tracking") {return Ok(None);}
+                        let Some((_,_,at,Ok(proof))) = &b.origin.last else {anyhow::bail!("Origin disappeared");};
+                        ensure!(proof.tracking_files.is_some() && proof.divergence.is_some() &&
+                            data["tip"].as_str()==Some(proof.tip.as_str()) && !b.origin.refresh_local(),
+                            "Missing independently verified tracking and branch observations");
+                        let Some(hit)=b.origin.tracking_bounds.take() else {return Ok(None);};
+                        if key=="receipt" {
+                            ensure!(previous!=Some(*at),"No fresh recheck");
+                            previous=Some(*at);
+                        } else {
+                            ensure!(previous==Some(*at),"Switching preview read another receipt");
+                        }
+                        return Ok(Some(Some((hit,data))));
+                    }
                     if key == "refresh" {
                         let Some(refresh) = b.origin.refresh_bounds.take() else {
                             return Ok(None);
@@ -351,7 +376,7 @@ pub(in crate::app::editor::repository) async fn run(
                         "Clipped preview"
                     );
                     println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":data}));
-                    if matches!(key, "preview" | "recheck" | "refresh" | "recover" | "blocked") {
+                    if matches!(key, "preview" | "recheck" | "refresh" | "recover" | "blocked") || (tracking && matches!(key,"receipt"|"tracking")) {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {

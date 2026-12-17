@@ -25,6 +25,8 @@ pub(super) struct Preview {
     #[cfg(debug_assertions)]
     painted: std::rc::Rc<std::cell::RefCell<Option<(gpui::Bounds<gpui::Pixels>, Value)>>>,
     #[cfg(debug_assertions)]
+    tracking_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    #[cfg(debug_assertions)]
     refresh_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     #[cfg(debug_assertions)]
     change_paint: std::rc::Rc<std::cell::RefCell<Option<(Arc<()>, Value)>>>,

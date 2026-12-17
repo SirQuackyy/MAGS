@@ -219,10 +219,22 @@ class DivergenceVerificationTests(unittest.TestCase):
                              warn=True, uncommitted=True))
         steps = [('ctrl-0',None),('left',None),('preview',blank),('recheck',seen),('receipt',seen),
                  ('right',None),('left',None),('return',blank)]
-        def check(items):
+        def check(items, tracking=False):
             data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(dict(step=k,proof=v)) for k,v in items)
-            return verify(data,base,first,last,origin,impact=True,push_project='6'*64,fork=remote)
+            return verify(data,base,first,last,origin,impact=True,push_project='6'*64,fork=remote,tracking=tracking)
         self.assertEqual(check(steps), seen)
+        tracking = dict(seen, net={"title": "Modified    Beacon.txt", "from": base, "to": remote,
+            "before": entry(b"Pier"), "after": entry(b"Other beacon"), "commits": 1, "count": 1,
+            "summary": "Tracking history   ·   +1   ·   1 changed   ·   0 removed"})
+        switched = steps[:5] + [("tracking", tracking), ("back", seen)] + steps[5:]
+        self.assertEqual(check(switched, tracking=True), seen)
+        with self.assertRaises(ValueError):
+            check(steps, tracking=True)
+        for key, value in (("from", last), ("before", entry(b"Beacon")), ("to", base), ("count", 0)):
+            altered = copy.deepcopy(switched)
+            altered[5][1]["net"][key] = value
+            with self.subTest(tracking=key), self.assertRaises(ValueError):
+                check(altered, tracking=True)
         for key in ('before','local','origin','base','warn','uncommitted','originCommits'):
             altered = copy.deepcopy(steps)
             altered[3][1]['net'][key] = None

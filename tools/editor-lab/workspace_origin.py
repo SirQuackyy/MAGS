@@ -25,11 +25,12 @@ BLOCKED = {
 }
 
 
-def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False, blocked=None, fork=None):
+def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False, blocked=None, fork=None, tracking=False):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
     need(not (pull_project and push_project) and (not stale or (push_project and not refresh)),
          "Conflicting transfer preview modes")
+    need(not tracking or fork is not None, 'Tracking requires a fork')
     if fork is not None:
         need(push_project and not (blocked or stale or refresh) and re.fullmatch('[a-f0-9]{40}',fork)
              and fork not in (base,first,last), 'Independent divergent Push proof required')
@@ -40,7 +41,7 @@ def verify(data, base, first, last, origin, refresh=False, impact=False, pull_pr
     if pull_project is not None:
         need(impact and re.fullmatch('[a-f0-9]{64}', pull_project), 'Invalid project identity or missing Pull proof')
     lines = [line for line in data.splitlines() if line.startswith('MAGS_ORIGIN_')]
-    need(len(lines) == (12 if refresh or stale else 8) and all(line.startswith('MAGS_ORIGIN_INPUT ') for line in lines),
+    need(len(lines) == (12 if refresh or stale else 10 if tracking else 8) and all(line.startswith('MAGS_ORIGIN_INPUT ') for line in lines),
          'Incomplete or failed origin replay')
     rows = [json.loads(line.split(' ', 1)[1]) for line in lines]
     initial = dict(branch='pier', local=base, cached=base, origin=origin, tip=None,
@@ -76,6 +77,12 @@ def verify(data, base, first, last, origin, refresh=False, impact=False, pull_pr
                                evidence="Local modified   ·   Origin modified", warn=True, uncommitted=True)
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
+    if tracking:
+        tracking_view = dict(observed, net=dict(title="Modified    Beacon.txt",
+            before=[0o100644,blob(b"Pier")],after=[0o100644,blob(b"Other beacon")],
+            commits=1,count=1,summary="Tracking history   ·   +1   ·   1 changed   ·   0 removed",
+            **{"from":base,"to":fork}))
+        expected[5:5] = [("tracking",tracking_view),("back",observed)]
     if blocked:
         issue, message = BLOCKED[blocked]
         observed = dict(initial, recover=True, net=dict(issue=issue, message=message, project=push_project))
@@ -212,13 +219,16 @@ def fixture(out, pull=False, push=False, blocked=None, fork=False):
     return (base, first, last, origin), env, check
 
 
-def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False, blocked=None, fork=False):
+def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False, blocked=None, fork=False, tracking=False):
     need(not blocked or (push and not refresh and not stale), "Use --push --blocked conflict or lock separately")
     need(not stale or (push and not refresh), "Recovery needs --push without --refresh")
     binary = binary.resolve(strict=True)
     out = out.resolve()
     need(not fork or (push and not (refresh or stale or blocked)), "Use --push --fork separately")
+    need(not tracking or fork, "Use --tracking with --push --fork")
     ids, env, check = fixture(out, pull, push, blocked, fork)
+    if tracking:
+        env["MAGS_ORIGIN_TRACKING"]="1"
     before = check()
     project = None
     if pull or push:
@@ -244,7 +254,7 @@ def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=
                 raise
             need(app.returncode == 0, 'Desktop failed')
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
-    receipt = verify(log.read_text(), *ids[:4], refresh, impact, project if pull else None, project if push else None, stale, blocked, ids[4] if fork else None)
+    receipt = verify(log.read_text(), *ids[:4], refresh, impact, project if pull else None, project if push else None, stale, blocked, ids[4] if fork else None, tracking)
     proof = dict(inputs=8, localReads=2, cachedHeadEqual=not (pull or push),
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
     if pull:
@@ -257,6 +267,8 @@ def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=
         proof.update(preview="Diverged", fastForward=False, commitsAhead=2, originCommits=1, writes=0, published=False)
     elif push:
         proof.update(preview="Push", fastForwardOnly=True, commitsAhead=2, writes=0, published=False)
+    if tracking:
+        proof.update(inputs=10,trackingCompared=True,sameReceipt=True)
     if stale:
         proof.update(expired=True, explicitLocalRefresh=True)
     if refresh or stale:
@@ -275,6 +287,7 @@ if __name__ == '__main__':
                         help='Require the painted net path, before/after Git blob identities and local overwrite warning')
     parser.add_argument('--pull', action='store_true',
                         help='Prove live origin equals the tracking ref while the checkout is two commits behind')
+    parser.add_argument('--tracking', action='store_true', help='Open Fetch impact and return to the same fork review')
     parser.add_argument('--fork', action='store_true',
                         help='With --push, compare both sides against their shared base without transferring objects')
     parser.add_argument('--push', action='store_true',
@@ -284,4 +297,4 @@ if __name__ == '__main__':
     parser.add_argument('--blocked', choices=("conflict", "lock"),
                         help='Require an unrelated three-stage conflict or foreign branch lock to block the review')
     args = parser.parse_args()
-    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale, args.blocked, args.fork)
+    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale, args.blocked, args.fork, args.tracking)
