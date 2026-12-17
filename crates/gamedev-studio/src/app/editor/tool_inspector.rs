@@ -131,34 +131,60 @@ fn reference(
         .child(field("Advertised roles", spec.roles))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelOutput {
+    Material,
+    Upscale,
+    Vfx,
+    StoreKit,
+}
+
+impl PanelOutput {
+    fn for_tool(tab: Tab, tool: Option<&str>) -> Option<Self> {
+        match (tab, tool) {
+            (Tab::Materials, None | Some("material_generate" | "material_from_textures")) => {
+                Some(Self::Material)
+            }
+            (Tab::Materials, Some("texture_upscale")) => Some(Self::Upscale),
+            (Tab::Vfx, None | Some("vfx_preview")) => Some(Self::Vfx),
+            (Tab::StoreKit, None) => Some(Self::StoreKit),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Material => "material maps",
+            Self::Upscale => "upscale images",
+            Self::Vfx => "VFX preview files",
+            Self::StoreKit => "store kit files",
+        }
+    }
+}
+
 impl StudioApp {
     // A project switch can race a tool finishing. Never show a path from a
     // different root or follow a relative traversal into another project.
-    fn panel_outputs(&self, tab: Tab) -> Vec<PathBuf> {
+    fn panel_outputs(&self, source: PanelOutput) -> Vec<PathBuf> {
         let Some(root) = self.editor.link.as_ref().map(|link| &link.root) else {
             return vec![];
         };
         let mut files = vec![];
-        match tab {
-            Tab::Materials => {
-                if let Some(set) = self
-                    .materials
-                    .preview
-                    .as_ref()
-                    .filter(|_| self.editor.tool_detail != Some((tab, "texture_upscale")))
-                {
+        match source {
+            PanelOutput::Material => {
+                if let Some(set) = &self.materials.preview {
                     files.push(set.preview.clone());
                     files.extend(set.files.iter().map(|(_, p)| p.clone()));
-                } else {
-                    for (source, result, _) in self.upscale_ui.results.iter().take(32) {
-                        files.push(source.clone());
-                        files.push(result.clone());
-                    }
                 }
             }
-            Tab::StoreKit => files.extend(self.store_kit.outputs.iter().take(128).cloned()),
-            Tab::Vfx => files.extend(self.vfx_ui.preview_files()),
-            _ => (),
+            PanelOutput::Upscale => {
+                for (source, result, _) in self.upscale_ui.results.iter().take(32) {
+                    files.push(source.clone());
+                    files.push(result.clone());
+                }
+            }
+            PanelOutput::StoreKit => files.extend(self.store_kit.outputs.iter().take(128).cloned()),
+            PanelOutput::Vfx => files.extend(self.vfx_ui.preview_files()),
         }
         files.retain(|p| {
             p.strip_prefix(root).ok().is_some_and(|r| {
@@ -191,13 +217,13 @@ impl StudioApp {
             .as_deref()
             .filter(|_| tab == Tab::Music)
             .and_then(|root| self.music_ui.review_sources(root));
-        let files = self.panel_outputs(tab);
-        let selected =
-            if tab == Tab::Materials && self.editor.tool_detail != Some((tab, "texture_upscale")) {
-                self.current_material_channel()
-            } else {
-                None
-            };
+        let source = PanelOutput::for_tool(tab, detail.map(|s| s.id));
+        let files = source.map_or_else(Vec::new, |source| self.panel_outputs(source));
+        let selected = if source == Some(PanelOutput::Material) {
+            self.current_material_channel()
+        } else {
+            None
+        };
         let mut contents = div()
             .id(SharedString::from(format!(
                 "tool-details-{}",
@@ -298,10 +324,10 @@ impl StudioApp {
                 .hover(|d| d.bg(rgb(0x3769d7)))
                 .child(if linked {
                     "Inspect source audio  ↗".to_owned()
-                } else if files.is_empty() {
-                    "Browse project previews  ↗".to_owned()
+                } else if let Some(source) = source.filter(|_| !files.is_empty()) {
+                    format!("Inspect {} {}  ↗", files.len(), source.label())
                 } else {
-                    format!("Inspect {} output files  ↗", files.len())
+                    "Browse project previews  ↗".to_owned()
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.tab != tab
@@ -326,14 +352,15 @@ impl StudioApp {
                         }
                         app.music_stop();
                     }
-                    if files.is_empty() {
+                    if let Some(source) = source.filter(|_| !files.is_empty()) {
+                        if app.panel_outputs(source) == files
+                            && (source != PanelOutput::Material
+                                || selected == app.current_material_channel())
+                        {
+                            app.inspect_tool_files_at(files.clone(), selected, cx)
+                        }
+                    } else {
                         app.show_outputs(None, cx)
-                    } else if app.panel_outputs(tab) == files
-                        && (tab != Tab::Materials
-                            || active_tool == Some((tab, "texture_upscale"))
-                            || selected == app.current_material_channel())
-                    {
-                        app.inspect_tool_files_at(files.clone(), selected, cx)
                     }
                 })),
             cx,
@@ -381,6 +408,26 @@ impl StudioApp {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn panel_outputs_belong_to_the_current_tool() {
+        let cases = [
+            (Tab::Materials, None, Some(PanelOutput::Material)),
+            (Tab::Materials, Some("material_generate"), Some(PanelOutput::Material)),
+            (Tab::Materials, Some("material_from_textures"), Some(PanelOutput::Material)),
+            (Tab::Materials, Some("texture_upscale"), Some(PanelOutput::Upscale)),
+            (Tab::Materials, Some("shader_check"), None),
+            (Tab::Materials, Some("unity_create_material"), None),
+            (Tab::Vfx, None, Some(PanelOutput::Vfx)),
+            (Tab::Vfx, Some("vfx_preview"), Some(PanelOutput::Vfx)),
+            (Tab::Vfx, Some("vfx_build"), None),
+            (Tab::StoreKit, None, Some(PanelOutput::StoreKit)),
+            (Tab::Forge, Some("material_generate"), None),
+        ];
+        for (tab, tool, expected) in cases {
+            assert_eq!(PanelOutput::for_tool(tab, tool), expected, "{tool:?}");
+        }
+    }
+
     #[test]
     fn only_the_owning_panel_shows_a_tool_and_its_advertised_grants() {
         let expected: Value = serde_json::from_str(include_str!(
