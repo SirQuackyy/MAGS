@@ -11,6 +11,7 @@ mod layer_mask;
 mod physics_input;
 mod prefab_mask;
 mod render_input;
+mod ui_child_input;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -66,6 +67,10 @@ impl StudioApp {
 }
 
 fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
+    fixture_session(s, root, nonce, "enum-source")
+}
+
+fn fixture_session(s: &StudioApp, root: &Path, nonce: &str, selected: &str) -> bool {
     let e = &s.editor;
     s.backend.studio().is_none()
         && s.tab == Tab::Home
@@ -82,7 +87,7 @@ fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
         && e.state["activeScene"] == SCENE_NAME
         && e.state["playing"] == false
         && e.state["selection"]["scene"] == SCENE_NAME
-        && e.state["selection"]["id"] == "enum-source"
+        && e.state["selection"]["id"] == selected
         && e.state["componentInspector"] == 1
         && e.components.origin == identity(&e.state)
         && !e.detached(Group::Inspector)
@@ -174,6 +179,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_UI_CHILD").is_some() {
+        return ui_child_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     if std::env::var_os("MAGS_PREFAB_MASK").is_some() {
         return prefab_mask::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
