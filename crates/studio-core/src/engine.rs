@@ -1111,6 +1111,27 @@ impl Studio {
         self.decide_gate(idea, GateDecision::Approve).await
     }
 
+    /// Explicit desktop approval of the displayed Git tree and Blueprint.
+    /// An outer error means no confirmed commit. After publication, always
+    /// return its SHA even if the independent approval becomes uncertain.
+    pub async fn save_reviewed_and_approve(
+        self: Arc<Self>, idea: String, bp: &FeatureBlueprint,
+        preview: &gitops::save_review::Preview,
+    ) -> Result<(String, Result<()>)> {
+        let row = self.db.idea(&idea)?.context("Missing workflow")?;
+        anyhow::ensure!(row.gate == GateState::AwaitingApproval && row.blueprint.as_ref() == Some(bp)
+            && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(),
+            "Review the changed Blueprint before saving");
+        self.ensure_open_workflow(&idea)?;
+        self.check_declared_dependencies(&idea)?;
+        let revision = planning::digest(bp)?;
+        let ticket = format!("desktop-approved:{idea}:{revision}");
+        let id = preview.commit(&self.paths.root)?;
+        let approval = self.decide_gate_at_save(idea, GateDecision::Approve,
+            Some((&ticket, &revision)), Some((preview, &id))).await;
+        Ok((id, approval))
+    }
+
     /// Diff of an idea's integration branch against your current HEAD.
     pub fn feature_diff(&self, idea: &str) -> Result<DiffSummary> {
         gitops::diff_summary(&self.paths.root, "HEAD", &worktree::integration_branch(idea))
@@ -1678,6 +1699,12 @@ impl Studio {
 
     async fn decide_gate_checked(self: Arc<Self>, idea: String, decision: GateDecision,
                                  approval: Option<(&str,&str)>) -> Result<()> {
+        self.decide_gate_at_save(idea, decision, approval, None).await
+    }
+
+    async fn decide_gate_at_save(self: Arc<Self>, idea: String, decision: GateDecision,
+                                 approval: Option<(&str,&str)>,
+                                 saved: Option<(&gitops::save_review::Preview,&str)>) -> Result<()> {
         let row = self.db.idea(&idea)?.context("idea not found")?;
         let team_decision = decision.clone();
         match decision {
@@ -1703,8 +1730,14 @@ impl Studio {
                 let local_ticket=format!("desktop-approved:{idea}:{local_revision}");
                 {
                     let _lock=self.checkout_lock.lock();
-                    self.checked_inputs(&idea,auto,&bp)?;
+                    if let Some((plan, id)) = saved {
+                        plan.require_published(&self.paths.root, id)?;
+                    }
+                    self.checked_inputs(&idea,auto,&bp,saved.map(|(_, id)| id))?;
                     self.bind_plan(&idea,&bp)?;
+                    if let Some((plan, id)) = saved {
+                        plan.require_published(&self.paths.root, id)?;
+                    }
                     self.db.save_tasks(&idea,&nodes,approval.or(Some((&local_ticket,&local_revision))))?;
                 }
                 self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });

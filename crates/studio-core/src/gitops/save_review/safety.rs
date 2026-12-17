@@ -225,3 +225,37 @@ fn already_staged_cache_tree_can_be_committed_without_false_interruption() {
     assert!(!root.join(".git/mags-save.pending").exists());
     assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
 }
+
+#[test]
+fn reviewed_publication_requires_exact_commit_branch_and_clean_files() {
+    let (dir, plan) = changed();
+    let root = dir.path();
+    assert_eq!(plan.require_published(root, plan.head()), Err(Failure::Changed));
+    let id = plan.commit(root).unwrap();
+    plan.require_published(root, &id).unwrap();
+    let other = init_repo();
+    assert_eq!(plan.require_published(other.path(), &id), Err(Failure::Changed));
+    fs::write(root.join(SOURCE), "new Content\n").unwrap();
+    assert_eq!(plan.require_published(root, &id), Err(Failure::Changed));
+    fs::write(root.join(SOURCE), "new content\n").unwrap();
+    git(root, &["checkout", "-qb", "elsewhere"]).unwrap();
+    assert_eq!(plan.require_published(root, &id), Err(Failure::Changed));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap().trim(), id);
+}
+
+#[test]
+fn replacing_a_file_at_the_same_count_and_size_cannot_sneak_into_a_save() {
+    let dir = init_repo();
+    let root = dir.path();
+    let original = root.join("Original.txt");
+    fs::write(&original, "alpha\n").unwrap();
+    let plan = prepare(root).unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    fs::rename(&original, root.join("Replaced.txt")).unwrap();
+    assert_eq!(plan.commit(root), Err(Failure::Changed));
+    fs::rename(root.join("Replaced.txt"), &original).unwrap();
+    fs::write(original, "bravo\n").unwrap();
+    assert_eq!(plan.commit(root), Err(Failure::Changed));
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap().trim(), plan.head());
+}
