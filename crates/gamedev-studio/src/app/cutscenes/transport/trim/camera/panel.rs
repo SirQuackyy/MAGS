@@ -67,10 +67,20 @@ pub(super) fn ruler_ticks(duration: f64, width: f32) -> impl Iterator<Item = (f6
 // Paint and hit testing must share each channel's independent value range.
 // Distinct times can project onto the same horizontal pixel on a long shot.
 fn channel_y(frame: &Frame, axis: usize, changes: &[compare::Change]) -> impl Fn(f64) -> f32 {
+    scaled_y(frame, axis, changes, None)
+}
+
+fn scaled_y(
+    frame: &Frame,
+    axis: usize,
+    changes: &[compare::Change],
+    origin: Option<&CameraKey>,
+) -> impl Fn(f64) -> f32 {
     let (lo, hi) = frame
         .keys
         .iter()
         .chain(changes.iter().flat_map(|m| [&m.script, &m.unity]))
+        .chain(origin)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), key| {
             (lo.min(key.offset[axis]), hi.max(key.offset[axis]))
         });
@@ -199,21 +209,25 @@ impl Transport {
             .as_ref()
             .filter(|_| !draft.stale)
             .and_then(|form| form.preview(c, cx).ok());
+        let drag = c.drag.as_ref().filter(|_| !draft.stale);
+        let preview = preview
+            .as_ref()
+            .or_else(|| drag.and_then(|d| d.preview.as_ref()));
         let review = c.review.as_ref();
         let f = review
             .map(|r| &r.frame)
-            .or_else(|| preview.as_ref().map(|p| &p.frame))
+            .or_else(|| preview.map(|p| &p.frame))
             .unwrap_or(&c.frame);
         let planned = &self.source.as_ref()?.2.shots[c.index].camera.keys;
         let effective = preview
-            .as_ref()
             .and_then(|p| p.projected.as_deref())
             .or_else(|| review.map(|r| r.projected.as_slice()))
             .unwrap_or(planned);
         let selected = &f.keys[f.selected];
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(&c.frame);
-        let enabled = !draft.stale && c.exact.is_none() && review.is_none();
+        let editable = !draft.stale && c.exact.is_none() && review.is_none();
+        let enabled = editable && drag.is_none();
         let has_points = review.is_some_and(|r| r.graph_keys().next().is_some());
         let inspect =
             has_points && !draft.stale && self.notice.as_deref() != Some(readback::CHANGED);
@@ -263,6 +277,7 @@ impl Transport {
         } else {
             guide(f.interpolation, effective, unknown_curve)
         };
+        let drag_hint = drag.and_then(|d| d.hint(&c.frame.keys[c.frame.selected]));
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
@@ -348,9 +363,10 @@ impl Transport {
                 }),
             );
         }
-        modes = modes
-            .child(div().flex_1())
-            .child(format!("{} clip keys   ·   30 fps ruler", effective.len()));
+        modes = modes.child(div().flex_1()).child(format!(
+            "{} clip keys   ·   30 fps   ·   Drag ↔ time or ↕ value",
+            effective.len()
+        ));
         let editing = row()
             .child(control(
                 9,
@@ -513,14 +529,14 @@ impl Transport {
                 })
         };
         let mut playhead = row()
-            .when(enabled, |d| d.child(seek(false)))
+            .when(editable, |d| d.child(seek(false)))
             .child(
                 div()
                     .text_color(rgb(TEXT))
                     .child(format!("Playhead   {:.3} s", f.cursor)),
             )
-            .when(enabled, |d| d.child(seek(true)));
-        if enabled && !c.cues.is_empty() {
+            .when(editable, |d| d.child(seek(true)));
+        if editable && !c.cues.is_empty() {
             playhead = playhead.child(c.cue_strip(self, cx));
         } else {
             playhead = playhead.child(if inspect {
@@ -540,7 +556,7 @@ impl Transport {
                     "·  Showing draft position"
                 }
             } else {
-                "·  Click ruler to seek, points to select"
+                "·  Drag a point ↔ time or ↕ value"
             });
         }
         Some(
@@ -565,7 +581,9 @@ impl Transport {
                                 .child(shot.id.clone()),
                         )
                         .child(chip(
-                            if preview.is_some() {
+                            if drag_hint.is_some() {
+                                "Drag preview"
+                            } else if preview.is_some() {
                                 "Key preview"
                             } else if partial {
                                 "Draft preview"
@@ -591,9 +609,13 @@ impl Transport {
                         .gap_2()
                         .items_center()
                         .child(axis_labels)
-                        .child(c.plot(f, enabled, inspect, cx)),
+                        .child(c.plot(f, editable, inspect, cx)),
                 )
-                .child(curve_hint)
+                .child(if let Some((hint, color)) = drag_hint {
+                    div().text_color(rgb(color)).child(hint)
+                } else {
+                    div().child(curve_hint)
+                })
                 .child(controls),
         )
     }
@@ -640,6 +662,14 @@ impl Session {
     ) -> impl IntoElement {
         let duration = self.duration;
         let bounds = self.ruler.clone();
+        let motion = self.ruler.clone();
+        let release = self.ruler.clone();
+        let outside = self.ruler.clone();
+        let origin = self
+            .drag
+            .as_ref()
+            .and_then(|d| d.preview.as_ref())
+            .map(|_| self.frame.keys[self.frame.selected].clone());
         let changes = self.graph_changes();
         let frame = frame.clone();
         let cues = self.cues.clone();
@@ -680,7 +710,7 @@ impl Session {
                         }
                         for (axis, (_, color)) in AXES.into_iter().enumerate() {
                             let top = RULER + ROW * axis as f32;
-                            let y = channel_y(&frame, axis, &changes);
+                            let y = scaled_y(&frame, axis, &changes, origin.as_ref());
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
                             let mut path = PathBuilder::stroke(px(1.5));
                             path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
@@ -712,6 +742,14 @@ impl Session {
                                 let uy = y(m.unity.offset[axis]);
                                 w.paint_quad(rect(ux - 5.5, uy - 0.75, 11., 1.5, LILAC));
                                 w.paint_quad(rect(ux - 0.75, uy - 5.5, 1.5, 11., LILAC));
+                            }
+                            if let Some(k) = &origin {
+                                let sx = x(k.t);
+                                let sy = y(k.offset[axis]);
+                                for v in [-4., 3.] {
+                                    w.paint_quad(rect(sx + v, sy - 4., 1., 8., MUTED));
+                                    w.paint_quad(rect(sx - 4., sy + v, 8., 1., MUTED));
+                                }
                             }
                             for (i, k) in frame.keys.iter().enumerate() {
                                 let hot = i == frame.selected;
@@ -762,35 +800,69 @@ impl Session {
                 .size_full(),
             )
             .when(enabled || inspect, |d| {
-                d.cursor_pointer().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                        let t = &s.cutscene_ui.transport;
-                        if !t.current_camera(&revision) {
-                            return;
-                        }
-                        let Some(c) = t.draft.as_ref().and_then(Draft::camera) else {
-                            return;
-                        };
-                        let Some(b) = c.ruler.get() else { return };
-                        let x = (ev.position.x - b.origin.x).into();
-                        let y = (ev.position.y - b.origin.y).into();
-                        let width = b.size.width.into();
-                        if inspect {
-                            if let Some(index) = c.review_hit(x, y, width) {
-                                cx.stop_propagation();
-                                s.timeline_read_click(&revision, Act::CameraInspect(index), w, cx);
+                d.cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                            let t = &s.cutscene_ui.transport;
+                            if !t.current_camera(&revision) {
+                                return;
                             }
-                            return;
-                        }
-                        let Some(action) = c.ruler_action(x, y, width) else {
-                            return;
-                        };
-                        w.focus(&s.focus, cx);
-                        cx.stop_propagation();
-                        s.cue_action(Act::Key(action), cx);
-                    }),
-                )
+                            let Some(c) = t.draft.as_ref().and_then(Draft::camera) else {
+                                return;
+                            };
+                            let Some(b) = c.ruler.get() else { return };
+                            let x = (ev.position.x - b.origin.x).into();
+                            let y = (ev.position.y - b.origin.y).into();
+                            let width = b.size.width.into();
+                            if inspect {
+                                if let Some(index) = c.review_hit(x, y, width) {
+                                    cx.stop_propagation();
+                                    s.timeline_read_click(
+                                        &revision,
+                                        Act::CameraInspect(index),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                                return;
+                            }
+                            let Some(action) = c.ruler_action(x, y, width) else {
+                                return;
+                            };
+                            w.focus(&s.focus, cx);
+                            cx.stop_propagation();
+                            s.cue_action(Act::Key(action), cx);
+                            if let Action::Select(index) = action {
+                                let axis = ((y - RULER) / ROW) as usize;
+                                s.begin_key_drag(
+                                    &revision,
+                                    index,
+                                    axis,
+                                    width - 2. * INSET,
+                                    ev.position,
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
+                        let held = ev.pressed_button == Some(MouseButton::Left);
+                        s.drag_key(&motion, held.then_some(ev.position), false, w, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |s, ev: &MouseUpEvent, w, cx| {
+                            s.drag_key(&release, Some(ev.position), true, w, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |s, _: &MouseUpEvent, w, cx| {
+                            s.drag_key(&outside, None, true, w, cx);
+                        }),
+                    )
             })
     }
 }

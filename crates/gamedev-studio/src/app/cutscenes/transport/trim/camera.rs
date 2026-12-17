@@ -5,6 +5,7 @@ pub(super) mod check;
 #[cfg(debug_assertions)]
 pub(super) mod cue_replay;
 mod cues;
+mod drag;
 mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
@@ -112,6 +113,7 @@ pub(super) struct Session {
     step: usize,
     // Ignore events delivered to a control from an earlier render/session.
     revision: Arc<()>,
+    drag: Option<drag::Drag>,
     exact: Option<exact::Form>,
     review: Option<readback::Review>,
     read_watch: Option<readback::Watch>,
@@ -174,6 +176,7 @@ impl Session {
             redo: vec![],
             step: 0,
             revision: Arc::new(()),
+            drag: None,
             exact: None,
             review: None,
             read_watch: None,
@@ -207,6 +210,7 @@ impl Session {
     }
 
     pub(super) fn changes(&self) -> Result<(String, CutscenePlan)> {
+        ensure!(self.drag.is_none(), "Finish dragging the key first.");
         ensure!(self.exact.is_none(), "Apply or cancel exact values first.");
         ensure!(self.review.is_none(), "Finish the Unity comparison first.");
         ensure!(self.modified(&self.frame), "No camera changes to save.");
@@ -396,6 +400,7 @@ impl Transport {
             return Ok(());
         };
         ensure!(!*stale, STALE);
+        ensure!(session.drag.is_none(), "Finish dragging the key first.");
         ensure!(
             session.exact.is_none(),
             "Apply or cancel exact values first."

@@ -378,6 +378,7 @@ impl StudioApp {
             return;
         };
         if c.exact.is_some()
+            || c.drag.is_some()
             || c.review.is_some()
             || *stale
             || (duplicate && c.frame.keys.len() >= MAX_CAMERA_KEYS)
