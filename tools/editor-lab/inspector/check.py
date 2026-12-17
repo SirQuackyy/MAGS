@@ -26,7 +26,7 @@ BRIDGE = tuple(COMMANDS + name for name in (
 ))
 ASSEMBLY = "Pier.Tests"
 REQUEST = {"mode": "EditMode", "assemblies": [ASSEMBLY], "filter": "MagsInspectorProbeTests"}
-COUNTS = dict(passed=11, failed=0, skipped=0, inconclusive=0)
+COUNTS = dict(passed=14, failed=0, skipped=0, inconclusive=0)
 
 
 def need(ok, why):
@@ -152,7 +152,7 @@ def run(root, pid):
                    **{k: tests[k] if type(tests.get(k)) is int else None for k in COUNTS})
     write(directory / "tests.json", receipt)
     need(tests.get("mode") == "EditMode" and all(type(tests.get(k)) is int and tests[k] == v
-         for k, v in COUNTS.items()) and tests.get("failures") == [], "Expected exactly 11 clean Inspector cases")
+         for k, v in COUNTS.items()) and tests.get("failures") == [], "Expected exactly 14 clean Inspector cases")
     final = snapshot()
     need(initial["epoch"] == final["epoch"] and initial["rows"] == final["rows"]
          and initial.get("selection") == final.get("selection"), "Editor, selection or hierarchy changed")

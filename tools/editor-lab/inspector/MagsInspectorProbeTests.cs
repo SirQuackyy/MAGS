@@ -93,6 +93,43 @@ public sealed class MagsInspectorProbeTests
     void Apply(JObject request) => Call(edit, "Apply", go, request);
     object Actual(string path) => probe.GetField(path).GetValue(target);
 
+    [Test]
+    public void NonSequentialEnumChoiceSkipsIntermediateWritesAndUndoesOnce()
+    {
+        var before = Row("route");
+        Assert.AreEqual("enum", (string)before["kind"]);
+        Assert.IsTrue((bool)before["editable"]);
+        CollectionAssert.AreEqual(new[] { "Start", "First", "Second", "Last" }, before["options"].Values<string>());
+        var initial = Actual("route");
+        var group = Undo.GetCurrentGroup();
+        Reject(() => Apply(Request("route", "enum", 144)));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        var request = Request("route", "enum", 3);
+        Apply(request);
+        Assert.AreEqual(144, Convert.ToInt32(Actual("route")));
+        Assert.AreEqual(3, (int)Row("route")["value"]);
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(initial, Actual("route"));
+        Assert.AreEqual(0, (int)Row("route")["value"]);
+    }
+
+    [TestCase("audience", "0x00000001")]
+    [TestCase("audiencePair", "0x80000001")]
+    public void FlagSetsCannotUseASingleChoiceWriter(string path, string mask)
+    {
+        var initial = Actual(path);
+        var group = Undo.GetCurrentGroup();
+        var before = Row(path);
+        Assert.AreEqual("summary", (string)before["kind"]);
+        Assert.IsFalse((bool)before["editable"]);
+        StringAssert.Contains(mask, (string)before["value"]);
+        Assert.IsNull(before["options"]);
+        Reject(() => Apply(Request(path, "enum", 0)));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(initial, Actual(path));
+    }
+
     [TestCase("signedByte", "Int8", "-128", "-129")]
     [TestCase("channel", "UInt8", "255", "256")]
     [TestCase("altitude", "Int16", "-32768", "-32769")]

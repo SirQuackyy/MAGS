@@ -551,6 +551,31 @@ namespace Studio.AgentBridge
             if (!MatchesReference(panel, from, EditorObjects.Id(target))) throw new CliException(stale);
         }
 
+        // A flags enum can have a valid enumValueIndex for a single bit or
+        // a named combination. A single-choice picker would erase other bits.
+        // Resolve declared field metadata only, without running script getters.
+        static string ScriptFlags(SerializedProperty p)
+        {
+            if (p.depth > MaxDepth || p.propertyPath.Length > 512 || CollectionChild(p.propertyPath)) return null;
+            var type = EditorInspectorEdit.ScriptField(p)?.FieldType;
+            if (type == null || !type.IsEnum || !type.IsDefined(typeof(FlagsAttribute), false)) return null;
+            var bits = Enum.ToObject(type, p.intValue);
+            return Shorten(Enum.Format(type, bits, "F"), 96) + " · 0x" + Enum.Format(type, bits, "X");
+        }
+
+        static bool ClearChoices(string[] names)
+        {
+            if (names.Length > MaxOptions) return false;
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach (string name in names)
+            {
+                if (string.IsNullOrWhiteSpace(name) || name.Length > 96 || name.Trim() != name || !seen.Add(name))
+                    return false;
+                foreach (char c in name) if (char.IsControl(c)) return false;
+            }
+            return true;
+        }
+
         internal static JObject Property(SerializedProperty p)
         {
             string reason = Restriction(p);
@@ -601,18 +626,26 @@ namespace Studio.AgentBridge
                     }
                     break;
                 case SerializedPropertyType.Enum:
+                    string flags = ScriptFlags(p);
+                    if (flags != null)
+                    {
+                        value = flags;
+                        if (writable) reason = "Change individual flags in Unity.";
+                        break;
+                    }
                     int index = p.enumValueIndex;
                     var names = p.enumDisplayNames;
-                    if (index < 0 || index >= names.Length || names.Length > MaxOptions)
+                    if (index < 0 || index >= names.Length || !ClearChoices(names))
                     {
-                        value = index >= 0 && index < names.Length ? Shorten(names[index], 96) : "Custom flags";
-                        reason = "Use Unity for this enum or flag set.";
+                        value = index >= 0 && index < names.Length ? Shorten(names[index], 96) :
+                            "Unlisted value · " + p.intValue.ToString(CultureInfo.InvariantCulture);
+                        if (writable) reason = "Use Unity for this enum or flag set.";
                     }
                     else
                     {
                         kind = "enum"; value = index;
                         options = new JArray();
-                        foreach (var name in names) options.Add(Shorten(name, 96));
+                        foreach (var name in names) options.Add(name);
                     }
                     break;
                 case SerializedPropertyType.String:

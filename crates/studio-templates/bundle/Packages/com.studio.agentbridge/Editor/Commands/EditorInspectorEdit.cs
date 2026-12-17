@@ -207,7 +207,7 @@ namespace Studio.AgentBridge
         // SerializedProperty bypasses the built-in Range and Min drawers.
         // Only resolve the value fields exposed by Visible (no arrays or
         // managed references). Never invoke a custom inspector to validate.
-        static FieldInfo ScriptField(SerializedProperty p)
+        internal static FieldInfo ScriptField(SerializedProperty p)
         {
             var owner=p.serializedObject.targetObject;
             if (!(owner is MonoBehaviour) && !(owner is ScriptableObject)) return null;
