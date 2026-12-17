@@ -332,6 +332,141 @@ public sealed class PreviewMeshSnapTests
         Rejected(hit,"thread");
     }
 
+    object Plan(object captured,object from,object to,int axis,bool global=false) =>
+        type.GetMethod("PlanMove").Invoke(captured,new object[]{from,to,axis,global});
+
+    static void DenyMove(object result,string why)
+    {
+        Assert.AreEqual(why,Field<string>(result,"Issue"));
+        Assert.IsNull(Field<float?>(result,"Value"));
+        Assert.IsNull(Field<Vector3?>(result,"LocalPosition"));
+    }
+
+    static void AllowMove(object result,float expected,Vector3 local)
+    {
+        Assert.AreEqual("",Field<string>(result,"Issue"));
+        Assert.AreEqual(expected,Field<float?>(result,"Value").Value,.00001f);
+        Assert.Less(Vector3.Distance(local,Field<Vector3?>(result,"LocalPosition").Value),.00001f);
+    }
+
+    [TestCase(0,1.6f,false)]
+    [TestCase(1,1.25f,false)]
+    [TestCase(2,2f,false)]
+    [TestCase(0,1.6f,true)]
+    public void MoveUsesOnlyAnExactSourceAndDestinationWithoutApplying(int axis,float distance,bool surface)
+    {
+        var delta=Vector3.zero;
+        delta[axis]=distance;
+        var start=Apex(source);
+        var end=start+delta;
+        target.transform.position=end-(surface ? Vector3.zero : Vector3.up*.5f);
+        var captured=Capture();
+        var from=Probe(captured,"SourceVertex",UV(start));
+        var to=Probe(captured,surface ? "Surface" : "TargetVertex",UV(end));
+        Confirmed(from,source,start,1);
+        Confirmed(to,target,end,surface ? -1 : 1);
+        int group=Undo.GetCurrentGroup();
+        bool dirty=scene.isDirty;
+        var pose=root.transform.localToWorldMatrix;
+        AllowMove(Plan(captured,from,to,axis),distance,delta);
+        AllowMove(Plan(captured,from,to,axis,true),distance,delta);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(dirty,scene.isDirty);
+        Assert.AreEqual(pose,root.transform.localToWorldMatrix);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void MoveMatchesGlobalAndLocalUnitsBelowAnUnevenParent(bool global)
+    {
+        var parent=Node("Nonuniform parent").transform;
+        parent.localScale=new Vector3(2,.5f,1);
+        root.transform.SetParent(parent,false);
+        root.transform.localRotation=Quaternion.Euler(0,0,90);
+        var start=Apex(source);
+        var end=start+(global ? Vector3.right : Vector3.up)*1.5f;
+        target.transform.position=end-Vector3.up*.5f;
+        var captured=Capture();
+        var from=Probe(captured,"SourceVertex",UV(start));
+        var to=Probe(captured,"TargetVertex",UV(end));
+        Confirmed(from,source,start,1);
+        Confirmed(to,target,end,1);
+        AllowMove(Plan(captured,from,to,0,global),global ? 1.5f : 3f,
+            global ? Vector3.right*.75f : Vector3.up*3);
+        DenyMove(Plan(captured,from,to,0,!global),"offAxis");
+    }
+
+    [TestCase(0,"offAxis")]
+    [TestCase(1,"offAxis")]
+    [TestCase(2,"offAxis")]
+    [TestCase(-1,"axis")]
+    [TestCase(3,"axis")]
+    public void MoveNeverSlidesOntoTheClosestAxisPoint(int axis,string issue)
+    {
+        var captured=Capture();
+        var from=Probe(captured,"SourceVertex",UV(Apex(source)));
+        var to=Probe(captured,"TargetVertex",UV(Apex(target)));
+        DenyMove(Plan(captured,from,to,axis),issue);
+    }
+
+    [TestCase(65536f,"precision")]
+    [TestCase(100000f,"range")]
+    public void MoveRejectsUnrepresentableFloatAndOutOfRangeHandleValues(float offset,string issue)
+    {
+        var parent=Node("Offset parent").transform;
+        parent.position=Vector3.left*offset;
+        root.transform.SetParent(parent,false);
+        root.transform.localPosition=Vector3.right*offset;
+        target.transform.position=new Vector3(.8123f,0,3);
+        var captured=Capture();
+        var from=Probe(captured,"SourceVertex",UV(Apex(source)));
+        var to=Probe(captured,"TargetVertex",UV(Apex(target)));
+        DenyMove(Plan(captured,from,to,0),issue);
+    }
+
+    [Test]
+    public void MoveDisallowsDifferentProofsMissingHitsAndReorderedPairs()
+    {
+        target.transform.position=new Vector3(.8f,0,3);
+        var a=Capture();
+        var b=Capture();
+        var start=UV(Apex(source));
+        var end=UV(Apex(target));
+        var old=Probe(a,"TargetVertex",end);
+        var from=Probe(a,"SourceVertex",start);
+        DenyMove(Plan(a,from,old,0),"stale");
+        var to=Probe(a,"TargetVertex",end);
+        var otherFrom=Probe(b,"SourceVertex",start);
+        var otherTo=Probe(b,"TargetVertex",end);
+        DenyMove(Plan(a,from,otherTo,0),"stale");
+        DenyMove(Plan(a,otherFrom,to,0),"stale");
+        DenyMove(Plan(a,to,from,0),"stale");
+        AllowMove(Plan(a,from,to,0),1.6f,Vector3.right*1.6f);
+        var miss=Probe(a,"TargetVertex",Vector2.zero);
+        DenyMove(Plan(a,from,to,0),"stale");
+        DenyMove(Plan(a,from,miss,0),"stale");
+        var current=Probe(a,"TargetVertex",end);
+        AllowMove(Plan(a,from,current,0),1.6f,Vector3.right*1.6f);
+        Probe(a,"SourceVertex",start);
+        DenyMove(Plan(a,from,current,0),"stale");
+        camera.orthographicSize=3;
+        Assert.IsFalse((bool)type.GetMethod("ObserveCamera").Invoke(b,new object[]{camera}));
+        DenyMove(Plan(b,otherFrom,otherTo,0),"stale");
+    }
+
+    [Test]
+    public void MoveInvalidatesChangedCoordinateSpaceEvenIfTheWorldPoseIsUnchanged()
+    {
+        var parent=Node("Coordinate frame").transform;
+        root.transform.SetParent(parent,false);
+        var pose=root.transform.localToWorldMatrix;
+        var captured=Capture();
+        parent.position=Vector3.right;
+        root.transform.localPosition=Vector3.left;
+        Assert.AreEqual(pose,root.transform.localToWorldMatrix);
+        Rejected(Probe(captured,"SourceVertex",UV(Apex(source))),"stale");
+    }
+
     [Test]
     public void RepeatedQueriesPreserveSelectionSceneStateAndTransform()
     {

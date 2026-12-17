@@ -14,7 +14,7 @@ namespace Studio.AgentBridge
     // scene mutation or transfer of geometry to a client. Unlike Pick, bounds
     // are never evidence that a surface exists.
     [InitializeOnLoad]
-    internal sealed class PreviewMeshSnap
+    internal sealed partial class PreviewMeshSnap
     {
         static readonly int editorThread;
         static PreviewMeshSnap() { editorThread = Thread.CurrentThread.ManagedThreadId; }
@@ -161,6 +161,7 @@ namespace Studio.AgentBridge
             far = cam.farClipPlane;
             sourceMatrix = root.transform.localToWorldMatrix;
             sourceParent = root.transform.parent;
+            move = new MoveBasis(root.transform);
             var queue = new List<GameObject>(ObjectLimit + 1);
             scene.GetRootGameObjects(queue);
             int verticesLeft = VertexLimit, indicesLeft = IndexLimit;
@@ -240,7 +241,7 @@ namespace Studio.AgentBridge
                 !view.Equals(fresh.view) || !projection.Equals(fresh.projection) || !culling.Equals(fresh.culling) ||
                 near != fresh.near || far != fresh.far ||
                 mask != fresh.mask || !ReferenceEquals(sourceParent, fresh.sourceParent) || !sourceMatrix.Equals(fresh.sourceMatrix) ||
-                parts.Count != fresh.parts.Count) return false;
+                parts.Count != fresh.parts.Count || !move.Matches(fresh.move)) return false;
             for (int i = 0; i < parts.Count; i++) if (!parts[i].Matches(fresh.parts[i])) return false;
             return true;
         }
@@ -351,6 +352,10 @@ namespace Studio.AgentBridge
         {
             if (Thread.CurrentThread.ManagedThreadId != editorThread) return new Hit("thread");
             if (Issue != "") return new Hit(Issue);
+            // Only one ordered pair may be used for a candidate. A miss,
+            // rejected sample or replacement must not revive an older target.
+            latestDestination = null;
+            if (kind == Kind.SourceVertex) latestSource = null;
             if (!camera || !selected || camera != this.camera || selected != this.selected ||
                 revision != this.revision || projection != stamp) return Invalidate("stale");
             if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) return new Hit("outside");
@@ -358,13 +363,20 @@ namespace Studio.AgentBridge
             if (fresh.Issue != "") return Invalidate(fresh.Issue);
             if (!Matches(fresh)) return Invalidate("stale");
             int remaining = IntersectionLimit;
+            Hit hit;
             switch (kind)
             {
-                case Kind.Surface: return Trace(uv, false, ref remaining);
-                case Kind.SourceVertex: return Vertex(uv, true, ref remaining);
-                case Kind.TargetVertex: return Vertex(uv, false, ref remaining);
+                case Kind.Surface: hit = Trace(uv, false, ref remaining); break;
+                case Kind.SourceVertex: hit = Vertex(uv, true, ref remaining); break;
+                case Kind.TargetVertex: hit = Vertex(uv, false, ref remaining); break;
                 default: return new Hit("unsupported");
             }
+            if (hit.Issue == "")
+            {
+                if (kind == Kind.SourceVertex) latestSource = hit;
+                else if (latestSource != null) latestDestination = hit;
+            }
+            return hit;
         }
     }
 }
