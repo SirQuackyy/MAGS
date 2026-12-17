@@ -2,6 +2,8 @@
 //! (including blend pre-roll), so they must never be copied into script edits.
 #[cfg(debug_assertions)]
 pub(super) mod check;
+#[cfg(debug_assertions)]
+pub(super) mod cue_replay;
 mod cues;
 mod exact;
 #[cfg(debug_assertions)]

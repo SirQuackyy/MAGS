@@ -77,7 +77,7 @@ impl Session {
         (i < self.cues.len()).then_some(i)
     }
 
-    pub(super) fn cue_strip(&self, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn cue_strip(&self, _transport: &Transport, cx: &mut Context<StudioApp>) -> Div {
         let (label, color) = if let Some(i) = self.current_cue() {
             let cue = self.cues[i];
             let m = cue.marker;
@@ -105,8 +105,15 @@ impl Session {
         let navigate = |previous, id: &'static str, caption: &'static str| {
             let index = self.adjacent_cue(previous);
             let revision = self.revision.clone();
-            button(id, caption, ACCENT)
-                .flex_none()
+            let b = button(id, caption, ACCENT);
+            // Trim controls are not mounted in the camera editor. Reuse
+            // their slots only while the dedicated cue replay is armed.
+            #[cfg(debug_assertions)]
+            let b = b.when(std::env::var_os("MAGS_CAMERA_CUES").is_some(), |b| {
+                b.relative()
+                    .child(_transport.target(if previous { 4 } else { 5 }))
+            });
+            b.flex_none()
                 .tooltip(tip(if previous {
                     "Previous cue in this shot"
                 } else {
