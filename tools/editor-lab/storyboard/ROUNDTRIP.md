@@ -43,7 +43,7 @@ Open only the marked clone on the saved North Pier scene. Verify the displayed p
 python3 -B tools/editor-lab/storyboard/camera_chain.py run "$lab" "$replay" "$camera_plan" --pid "$pid"
 ```
 
-Expected total is 87 attached EditMode cases, including the original three readback cases. The chain test checks the entire request and replaces only destination names and paths for its private rig. It inspects the clip and Director pose at 1.233 seconds and the 4.8-second Lamp.Dim signal. Separate synthetic controller tests exercise the transition. Check the saved scene and original playable digests again. Keep live Game timing, playback sound and Cinemachine rendering as separate evidence.
+The chain verifier requires 113 attached EditMode cases, including the original three readback cases. The chain test checks the entire request and replaces only destination names and paths for its private rig. It inspects the clip and Director pose at 1.233 seconds and the 4.8-second Lamp.Dim signal. Separate synthetic controller tests exercise the transition. Check the saved scene and original playable digests again. Keep live Game timing, playback sound and Cinemachine rendering as separate evidence.
 
 ### Compare saved camera output after restart
 
@@ -54,3 +54,47 @@ python3 -B tools/editor-lab/storyboard/compare_contact.py "$fresh" "$reopened"
 ```
 
 The offline comparison rejects reused Editor sessions, unexpected rebuild requests and incomplete samples. It reports pixel differences including alpha and distinguishes exact PNG identity. A successful read of the evidence does not imply a zero pixel difference. Check Console output, shutdown and project integrity separately.
+
+## Review an edit from the attached Unity Timeline in GPUI
+
+Use a **different closed copy for each row**. Each copy must be named `Lab` and contain the original North Pier build, Timeline, markers, media and matching AgentBridge. Omit Library, Temp and Git metadata. Use independent local files without symlinks or hard links. The fixture creates a second scene and playable inside that disposable copy. Never aim this at a game or a working project.
+
+| Mode | What Unity changes between reads | Required GPUI observations |
+| --- | --- | --- |
+| No flag | Two camera keys, then another change to X | 13 states, 9 clicks, next changed key |
+| `--curve` | Linear to Hold across all XYZ channels | 12 states, 8 clicks, identical keys and times, changed midpoint |
+| `--cue` | Dialogue voice start from 625 to 875 ms | 14 states, 10 clicks, linked line and voice realigned |
+| `--motion` | Animation length from 825 to 750 ms | 16 states, 12 clicks, original 0.40000001 s script start and unchanged source animation |
+
+Run from the repository root with Python 3.11 or newer. Set `lab` to the canonical absolute path of the fresh copy, `app` to the Mac development executable and `out` to a new results directory outside the copy. This example uses the animation trim. For another row use its option in all three Python commands, omitting the option entirely for the first row.
+
+```sh
+fixture=tools/editor-lab/storyboard/camera_fixture
+unity=/Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app/Contents/MacOS/Unity
+ticket=$(python3 -B "$fixture/check.py" prepare "$lab" --motion) || exit 1
+"$unity" -projectPath "$lab" -logFile "$lab/.mags-camera-fixture/editor.log" \
+  -executeMethod MagsCameraFixture.BuildFixture -magsCameraTicket "$ticket" &
+pid=$!
+```
+
+Wait for `MAGS_CAMERA_FIXTURE_READY`, verify the process and inspect Console and compilation separately. Use the same PID while the Editor is idle. Leave GPUI active for the entire replay. The optional six-second hold after Refresh is the capture point for the reviewed change.
+
+```sh
+python3 -B "$fixture/check.py" verify "$lab" --pid "$pid" --motion
+python3 -B tools/editor-lab/camera_attached.py --motion --lab "$lab" \
+  --binary "$app" --pid "$pid" --out "$out" --preview-seconds 6
+```
+
+The verifier requests the second edit after it observes the blocked Save. It checks stale rejection, fresh review, draft Undo and Redo, one local save, reopen, the artist lane and unrelated source fingerprints. Preserve `input.log`, `verified.json`, the Editor log and the fixture receipts. A scripted input trace alone cannot prove that the Editor participated. If the request is interrupted, keep the clone and evidence and avoid replaying it.
+
+Close only the Editor that owns this fixture lease. Any dirty scratch scene must be backed up before exit. Check for the matching `closed.json` receipt and keep any recovery copy.
+
+```sh
+python3 -B "$fixture/close.py" "$lab" --pid "$pid"
+```
+
+For offline checks of the driver and forged-receipt rejection, run the following from the repository root. These use temporary files and never start either application.
+
+```sh
+(cd tools/editor-lab && python3 -B -m unittest test_camera_attached test_camera_chain)
+```
