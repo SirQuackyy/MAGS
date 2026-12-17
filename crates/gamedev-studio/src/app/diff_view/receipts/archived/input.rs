@@ -1,5 +1,4 @@
 use super::*;
-use anyhow::Context as _;
 use gpui::{
     AppContext, AsyncApp, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
     WeakEntity,

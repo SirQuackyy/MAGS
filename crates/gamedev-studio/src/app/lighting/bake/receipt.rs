@@ -1,6 +1,6 @@
 //! Pure receipt checks. No file path from Unity is ever opened by this panel.
 use super::*;
-use anyhow::{ensure, Context as _};
+use anyhow::ensure;
 
 const UNKNOWN: &str = "Bake output unconfirmed. Inspect the scene in Unity.";
 

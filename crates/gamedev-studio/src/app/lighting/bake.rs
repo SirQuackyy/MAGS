@@ -378,7 +378,7 @@ impl StudioApp {
                     marked(ui, 8, primary("lt-bake-start", "Save setup & bake", WARN))
                         .when(read_only_lab(), |b| b.opacity(0.55).cursor_default())
                         .when(!read_only_lab(), |b| {
-                            b.on_click(cx.listener(move |app, ev, w, cx| {
+                            b.on_click(cx.listener(move |app, ev: &gpui::ClickEvent, w, cx| {
                                 if w.is_window_active() && ev.click_count() <= 1 {
                                     app.confirm_bake(&token, &ticket, cx)
                                 }
