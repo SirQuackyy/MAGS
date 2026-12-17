@@ -2,6 +2,8 @@
 
 #[path = "account.rs"]
 pub(super) mod account;
+#[path = "account_comparison_ui.rs"]
+mod comparison_ui;
 #[path = "account_pickup.rs"]
 mod pickup;
 #[path = "sync_health.rs"]
@@ -255,6 +257,13 @@ impl StudioApp {
 
     pub(super) fn account_tick(&mut self,cx:&mut Context<Self>){
         let s = &mut self.settings;
+        if s.account.jobs.comparison.as_ref().is_some_and(|p| {
+            !matches!(self.tab,super::Tab::Setup | super::Tab::Workspace | super::Tab::Settings)
+                || s.account_busy || !p.valid(&s.account,account::epoch())
+        }) {
+            s.account.jobs.comparison=None;
+            cx.notify();
+        }
         if !s.account_busy && !s.account.signed_in {
             if let Some(retry) = s.resume.take(std::time::SystemTime::now(), account::epoch()) {
                 if s.email.read(cx).text.is_empty() && s.password.read(cx).text.is_empty() {
@@ -362,6 +371,7 @@ impl StudioApp {
         }
         let epoch=account::epoch();
         let key=uuid::Uuid::new_v4();
+        state.comparison=None;
         state.pending=Some(key);state.confirm=None;state.message=None;
         cx.notify();
         cx.spawn(async move |this,cx|{
@@ -408,6 +418,9 @@ impl StudioApp {
                 card=card.child(div().text_xs().text_color(rgb(WARN)).child(issue.detail()));
             }
             if enabled && jobs.checked {
+                if row.can_compare() {
+                    card=card.child(self.comparison_panel(index,row,cx));
+                }
                 if !row.recovery_issues.is_empty() || jobs.unconfirmed_offers.contains(&row.job_id) {
                     let record=row.clone();
                     card=card.child(button(("check-account-job",index as u64),"Check status",ACCENT)
@@ -436,7 +449,7 @@ impl StudioApp {
                             .on_click(cx.listener(move|this,_,_,cx|{
                                 let state=&mut this.settings.account.jobs;
                                 if state.pending.is_none() && state.checked && state.rows.contains(&record) {
-                                    state.offer=None;state.confirm=Some((record.job_id.clone(),op));cx.notify();
+                                    state.comparison=None;state.offer=None;state.confirm=Some((record.job_id.clone(),op));cx.notify();
                                 }
                             })));
                     }
@@ -476,6 +489,7 @@ impl StudioApp {
         let creating=matches!(&action,account::Action::Create(..));
         let silent = automatic.is_some();
         let model_edit=match &action {account::Action::SaveModel(mode,..)=>Some(*mode),_=>None};
+        self.settings.account.jobs.comparison=None;
         self.settings.account_busy=true;
         self.settings.account_note="Connecting securely…".into();
 

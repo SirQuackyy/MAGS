@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+#[path = "account_comparison.rs"]
+pub mod comparison;
 #[path = "account_offer.rs"]
 mod offers;
 pub use offers::{Desktop, Offer};
@@ -343,6 +345,8 @@ pub struct Page {
     pub next: Option<String>,
     #[serde(skip)]
     targets: Vec<Desktop>,
+    #[serde(skip)]
+    comparison_session: Option<comparison::Session>,
 }
 
 pub enum Request {
@@ -380,6 +384,8 @@ pub struct View {
     pub targets: Vec<Desktop>,
     pub offer: Option<Offer>,
     pub(crate) unconfirmed_offers: HashSet<String>,
+    pub(crate) comparison_session: Option<comparison::Session>,
+    pub comparison: Option<comparison::Panel>,
 }
 impl View {
     pub fn accept(&mut self, ticket: Uuid, more: bool, reply: Result<Reply>) {
@@ -387,6 +393,7 @@ impl View {
             return;
         }
         self.pending = None;
+        self.comparison = None;
         self.confirm = None;
         self.message = None;
         let pending_offer = self.offer.take();
@@ -402,6 +409,7 @@ impl View {
                 self.message=Some("Couldn’t verify these jobs. Refresh to check the current status and service connection.");
             }
             Ok(Reply::Page(page)) => {
+                self.comparison_session = page.comparison_session;
                 self.targets = page.targets;
                 if !more {
                     self.unconfirmed_offers.clear();
@@ -539,7 +547,7 @@ where
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub fn run(owner: &str, project: &str, epoch: u64, request: Request) -> Result<Reply> {
+fn read_session(owner: &str, project: &str, epoch: u64) -> Result<(super::AccessGrant, Value)> {
     use super::{authorize, call, GUARD};
     ensure!(uuid(owner) && uuid(project) && super::epoch() == epoch);
     let access = {
@@ -549,17 +557,23 @@ pub fn run(owner: &str, project: &str, epoch: u64, request: Request) -> Result<R
     };
     let me = call(&access, "me", None)?;
     ensure!(me["accountId"] == owner && super::epoch() == epoch);
+    Ok((access, me))
+}
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub fn run(owner: &str, project: &str, epoch: u64, request: Request) -> Result<Reply> {
+    let (access, me) = read_session(owner, project, epoch)?;
     if let Request::Offer(offer) = &request {
         ensure!(offer.belongs_to(owner, project));
     }
     let mut reply = exchange(project, request, |path, body| {
         ensure!(super::epoch() == epoch);
-        let result = call(&access, path, body)?;
+        let result = super::call(&access, path, body)?;
         ensure!(super::epoch() == epoch);
         Ok(result)
     })?;
     if let Reply::Page(page) = &mut reply {
         page.targets = offers::targets(&me, owner, project);
+        page.comparison_session = comparison::Session::from_me(&me, owner, project, epoch);
     }
     Ok(reply)
 }
@@ -656,6 +670,7 @@ mod tests {
                 jobs: vec![fresh],
                 next: None,
                 targets: vec![],
+                comparison_session: None,
             })),
         );
         let card = &view.rows[0];

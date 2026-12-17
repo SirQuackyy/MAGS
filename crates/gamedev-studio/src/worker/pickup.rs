@@ -27,6 +27,7 @@ pub enum State {
     },
     Running,
     Completed,
+    Retained,
     Declined,
     Expired,
     Failed,
@@ -42,6 +43,7 @@ impl fmt::Debug for State {
             Self::Offer { .. } => "Offer(<redacted>)",
             Self::Running => "Running",
             Self::Completed => "Completed",
+            Self::Retained => "Retained",
             Self::Declined => "Declined",
             Self::Expired => "Expired",
             Self::Failed => "Failed",
@@ -71,6 +73,7 @@ enum Event {
     },
     Running {},
     Completed {},
+    Retained {},
     Declined {},
     Expired {},
     Failed {},
@@ -89,6 +92,11 @@ struct Decision {
     job_id: String,
     generation: u64,
     accept: bool,
+    #[serde(
+        rename = "compareAfterTakeover",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare_after_takeover: Option<bool>,
 }
 
 struct View {
@@ -164,6 +172,14 @@ impl Session {
     // The UI never writes to a subprocess pipe. Take the offer out of view
     // under the same lock that reserves the single permitted response.
     pub fn decide(&self, job_id: &str, generation: u64, accept: bool) -> bool {
+        self.answer(job_id, generation, accept, false)
+    }
+
+    pub fn accept_with_comparison(&self, job_id: &str, generation: u64) -> bool {
+        self.answer(job_id, generation, true, true)
+    }
+
+    fn answer(&self, job_id: &str, generation: u64, accept: bool, compare: bool) -> bool {
         let Ok(mut v) = self.0.lock() else {
             return false;
         };
@@ -178,6 +194,7 @@ impl Session {
             job_id: job_id.into(),
             generation,
             accept,
+            compare_after_takeover: (accept && compare).then_some(true),
         });
         v.state = State::Waiting;
         true
@@ -283,6 +300,7 @@ impl Phase {
             }
             (Self::Accept, Event::Running {}) => (Self::Running, State::Running),
             (Self::Running, Event::Completed {}) => return Break(State::Completed),
+            (Self::Running, Event::Retained {}) => return Break(State::Retained),
             (Self::Decline, Event::Declined {}) => return Break(State::Declined),
             (Self::Waiting | Self::Accept | Self::Running, Event::Unconfirmed {}) => {
                 return Break(State::Unconfirmed);
@@ -301,6 +319,7 @@ impl Phase {
 
 fn drive(mut child: Child, owner: String, project: String, view: &Arc<Mutex<View>>) -> State {
     let mut phase = Phase::Start;
+    let mut allow_retained = false;
     let result = (|| {
         let mut input = child.stdin.take()?;
         let mut output = BufReader::new(child.stdout.take()?);
@@ -330,6 +349,7 @@ fn drive(mut child: Child, owner: String, project: String, view: &Arc<Mutex<View
                 if phase != Phase::Offer {
                     return None;
                 }
+                allow_retained = answer.accept && answer.compare_after_takeover == Some(true);
                 phase = if answer.accept {
                     Phase::Accept
                 } else {
@@ -345,6 +365,7 @@ fn drive(mut child: Child, owner: String, project: String, view: &Arc<Mutex<View
                 return None;
             }
             match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Event::Retained {}) if !allow_retained => return None,
                 Ok(event) => match phase.apply(event) {
                     Continue(state) => view.lock().ok()?.state = state,
                     Break(terminal) => return Some(terminal),
@@ -420,11 +441,20 @@ if mode == "cancel":
     assert response==""
     Path("cancelled").write_text("EOF")
     sys.exit(0)
-assert json.loads(response)=={"jobId":job,"generation":7,"accept": mode != "decline"}
+decision = {"jobId":job,"generation":7,"accept":mode != "decline"}
+if mode in ("compare", "normal-win", "premature-retain"):
+    decision["compareAfterTakeover"] = True
+assert json.loads(response)==decision
+if mode == "premature-retain":
+    emit("retained")
+    sys.exit(0)
 if mode == "decline":
     emit("declined")
     sys.exit(0)
 emit("running")
+if mode in ("compare", "unexpected-retain"):
+    emit("retained")
+    sys.exit(0)
 if mode == "lost":
     sys.exit(1)
 if mode == "detach":
@@ -522,6 +552,32 @@ emit("completed")
             assert_eq!(session.state(), state);
             assert!(!session.decide(JOB, 7, true));
         }
+    }
+
+    #[test]
+    fn comparison_consent_is_one_exact_offer_and_retention_never_means_completion() {
+        for (mode, opt_in, state) in [
+            ("compare", true, State::Retained),
+            ("unexpected-retain", false, State::Unconfirmed),
+            ("premature-retain", true, State::Unconfirmed),
+            ("normal-win", true, State::Completed),
+            ("complete", false, State::Completed),
+        ] {
+            let (_dir, session) = fixture(mode);
+            offer(&session);
+            assert!(!session.accept_with_comparison(ACCOUNT, 7));
+            assert!(!session.accept_with_comparison(JOB, 8));
+            if opt_in {
+                assert!(session.accept_with_comparison(JOB, 7));
+            } else {
+                assert!(session.decide(JOB, 7, true));
+            }
+            assert!(!session.accept_with_comparison(JOB, 7));
+            assert!(!session.decide(JOB, 7, false));
+            until(|| session.finished());
+            assert_eq!(session.state(), state);
+        }
+        assert!(serde_json::from_str::<Event>(r#"{"event":"retained","text":"private"}"#).is_err());
     }
 
     #[test]

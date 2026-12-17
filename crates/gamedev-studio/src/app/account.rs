@@ -321,6 +321,14 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
         None => agent().get(format!("{API}/{path}")).header("Authorization", auth).call(),
     }, reject_access)?;
     ensure!(r.status() == 200);
+    if path.ends_with("/comparison") {
+        use std::io::Read;
+        let mut raw = String::new();
+        let limit = recovery::comparison::MAX_BYTES;
+        r.body_mut().as_reader().take(limit as u64).read_to_string(&mut raw)?;
+        ensure!(raw.len() < limit, "Oversize comparison");
+        return Ok(raw);
+    }
     if task {
         // Read only the small, strict UTF-8 decision. Never trust a large or
         // malformed reply from a gateway as proof that a launch was rejected.

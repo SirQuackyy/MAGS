@@ -13,6 +13,12 @@ pub struct Desktop {
     pub label: String,
 }
 
+impl Desktop {
+    pub(super) fn label_for(&self, owner: &str, project: &str, id: &str) -> Option<&str> {
+        (self.owner == owner && self.project == project && self.id == id).then_some(&self.label)
+    }
+}
+
 pub(super) fn targets(me: &Value, owner: &str, project: &str) -> Vec<Desktop> {
     if !uuid(owner)
         || !uuid(project)

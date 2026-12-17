@@ -31,7 +31,7 @@ impl Pickup {
 
 // Preserve every character in the reviewed input. Mask invisible direction
 // overrides so a prompt cannot visually reorder the confirmation controls.
-fn preview(text: &str) -> String {
+pub(super) fn preview(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for ch in text.chars() {
         if (ch.is_control() && ch != '\n')
@@ -54,6 +54,7 @@ fn explanation(state: &State) -> &'static str {
         State::Offer{..}=>"Review the complete request below. Accepting runs Codex in a read-only scratch folder and sends the text result to the project. Your Codex usage limits apply.",
         State::Running=>"Running your approved request. Keep MAGS open until the result syncs.",
         State::Completed=>"Result synced. Check the project’s job history on either device.",
+        State::Retained=>"Another attempt took over. This result was saved for comparison only. Open Account jobs → All jobs → Compare results. The accepted result is unchanged.",
         State::Declined=>"Request declined. You can select another desktop in Companion.",
         State::Expired=>"The pickup window closed. Start another session when you’re ready.",
         State::Failed=>"Couldn’t complete pickup. Check this computer’s Codex CLI, browser login and project access. Refresh the job before trying again.",
@@ -80,12 +81,18 @@ impl StudioApp {
         }
         let message = match &next {
             State::Offer { .. } => Some("Review the request under MAGS account before it can run."),
-            State::Completed | State::Unconfirmed | State::Failed => Some(explanation(&next)),
+            State::Completed | State::Retained | State::Unconfirmed | State::Failed => {
+                Some(explanation(&next))
+            }
             _ => None,
         };
         let refresh = matches!(
             &next,
-            State::Completed | State::Unconfirmed | State::Declined | State::Expired
+            State::Completed
+                | State::Retained
+                | State::Unconfirmed
+                | State::Declined
+                | State::Expired
         ) || (!pickup.committed && matches!(next, State::Waiting));
         pickup.last = next;
         if let Some(text) = message {
@@ -180,6 +187,7 @@ impl StudioApp {
                     if account::epoch() != epoch || this.settings.account_busy {
                         return;
                     }
+                    this.settings.account.jobs.comparison = None;
                     this.settings.account.jobs.select_offer(&record, &target);
                     cx.notify();
                 })),
@@ -250,7 +258,21 @@ impl StudioApp {
                     "Run and sync result"
                 };
                 let mut actions = div().flex().gap_2().flex_wrap();
-                for (accept, label) in [(true, accept_label), (false, "Decline")] {
+                // Consent is the specific button on this offer. There is no
+                // checkbox or account preference to carry to a different job.
+                let compare_label = if retry_after_generation.is_some() {
+                    "Run again and allow late comparison"
+                } else {
+                    "Run and allow late comparison"
+                };
+                panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(
+                    "Optional for this request only. If another attempt takes over, allow MAGS to save this result in the project for private comparison. It can’t replace the accepted result."
+                ));
+                for (accept, compare, label) in [
+                    (true, false, accept_label),
+                    (true, true, compare_label),
+                    (false, false, "Decline"),
+                ] {
                     let job_id = job_id.clone();
                     let generation = *generation;
                     actions = actions.child(
@@ -263,7 +285,12 @@ impl StudioApp {
                                 if let Some(p) = s.pickup.as_mut().filter(|p| {
                                     p.ticket == ticket && p.visible(&s.account) && !p.committed
                                 }) {
-                                    if p.session.decide(&job_id, generation, accept) {
+                                    let sent = if compare {
+                                        p.session.accept_with_comparison(&job_id, generation)
+                                    } else {
+                                        p.session.decide(&job_id, generation, accept)
+                                    };
+                                    if sent {
                                         p.committed = true;
                                     }
                                 }
