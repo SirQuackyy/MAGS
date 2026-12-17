@@ -66,6 +66,10 @@ fn bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
     Ok(Some(b))
 }
 
+fn checksum(b: &[u8]) -> String {
+    hash(b).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn hash(b: &[u8]) -> Hash {
     Sha256::digest(b).into()
 }
@@ -117,7 +121,7 @@ fn backup<T: Preference>(path: &Path) -> Result<Option<(T, Hash)>> {
     ensure!(
         copy.version == 1
             && copy.json.len() <= T::LIMIT
-            && format!("{:x}", Sha256::digest(copy.json.as_bytes())) == copy.sha256,
+            && checksum(copy.json.as_bytes()) == copy.sha256,
         "Damaged layout backup"
     );
     let value =
@@ -173,7 +177,7 @@ fn rotate<T: Preference>(path: &Path, b: &[u8]) -> Result<()> {
     let exists = backup::<T>(path)?.is_some();
     let copy = Backup {
         version: 1,
-        sha256: format!("{:x}", Sha256::digest(b)),
+        sha256: checksum(b),
         json: std::str::from_utf8(b)?.into(),
     };
     publish(
