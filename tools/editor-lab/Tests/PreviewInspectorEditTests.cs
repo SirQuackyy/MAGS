@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -246,8 +247,55 @@ public class PreviewInspectorEditTests
         Apply(Set(light,"m_Intensity",value),instance);
         Assert.AreEqual(original+.75f,light.intensity);
         Assert.AreEqual(original,asset.GetComponent<Light>().intensity);
-        using (var so=new SerializedObject(light))
-            Assert.IsTrue(so.FindProperty("m_Intensity").prefabOverride);
+        JObject Intensity()
+        {
+            // Inspect the real paged response. Revert must never depend on
+            // the client guessing a field name or constructing a proof.
+            for (int page=0;;page++)
+            {
+                var panel=(JObject)Call(read,"Read",instance,new JObject {
+                    ["key"]=Key(light), ["propertyPage"]=page
+                });
+                var detail=panel["detail"];
+                var found=detail["properties"].OfType<JObject>()
+                    .SingleOrDefault(x=>(string)x["path"]=="m_Intensity");
+                if (found!=null) return found;
+                Assert.Less(page+1,(int)detail["pages"],"Expected Light intensity on a visible page.");
+            }
+        }
+        var row=Intensity();
+        Assert.AreEqual("override",(string)row["prefabOrigin"]);
+        Assert.AreEqual("Lantern.prefab",(string)row["revert"]?["source"]);
+        Assert.AreEqual(original,(float)row["revert"]["value"]);
+        var proof=(string)row["revert"]["proof"];
+        Assert.AreEqual(64,proof.Length);
+        object Revert(string path,string token) =>
+            Request(light,"revert",",\"path\":"+Quote(path)+",\"proof\":"+Quote(token));
+        var earlier=Revert("m_Intensity",proof);
+        Rejected(()=>Apply(Revert("m_Intensity",new string('x',64)),instance));
+        Rejected(()=>Apply(Revert("m_Enabled",proof),instance));
+        Assert.AreEqual(original+.75f,light.intensity);
+        var range=light.range;
+        Apply(Set(light,"m_Range",(range+1).ToString("R",CultureInfo.InvariantCulture)),instance);
+        Rejected(()=>Apply(earlier,instance)); // sibling changed since review
+        Rejected(()=>Apply(Revert("m_Range",proof),instance)); // correct signature, wrong field
+        var request=Revert("m_Intensity",(string)Intensity()["revert"]["proof"]);
+        Apply(request,instance);
+        Assert.AreEqual(original,light.intensity);
+        Assert.AreEqual(range+1,light.range);
+        Assert.AreEqual("inherited",(string)Intensity()["prefabOrigin"]);
+        Assert.IsNull(Intensity()["revert"]);
+        Assert.AreEqual(original,asset.GetComponent<Light>().intensity);
+        Assert.AreEqual(range,asset.GetComponent<Light>().range);
+        Rejected(()=>Apply(request,instance)); // no replay
+        Rejected(()=>Apply(Revert("m_Intensity",proof),instance)); // refreshed signature, no override
+        Undo.PerformUndo();
+        Assert.AreEqual(original+.75f,light.intensity);
+        Assert.AreEqual(range+1,light.range);
+        Assert.AreEqual("override",(string)Intensity()["prefabOrigin"]);
+        Undo.PerformUndo();
+        Assert.AreEqual(range,light.range);
+        Assert.AreEqual(original+.75f,light.intensity);
         Undo.PerformUndo();
         Assert.AreEqual(original,light.intensity);
         Assert.AreEqual(original,asset.GetComponent<Light>().intensity);

@@ -88,6 +88,75 @@ fn formatted(p: &Value) -> String {
     }
 }
 
+// A badge from an older bridge is informational. The source value and
+// comparison proof must both come from this exact visible component page.
+pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
+    let detail = &data["detail"];
+    let key = text(detail, "key");
+    if path.is_empty() || !detail["nested"].is_null() || text(data, "signature").is_empty() {
+        return None;
+    }
+    let mut rows = data["components"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c["key"] == key);
+    let (index, item) = rows.next()?;
+    let slot = slot_number(data, index)?;
+    if rows.next().is_some()
+        || !has_detail(item, detail)
+        || item["prefabOrigin"] != "source"
+        || item["override"] != true
+        || text(item, "name").is_empty()
+        || text(item, "type").is_empty()
+    {
+        return None;
+    }
+    let mut fields = detail["properties"]
+        .as_array()?
+        .iter()
+        .filter(|p| p["path"] == path);
+    let p = fields.next()?;
+    let preview = &p["revert"];
+    let proof = text(preview, "proof");
+    let source = text(preview, "source");
+    if fields.next().is_some()
+        || !can_edit(key, p)
+        || p["depth"] != 0
+        || p["prefabOrigin"] != "override"
+        || p["override"] != true
+        || p["defaultOverride"] == true
+        || proof.len() != 64
+        || !proof
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !source.ends_with(".prefab")
+        || source.contains(['/', '\\'])
+        || source.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut saved = p.clone();
+    saved["value"] = preview["value"].clone();
+    if !can_edit(key, &saved) {
+        return None;
+    }
+    // Quote strings so empty, multiline and padded text stays distinguishable.
+    let display = |field: &Value| {
+        if field["kind"] == "string" {
+            field["value"].to_string()
+        } else {
+            formatted(field)
+        }
+    };
+    Some(
+        json!({"op":"revert","key":key,"path":path,"label":item["name"],"field":p["label"],
+        "slot":slot,"type":item["type"],"kind":p["kind"],"source":source,"proof":proof,
+        "before":display(p),"after":display(&saved),"signature":data["signature"],
+        "page":data["page"].as_u64()?,"propertyPage":detail["page"].as_u64()?}),
+    )
+}
+
 fn swatch(p: &Value) -> Option<u32> {
     let v = &p["value"];
     if p["kind"] != "color" || !vector(v, 4) {
@@ -394,6 +463,27 @@ impl Cards<'_> {
                 if !editable {
                     note =
                         note.child(self.probe_prefab_label(path, status, line(status.to_owned())));
+                }
+                if !nested && p["override"] == true && p["defaultOverride"] != true {
+                    if let Some(action) = revert_request(&components.data, path) {
+                        note = note.justify_between().child(
+                            self.control(
+                                "property-revert",
+                                index,
+                                "Revert…",
+                                format!("Compare {name} with {}", text(&action, "source")),
+                                action,
+                                cx,
+                            )
+                            .flex_none()
+                            .text_color(rgb(ACCENT)),
+                        );
+                    } else {
+                        note = note.justify_between().child(
+                            self.control("property-override-unity", index, "Unity ↗",
+                                "No verified prefab comparison for this field. Open Unity to review or revert it.",
+                                json!({"op":"unity"}), cx).flex_none());
+                    }
                 }
                 entry = entry.child(note);
             }

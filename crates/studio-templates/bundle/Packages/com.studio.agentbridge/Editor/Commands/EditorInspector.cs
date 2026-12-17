@@ -206,8 +206,8 @@ namespace Studio.AgentBridge
 
         static void DescribePrefabFields(SerializedObject so, JArray rows)
         {
-            // One correspondence check per page. Do not read the source asset,
-            // follow a reference or infer override state by comparing values.
+            // Unity owns the override flag. Only inspect a matching source
+            // field for a visible, directly editable instance override.
             string origin = PrefabOrigin(so.targetObject as Component);
             if (origin.Length == 0) return;
             foreach (JObject row in rows)
@@ -219,7 +219,70 @@ namespace Studio.AgentBridge
                     (bool?)row["override"] == true ? "override" :
                     // A group can mix inherited and overridden children.
                     kind == "summary" || kind == "array" ? "group" : "inherited";
+                if ((string)row["prefabOrigin"] != "override" || (bool?)row["editable"] != true ||
+                    (int?)row["depth"] != 0) continue;
+                try
+                {
+                    using var p = so.FindProperty((string)row["path"]);
+                    var preview = RevertPreview(p);
+                    if (preview != null) row["revert"] = preview;
+                }
+                catch (Exception) { /* A failed comparison must never hide the component. */ }
             }
+        }
+
+        // Compare only an ordinary prefab's direct fields. Do not unwrap
+        // nested instances, chase references or instantiate an Editor.
+        internal static JObject RevertPreview(SerializedProperty p)
+        {
+            if (p == null || p.depth != 0 || !p.prefabOverride || p.isDefaultOverride ||
+                AnimationMode.InAnimationMode() || !(p.serializedObject.targetObject is Component c) ||
+                PrefabOrigin(c) != "source" || PrefabUtility.GetNearestPrefabInstanceRoot(c) !=
+                    PrefabUtility.GetOutermostPrefabInstanceRoot(c)) return null;
+            var current = Property(p);
+            if ((bool?)current["editable"] != true) return null;
+            switch ((string)current["kind"])
+            {
+                case "bool": case "int": case "float": case "enum": case "string":
+                case "vector2": case "vector3": case "vector4": case "color": break;
+                default: return null;
+            }
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(c);
+            if (!source || source.GetType() != c.GetType() || !EditorUtility.IsPersistent(source) ||
+                EditorUtility.IsDirty(source) || PrefabUtility.GetPrefabAssetType(source) != PrefabAssetType.Regular ||
+                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long localId) ||
+                string.IsNullOrEmpty(guid) || localId == 0) return null;
+            string asset = AssetDatabase.GetAssetPath(source);
+            if (string.IsNullOrEmpty(asset) || !asset.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !asset.EndsWith(".prefab", StringComparison.Ordinal) || AssetDatabase.GUIDToAssetPath(guid) != asset)
+                return null;
+            using var saved = new SerializedObject(source);
+            using var field = saved.FindProperty(p.propertyPath);
+            if (field == null || field.depth != 0 || field.propertyType != p.propertyType ||
+                field.propertyPath != p.propertyPath || field.type != p.type) return null;
+            var original = Property(field);
+            if (!JToken.DeepEquals(current["kind"], original["kind"]) || original["value"] == null ||
+                !JToken.DeepEquals(current["options"], original["options"])) return null;
+            // Even equal displayed numbers do not authorize a replacement
+            // asset, reimport, reparent or a different same-named component.
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+            writer.Write(Key(c));
+            writer.Write(p.propertyPath);
+            writer.Write(p.contentHash.ToString());
+            writer.Write(guid);
+            writer.Write(localId);
+            writer.Write(Identity(source));
+            writer.Write(asset);
+            writer.Write(AssetDatabase.GetAssetDependencyHash(asset).ToString());
+            writer.Write(field.contentHash.ToString());
+            writer.Flush();
+            stream.Position = 0;
+            using var sha = SHA256.Create();
+            return new JObject {
+                ["proof"] = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant(),
+                ["source"] = Shorten(Path.GetFileName(asset), 128), ["value"] = original["value"]
+            };
         }
 
         static bool Overridden(Component c, SerializedObject selected, string origin)

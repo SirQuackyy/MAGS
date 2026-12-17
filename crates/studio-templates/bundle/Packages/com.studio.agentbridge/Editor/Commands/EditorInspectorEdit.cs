@@ -315,6 +315,55 @@ namespace Studio.AgentBridge
             });
         }
 
+        // A prefab merge can invoke validation callbacks. Require every
+        // other visible property and its override state to survive unchanged.
+        static Dictionary<string,(Hash128 hash,bool overridden)> OtherFields(SerializedObject so,string except)
+        {
+            var fields=new Dictionary<string,(Hash128,bool)>(StringComparer.Ordinal);
+            using var p=so.GetIterator();
+            bool enter=true;
+            while (p.NextVisible(enter))
+            {
+                enter=false;
+                if (p.propertyPath!=except) fields.Add(p.propertyPath,(p.contentHash,p.prefabOverride));
+            }
+            return fields;
+        }
+
+        static void Revert(Component c,JObject args)
+        {
+            var path=Text(args,"path",512);
+            var proof=Text(args,"proof",64);
+            using var so=new SerializedObject(c);
+            so.Update();
+            if (!EditorInspector.Visible(so,path))
+                throw new CliException("The field is no longer visible. Refresh Inspector.");
+            using var field=so.FindProperty(path);
+            var preview=EditorInspector.RevertPreview(field);
+            if (preview==null || field.propertyPath!=path || (string)preview["proof"]!=proof)
+                throw new CliException("Prefab or instance changed. Refresh and review this override again.");
+            var siblings=OtherFields(so,path);
+            var go=c.gameObject;
+            string key=EditorInspector.Key(c), slots=EditorInspector.Signature(go,"");
+            Change(go,"MAGS Revert "+field.displayName,()=>
+            {
+                // UserAction performs Unity's own override merge and records
+                // a single Undo. No prefab asset is edited or saved here.
+                PrefabUtility.RevertPropertyOverride(field,InteractionMode.UserAction);
+                if (!c || c.gameObject!=go || EditorInspector.Key(c)!=key || EditorInspector.Signature(go,"")!=slots)
+                    throw new CliException("The component list changed while reverting.");
+                using var updated=new SerializedObject(c);
+                using var check=updated.FindProperty(path);
+                if (check==null || check.prefabOverride ||
+                    !JToken.DeepEquals(preview["value"],EditorInspector.Property(check)?["value"]))
+                    throw new CliException("Unity did not restore the reviewed prefab value.");
+                var other=OtherFields(updated,path);
+                if (siblings.Count!=other.Count || siblings.Any(pair=>!other.TryGetValue(pair.Key,out var now) ||
+                    !now.Equals(pair.Value)))
+                    throw new CliException("A second field changed. Review the override in Unity.");
+            });
+        }
+
         internal static void Apply(GameObject go,JObject args)
         {
             try
@@ -350,6 +399,7 @@ namespace Studio.AgentBridge
                 switch (op)
                 {
                     case "set": Set(c,args); return;
+                    case "revert": Revert(c,args); return;
                     case "toggle":
                         Require(ToggleIssue(c));
                         bool enabled=Flag(args["value"]);

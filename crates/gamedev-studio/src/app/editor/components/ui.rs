@@ -11,6 +11,10 @@ pub(super) mod catalog;
 mod prefab;
 mod properties;
 
+pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
+    properties::revert_request(data, path)
+}
+
 fn stack() -> Div {
     div().flex().flex_col().min_w_0().flex_none().gap_1()
 }
@@ -132,7 +136,8 @@ pub(super) fn review_target<'a>(
     catalog: &'a Value,
 ) -> Option<(Option<u64>, &'a str)> {
     let remove = action["op"] == "remove";
-    let (source, rows, id) = if remove {
+    let revert = action["op"] == "revert";
+    let (source, rows, id) = if remove || revert {
         (data, "components", "key")
     } else if action["op"] == "add" {
         (catalog, "items", "type")
@@ -155,9 +160,10 @@ pub(super) fn review_target<'a>(
     {
         return None;
     }
-    let slot = if remove {
+    let slot = if remove || revert {
         if action["page"] != data["page"]
-            || item["removable"] != true
+            || (remove && item["removable"] != true)
+            || (revert && revert_request(data, text(action, "path")).as_ref() != Some(action))
             || !has_detail(item, &data["detail"])
         {
             return None;
@@ -685,12 +691,20 @@ impl Cards<'_> {
 
     fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Stateful<Div> {
         let remove = action["op"] == "remove";
-        let verb = if remove { "Remove" } else { "Add" };
+        let revert = action["op"] == "revert";
+        let verb = if remove {
+            "Remove"
+        } else if revert {
+            "Revert"
+        } else {
+            "Add"
+        };
         let name = text(action, "label");
         let e = &self.app.editor;
         let target = text(&e.state["selection"], "name");
         let reviewed = review_target(action, &e.components.data, &e.components.catalog);
         let heading = match reviewed {
+            Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
             Some((Some(slot), _)) => format!("Remove component #{slot}?"),
             Some((None, _)) => "Add component?".to_owned(),
             None => "Component changed".to_owned(),
@@ -705,7 +719,7 @@ impl Cards<'_> {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
             .when_some(reviewed, |d, (_, ty)| {
                 d.child(div().min_w_0().truncate().child(compact_name(name)))
-                    .when(!remove, |d| {
+                    .when(!remove && !revert, |d| {
                         d.child(label(catalog_identity(ty)).min_w_0().truncate())
                     })
                     .child(type_line("confirm-component-type", ty))
@@ -713,6 +727,31 @@ impl Cards<'_> {
                         "confirm-component-object",
                         &format!("On {target}"),
                     ))
+                    .when(revert, |d| {
+                        d.child(
+                            type_line(
+                                "confirm-override-field",
+                                &format!("{}  ·  {}", text(action, "field"), text(action, "path")),
+                            )
+                            .text_color(rgb(TEXT)),
+                        )
+                        .child(type_line(
+                            "confirm-override-before",
+                            &format!("Instance  ·  {}", text(action, "before")),
+                        ))
+                        .child(
+                            type_line(
+                                "confirm-override-after",
+                                &format!(
+                                    "{}  ·  {}",
+                                    text(action, "source"),
+                                    text(action, "after")
+                                ),
+                            )
+                            .text_color(rgb(ACCENT)),
+                        )
+                        .child(label("Only this instance changes."))
+                    })
                     .child(label("Undo in Unity"))
             })
             .when(reviewed.is_none(), |d| {
@@ -747,7 +786,7 @@ impl Cards<'_> {
                         )
                     }),
             );
-        if remove {
+        if remove || revert {
             panel
         } else {
             self.picker_control(panel, catalog::Spot::Review, cx)

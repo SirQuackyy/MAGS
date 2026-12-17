@@ -155,7 +155,11 @@ impl Components {
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
         } else if state["componentEdited"] == true {
-            "Applied in Unity · Undo available".into()
+            if args["op"] == "revert" {
+                "Reverted to prefab · Undo in Unity".into()
+            } else {
+                "Applied in Unity · Undo available".into()
+            }
         } else {
             String::new()
         };
@@ -163,6 +167,14 @@ impl Components {
     fn prepare(&self, mut q: Value) -> Result<Value> {
         let action = q["op"].as_str().unwrap_or_default().to_owned();
         if matches!(action.as_str(), "read" | "catalog") {
+            return Ok(q);
+        }
+        if action == "revert" {
+            ensure!(
+                ui::revert_request(&self.data, q["path"].as_str().unwrap_or_default()).as_ref()
+                    == Some(&q),
+                "Prefab or instance changed. Refresh and review the override again."
+            );
             return Ok(q);
         }
         if action == "add" {
@@ -221,6 +233,15 @@ impl Components {
                 && ui::review_target(&reviewed, &self.data, &self.catalog).is_some(),
             "Component changed. Reopen it before confirming."
         );
+        if request["op"] == "revert" {
+            // Keep the comparison text local. Unity obtains both values from
+            // SerializedProperty and checks the proof before changing anything.
+            return Ok(
+                json!({"op":"revert", "key":request["key"], "path":request["path"],
+                "proof":request["proof"], "signature":request["signature"],
+                "page":request["page"], "propertyPage":request["propertyPage"]}),
+            );
+        }
         // Unity removes exactly one slot and uses page only for readback.
         // If the reviewed card was alone on the last page, that page will no
         // longer exist. Keep the original ordinal visible until confirmation.
@@ -317,7 +338,7 @@ impl StudioApp {
         if matches!(op.as_str(), "catalog" | "add") {
             c.picker_request(cx.active_window(), &request);
         }
-        if matches!(op.as_str(), "remove" | "add") {
+        if matches!(op.as_str(), "remove" | "add" | "revert") {
             c.confirm = Some(request);
             c.renew();
             return;
@@ -337,6 +358,123 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn prefab_panel() -> Components {
+        let data = json!({"page":0,"count":1,"pages":1,"signature":"instance-A",
+            "components":[{"name":"Light","type":"UnityEngine.Light","key":"A.42","prefabOrigin":"source",
+                "missing":false,"hidden":false,"override":true,"removable":false}],
+            "detail":{"key":"A.42","page":2,"pages":3,"properties":[
+                {"label":"Intensity","kind":"float","path":"m_Intensity","value":2.75,"editable":true,
+                "depth":0,"prefabOrigin":"override","override":true,
+                "revert":{"value":2.0,"source":"Lantern.prefab","proof":"a".repeat(64)}}]}});
+        Components {
+            data,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn prefab_review_compares_exact_values_then_sends_only_identity_and_proof() {
+        let c = prefab_panel();
+        let q = ui::revert_request(&c.data, "m_Intensity").unwrap();
+        assert_eq!(q["before"], "2.75");
+        assert_eq!(q["after"], "2.0");
+        assert_eq!(q["source"], "Lantern.prefab");
+        assert_eq!(
+            ui::review_target(&q, &c.data, &c.catalog),
+            Some((Some(1), "UnityEngine.Light"))
+        );
+        assert_eq!(c.prepare(q.clone()).unwrap(), q);
+        assert_eq!(
+            c.confirmed(q.clone()).unwrap(),
+            json!({"op":"revert","key":"A.42","path":"m_Intensity",
+            "signature":"instance-A","page":0,"propertyPage":2,"proof":"a".repeat(64)})
+        );
+        for (path, changed) in [
+            ("/signature", json!("instance-B")),
+            ("/detail/page", json!(1)),
+            ("/detail/properties/0/value", json!(4.125)),
+            ("/detail/properties/0/revert/value", json!(3.0)),
+            ("/detail/properties/0/revert/proof", json!("b".repeat(64))),
+            ("/detail/properties/0/revert/source", json!("Light.prefab")),
+            ("/components/0/type", json!("Custom.Light")),
+            ("/detail/properties/0/label", json!("Energy")),
+        ] {
+            let mut fresh = prefab_panel();
+            *fresh.data.pointer_mut(path).unwrap() = changed;
+            assert!(fresh.confirmed(q.clone()).is_err(), "stale {path}");
+            assert!(
+                ui::review_target(&q, &fresh.data, &fresh.catalog).is_none(),
+                "stale {path}"
+            );
+        }
+        let mut tampered = q;
+        tampered["after"] = json!("9.00");
+        assert!(c.prepare(tampered).is_err());
+    }
+
+    #[test]
+    fn prefab_review_refuses_legacy_ambiguous_read_only_and_unverified_fields() {
+        let mut c = prefab_panel();
+        let q = ui::revert_request(&c.data, "m_Intensity").unwrap();
+        let field = &mut c.data["detail"]["properties"][0];
+        field["kind"] = json!("string");
+        field["value"] = json!(" ");
+        field["revert"]["value"] = json!("");
+        let text = ui::revert_request(&c.data, "m_Intensity").unwrap();
+        assert_eq!(text["before"], r#"" ""#);
+        assert_eq!(text["after"], r#""""#);
+        let bad = |data: &Value| {
+            assert!(ui::revert_request(data, "m_Intensity").is_none());
+            assert!(Components {
+                data: data.clone(),
+                ..Default::default()
+            }
+            .confirmed(q.clone())
+            .is_err());
+        };
+        for (path, changed) in [
+            ("/detail/properties/0/revert", Value::Null),
+            ("/detail/properties/0/revert/proof", json!("x".repeat(64))),
+            ("/detail/properties/0/revert/value", json!("2")),
+            (
+                "/detail/properties/0/revert/source",
+                json!("../Lantern.prefab"),
+            ),
+            ("/detail/properties/0/override", json!(false)),
+            ("/detail/properties/0/prefabOrigin", json!("inherited")),
+            ("/detail/properties/0/editable", json!(false)),
+            ("/detail/properties/0/depth", json!(1)),
+            ("/components/0/hidden", json!(true)),
+            ("/components/0/prefabOrigin", json!("addedComponent")),
+            ("/components/0/missing", json!(true)),
+            ("/components/0/key", json!("A.43")),
+            ("/detail/key", json!("A.43")),
+            ("/detail/properties/0/path", json!("m_Range")),
+        ] {
+            let mut data = prefab_panel().data;
+            *data.pointer_mut(path).unwrap() = changed;
+            bad(&data);
+        }
+        let mut data = prefab_panel().data;
+        data["detail"]["nested"] = json!({});
+        bad(&data);
+        data["detail"]["nested"] = Value::Null;
+        data["detail"]["properties"][0]["defaultOverride"] = json!(true);
+        bad(&data);
+        let mut data = prefab_panel().data;
+        let duplicate = data["detail"]["properties"][0].clone();
+        data["detail"]["properties"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        bad(&data);
+        let mut data = prefab_panel().data;
+        data["count"] = json!(2);
+        let duplicate = data["components"][0].clone();
+        data["components"].as_array_mut().unwrap().push(duplicate);
+        bad(&data);
+    }
+
     #[test]
     fn receipt_tokens_and_edits_are_bound_to_a_specific_component_and_property_page() {
         let mut state = json!({"epoch":"one","componentInspector":1,"playing":false,"selection":{"id":"twin-a","scene":"A"},

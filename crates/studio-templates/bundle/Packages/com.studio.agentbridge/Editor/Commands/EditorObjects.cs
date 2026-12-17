@@ -349,7 +349,7 @@ namespace Studio.AgentBridge
                     if (EditorApplication.isPlaying || EditorSceneManager.IsPreviewScene(go.scene) ||
                         ((go.hideFlags|go.transform.hideFlags)&HideFlags.NotEditable)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
                         throw new CliException("The selection is read only.");
-                    if (command!="add" && command!="remove" && command!="toggle" && command!="set")
+                    if (command!="add" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
                     EditorInspectorEdit.Apply(go,args);
@@ -362,7 +362,7 @@ namespace Studio.AgentBridge
                         try
                         {
                             var read=new JObject {["page"]=args["page"] ?? 0};
-                            if (command=="toggle" || command=="set") {
+                            if (command=="toggle" || command=="set" || command=="revert") {
                                 read["key"]=args["key"];
                                 read["propertyPage"]=args["propertyPage"] ?? 0;
                             }
