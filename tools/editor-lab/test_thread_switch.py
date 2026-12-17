@@ -20,6 +20,20 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(accepted["keys"], ["ctrl-z", "ctrl-shift-z", "ctrl-z"])
         self.assertEqual(accepted["clicks"], ["thread-arm", "thread-second", "thread-primary"])
 
+    def test_populated_projects_require_the_complete_panel_sequence(self):
+        lines = ["MAGS_PROJECTS " + s for s in lab.PROJECT_STEPS]
+        joined = "\n".join(lines)
+        log = trace().replace("MAGS_THREAD_DONE", joined + "\nMAGS_THREAD_DONE")
+        self.assertEqual(lab.verify(log, True)["projectReplay"], lines)
+        for bad in (trace(), log.replace("Alpha two-projects", "Beta two-projects"),
+                    log.replace("stale-refused", "pending"), log + "\nBeta query draft",
+                    log.replace("resume-scene", "resume-knowledge"), log + "\n" + lines[0],
+                    joined + "\n" + trace()):
+            with self.assertRaises(ValueError):
+                lab.verify(bad, True)
+        with self.assertRaises(ValueError):
+            lab.verify(log)
+
     def test_identity_order_stream_and_stage(self):
         for key, replacement in (('"Alpha"', '"Beta"'), ('"second"', '"primary"'),
                                  ('"sequence": 2', '"sequence": 1'),

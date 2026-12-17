@@ -64,9 +64,20 @@ def exact(actual, expected):
         expected, sort_keys=True, allow_nan=False)
 
 
-def verify(log):
+PROJECT_STEPS = [
+    "click editor-home", "Beta two-projects", "click resume-queue",
+    "click editor-home", "Beta two-projects", "click resume-knowledge",
+    "click editor-home", "Alpha two-projects", "click resume-knowledge",
+    "click editor-home", "Beta two-projects", "click resume-knowledge",
+    "preserved-notes stale-refused",
+    "click editor-home", "Beta two-projects", "click resume-scene", "scene",
+]
+
+
+def verify(log, projects=False):
     for denied in ("MAGS_RECEIPT", "MAGS_THREAD_BLOCKED", "MAGS_THREAD_FAILED",
-                   "panicked at", "First unsent", "Second unsent", "Other thread"):
+                   "panicked at", "First unsent", "Second unsent", "Other thread",
+                   "query draft", "note draft", "Late result"):
         need(denied not in log, "Dispatch, failure or draft exposed in log")
     records = []
     for line in log.splitlines():
@@ -77,11 +88,17 @@ def verify(log):
         else:
             records.append(line)
     need(exact(records, EXPECTED), "Wrong observation, missing handoff or repeated input")
+    steps = [line for line in log.splitlines() if "MAGS_PROJECTS" in line]
+    need(steps == (["MAGS_PROJECTS " + step for step in PROJECT_STEPS] if projects else []),
+         "Wrong, missing or repeated project activity")
+    if projects:
+        need(log.index("beta-original") < log.index(steps[0]) < log.index(steps[-1]) < log.index("MAGS_THREAD_DONE"),
+             "Project controls used outside the verified session")
     return dict(observations=[r for r in records if isinstance(r, dict)],
                 clicks=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_CLICK ")],
                 keys=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_KEY ")],
                 projectSwitch="app-level Studio binding", stream="synthetic local fixture",
-                dispatches=0)
+                dispatches=0, projectReplay=steps)
 
 
 def fixture(out):
@@ -184,7 +201,7 @@ def verify_disk(roots, baseline):
     return observed
 
 
-def run(binary, out, hold_ms):
+def run(binary, out, hold_ms, projects=False):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and hold 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing executable")
@@ -203,11 +220,13 @@ def run(binary, out, hold_ms):
                GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(roots[0]), MAGS_CHECK_INPUT="thread-switch",
                MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_THREAD_HOLD_MS=str(hold_ms))
+    if projects:
+        env["MAGS_PROJECTS_CHECK"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=70)
-    result = verify(file(log).read_text())
+    result = verify(file(log).read_text(), projects)
     result.update(projects=verify_disk(roots, baseline), binarySha256=binary_hash,
                   logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
     with (out / "verified.json").open("x") as stream:
@@ -221,5 +240,6 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--hold-ms", type=int, default=0)
+    parser.add_argument("--projects", action="store_true")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms)
+    run(args.binary, args.out, args.hold_ms, args.projects)
