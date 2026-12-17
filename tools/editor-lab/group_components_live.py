@@ -1,4 +1,4 @@
-"""Attach the native MAGS Inspector to a real Unity batch peer in a disposable lab."""
+"""Attach the native MAGS Inspector to a real Unity Editor peer in a disposable lab."""
 import argparse
 import hashlib
 import json
@@ -61,15 +61,24 @@ def check(data):
     return group
 
 
-def run(root, unity, binary, capture, out):
+def run(root, unity, binary, capture, out, reopen=False):
     root, unity, binary, capture = [p.resolve(strict=True) for p in (root, unity, binary, capture)]
     out = out.resolve()
-    need(root.parent == out and root.name == "Lab" and (root/".mags-disposable").is_file()
+    need(root.name == "Lab" and (root/".mags-disposable").is_file()
          and not (root/".git").exists() and not (root/"Temp/UnityLockfile").exists()
-         and not (root/"Library/AgentBridge/heartbeat.json").exists()
-         and not (root/"Assets/Group Inspector.unity").exists(), "Use the fresh disposable live fixture")
+         and not (root/"Library/AgentBridge/heartbeat.json").exists(),
+         "Use the marked disposable live fixture")
+    scene=root/"Assets/Group Inspector.unity"
+    marker=root/".mags-group-component-live"
+    start_args = []
+    if reopen:
+        need(out == root.parent/"reopen" and scene.is_file() and marker.is_file()
+             and (root.parent/"driver.exit").read_text().strip() != "0", "Expected the prepared fixture")
+    else:
+        need(root.parent==out and not scene.exists(), "Expected a fresh fixture")
+        start_args = ["-batchmode", "-nographics", "-agentbridgeServe"]
     nonce=secrets.token_hex(16)
-    with (root/".mags-group-component-live").open("x") as f:
+    with marker.open("w" if reopen else "x") as f:
         f.write(nonce)
     stop=root/"Library/MagsGroupStop"
     env=dict(PATH="/usr/bin:/bin", XDG_CONFIG_HOME=str(out/"prefs"), APPDATA=str(out/"prefs"),
@@ -77,8 +86,9 @@ def run(root, unity, binary, capture, out):
              MAGS_DISABLE_STREAM="1",
              GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     with (out/"unity-launch.log").open("x") as editor_log, subprocess.Popen(
-        [unity, "-batchmode","-nographics","-agentbridgeServe","-projectPath",root,
-         "-executeMethod","GroupComponentBridgeLab.Open","-logFile",out/"Editor.log"],
+        [unity, *start_args, "-projectPath",root,
+         "-executeMethod","GroupComponentBridgeLab.Reopen" if reopen else "GroupComponentBridgeLab.Open",
+         "-logFile",out/"Editor.log"],
         stdout=editor_log,stderr=subprocess.STDOUT) as editor:
         try:
             h=alive_ready(root,editor,nonce)
@@ -118,7 +128,7 @@ def run(root, unity, binary, capture, out):
                     editor.kill()
                     editor.wait(timeout=5)
     with (out/"verified.json").open("x") as f:
-        json.dump(dict(scope="Native macOS GPUI with a real Unity batch Editor peer",
+        json.dump(dict(scope="Native macOS GPUI with a real interactive Unity Editor peer" if reopen else "Native macOS GPUI with a real Unity batch Editor peer",
                        editor=h["unityVersion"],group=group,revision=before["revision"],
                        dirty=False,sourceFilesUnchanged=len(sources),
                        screenshotSha256=sha(out/"live-inspector.png-small.png")),f,indent=2)
@@ -129,4 +139,5 @@ if __name__ == "__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for name in ("root","unity","binary","capture","out"):
         cli.add_argument("--"+name,type=Path,required=True)
+    cli.add_argument("--reopen", action="store_true")
     run(**vars(cli.parse_args()))

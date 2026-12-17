@@ -30,6 +30,28 @@ public static class GroupComponentBridgeLab
         second.AddComponent<BoxCollider>();
         if (!EditorSceneManager.SaveScene(scene, ScenePath))
             throw new InvalidOperationException("Could not save the disposable scene.");
+        Serve(root, nonce, scene, first, second);
+    }
+
+    public static void Reopen()
+    {
+        string root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+        string marker = Path.Combine(root, ".mags-group-component-live");
+        if (Application.isBatchMode || !File.Exists(marker)
+            || !File.Exists(Path.Combine(root, ".mags-disposable"))
+            || !File.Exists(Path.Combine(root, ScenePath)))
+            throw new InvalidOperationException("Use the prepared interactive Inspector lab.");
+        string nonce = File.ReadAllText(marker);
+        if (nonce.Length != 32) throw new InvalidOperationException("Invalid Inspector lab nonce.");
+        var scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Single);
+        var objects = scene.GetRootGameObjects();
+        if (objects.Length != 2 || objects[0].name != "Lantern A" || objects[1].name != "Lantern B")
+            throw new InvalidOperationException("Unexpected Inspector lab scene.");
+        Serve(root, nonce, scene, objects[0], objects[1]);
+    }
+
+    static void Serve(string root, string nonce, Scene scene, GameObject first, GameObject second)
+    {
         Selection.objects = new UnityEngine.Object[] { first, second };
         if (Selection.count != 2 || !Selection.Contains(first) || !Selection.Contains(second) || scene.isDirty)
             throw new InvalidOperationException("The fixture selection did not settle.");
