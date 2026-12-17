@@ -1357,3 +1357,39 @@ Tested source `28c5fab9e94f0bb462456b52ff889efc71ef273d` descends from `9c1a3b07
 - **Actual GPUI** · All 28 focused scenarios passed. Both shells painted 280 expected views. The first audio run lost playback before Pause. The identical binary in a new isolated run paused at 1.500 seconds without drift, resumed and stopped on version switch. The root cause of the first drop remains unknown. The second pass also verified model and receipt comparisons, Apply, Discard, exact merge parents, Scene and Workspace. See pass100/pilot-ak.log, impact54/studio100ak-paint.log, impact54/studio100ak2-paint/review.log and combined64/studio100ak2. No acoustic output or physical input claim.
 - **Attached Mac Editor** · Unity 6000.5.10f1 arm64, URP 17.5.0, Input System 1.20.0. Compile passed without errors or warnings. EditMode passed 373 and PlayMode passed two with virtual input. The five Console reads contained 30, 30, 30, 60 and 60 warnings, with no errors or truncation. Matching import worker JobTempAlloc and diagnostic messages blocked the prerequisite replay and failed the overall Inspector gate. The owner closed cleanly. See pass100/inspector-ak/verified.json and console-*.json.
 - **Independent Timeline source** · `698830559b03df4d5bf6cb77e7dbb157d3a8d851` passed 126 EditMode tests with 56 scene rows and 194 protected files. The same 11 warnings were present across all samples. This pin includes additional changes and is outside the AK test count. See pass100/timeline126-aj/verified.json.
+
+## 17 December 2026 · Quick Edit compilation and recovery
+
+Two new disposable projects completed the whole Quick Edit task with no planning gate. In each, the installed Unity Editor rejected the first script with CS0103 and compiled the scripted correction. Native GPUI input opened the failed and corrected receipts, verified the displayed revision and canceled the first Discard prompt. Apply made one verified local merge. The separate Discard case removed the edit without a merge. Each independent check read Git, SQLite and both sealed logs. The provider was scripted. No live account or phone action was involved.
+
+- Checked local lab source `fbab15e937b0a5a6fa312941ec675259fe03c7e1`. Previous loading timeouts remain recorded with unspent tickets. Fresh Apply and Discard loaded in 49.124 s and 42.266 s respectively. These include verifying compiler evidence. Neither is an interaction latency target.
+- Apply used seven clicks on `706e2b290b7bb88b8f1f04ca5ea8b7f67d299c28`, then verified local merge `3b7c442370f4ea4f067dc0f5ac45311838cca220` and the resulting tree. Discard used eight clicks on `7d96ab057f9abfcfa7ccb1806f6faedc54a86ab5`, left the project revision unchanged and removed the disposable edit. The decision count was one per run.
+- Local evidence under the external evidence root includes pass100/quick-am-results.json · pass100/active-am-Apply/independent.log · pass100/active-am-Discard/independent.log · pass100/active-am-capture/Apply.png · pass100/active-am-capture/Discard.png. M13 remains partial pending the full cross-device workflow. This checks one additional action group. The current count is 120 of 175, with 55 open.
+
+## 17 December 2026 · Desktop input and rendering
+
+The combined source `cf9d5e98b5b84fa0a470f48b3ca3b78891df0732` includes the Quick Edit lab, project and workflow ownership, camera-key copy, Animator timing details, keyboard focus guards, model preview sampling and review improvements. It descends from `d66ecf04434744b0baa55f47c780814de9e3eb9f`.
+
+- Locked Mac workspace passed 2,486 Rust tests with 27 ignored. The additional Metal suite passed ten cases. Git and LFS passed 96 local cases. Python passed 526 with one skip. The inventories matched the checked-in role, input and form files.
+- All 33 focused native input runs, 280 desktop paints and six broader native replays passed. Both required captures that had failed in the earlier run now have proof. See pass100/pilot-am.log, impact54/studio100am-paint/paint.log and combined64/studio100am.
+- The independent AK diagnostic run passed compile and 373 EditMode plus two PlayMode cases. Its five Console observations contained the diagnostic switch warning. The read-only prerequisite did not run. Preserve those failures in pass100/inspector-ak2/verified.json.
+- The gallery has 303 local captures. Its 92 comparisons, search, keyboard and narrow layout checks passed. This is local evidence only. The legacy shell remains available.
+
+## 17 December 2026 · Editor evidence at `41898943`
+
+The tested application source is `4189894353abe2d367992f0b68ad5344bbbae475`. The previous local ledger is `2ce09cfcc04b91404d7885a33b1c65e91c9917fe`. Only evidence files differ from this tested tree when recorded on engine-redesign.
+
+- The locked Mac workspace passed 2,494 Rust tests with 27 ignored. The separate Git and LFS group passed 96 checks and Metal passed 10. Python passed 530 with one skip.
+- All 38 focused native input runs, 280 paint cases in both shells and six broader GPUI replays passed. See pass100/pilot-an.log, impact54/studio100an-paint/paint.log and combined64/studio100an.
+- The disposable local Unity Editor compiled without errors or warnings. Five Console readings were clean. EditMode passed 375 cases and PlayMode passed two. Keyboard and pointer navigation verified FixedJoint requires Rigidbody. The 31 observations included 15 replies, zero edits and no save. See pass100/inspector-an/verified.json.
+- M08 · With a simulated peer, the Inspector distinguished two scripts named Lamp by assembly and refused a stale choice without editing either. The attached Editor separately verified the FixedJoint dependency on Rigidbody by keyboard and pointer. The clean Console readings supersede the earlier diagnostic run for this pin only. See pass100/scripts-an.log.
+- M13 · Rapid clicks on Apply and Merge each produced a single submission in isolated native tests. The stale revert path checked the displayed commit and both parents before continuing. See pass100/apply-burst-an/input.log.
+- M16 · The separate saved-controller run at cf9d5e98 verified Beacon’s Idle → Lit transition, 0.25 second duration, normalized offset 0.125 and interruption order. Thirteen GPUI clicks covered 12 observed states without changing the source. Runtime Animator playback remains open. See pass100/blends-am/verified.json.
+
+## 17 December 2026 · M16 lighting on local Unity
+
+The camera comparison, linked light and output bake used separate disposable Editors. The three source commits and evidence are indexed in pass100/light-local.json. This closes the local lighting action group. Timeline and physical audio checks remain open.
+
+- At `3b11555b8c54f621ec05e606584feeb884ee2928` four captured frames matched the selected comparison camera. With exposure held constant 331,782 pixels changed. The preset was saved once, rejected stale input and restored exactly in memory. Restore remained unsaved. The process exited and released its lock. The original exit code is unknown.
+- At `c286d2ec9d595859382899a8d0ca4c051c840d16` the linked sun had two existing overrides. A sibling instance stayed unchanged. Two Unity Undo events returned the original state with fixed selection. Switching selection mid-Undo remains unverified.
+- At `de5425593a63996188abcbeda0bab71c09cd39e9` six read-only proposals preceded one Baked Draft operation on an empty output folder. The first operator stopped on a Python import before any bake command. After verifying the same Editor, unchanged scene and unused ticket, the corrected operator ran the first and only bake. Unity took 12.6 seconds and saved twice. One lightmap, a reflection probe and lighting data were generated. All 11 file hashes and the scene hash were rechecked after clean exit. The 26 focused offline checks passed.
