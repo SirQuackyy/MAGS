@@ -520,6 +520,22 @@ impl Cards<'_> {
             } else {
                 MUTED
             })));
+            if missing {
+                head = head.child(
+                    self.control(
+                        "missing-script-unity",
+                        index,
+                        "Unity ↗",
+                        "Open this project in Unity to restore the missing script",
+                        self.app
+                            .editor
+                            .missing_handoff("script", index)
+                            .unwrap_or_default(),
+                        cx,
+                    )
+                    .flex_none(),
+                );
+            }
         } else {
             let request = if expanded {
                 json!({"op":"read","page":page})

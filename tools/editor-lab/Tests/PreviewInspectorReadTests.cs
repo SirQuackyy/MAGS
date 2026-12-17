@@ -655,6 +655,58 @@ public sealed class PreviewInspectorReadTests
     }
 
     [Test]
+    public void MissingProbeAnchorDoesNotResolveToAnEmptyFieldOrSameNamedPeer()
+    {
+        // Real serialized PPtr on a scratch component, not a mocked "missing"
+        // flag. Only the temporary target is destroyed, never a project asset.
+        const string path = "m_ProbeAnchor";
+        go.AddComponent<MeshFilter>();
+        var owner = go.AddComponent<MeshRenderer>();
+        var target = new GameObject("Anchor");
+        SceneManager.MoveGameObjectToScene(target, preview);
+        var twin = new GameObject("Anchor");
+        SceneManager.MoveGameObjectToScene(twin, preview);
+        Assert.That(target.scene, Is.EqualTo(preview));
+        Assert.That(EditorUtility.IsPersistent(target), Is.False);
+        JToken Field() => PrefabPage(owner, path)["detail"]["properties"]
+            .Single(row => (string)row["path"] == path);
+        Assert.That((string)Field()["referenceStatus"], Is.EqualTo("empty"));
+        owner.probeAnchor = target.transform;
+        Assert.That((string)Field()["referenceStatus"], Is.EqualTo("unsaved"));
+#if UNITY_6000_5_OR_NEWER
+        var targetId = target.transform.GetEntityId();
+#else
+        var targetId = target.transform.GetInstanceID();
+#endif
+        UnityEngine.Object.DestroyImmediate(target);
+        int group = Undo.GetCurrentGroup();
+        bool wasDirty = preview.isDirty;
+        var ownerKey = Key(owner);
+        var signature = Signature(ownerKey);
+        using var source = new SerializedObject(owner);
+        using var link = source.FindProperty(path);
+        Assert.That(link.objectReferenceValue == null, Is.True);
+#if UNITY_6000_5_OR_NEWER
+        Assert.That(link.objectReferenceEntityIdValue, Is.EqualTo(targetId));
+#else
+        Assert.That(link.objectReferenceInstanceIDValue, Is.EqualTo(targetId));
+#endif
+        var missing = Field();
+        Assert.That((string)missing["kind"], Is.EqualTo("reference"));
+        Assert.That((string)missing["referenceStatus"], Is.EqualTo("missing"));
+        Assert.That((string)missing["value"], Is.EqualTo("Missing reference"));
+        Assert.That((bool)missing["editable"], Is.False);
+        Assert.That(missing["targetId"], Is.Null);
+        Assert.That(missing["revert"], Is.Null);
+        Assert.That(twin != null && owner.probeAnchor == null, Is.True);
+        Assert.That(Signature(ownerKey), Is.EqualTo(signature));
+        Assert.That(source.hasModifiedProperties, Is.False);
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(group));
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        Assert.That(Selection.activeObject, Is.EqualTo(selection));
+    }
+
+    [Test]
     public void ReferencePreviewsOnlyOfferFindForSavedTargetsInTheSameScene()
     {
         var source = go.transform;

@@ -10,6 +10,7 @@ use crate::widgets::{
 #[cfg(debug_assertions)]
 mod check;
 mod field;
+mod missing;
 mod nested;
 mod reference;
 pub(super) mod scrub;
@@ -300,6 +301,9 @@ impl StudioApp {
     ) {
         let op = q["op"].as_str().unwrap_or_default().to_owned();
         if op == "unity" {
+            if q.get("missing").is_some() && !self.editor.accepts_missing(ticket, &q) {
+                return;
+            }
             if q["drawer"] == true
                 && (!self.editor.components.accepts(ticket)
                     || self.editor.components.origin != identity(&self.editor.state))
