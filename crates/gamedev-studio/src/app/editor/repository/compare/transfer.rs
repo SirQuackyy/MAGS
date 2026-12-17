@@ -1,5 +1,6 @@
 //! On-demand comparison of three committed trees. The existing Workspace
 //! shortcut is shared, but no index export or staging controls apply here.
+mod push;
 mod safety;
 use super::*;
 use studio_core::gitops::inspection::BranchPreview;
@@ -10,7 +11,7 @@ fn impact(plan: &BranchPreview, incoming: bool) -> String {
     } else {
         plan.outgoing
     };
-    let operation = if incoming { "Pull" } else { "Push" };
+    let operation = if incoming { "Incoming" } else { "Outgoing" };
     let count = plan.files.iter().filter(|p| p.incoming == incoming).count();
     let risk = if incoming {
         plan.incoming_risk
@@ -27,6 +28,28 @@ fn impact(plan: &BranchPreview, incoming: bool) -> String {
 }
 
 impl Compare {
+    pub(in crate::app::editor::repository) fn push_scope_panel(
+        repo: &RepositoryStatus,
+        details: &Details,
+        editor: &Editor,
+    ) -> Div {
+        let stale = editor.repo_pending
+            || editor
+                .repo_checked
+                .is_none_or(|when| when.elapsed() > Duration::from_secs(15));
+        let (text, warn) = push::summary(
+            details
+                .push_scope
+                .as_ref()
+                .map(|scope| scope.notices.as_slice()),
+            repo.upstream.is_some(),
+            stale,
+        );
+        label(text)
+            .flex_none()
+            .when(warn, |d| d.text_color(rgb(0xffbe75)))
+    }
+
     pub(in crate::app::editor::repository) fn transfer_panel(
         &self,
         plan: &BranchPreview,
@@ -60,7 +83,7 @@ impl Compare {
                     )),
             )
             .child(label(
-                "File comparisons use cached commits only. No fetch or sync requested.",
+                "Cached changes since the shared base. This preview runs no Fetch, Pull or Push.",
             ))
             .child(label(impact(plan, true)).when(
                 plan.incoming_risk.deleted + plan.incoming_risk.type_changed > 0,
@@ -101,6 +124,7 @@ impl Compare {
                 plan.tracked_ref.clone(),
                 plan.upstream.clone(),
                 plan.base.clone(),
+                repo.details.as_ref().and_then(|d| d.push_scope.clone()),
             );
             row().child(
                 div()
@@ -131,6 +155,8 @@ impl Compare {
                             || plan.tracked_ref != revisions.2
                             || plan.upstream != revisions.3
                             || plan.base != revisions.4
+                            || repo.details.as_ref().and_then(|d| d.push_scope.as_ref())
+                                != revisions.5.as_ref()
                         {
                             return;
                         }
@@ -150,7 +176,9 @@ impl Compare {
             None => panel,
             Some(Err(error)) => panel.child(
                 label(match error {
-                    CompareError::Stale => "A branch or upstream changed. Check Workspace again.",
+                    CompareError::Stale => {
+                        "Branch, upstream or Git settings changed. Check Workspace again."
+                    }
                     CompareError::Unsupported => {
                         "Unsupported file, link or reference. Inspect it in Git."
                     }

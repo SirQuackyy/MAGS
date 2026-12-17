@@ -112,7 +112,8 @@ impl BranchPreview {
                     .map_err(|_| Stale)?;
                 let upstream = sender.upstream().map_err(|_| Stale)?;
                 let remote = upstream.get().target().ok_or(Stale)?;
-                if local.to_string() != head
+                if super::push_scope(&repo, branch) != self.push_scope
+                    || local.to_string() != head
                     || sender.get().target() != Some(local)
                     || upstream.get().name_bytes() != tracked_ref.as_bytes()
                     || remote.to_string() != self.upstream
@@ -235,6 +236,26 @@ mod tests {
             plan.compare(root, "level", &base.to_string(), 0),
             Err(Stale)
         ));
+        // The file and both refs can stay identical while the configured
+        // destination changes. Even two custom URLs have distinct bindings.
+        let mut config = repo.config().unwrap();
+        let url = "remote.origin.pushurl";
+        config.set_str(url, "file:///first.git").unwrap();
+        assert!(matches!(read(0), Err(Stale)));
+        let custom = inspect_workspace(root)
+            .unwrap()
+            .details
+            .unwrap()
+            .transfer
+            .unwrap();
+        assert!(custom.compare(root, "level", &ours.to_string(), 0).is_ok());
+        config.set_str(url, "file:///replacement.git").unwrap();
+        assert!(matches!(
+            custom.compare(root, "level", &ours.to_string(), 0),
+            Err(Stale)
+        ));
+        config.remove(url).unwrap();
+        assert!(read(0).is_ok());
         local.set_upstream(Some("origin/other")).unwrap();
         assert!(matches!(read(0), Err(Stale)));
         assert!(matches!(

@@ -8,7 +8,9 @@ mod details;
 mod transfer;
 mod origin;
 pub use origin::{OriginChange, OriginIssue, OriginReview, OriginSnapshot};
-pub use transfer::{BranchPreview, BranchRisk, LocalRisk, TransferFile, TransferRisk};
+pub use transfer::{
+    BranchPreview, BranchRisk, LocalRisk, PushNotice, PushScope, TransferFile, TransferRisk,
+};
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};
 use git2::{BranchType, Repository};
@@ -115,6 +117,15 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
     }
     if browse {
         let mut details = Details::read(&repo, result.head.as_deref());
+        // Only the full Workspace view inspects push configuration. An equal
+        // upstream, or no upstream at all, does not establish where a push goes.
+        details.push_scope = result
+            .branch
+            .as_deref()
+            .and_then(|branch| transfer::push_scope(&repo, branch));
+        if let Some(plan) = transfer.as_mut() {
+            plan.push_scope = details.push_scope.clone();
+        }
         details.transfer = transfer;
         if result.upstream.is_some() {
             details.origin = origin::prepare(&repo).filter(|plan| {

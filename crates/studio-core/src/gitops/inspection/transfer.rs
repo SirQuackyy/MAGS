@@ -1,6 +1,9 @@
 //! A preview of tracked commits only. No contact with a remote, credentials,
 //! smudge filters, project writes or assumptions about an archive branch.
 mod compare;
+mod push;
+pub(super) use push::push_scope;
+pub use push::{PushNotice, PushScope};
 mod risk;
 use super::details::{label, ROW_LIMIT};
 use git2::{Delta, DiffOptions, Oid, Repository};
@@ -12,6 +15,7 @@ pub(super) fn path_risk(repo: &Repository, path: &str) -> TransferRisk {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchPreview {
+    pub(super) push_scope: Option<PushScope>,
     pub tracked_ref: Option<String>,
     pub upstream: String,
     pub base: String,
@@ -89,6 +93,7 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
     let (incoming, incoming_risk) = changes(upstream, true)?;
     let (outgoing, outgoing_risk) = changes(local, false)?;
     Some(BranchPreview {
+        push_scope: None,
         tracked_ref: None,
         upstream: upstream.to_string(),
         base: base.to_string(),
@@ -107,6 +112,47 @@ mod tests {
     use git2::Signature;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn workspace_keeps_push_scope_even_without_a_cached_delta_or_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let repo = Repository::init(root).unwrap();
+        let who = Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        let tree = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let head = repo
+            .commit(Some("refs/heads/scene"), &who, &who, "base", &tree, &[])
+            .unwrap();
+        repo.set_head("refs/heads/scene").unwrap();
+        repo.remote("mags-fixture", "file:///offline.git").unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("branch.scene.pushremote", "mags-fixture")
+            .unwrap();
+        cfg.set_bool("remote.mags-fixture.mirror", true).unwrap();
+        let inspect = |expected| {
+            let state = inspect_workspace(root).unwrap();
+            assert_eq!(state.upstream, expected);
+            let details = state.details.unwrap();
+            assert!(details.transfer.is_none());
+            assert!(details
+                .push_scope
+                .unwrap()
+                .notices
+                .contains(&PushNotice::Mirror));
+            assert_eq!(repo.head().unwrap().target(), Some(head));
+            assert!(!repo.path().join("FETCH_HEAD").exists());
+        };
+        inspect(None);
+        repo.reference("refs/remotes/mags-fixture/scene", head, true, "fixture")
+            .unwrap();
+        repo.find_branch("scene", git2::BranchType::Local)
+            .unwrap()
+            .set_upstream(Some("mags-fixture/scene"))
+            .unwrap();
+        inspect(Some((0, 0)));
+    }
 
     #[test]
     fn compares_each_side_to_shared_base_without_including_working_changes() {

@@ -613,7 +613,9 @@ impl StudioApp {
             }
         }
         if view == 4 {
-            panel = panel.child(self.origin_panel(cx));
+            panel = panel
+                .child(compare::Compare::push_scope_panel(repo, data, e))
+                .child(self.origin_panel(cx));
             if let Some(t) = &data.transfer {
                 panel = panel.child(e.repo_browser.compare.transfer_panel(t, index, repo, e, cx));
             }
