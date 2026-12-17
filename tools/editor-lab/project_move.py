@@ -204,8 +204,19 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", type=Path)
+    parser.add_argument("project", type=Path, nargs="?", help="Existing marked Pier lab, omitted with --offline")
+    parser.add_argument("--offline", action="store_true", help="Use a new local fixture and synthetic peer, without Unity")
+    parser.add_argument("--drift", action="store_true", help="Simulate an importer change after the approved move")
     parser.add_argument("output", type=Path)
     parser.add_argument("--keys", action="store_true", help="Use F2, Escape and Return, then replace only the selected name stem")
     parser.add_argument("--binary", type=Path, required=True)
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.offline:
+        if args.project or args.keys:
+            parser.error("--offline creates its own fixture and exercises both pointer and keyboard input")
+        from project_move_peer import run as run_offline
+        run_offline(args.output, args.binary, args.drift)
+    elif not args.project or args.drift:
+        parser.error("Provide a marked Pier lab or use --offline with a new output folder")
+    else:
+        run(args)

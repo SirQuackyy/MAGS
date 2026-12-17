@@ -4,6 +4,8 @@ use super::*;
 use crate::widgets::{InputEvent, TextInput};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+#[cfg(debug_assertions)]
+mod offline;
 
 pub(super) fn supported(p: &Path) -> bool {
     matches!(
@@ -180,6 +182,8 @@ impl MoveOrigin {
 }
 
 pub(super) struct MoveForm {
+    #[cfg(debug_assertions)]
+    offline_hit: offline::Hit,
     origin: MoveOrigin,
     controls: MoveControls,
     window: gpui::AnyWindowHandle,
@@ -387,8 +391,7 @@ impl MoveForm {
                         )
                     })
                     .when(!pending, |d| {
-                        d.child(
-                            div()
+                        let next = div()
                                 .id(("move-next", controls.0))
                                 .cursor_pointer()
                                 .px_2()
@@ -402,8 +405,10 @@ impl MoveForm {
                                     w.focus(&s.pane_focus(w), cx);
                                     s.editor.panel = Panel::Project;
                                     s.review_asset_move(ready, cx);
-                                })),
-                        )
+                                }));
+                        #[cfg(debug_assertions)]
+                        let next = self.measure_offline_move(next);
+                        d.child(next)
                     }),
             )
     }
@@ -553,6 +558,8 @@ impl StudioApp {
         e.project.suspend(cx);
         e.panel = Panel::Project;
         e.project.form = Some(MoveForm {
+            #[cfg(debug_assertions)]
+            offline_hit: Default::default(),
             origin,
             controls: MoveControls::fresh(),
             window: handle,

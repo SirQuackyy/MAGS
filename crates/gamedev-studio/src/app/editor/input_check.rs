@@ -115,6 +115,10 @@ impl StudioApp {
             self.check_patch_sample(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("asset-move-offline") {
+            self.check_offline_move(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("asset-move") {
             self.check_asset_move(cx);
             return;
