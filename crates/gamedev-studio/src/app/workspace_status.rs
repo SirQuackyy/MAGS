@@ -81,7 +81,9 @@ pub(super) fn scoped_line(action: &str, watch_open: bool, line: &str) -> bool {
         | "MAGS_LINKED_CURRENT" => sync,
         "MAGS_CONNECTED" | "MAGS_TOOLS" => watch,
         "MAGS_PHONE" | "MAGS_PHONE_OK" => action == "phone-test",
-        "MAGS_CONFLICT" | "MAGS_SYNCED" => watch || action == "sync",
+        "MAGS_CONFLICT" | "MAGS_SYNCED" | "MAGS_RETRY" | "MAGS_SYNC_RESTRICTED" => {
+            watch || action == "sync"
+        }
         _ => true,
     }
 }
@@ -177,6 +179,7 @@ impl Connection {
     // checkpoint, action catalog, device proof, or cloud review choices.
     pub(super) fn reset_reports(&mut self) {
         self.reports = Reports::default();
+        self.manual.reset();
         self.pending_pair = None;
         self.job_session = Some(Arc::new(()));
         self.head.clear();

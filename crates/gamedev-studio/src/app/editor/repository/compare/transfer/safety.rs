@@ -54,6 +54,13 @@ impl UnityRisk {
         ActiveOnly
     }
 
+    fn blocks_manual_sync(self) -> bool {
+        matches!(
+            self,
+            Self::Dirty | Self::Playing | Self::Busy | Self::Untitled | Self::Unconfirmed
+        )
+    }
+
     fn message(self) -> &'static str {
         match self {
             Self::Disconnected => {
@@ -77,6 +84,25 @@ impl UnityRisk {
                 "Active scene last reported clean. Other open scenes remain unverified."
             }
         }
+    }
+}
+
+impl StudioApp {
+    // This gate covers an explicit desktop request only. Background watch
+    // and the adapter's own file/version checks are independent.
+    pub(in crate::app) fn manual_sync_scene(
+        &self,
+        root: &std::path::Path,
+    ) -> Option<(&'static str, bool)> {
+        if !self.editor_visible() {
+            return None;
+        }
+        let e = &self.editor;
+        if e.link.as_ref().is_none_or(|v| v.root != root) {
+            return Some(("Waiting for the selected project's Unity connection.", true));
+        }
+        let risk = UnityRisk::inspect(e);
+        Some((risk.message(), risk.blocks_manual_sync()))
     }
 }
 
@@ -164,6 +190,18 @@ pub(super) fn local_warning(value: Option<(TransferRisk, Instant)>, path: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_sync_is_paused_for_known_unsaved_or_unsettled_unity_edits() {
+        use UnityRisk::*;
+        for risk in [Dirty, Untitled, Unconfirmed, Playing, Busy] {
+            assert!(risk.blocks_manual_sync());
+        }
+        for risk in [Disconnected, ActiveOnly, Unverified] {
+            assert!(!risk.blocks_manual_sync());
+            assert!(!risk.message().contains("all scenes clean"));
+        }
+    }
+
     #[test]
     fn an_active_scene_alone_cannot_authorize_overwriting_any_open_scene() {
         let mut e = Editor::default();
