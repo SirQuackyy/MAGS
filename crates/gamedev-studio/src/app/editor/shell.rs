@@ -1943,7 +1943,7 @@ impl StudioApp {
             .h(px(25.))
             .px_2()
             .gap_3()
-            .child(e.diagnostics.status(e.connected,cx))
+            .child(e.diagnostics.status(e.connected, &e.version, cx))
             .child(label(e.message.clone()))
             .child(div().flex_1())
             .when(playing, |d| d.child("Play Mode · temporary"))

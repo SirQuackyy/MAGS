@@ -66,6 +66,36 @@ fn utc(r: &Record) -> String {
     )
 }
 
+fn connection_status(connected: bool, open: bool, version: &str) -> (&'static str, u32) {
+    // Offline peers identify their simulated Editor in the protocol-1 handshake.
+    // A disposable project opened by an actual Editor still has a real version.
+    let fixture = version.split_whitespace().any(|part| part.eq_ignore_ascii_case("fixture"));
+    let text = match (connected, fixture, open) {
+        (false, _, false) => "○  Unity unavailable  ▴",
+        (false, _, true) => "○  Unity unavailable  ▾",
+        (true, true, false) => "◇  Simulated bridge  ▴",
+        (true, true, true) => "◇  Simulated bridge  ▾",
+        (true, false, false) => "●  Unity connected  ▴",
+        (true, false, true) => "●  Unity connected  ▾",
+    };
+    (text, if connected && !fixture { OK } else { WARN })
+}
+
+#[test]
+fn distinguish_fixture_peers_from_attached_and_stale_editors() {
+    for open in [false, true] {
+        for version in ["Project move fixture", "Inspector enum fixture", "Fixture 1"] {
+            let (label, color) = connection_status(true, open, version);
+            assert!(label.contains("Simulated bridge"));
+            assert_eq!(color, WARN);
+            assert_eq!(label.ends_with('▾'), open);
+            assert!(connection_status(false, open, version).0.contains("unavailable"));
+        }
+        assert!(connection_status(true, open, "6000.5.10f1").0.contains("Unity connected"));
+        assert_eq!(connection_status(true, open, "6000.5.10f1").1, OK);
+    }
+}
+
 impl Panel {
     pub(super) fn reconnect(&self) -> Self {
         Self {
@@ -90,15 +120,10 @@ impl Panel {
             _ => {}
         }
     }
-    pub(super) fn status(&self, connected: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
-        let label = match (connected, self.open) {
-            (true, false) => "●  Unity connected  ▴",
-            (false, false) => "○  Unity unavailable  ▴",
-            (true, true) => "●  Unity connected  ▾",
-            (false, true) => "○  Unity unavailable  ▾",
-        };
+    pub(super) fn status(&self, connected: bool, version: &str, cx: &mut Context<StudioApp>) -> impl IntoElement {
+        let (label, color) = connection_status(connected, self.open, version);
         let view = button("unity-connection", label, false)
-            .text_color(rgb(if connected { OK } else { WARN }))
+            .text_color(rgb(color))
             .when(!self.open, |d| {
                 d.tooltip(crate::app::perf::tip(
                     "Unity connection and request history",
