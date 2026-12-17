@@ -1,6 +1,8 @@
 //! Agent-authored repairs are data. Only the engine can choose paths, build
 //! the candidate, check its tree, or advance the role branch after approval.
 mod asset_choices;
+mod sides;
+pub(super) use sides::valid_sides;
 mod batch;
 use super::*;
 pub(super) use asset_choices::whole_only;
@@ -9,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Draft {
+    #[serde(rename = "userSelection", default, skip_serializing_if = "super::is_false")]
+    pub user_selection: bool,
     pub summary: String,
     pub question: String,
     pub dialogue: Vec<String>,
@@ -484,6 +488,7 @@ impl Studio {
         }
         v.task = pair.task;
         v.draft = Some(Draft {
+            user_selection: false,
             summary: answer.summary,
             question: answer.question,
             dialogue,

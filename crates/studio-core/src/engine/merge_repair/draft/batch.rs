@@ -27,7 +27,7 @@ impl Studio {
         &self,
         plan: &mut RepairView,
     ) -> Result<()> {
-        self.expand_traced(plan, None)
+        self.expand_traced(plan, None, false)
     }
 
     pub(in crate::engine::merge_repair) fn automatic_conflicts(
@@ -35,7 +35,7 @@ impl Studio {
         plan: &mut RepairView,
     ) -> Result<BTreeSet<String>> {
         let mut rows = BTreeSet::new();
-        self.expand_traced(plan, Some(&mut rows))?;
+        self.expand_traced(plan, Some(&mut rows), false)?;
         ensure!(
             !rows.is_empty(),
             "No current Git conflict. Refresh the merge checks."
@@ -43,10 +43,11 @@ impl Studio {
         Ok(rows)
     }
 
-    fn expand_traced(
+    pub(super) fn expand_traced(
         &self,
         plan: &mut RepairView,
         mut trace: Option<&mut BTreeSet<String>>,
+        single_only: bool,
     ) -> Result<()> {
         let mut original = plan.clone();
         if let Some(batch) = original.batch.take() {
@@ -98,6 +99,9 @@ impl Studio {
             tasks.first() == Some(&(pair.task.clone(), pair.incoming.clone())),
             "Next task changed"
         );
+        // A whole-side selection cannot silently choose among more than
+        // two versions. Refuse before creating a synthetic merge tree.
+        ensure!(!single_only || tasks.len() == 1, "Review all contributing branches together");
         if tasks.len() < 2 {
             ensure!(plan.batch.is_none(), "Task group changed");
             if let Some(rows) = trace {

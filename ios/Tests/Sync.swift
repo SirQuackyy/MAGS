@@ -261,6 +261,7 @@ struct SignIn {
         }catch Issue.invalid{}
         print("PASS • notification scope, authorization, preference encoding and token isolation")
         try await repairProgress(p)
+        try await desktopControlRecovery(journal)
         try await reviewBoard(p)
         try await syncPreferences(p)
         try await workspaceSwitching(p,dir)
@@ -1023,5 +1024,96 @@ extension Reconnect {
         app.suspendDesktops()
         precondition(app.foregroundTiming==nil)
         print("PASS • foreground monitor included the polling interval in an offline observed update window of \(result.p95) ms")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func desktopControlRecovery(_ journal:Journal) async throws {
+        func uuid()->String {UUID().uuidString.lowercased()}
+        let owner=uuid(),phone=uuid(),feed=uuid(),session=uuid(),project=uuid()
+        let scope=String(repeating:"b",count:40)
+        let profile=try Profile.accountProject(project)
+        typealias Route=DesktopControlIntent.Route
+        let route=Route(owner:owner,project:project,phone:phone,scope:scope,feed:feed,session:session)
+        var device=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Desktop",session:session,online:true,age:0,last:nil)
+        device.pauseVersion=1
+        var run=DesktopActivity.Run(id:"idea",title:"Example",gate:"approved",updated:1,revision:nil,review:nil,
+            tasks:[.init(id:"work",title:"Work",role:"qa",status:"running",deps:[],summary:"",attempts:1,retries:0)])
+        run.controlRevision=String(repeating:"c",count:64)
+        func store(_ route:Route)->DesktopControlStore {
+            DesktopControlStore(journal:journal,owner:route.owner,project:route.project,scope:route.scope,feed:route.feed,idea:"idea",task:"work")
+        }
+        let intent=try DesktopControlIntent.make("pause-task",route:route,run:run,task:"work",device:device)
+        try store(route).reserve(intent)
+        var sends=0,probes=0
+        let transport=Transport(profile:profile,token:"offline"){req in
+            let url=req.url!
+            precondition(url.path.hasSuffix("/desktop-requests/"+scope+"/"+feed) && req.httpMethod=="POST")
+            let raw=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            let op=raw["op"] as? String
+            if op=="run-status" {
+                probes+=1
+                precondition(Set(raw.keys)==["op","request"] && raw["request"] as? [String:String]==intent.body)
+            } else {
+                sends+=1
+                precondition(raw as? [String:String]==intent.body)
+                if sends==1 {throw URLError(.timedOut)}
+            }
+            let state=sends==1 ? "absent":op=="run-status" ? "started":"queued"
+            let data=try JSONEncoder().encode(["id":intent.body["id"]!,"op":"pause-task","state":state])
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        do {
+            _=try await transport.controlWorkflow(intent,route:route,run:run,task:"work",device:device)
+            fatalError("lost acknowledgement was treated as accepted")
+        } catch is URLError {}
+        let restored=try store(route).read()!
+        precondition(restored==intent && sends==1 && probes==0)
+        let alt=try DesktopControlIntent.make("resume-task",route:route,run:run,task:"work",device:device)
+        do {try store(route).reserve(alt);fatalError()} catch Issue.stale {}
+        do {try store(route).clear(alt);fatalError()} catch Issue.stale {}
+        for mismatch in [
+            Route(owner:uuid(),project:project,phone:phone,scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:uuid(),phone:phone,scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:project,phone:uuid(),scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:project,phone:phone,scope:String(repeating:"a",count:40),feed:feed,session:session),
+            Route(owner:owner,project:project,phone:phone,scope:scope,feed:uuid(),session:session),
+            Route(owner:owner,project:project,phone:phone,scope:scope,feed:feed,session:uuid())] {
+            if mismatch.session==session && mismatch.phone==phone {
+                let other=try store(mismatch).read()
+                precondition(other==nil)
+            }
+            do {_=try await transport.workflowStatus(restored,route:mismatch);fatalError()} catch Issue.stale {}
+            do {_=try await transport.controlWorkflow(restored,route:mismatch,run:run,task:"work",device:device);fatalError()} catch Issue.stale {}
+        }
+        var moved=run;moved.controlRevision=String(repeating:"e",count:64)
+        do {_=try await transport.controlWorkflow(restored,route:route,run:moved,task:"work",device:device);fatalError()} catch Issue.stale {}
+        do {_=try await transport.controlWorkflow(restored,route:route,run:run,task:nil,device:device);fatalError()} catch Issue.stale {}
+        for status in [400,404,409] {
+            let unsupported=Transport(profile:profile,token:"offline"){req in
+                (Data(),HTTPURLResponse(url:req.url!,statusCode:status,httpVersion:nil,headerFields:nil)!)
+            }
+            do {_=try await unsupported.workflowStatus(restored,route:route);fatalError("server error treated as absence")} catch {}
+        }
+        for fields in [
+            ["op":"pause-task","id":uuid(),"state":"absent"],
+            ["op":"resume-task","id":intent.body["id"]!,"state":"absent"],
+            ["op":"pause-task","id":intent.body["id"]!,"state":"absent","unexpected":"1"]] {
+            let data=try JSONEncoder().encode(fields)
+            precondition((try? restored.check(data,allowAbsent:true))==nil)
+        }
+        precondition(sends==1 && probes==0)
+        guard case .absent=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        precondition(sends==1 && probes==1)
+        // Only after a separate, explicit retry and a second fresh lookup.
+        guard case .absent=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        let reply=try await transport.controlWorkflow(restored,route:route,run:run,task:"work",device:device)
+        precondition(reply.state=="queued" && sends==2 && probes==2)
+        guard case .found(let result)=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        precondition(result.state=="started" && sends==2 && probes==3)
+        try store(route).clear(restored)
+        let cleared=try store(route).read()
+        precondition(cleared==nil)
+        print("PASS • exact desktop command recovery, explicit replay, original sessions, stale targets, ambiguous status and cross-account isolation")
     }
 }

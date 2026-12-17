@@ -45,8 +45,31 @@ struct Required {
     attested: BTreeSet<(String, String)>,
     stages: BTreeSet<String>,
     names: BTreeMap<String, BTreeSet<String>>,
+    full_suites: BTreeSet<String>,
 }
 impl Required {
+    fn checked_stages(&self, runs: &[Run]) -> Result<Vec<(&'static str, &'static str)>> {
+        let stages = [
+            ("compile", "Compile"),
+            ("edit-mode", "EditMode"),
+            ("play-mode", "PlayMode"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| self.stages.contains(*key))
+        .collect::<Vec<_>>();
+        for (index, (_, name)) in stages.iter().enumerate() {
+            ensure!(
+                runs.get(index).is_some_and(|run| run.stage == *name),
+                "Missing or out-of-order {name} evidence. Recheck the merge."
+            );
+        }
+        ensure!(
+            runs.len() == stages.len(),
+            "Unexpected executable check. Recheck the merge."
+        );
+        Ok(stages)
+    }
+
     fn compile_summary(&self) -> String {
         if self.external.is_empty() {
             "Passed".into()
@@ -68,6 +91,39 @@ impl Required {
 // every stage. Never copy a local replay over the candidate's version.
 fn input_roots() -> impl Iterator<Item = &'static str> {
     project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
+}
+
+// Exporting a Git tree cannot reveal a *missing* required file. Check the
+// declared fixtures even on legacy workflows without task delivery receipts.
+// Do not infer paths from test names or natural-language QA summaries.
+fn check_fixtures(repo: &Repository, tree: &git2::Tree<'_>, bp: &FeatureBlueprint) -> Result<()> {
+    for task in &bp.tasks {
+        for path in &task.contract.required_files {
+            let Some((root, _)) = path.split_once('/') else {
+                continue;
+            };
+            if !input_roots().any(|r| r == root) || !path.split('/').any(|part| part == "Tests") {
+                continue;
+            }
+            let entry = tree.get_path(Path::new(path)).with_context(|| {
+                format!("Missing required test fixture {path} for task {}", task.id)
+            })?;
+            ensure!(
+                matches!(entry.filemode(), 0o100644 | 0o100755),
+                "Expected a regular test fixture at {path}"
+            );
+            let blob = repo.find_blob(entry.id())?;
+            ensure!(
+                !blob.content().is_empty()
+                    && !matches!(
+                        cached_lfs(repo.commondir(), blob.content(), path)?,
+                        Some((_, _, 0))
+                    ),
+                "Empty required test fixture {path}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
@@ -351,10 +407,12 @@ impl Studio {
                     }
                     // Built-in upgrades request full suites; other explicit
                     // bindings still require the named case in the XML.
-                    if !matches!(
+                    if matches!(
                         (t.kind.as_str(), t.name.as_str()),
                         ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests")
                     ) {
+                        required.full_suites.insert(t.kind.clone());
+                    } else {
                         required
                             .names
                             .entry(t.kind.clone())
@@ -380,11 +438,24 @@ impl Studio {
             }
         }
         if task.is_none() || qa {
-            let project = Repository::open(&self.paths.root)?
-                .find_commit(head.parse()?)?
-                .tree()?
-                .get_path(Path::new("ProjectSettings/ProjectVersion.txt"))
-                .is_ok();
+            let repo = Repository::open(&self.paths.root)?;
+            let tree = repo.find_commit(head.parse()?)?.tree()?;
+            if task.is_none() {
+                if let Some(bp) = bp.as_ref() {
+                    check_fixtures(&repo, &tree, bp)?;
+                }
+            }
+            let version = Path::new("ProjectSettings/ProjectVersion.txt");
+            let project = tree.get_path(version).is_ok();
+            if !project && base != head {
+                ensure!(
+                    repo.find_commit(base.parse()?)?
+                        .tree()?
+                        .get_path(version)
+                        .is_err(),
+                    "Missing Unity input ProjectSettings/ProjectVersion.txt in the candidate"
+                );
+            }
             if project {
                 required.add("compile")?;
                 if qa
@@ -627,20 +698,7 @@ impl Studio {
     }
     pub(super) fn verify_tool(&self, id: &str, runs: &[Run], base: &str, head: &str) -> Result<()> {
         let required = self.required_runs(id, None, base, head)?;
-        let ordered = [
-            ("compile", "Compile"),
-            ("edit-mode", "EditMode"),
-            ("play-mode", "PlayMode"),
-        ];
-        let stages = ordered
-            .into_iter()
-            .filter(|(key, _)| required.stages.contains(*key));
-        ensure!(
-            runs.iter()
-                .map(|r| r.stage.as_str())
-                .eq(stages.clone().map(|(_, name)| name)),
-            "Missing or unexpected executable check. Recheck the merge."
-        );
+        let stages = required.checked_stages(runs)?;
         if runs.is_empty() {
             return Ok(());
         }
@@ -853,6 +911,101 @@ mod tests {
         fs::remove_file(log)?;
         assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
         s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn final_gate_binds_declared_fixtures_full_suite_and_missing_peers() -> Result<()> {
+        use crate::blueprint::{quick_edit_blueprint, TestSpec};
+        use crate::worktree::commit_all;
+        use serde_json::Value;
+
+        let dir = crate::worktree::tests::init_repo();
+        let version = dir.path().join("ProjectSettings/ProjectVersion.txt");
+        let peer = dir.path().join("Tests/Peer.txt");
+        fs::create_dir_all(version.parent().unwrap())?;
+        fs::create_dir_all(peer.parent().unwrap())?;
+        fs::write(&version, "version")?;
+        let base = commit_all(dir.path(), "missing declared fixture")?.unwrap();
+        fs::write(&peer, "")?;
+        let empty = commit_all(dir.path(), "empty declared fixture")?.unwrap();
+        fs::write(&peer, "independent observer required")?;
+        let head = commit_all(dir.path(), "pinned fixture")?.unwrap();
+        fs::remove_file(&version)?;
+        let removed = commit_all(dir.path(), "lost Unity version")?.unwrap();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.version = "fixture-runner".into();
+        cfg.unity.allow_batch = true;
+        let (tx, _) = crate::events::channel();
+        let studio = Studio::open(dir.path(), cfg, tx).await?;
+        let id = studio.db.create_idea("test", "test", "feature", None)?;
+        let mut bp = quick_edit_blueprint("QA result: PASS");
+        bp.tasks[0].role = Role::QaTelemetry;
+        bp.tasks[0].id = "qa".into();
+        bp.tasks[0].contract.required_files = vec!["Tests/Peer.txt".into()];
+        bp.tasks[0].contract.checks = vec!["independent-peers".into()];
+        for name in ["Fixture", "PlayMode tests"] {
+            bp.test_plan.push(TestSpec {
+                kind: "play-mode".into(),
+                name: name.into(),
+                asserts: "all pass".into(),
+            });
+        }
+        studio.db.set_blueprint(&id, &bp)?;
+        for invalid in [&base, &empty] {
+            let error = studio
+                .verify_runs(&id, None, &base, invalid)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Tests/Peer.txt"), "{error:#}");
+        }
+        let issue = studio
+            .verify_runs(&id, None, &base, &removed)
+            .await
+            .unwrap_err();
+        assert!(issue.to_string().contains("ProjectVersion.txt"));
+        let runs = studio.verify_runs(&id, None, &base, &head).await?;
+        assert_eq!(runs.len(), 3);
+        let review = |runs: &[Run]| studio.acceptance(&id, runs, &base, &head, "fixture", true);
+        assert!(review(&runs[..2])
+            .unwrap_err()
+            .to_string()
+            .contains("PlayMode"));
+        let trust = tempfile::tempdir()?;
+        fs::create_dir(trust.path().join("qa"))?;
+        fs::write(trust.path().join("qa/trust-v1.json"), "{}")?;
+        let previous = TEST_QA_DATA.with(|d| d.replace(Some(trust.path().to_path_buf())));
+        let rejected = review(&runs).unwrap_err();
+        let arrived = studio.signed_qa_arrived(&id, &head, &runs, "fixture");
+        TEST_QA_DATA.with(|d| d.replace(previous));
+        assert!(!rejected.is::<WaitingForSignatures>());
+        let key = format!("qa-acceptance-v1:{id}");
+        let report: Value = serde_json::from_str(&studio.db.meta_get(&key)?.unwrap())?;
+        assert_eq!(report["head"], head);
+        assert_eq!(report["checks"][2]["outcome"], "skipped");
+        assert_eq!(report["checks"][3]["stage"], "independent-peers");
+        assert_eq!(report["checks"][3]["outcome"], "blocked");
+        assert!(report["missing"][0].as_str().unwrap().contains("Peer"));
+        assert!(report["missing"][1]
+            .as_str()
+            .unwrap()
+            .contains("host evidence"));
+        assert!(!arrived?);
+        // A narrower plan can retain an unrelated deferral. It still must
+        // prove the exact named method, never a stale name or a status string.
+        bp.tasks[0].contract.checks.clear();
+        bp.test_plan.pop();
+        studio.db.set_blueprint(&id, &bp)?;
+        studio.verify_tool(&id, &runs, &base, &head)?;
+        review(&runs)?.recheck(dir.path())?;
+        bp.test_plan[0].name = "MissingFixtureCase".into();
+        studio.db.set_blueprint(&id, &bp)?;
+        assert!(studio
+            .verify_tool(&id, &runs, &base, &head)
+            .unwrap_err()
+            .to_string()
+            .contains("MissingFixtureCase"));
+        studio.shutdown().await;
         Ok(())
     }
 

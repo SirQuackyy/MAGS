@@ -2001,8 +2001,9 @@ impl Studio {
             for t in ready {
                 match self.resource_ready(&idea,&t) {
                     Ok(true) => {}
-                    Ok(false) => continue,
+                    Ok(false) => { self.withdraw_nomination(&idea,&t); continue; }
                     Err(e) => {
+                        self.withdraw_nomination(&idea,&t);
                         if !warned_deadlock { self.log(Level::Warn,"scheduler",format!("Waiting for {t}: {e:#}")); warned_deadlock=true; }
                         continue;
                     }
@@ -2012,11 +2013,12 @@ impl Studio {
                 }
                 warned_deadlock = false;
                 let (permit,version)=match self.wait_worker(&idea,&t,&shape).await{
-                    Ok(Some(permit))=>permit,Ok(None)=>continue,
-                    Err(e)=>{self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
+                    Ok(Some(permit))=>permit,
+                    Ok(None)=>{ self.withdraw_nomination(&idea,&t); continue; }
+                    Err(e)=>{self.withdraw_nomination(&idea,&t);self.log(Level::Warn,"scheduler",format!("Rechecking {idea}/{t} before dispatch: {e:#}"));break;}
                 };
                 let max = self.cfg.read().harness.max_parallel_agents.max(1);
-                let Some(admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
+                let Some(mut admission)=crate::coordination::admission::Queue::reserve(&self.admission,&idea,&t,max) else {continue};
                 {
                     // Several parked workflows can become ready on one producer
                     // event. Count distinct owners under the reservation lock.
@@ -2025,7 +2027,7 @@ impl Studio {
                     if policy.enabled && !workers.iter().any(|(i,_)|i==&idea) &&
                         workers.iter().map(|(i,_)|i).collect::<HashSet<_>>().len()>=policy.max_parallel_features.max(1) {
                         drop(workers);
-                        self.admission.lock().withdraw(&idea);
+                        self.admission.lock().defer(&idea);
                         break;
                     }
                     if !workers.insert((idea.clone(),t.clone())){continue}
@@ -2047,9 +2049,13 @@ impl Studio {
                 };
                 if !matches!(claimed, Ok(true)) {
                     self.running.lock().remove(&(idea.clone(), t.clone()));
+                    drop(admission);
+                    drop(permit);
+                    self.wake.notify_waiters();
                     if let Err(err)=claimed {self.log(Level::Error,"scheduler",format!("Could not reserve {t}: {err}"));}
                     continue;
                 }
+                admission.admitted();
                 self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
                 let worker=self.clone();
                 let current=idea.clone();

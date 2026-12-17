@@ -287,6 +287,7 @@ pub struct NavUi {
     pub repair_more: Option<String>,
     pub repair_note: Option<(String, String, gpui::Entity<crate::widgets::TextInput>)>,
     pub repair_confirm: Option<(String, String)>,
+    pub(super) repair_selection: super::repair_selection::Selection,
     pub repair_pending: std::collections::HashMap<String, (&'static str, std::sync::Weak<()>)>,
     pub confirm_workflow: Option<(String,bool)>,
     pub event_detail: Option<String>,

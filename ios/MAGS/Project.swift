@@ -1296,7 +1296,10 @@ struct MergeSnapshot:Decodable,Identifiable {
     let rows:[MergeCheck]
     let restriction:String?
     var reviewIssue:String? {
-        if state == .stale {return "The project or integration changed after these checks. Recheck the merge on the owning desktop."}
+        if state == .stale {return "A branch changed after QA. Refresh to load the replacement review. Only checks for the new commits can be approved."}
+        if state == .blocked,firstBlock?.gate == .revisions {
+            return "The desktop couldn’t verify the current commits. Rebuild the candidate and check its revisions before approval."
+        }
         guard let restriction else{return nil}
         switch restriction {
         case "diverged":return "The project changed while tasks were running. Integrate the current project branch and run checks again. Completed tasks stay done."
@@ -1312,6 +1315,16 @@ struct MergeSnapshot:Decodable,Identifiable {
         case "paused":return "Resume the workflow or clear the blocking check to continue."
         default:return "This change includes restricted content or an unsupported Git operation. Review the files on the owning desktop."
         }
+    }
+    var firstBlock:MergeCheck? {
+        rows.first{$0.gate == .revisions && $0.state == .blocked} ?? rows.first{$0.state == .blocked}
+    }
+    // Reports can invalidate a conflicting offer but can never authorize a
+    // merge. An older report cannot veto a freshly checked replacement.
+    func conflicts(with review:MacMerge.Detail,captured:Int64)->Bool {
+        guard id==review.id else{return true}
+        guard (checked ?? captured)>=review.checked else{return false}
+        return state != .ready || restriction != nil || base != review.base || head != review.head
     }
     func valid(at captured:Int64)->Bool {
         guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
@@ -1600,6 +1613,7 @@ struct DesktopDevice: Decodable, Identifiable {
             case "cancel-workflow":return "Cancel workflow"
             case "delete-workflow":return "Delete workflow"
             case "repair-plan":return "Agent review"
+            case "repair-choose":return "Prepare file choices"
             case "repair-apply":return "Apply recovery plan"
             case "repair-dismiss":return "Dismiss recovery plan"
             case "repair-inspect":return "Compare task files"
@@ -1643,7 +1657,8 @@ struct DesktopDevice: Decodable, Identifiable {
             case "failed": return "Couldn’t start. Check Activity on the Mac."
             case "expired": return "No confirmation received. Check workflows before resending."
             default:
-                if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
+                if op=="merge" {return "The branch or checks changed. Refresh and review the latest version."}
+                if RepairOffer.ops.contains(op) {return "The comparison changed. Refresh before choosing again."}
                 if DesktopDevice.workflowOps.contains(op) {return "The workflow changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
                 return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
@@ -1963,6 +1978,92 @@ struct DecisionIdentity {
     }
 }
 
+// A saved desktop action lives beside this account/project's journal. Its
+// route and exact body are immutable. A reboot or login never resubmits it.
+struct DesktopControlIntent:Codable,Equatable {
+    struct Route:Codable,Equatable {
+        let owner,project,phone,scope,feed,session:String
+        var valid:Bool {
+            scope.isRef && [owner,project,phone,feed,session].allSatisfy{UUID(uuidString:$0)?.uuidString.lowercased()==$0}
+        }
+    }
+    let route:Route
+    let body:[String:String]
+    var valid:Bool {
+        guard route.valid,let op=body["op"],DesktopDevice.workflowOps.contains(op),
+              let id=body["id"],UUID(uuidString:id)?.uuidString.lowercased()==id,
+              body["session"]==route.session,body["digest"]?.isDigest==true,
+              body["idea"]?.matches("[a-zA-Z0-9_-]{1,128}")==true else{return false}
+        let needsTask=op.hasSuffix("-task")
+        guard Set(body.keys)==(needsTask ? ["op","id","session","digest","idea","task"]:["op","id","session","digest","idea"]) else{return false}
+        return !needsTask || body["task"]?.matches("[a-zA-Z0-9_.-]{1,160}")==true
+    }
+    func matches(_ device:DesktopDevice,scope:String,project:String,phone:String,owner:String)->Bool {
+        valid && route.owner==owner && route.project==project && route.phone==phone &&
+            route.scope==scope && route.feed==device.feed && route.session==device.session
+    }
+    func canSend(_ device:DesktopDevice,run:DesktopActivity.Run,task:String?)->Bool {
+        valid && device.ready && device.feed==route.feed && device.session==route.session && device.pauseVersion==1 &&
+            run.id==body["idea"] && run.controlRevision==body["digest"] && task==body["task"] &&
+            (task==nil || run.tasks.contains(where:{$0.id==task}))
+    }
+    static func make(_ op:String,route:Route,run:DesktopActivity.Run,task:String?,device:DesktopDevice)throws -> Self {
+        guard let hash=run.controlRevision else{throw Issue.stale}
+        var fields=["op":op,"id":UUID().uuidString.lowercased(),"session":route.session,"idea":run.id,"digest":hash]
+        fields["task"]=task
+        let result=Self(route:route,body:fields)
+        guard result.canSend(device,run:run,task:task) else{throw Issue.stale}
+        return result
+    }
+    enum Lookup {case absent,found(DesktopDevice.Receipt)}
+    func check(_ data:Data,allowAbsent:Bool)throws -> Lookup {
+        let result=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
+        guard result.id==body["id"],result.op==body["op"] else{throw Issue.stale}
+        if result.state=="absent" && allowAbsent {
+            guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  Set(raw.keys)==["id","op","state"] else{throw Issue.invalid}
+            return .absent
+        }
+        guard result.valid else{throw Issue.invalid}
+        return .found(result)
+    }
+}
+
+struct DesktopControlStore {
+    let journal:Journal
+    let owner,project,scope,feed,idea:String
+    let task:String?
+    private var url:URL {
+        let hash=Data([owner,project,scope,feed,idea,task ?? ""].joined(separator:"\u{0}").utf8).digest
+        return journal.file.appendingPathExtension("control."+hash)
+    }
+    private func bound(_ value:DesktopControlIntent)->Bool {
+        value.valid && value.route.owner==owner && value.route.project==project &&
+        value.route.scope==scope && value.route.feed==feed && value.body["idea"]==idea && value.body["task"]==task
+    }
+    func read()throws -> DesktopControlIntent? {
+        let bytes:Data
+        do {bytes=try Data(contentsOf:url)}
+        catch CocoaError.fileReadNoSuchFile {return nil}
+        guard bytes.count<=8192 else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(DesktopControlIntent.self,from:bytes)
+        guard bound(value) else{throw Issue.stale}
+        return value
+    }
+    func reserve(_ value:DesktopControlIntent)throws {
+        guard bound(value),try read()==nil else{throw Issue.stale}
+        #if os(iOS)
+        try JSONEncoder().encode(value).write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try JSONEncoder().encode(value).write(to:url,options:.atomic)
+        #endif
+    }
+    func clear(_ value:DesktopControlIntent)throws {
+        guard bound(value),try read()==value else{throw Issue.stale}
+        try FileManager.default.removeItem(at:url)
+    }
+}
+
 // The editor and the phone read one panel map. This local index describes
 // discoverability only. It must never grant a tool or substitute for its role.
 struct StudioPanel:Identifiable {
@@ -2027,7 +2128,7 @@ struct StudioPanel:Identifiable {
 // DesktopDecision.merge, even after recovery produces a new merge offer.
 struct RepairOffer:Decodable,Equatable,Identifiable {
     let id,digest,stage:String
-    static let ops=["repair-inspect","repair-prepare","repair-plan","repair-apply","repair-recheck","repair-dismiss","repair-consult"]
+    static let ops=["repair-inspect","repair-prepare","repair-plan","repair-choose","repair-apply","repair-recheck","repair-dismiss","repair-consult"]
     var busy:Bool {["working","checking"].contains(stage)}
     var inboxLabel:String {
         switch stage {
@@ -2052,7 +2153,7 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
               value.snapshot.isEmpty || value.snapshot.isDigest,value.backup?.isRef != false,
               value.role.isEmpty || value.role.matches("[a-zA-Z0-9_-]{1,128}"),
               value.files.count<=256,Set(value.files.map(\.path)).count==value.files.count,
-              value.files.allSatisfy({$0.valid}),value.validDraft,
+              value.files.allSatisfy({$0.valid}),value.validDraft,value.validSelection,
               stage != "review" || (value.snapshot.isDigest && !value.files.isEmpty && (value.agent=="patch" || value.reason=="edits" && ["archive","owner"].contains(value.agent) ||
               (value.reason=="conflict" && value.agent=="resolve" && !value.task.isEmpty &&
                value.choices.count==value.files.count && value.choices.allSatisfy{["task","role"].contains($0)})))
@@ -2075,11 +2176,50 @@ struct RepairDetail:Decodable {
             }
         }
         let summary,question,parent,incoming,payload:String
+        let userSelection:Bool?
         let dialogue:[String]
         let rows:[Row]
     }
     let draft:DraftReview?
     let composer:Bool?
+    let sideSelection:Bool?
+    let wholeFiles:[Int]?
+    var validSelection:Bool {
+        if let wholeFiles {
+            guard wholeFiles.count<=files.count,Set(wholeFiles).count==wholeFiles.count,
+                  wholeFiles.allSatisfy({files.indices.contains($0)}) else{return false}
+            if let draft,wholeFiles.contains(where:{draft.rows.indices.contains($0) && draft.rows[$0].choice=="combined"}) {return false}
+        }
+        guard sideSelection==true else{return true}
+        return stage=="inspected" && reason=="conflict" && agent != "desktop" && draft==nil && batch==nil &&
+            snapshot.isDigest && (1...256).contains(files.count) && files.enumerated().allSatisfy { index,file in
+                file.change=="conflict" && file.local != file.committed &&
+                (wholeFiles?.contains(index) != true || (file.local != nil && file.committed != nil))
+            }
+    }
+    var canChooseSides:Bool {sideSelection==true && validSelection}
+    func selection(_ picks:[Int:String])->String? {
+        guard canChooseSides,picks.count==files.count else{return nil}
+        var prompt=""
+        for i in files.indices {
+            guard let side=picks[i],side=="L" || side=="T" else{return nil}
+            prompt+=side
+        }
+        return prompt
+    }
+    func canSubmit(_ prompt:String)->Bool {
+        canChooseSides && prompt.utf8.count==files.count && prompt.utf8.allSatisfy{$0==76 || $0==84}
+    }
+    func wholeFile(_ index:Int)->Bool {
+        guard files.indices.contains(index) else{return false}
+        // Only a display hint on earlier desktops. An extension is never
+        // sufficient to enable a file choice, an edit or an approval.
+        if let wholeFiles {return wholeFiles.contains(index)}
+        let suffix=(files[index].path as NSString).pathExtension.lowercased()
+        return ["unity","prefab","asset","mat","anim","controller","meta","png","jpg","jpeg","tga","wav",
+                "ogg","mp3","fbx","glb","ttf","otf","bmp","tif","tiff","psd","exr","webp","aif",
+                "aiff","flac","m4a","obj","blend","gltf"].contains(suffix)
+    }
     let validation:[String]?
     struct TaskBatch:Decodable {let tasks:[[String]]}
     let batch:TaskBatch?
@@ -2087,6 +2227,8 @@ struct RepairDetail:Decodable {
         guard let draft else{return agent != "patch" && agent != "question"}
         guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
               !task.isEmpty,draft.parent.isRef,draft.incoming.isRef,!draft.summary.isEmpty,draft.dialogue.count<=10 else{return false}
+        if draft.userSelection==true && (agent != "patch" || stage != "review" || reason != "conflict" ||
+            draft.rows.contains(where:{$0.choice=="combined"})) {return false}
         if agent=="question" {return stage=="manual" && !draft.question.isEmpty && draft.payload.isEmpty && draft.rows.isEmpty}
         return draft.payload.isDigest && draft.question.isEmpty && draft.rows.count==files.count &&
             draft.rows.enumerated().allSatisfy{i,row in
@@ -2102,11 +2244,14 @@ struct RepairDetail:Decodable {
         return (different==1 ? "1 differs":"\(different) differ")+" · "+(matches==1 ? "1 matches":"\(matches) match")
     }
     var approvalTitle:String {
+        if draft?.userSelection==true {return "Apply choices and recheck"}
         if agent=="patch" {return "Accept edits and recheck"}
         return agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"
     }
     var integrationConflict:Bool {reason=="conflict" && role=="integration"}
-    var missingConflictDetails:Bool {reason=="conflict" && stage=="inspected" && files.isEmpty}
+    var missingConflictDetails:Bool {
+        reason=="conflict" && files.isEmpty && ["inspected","manual","remaining","failed","interrupted"].contains(stage)
+    }
     var approvalDetail:String {
         if agent=="patch" && integrationConflict {
             return "Only the integration branch will change. MAGS keeps the original role commits and runs the merge checks again. Applying to your project is a separate step."
@@ -2120,6 +2265,11 @@ struct RepairDetail:Decodable {
         let path,change:String
         let local,committed:String?
         var id:String {path}
+        func sideLabel(local useLocal:Bool)->String {
+            let name=useLocal ? "Local":"Task"
+            guard let object=useLocal ? local:committed else{return name+" · Delete file"}
+            return name+" · "+String(object.prefix(8))
+        }
         var valid:Bool {
             !path.isEmpty && path.utf8.count<=300 && !path.hasPrefix("/") && !path.contains("\\") &&
             !path.contains(":") && !path.components(separatedBy:"/").contains("..") &&
@@ -2147,17 +2297,19 @@ struct RepairDetail:Decodable {
     let advice:[String]
     var different:Int {files.filter{$0.change != "same"}.count}
     var primaryAction:String {
-        if agent=="desktop" {return files.isEmpty ? "repair-recheck":"files"}
         if stage=="review" {return "review"}
+        if canChooseSides {return "choose"}
+        if missingConflictDetails {return "repair-inspect"}
+        if agent=="desktop" {return files.isEmpty ? "repair-recheck":"files"}
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
-        if missingConflictDetails {return "repair-inspect"}
         if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
     }
     var explanation:String{
-        if agent=="desktop" {return "The desktop preserved both versions. Resolve the issue below before rechecking."}
+        if missingConflictDetails {return "There are no current file choices. Refresh the branch status before rechecking. Completed tasks stay saved."}
+        if agent=="desktop" {return "Both versions are saved. Resolve the reported issue on the owning desktop before rechecking."}
         if integrationConflict && task=="project-base" {return "The current project and the completed workflow changed the same files. The agent prepares a combined version in the integration checkout."}
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."

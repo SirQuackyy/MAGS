@@ -488,7 +488,7 @@ extension Transport {
         var all=[DesktopDevice](),cursor=""
         repeat {
         try Task.checkCancellation()
-        let body=try JSONEncoder().encode(["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        let body=try JSONEncoder().encode(["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","repairChoices":"v1","handoff":"v1","phone":CompanionIdentity.installation])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let page=try JSONDecoder().decode(ListReply.self,from:data)
         let rows=page.devices
@@ -510,17 +510,24 @@ extension Transport {
         return all.sorted{a,b in a.online != b.online ? a.online : a.age<b.age}
     }
 
-    func controlWorkflow(_ op:String,run:DesktopActivity.Run,task:String?,device:DesktopDevice,in space:Workspace) async throws -> DesktopDevice.Receipt {
-        guard DesktopDevice.workflowOps.contains(op),space.scope.isRef,device.ready,device.pauseVersion==1,
-              let session=device.session,UUID(uuidString:session) != nil,UUID(uuidString:device.feed) != nil,
-              let hash=run.controlRevision,hash.isDigest,op.hasSuffix("-task")==((task != nil)),
-              task==nil || run.tasks.contains(where:{$0.id==task}) else {throw Issue.stale}
-        var body=["op":op,"id":UUID().uuidString.lowercased(),"session":session,"idea":run.id,"digest":hash]
-        body["task"]=task
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:JSONEncoder().encode(body),method:"POST")
-        let r=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
-        guard r.valid,r.id==body["id"],r.op==op else {throw Issue.invalid}
-        return r
+    // Status never enters the mutation route. An unsupported status API,
+    // a mismatched receipt or a generic 409 is not proof of absence.
+    func workflowStatus(_ intent:DesktopControlIntent,route:DesktopControlIntent.Route) async throws -> DesktopControlIntent.Lookup {
+        guard intent.valid,intent.route==route,profile.projectID==route.project,let id=intent.body["id"] else{throw Issue.stale}
+        let path="desktop-requests/"+route.scope+"/"+route.feed
+        let bytes=try JSONSerialization.data(withJSONObject:["op":"run-status","request":intent.body])
+        let trace=intents.trace(id,scope:route.scope,target:route.feed)
+        let data=try await request(path,body:bytes,method:"POST",trace:trace)
+        return try intent.check(data,allowAbsent:true)
+    }
+    func controlWorkflow(_ intent:DesktopControlIntent,route:DesktopControlIntent.Route,run:DesktopActivity.Run,
+                         task:String?,device:DesktopDevice) async throws -> DesktopDevice.Receipt {
+        guard intent.route==route,profile.projectID==route.project,intent.canSend(device,run:run,task:task),
+              let id=intent.body["id"] else{throw Issue.stale}
+        let trace=intents.trace(id,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,body:JSONEncoder().encode(intent.body),method:"POST",trace:trace)
+        guard case .found(let receipt)=try intent.check(data,allowAbsent:false) else{throw Issue.invalid}
+        return receipt
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
@@ -827,7 +834,15 @@ extension Transport {
         let id=ticket.uuidString.lowercased()
         var payload=["op":op,"id":id,"idea":offer.id,"session":session,"digest":offer.digest]
         if op=="repair-consult"{payload["origin"]=owner.feed}
-        if !feedback.isEmpty {
+        if op=="repair-choose" {
+            guard offer.stage=="inspected",owner.session==target.session,target.repairs?.contains(offer)==true,
+                  (1...256).contains(feedback.utf8.count),feedback.utf8.allSatisfy({$0==76 || $0==84}) else{throw Issue.invalid}
+            // Re-verify the immutable comparison on the mutation path. Neither
+            // filenames nor a generic repair offer authorize side selection.
+            let detail=try offer.verified(await object(space.scope,offer.digest))
+            guard detail.canSubmit(feedback) else{throw Issue.stale}
+            payload["prompt"]=feedback
+        } else if !feedback.isEmpty {
             guard op=="repair-plan",feedback.utf8.count<=4000,!feedback.contains("\0"),
                   !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw Issue.invalid}
             payload["prompt"]=feedback

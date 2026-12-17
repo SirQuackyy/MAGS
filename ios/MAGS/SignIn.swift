@@ -259,7 +259,7 @@ import SwiftUI
     @Published var localDevices = [[String:String]]()
     @Published private(set) var runners=[AccountRunner]()
     @Published private(set) var runnerCheck:Date?
-    private var studioDevice:String?
+    @Published private(set) var studioDevice:String?
     private var recoveringStudio=false
     private func studioScope(_ project:String,_ subject:String,_ target:String) throws -> StudioLedger.Scope {
         guard owner==subject,KeyStore.load(slot)?.subject==subject,let device=studioDevice else {throw Issue.account}

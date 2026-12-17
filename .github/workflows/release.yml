@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Check Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
+          cargo build --locked --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
       - name: Signing configured?
         id: sig
         shell: bash
@@ -176,7 +176,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Check Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
@@ -184,7 +184,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+          cargo build --locked --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
@@ -274,7 +274,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+          cargo test --locked --workspace --no-fail-fast --features gamedev-studio/linux-desktop 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Check Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
@@ -289,13 +289,13 @@ jobs:
           MAGS_TEST_COMPANION_DIR: ${{ github.workspace }}/target/release
         run: |
           set -euo pipefail
-          cargo test --locked -p gamedev-studio --bin gamedev-studio worker::adapter::tests::staged_companion_matches_compiled_digest -- --exact --ignored | tee portable-test.log
+          cargo test --locked -p gamedev-studio --features gamedev-studio/linux-desktop --bin gamedev-studio worker::adapter::tests::staged_companion_matches_compiled_digest -- --exact --ignored | tee portable-test.log
           grep -Fq 'test result: ok. 1 passed; 0 failed' portable-test.log
       - name: Build release (Wayland + X11)
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+          cargo build --locked --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x

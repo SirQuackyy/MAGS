@@ -6,6 +6,12 @@ pub(super) mod account;
 mod pickup;
 #[path = "sync_health.rs"]
 mod sync_health;
+#[cfg(any(target_os="macos",target_os="linux",windows))]
+#[path = "merge_wire.rs"]
+mod merge_wire;
+#[cfg(all(test,any(target_os="macos",target_os="linux",windows)))]
+#[path = "merge_wire_tests.rs"]
+mod merge_wire_tests;
 use sync_health::SyncHealth;
 use super::StudioApp;
 use crate::backend::reconnect::Backoff;
@@ -1145,6 +1151,7 @@ impl SessionHost {
                 let mut review_pipe=child.stdin.take();
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
+                let mut reviews=merge_wire::Reviews::default();
                 let mut sync_failures=crate::backend::preferences::Values::new();
                 let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
                 loop {
@@ -1216,12 +1223,7 @@ impl SessionHost {
                                         report_job=Some(tokio::task::spawn_blocking(move||owner.companion_reports()));
                                         next_report=std::time::Instant::now()+std::time::Duration::from_secs(60);
                                     }
-                                    let live=active.clone();
-                                    if let Ok((assets,merges,repairs))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges(),live.phone_repairs())).await {
-                                        response["repairs"]=repairs;
-                                        response["merges"]=merges;
-                                        response["assets"]=assets;
-                                    }
+                                    reviews.collect(&active, &mut response).await;
                                     if let Some(pending) = active.pending_tool() {
                                         response["tool"] = match pending.companion_view() {
                                             Some((id, body)) => serde_json::json!({"id":id, "body":body}),
@@ -1229,8 +1231,12 @@ impl SessionHost {
                                         };
                                     }
                                 }
-                                let mut bytes = serde_json::to_vec(&response)?;
-                                bytes.push(b'\n');
+                                // A sign-out, handoff or wake can supersede this adapter during collection.
+                                anyhow::ensure!(account::epoch()==epoch && account::binding(&root).as_ref()==Some(&expected)
+                                    && !studio_core::config::account_migration_held(&root)
+                                    && b.engines.get(&root).is_some_and(|s| std::sync::Arc::ptr_eq(&s,&studio) && !s.draining())
+                                    && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
+                                let bytes = merge_wire::encode(&response)?;
                                 if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
                                     review_pipe = None;
                                 }

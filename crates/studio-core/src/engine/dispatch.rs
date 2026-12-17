@@ -21,6 +21,12 @@ impl Studio {
         self.dispatch_view(idea, dag, ready, assets, budget, &view)
     }
 
+    pub(super) fn withdraw_nomination(&self, idea: &str, task: &str) {
+        if self.admission.lock().withdraw_task(idea, task) {
+            self.wake.notify_waiters();
+        }
+    }
+
     pub(super) fn dispatch_view(
         &self,
         idea: &str,
@@ -30,11 +36,13 @@ impl Studio {
         budget: bool,
         view: &crate::db::scheduler::View,
     ) -> Vec<String> {
-        let (max, limits) = {
+        let (max, limits, automatic, features) = {
             let cfg = self.cfg.read();
             (
                 cfg.harness.max_parallel_agents.max(1),
                 cfg.harness.worker_pool_limits.clone(),
+                cfg.autopilot.enabled,
+                cfg.autopilot.max_parallel_features,
             )
         };
         let now = crate::db::now_ms();
@@ -100,9 +108,14 @@ impl Studio {
                 *Arc::make_mut(&mut stats).impacted.entry(task).or_default() += workflows.min(10) * 3;
             }
         }
+        // Read policy outside the queue lock. The engine rechecks the live
+        // policy and running owners before claiming a task.
+        let feature_limit = self.automation_with_default(automatic).then_some(features);
         let (winners, waits) = {
             let mut queue = self.admission.lock();
+            let now = crate::db::now_ms();
             queue.set_pool_limits(&limits);
+            queue.set_workflow_limit(feature_limit);
             queue.offer(idea, dag, &eligible, &stats, view.priority, now);
             queue.order(now, max)
         };

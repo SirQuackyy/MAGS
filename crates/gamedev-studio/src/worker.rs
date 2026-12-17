@@ -308,6 +308,13 @@ pub(crate) fn accepts_probe(report: &[u8], root: &Path, need_adapter: bool) -> b
         && (!need_adapter || value["companion"] == true)
 }
 
+// The CLI argument is canonicalized for the account binding hash. Keep
+// both operands in the OS representation here. ProjectPaths deliberately
+// removes the verbatim prefix on Windows drive paths for engine use.
+fn registered_project(registered: &Path, canonical: &Path) -> bool {
+    registered.canonicalize().is_ok_and(|path| path == canonical)
+}
+
 pub fn command() -> Result<bool> {
     let mut args = std::env::args_os().skip(1);
     let Some(action) = args.next() else {
@@ -335,7 +342,7 @@ pub fn command() -> Result<bool> {
         ensure!(
             cfg.projects
                 .iter()
-                .any(|p| ProjectPaths::new(&p.path).root == root)
+                .any(|p| registered_project(&p.path, &root))
         );
         SessionHost::connect(
             &root,
@@ -381,24 +388,9 @@ pub fn command() -> Result<bool> {
                 "Expected workflow, task, card hash, reference, evidence path and evidence hash"
             )
         };
-        let path = Path::new(relative);
+        let text = studio_core::db::Db::read_owner_document(&root, relative)?;
         ensure!(
-            path.components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-                && path.extension().is_some_and(|e| e == "md"),
-            "Provide a relative Markdown decision record"
-        );
-        let doc = root.join(path);
-        ensure!(
-            doc.canonicalize()? == doc
-                && doc.symlink_metadata()?.is_file()
-                && doc.metadata()?.len() <= 1_048_576,
-            "Invalid owner document"
-        );
-        let bytes = std::fs::read(&doc)?;
-        ensure!(
-            hex(&Sha256::digest(&bytes)) == *digest
-                && std::str::from_utf8(&bytes)?.contains(reference),
+            hex(&Sha256::digest(text.as_bytes())) == *digest && text.contains(reference),
             "Owner document or scope changed"
         );
         let _lease = studio_core::engine::ProjectLease::try_acquire(&root)?
@@ -802,6 +794,20 @@ fn supervise(inherited: bool) -> Result<bool> {
 #[cfg(test)]
 mod standby_tests {
     use super::*;
+    #[test]
+    fn connect_matches_the_canonical_binding_without_confusing_projects() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let root = folder.path().join("game A");
+        std::fs::create_dir(&root)?;
+        let binding = root.canonicalize()?;
+        let engine = ProjectPaths::new(&root).root;
+        assert!(registered_project(&engine, &binding));
+        assert!(registered_project(&binding, &binding));
+        assert!(!registered_project(folder.path(), &binding));
+        assert!(!registered_project(&root.join("missing"), &binding));
+        Ok(())
+    }
+
     #[test]
     fn failed_standby_cannot_release_owner_or_create_a_database() {
         let project = tempfile::tempdir().unwrap();

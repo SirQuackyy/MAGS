@@ -20,14 +20,43 @@ struct Statement {
     skipped: u64,
     inconclusive: u64,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
-enum Outcome {
+pub(super) enum Outcome {
     Passed,
     Failed,
     Blocked,
     Skipped,
     Inconclusive,
+}
+
+// A test name, reason or path can itself contain "Failed" or "Skipped".
+// Only a structured runner result can supply a non-default failure state.
+#[derive(Debug)]
+struct Rejected {
+    outcome: Outcome,
+    detail: String,
+}
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+impl std::error::Error for Rejected {}
+impl Outcome {
+    pub(super) fn reject(self, detail: String) -> anyhow::Error {
+        Rejected {
+            outcome: self,
+            detail,
+        }
+        .into()
+    }
+
+    fn from_error(error: &anyhow::Error) -> Self {
+        error
+            .downcast_ref::<Rejected>()
+            .map_or(Self::Blocked, |e| e.outcome)
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,15 +216,19 @@ fn verify_statement(
             && statement.partner.as_deref().is_none_or(valid_id),
         "QA receipt for another candidate, run or role"
     );
-    ensure!(
-        statement.outcome == Outcome::Passed
-            && statement.assertions > 0
-            && statement.failures == 0
-            && statement.skipped == 0
-            && statement.inconclusive == 0,
-        "Required {role} proof is {:?} or incomplete",
-        statement.outcome
-    );
+    let state = match statement.outcome {
+        _ if statement.failures > 0 => Outcome::Failed,
+        Outcome::Passed if statement.inconclusive > 0 => Outcome::Inconclusive,
+        Outcome::Passed if statement.skipped > 0 => Outcome::Skipped,
+        Outcome::Passed if statement.assertions == 0 => Outcome::Blocked,
+        other => other,
+    };
+    if state != Outcome::Passed {
+        return Err(state.reject(format!(
+            "Required {role} proof is {state:?} ({} assertions, {} failed, {} skipped, {} inconclusive)",
+            statement.assertions, statement.failures, statement.skipped, statement.inconclusive
+        )));
+    }
     Ok((
         statement,
         sig.public_key,
@@ -303,6 +336,7 @@ impl Studio {
         record: bool,
     ) -> Result<Accepted> {
         let required = self.required_runs(id, None, base, head)?;
+        required.checked_stages(runs)?;
         let mut rows = Vec::<Value>::new();
         let mut gaps = Vec::<String>::new();
         let mut receipt = |stage: &str, name: &str, evidence: &str, check: Result<Vec<String>>| {
@@ -310,15 +344,7 @@ impl Studio {
                 Ok(s) => (Outcome::Passed, s),
                 Err(e) => {
                     let detail = format!("{e:#}");
-                    let state = if detail.contains("Skipped") {
-                        Outcome::Skipped
-                    } else if detail.contains("Inconclusive") {
-                        Outcome::Inconclusive
-                    } else if detail.contains("Failed") {
-                        Outcome::Failed
-                    } else {
-                        Outcome::Blocked
-                    };
+                    let state = Outcome::from_error(&e);
                     gaps.push(format!("{stage} {name} · {detail}"));
                     (state, vec![])
                 }
@@ -358,7 +384,8 @@ impl Studio {
                 &run.stage,
                 "Executed suite",
                 evidence,
-                suite::require_passes(&xml, names).map(|_| vec![]),
+                suite::require_passes(&xml, names, required.full_suites.contains(key))
+                    .map(|_| vec![]),
             );
         }
         if !required.attested.is_empty() {
@@ -554,7 +581,13 @@ mod tests {
             (1, "h", "s", 1),
         ] {
             write(n, "guest", "g", peer, session, skips)?;
-            assert!(attest(folder, &challenge, "independent-peers", &trust).is_err());
+            let error = attest(folder, &challenge, "independent-peers", &trust).unwrap_err();
+            if skips != 0 {
+                assert_eq!(Outcome::from_error(&error), Outcome::Skipped);
+                assert!(format!("{error:#}").contains("guest proof is Skipped"));
+            } else {
+                assert_eq!(Outcome::from_error(&error), Outcome::Blocked);
+            }
         }
         write(1, "guest", "g", "h", "s", 0)?;
         fs::write(
@@ -567,6 +600,17 @@ mod tests {
         revoked.remove("host");
         assert!(attest(folder, &challenge, "independent-peers", &revoked).is_err());
         Ok(())
+    }
+    #[test]
+    fn untrusted_prose_cannot_classify_a_verification_error() {
+        let detail = anyhow::anyhow!("Required test 'FailedSkippedInconclusive' is missing");
+        assert_eq!(Outcome::from_error(&detail), Outcome::Blocked);
+        for state in [Outcome::Inconclusive, Outcome::Failed, Outcome::Skipped] {
+            let error = state
+                .reject("Result: PASS".into())
+                .context("Missing or invalid proof");
+            assert_eq!(Outcome::from_error(&error), state);
+        }
     }
     #[test]
     fn interactive_review_requires_an_explicit_owner_decision() {

@@ -94,6 +94,7 @@ mod devlog;
 mod scene_merge;
 mod music;
 mod nav;
+mod repair_selection;
 mod path;
 mod desk;
 mod search;

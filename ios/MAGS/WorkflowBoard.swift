@@ -1855,6 +1855,8 @@ private struct MergeRecovery:View {
     @State private var feedbackRevision=""
     @State private var unchanged=false
     @State private var reload=0
+    @State private var selections=[Int:String]()
+    let refreshNumber:Int
     private var host:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first{$0.feed==feed}:nil
     }
@@ -1905,10 +1907,11 @@ private struct MergeRecovery:View {
                 Text("Waiting for a repair option from this desktop. Keep MAGS open and check its connection.").font(.footnote)
             }
         }
-        .task(id:revision+String(reload)){await load()}
+        .task(id:revision+"|"+String(reload)+"|"+String(refreshNumber)+"|"+String(host?.online==true)){await load()}
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
             approval=nil;showApproval=false;showAll=false;search="";showOptions=false
+            selections.removeAll();editingFeedback=false;destination=""
             if cloudJob.isEmpty { status="" }
         }
     }
@@ -1927,7 +1930,7 @@ private struct MergeRecovery:View {
     private func summary(_ v:RepairDetail)->some View {
         VStack(alignment:.leading,spacing:8) {
             if let proposal=v.draft {
-                Label(v.agent=="question" ? "Question from the agent":"Draft ready",systemImage:v.agent=="question" ? "bubble.left.and.bubble.right":"checkmark.circle.fill")
+                Label(v.agent=="question" ? "Question from the agent":proposal.userSelection==true ? "Review your choices":"Draft ready",systemImage:v.agent=="question" ? "bubble.left.and.bubble.right":"checkmark.circle.fill")
                     .font(.subheadline.bold()).foregroundStyle(v.agent=="question" ? Color.linkBlue:Color.signal)
                 Text(verbatim:proposal.summary).font(.subheadline).textSelection(.enabled)
                 if !proposal.question.isEmpty {Text(verbatim:proposal.question).font(.headline)}
@@ -1938,7 +1941,7 @@ private struct MergeRecovery:View {
                 Label("Agent review complete",systemImage:"checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
             }
             if v.missingConflictDetails {
-                Label("Conflict details unavailable",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                Label("No conflicting paths in this comparison",systemImage:"arrow.triangle.branch").foregroundStyle(.orange)
             } else if v.stage=="inspected" {
                 Label(unchanged ? "Inspection complete · No changes since last scan":"Inspection complete",systemImage:"checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Color.signal)
@@ -1960,10 +1963,8 @@ private struct MergeRecovery:View {
             if v.qa {Label("QA failed · See completed tasks for details",systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)}
             if !v.recommendation.isEmpty {Text(v.recommendation).font(.subheadline)}
             if !v.findings.isEmpty {Text(v.findings.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)}
-            if v.missingConflictDetails {
-                Text("Git reported a conflict but the desktop didn’t send the file list. Update the owning desktop to build 55 or later, then inspect again.").font(.footnote)
-            } else if v.stage=="inspected" && v.files.isEmpty {
-                Text("No file edits need review. Open Merge checks for the blocked check.").font(.footnote)
+            if v.files.isEmpty && !v.missingConflictDetails && v.stage=="inspected" {
+                Text("No file choices are pending. Resolve the blocked check before trying again.").font(.footnote)
             }
         }.padding(.vertical,3)
     }
@@ -2001,7 +2002,15 @@ private struct MergeRecovery:View {
         let open=expanded==revision
         let reviewing=v.stage=="review"
         let manual=v.primaryAction=="files"
-        if v.agent != "question" && !(editingFeedback && feedbackRevision==revision) && ((!reviewing && !manual) || !open) {
+        if v.canChooseSides {
+            VStack(alignment:.leading,spacing:6) {
+                Label("Choose a version for every file",systemImage:"arrow.left.arrow.right").font(.headline)
+                Text("Selected \(selections.count) of \(v.files.count). The desktop will prepare a draft. You can review it before anything is applied.").font(.footnote).foregroundStyle(Color.quiet)
+            }
+            if !open {
+                Button("Compare versions"){expanded=revision;showAll=true}.buttonStyle(EditorButton(primary:true))
+            }
+        } else if v.agent != "question" && !(editingFeedback && feedbackRevision==revision) && ((!reviewing && !manual) || !open) {
             VStack(alignment:.leading,spacing:7) {
                 Button {
                     if reviewing || manual {expanded=revision;showAll=reviewing;search=""}
@@ -2009,8 +2018,8 @@ private struct MergeRecovery:View {
                 } label: {
                     switch v.primaryAction {
                     case "files":Label("Review \(v.files.count) files",systemImage:"doc.on.doc")
-                    case "review":Label("Review proposed changes",systemImage:"checklist")
-                    case "repair-inspect":Label("Inspect conflicts",systemImage:"doc.text.magnifyingglass")
+                    case "review":Label(v.draft?.userSelection==true ? "Review your choices":"Review proposed changes",systemImage:"checklist")
+                    case "repair-inspect":Label(v.missingConflictDetails ? "Refresh branch comparison":"Inspect conflicts",systemImage:"doc.text.magnifyingglass")
                     case "repair-recheck":Label("Recheck merge",systemImage:"arrow.triangle.2.circlepath")
                     default:Label("Fix with agent",systemImage:"wand.and.stars")
                     }
@@ -2025,7 +2034,7 @@ private struct MergeRecovery:View {
                 .buttonStyle(.borderless).disabled(!canSend)
         }
         if !v.files.isEmpty {
-            if (!reviewing && !manual) || open {
+            if !v.canChooseSides && ((!reviewing && !manual) || open) {
                 Button {
                     expanded=open ? "":revision;showAll=reviewing;search=""
                 } label:{
@@ -2042,6 +2051,17 @@ private struct MergeRecovery:View {
             }
             if open {
                 comparison(v,o)
+                if v.canChooseSides {
+                    let prompt=v.selection(selections)
+                    Button {
+                        guard let prompt else{return}
+                        send("repair-choose",expected:o,feedback:prompt)
+                    } label:{
+                        Label("Prepare draft from choices",systemImage:"doc.badge.plus")
+                    }.buttonStyle(EditorButton(primary:true)).disabled(!canSend || prompt==nil || !search.isEmpty)
+                    if !search.isEmpty {Button("Show all files before preparing the draft"){search=""}}
+                    if !selections.isEmpty {Button("Clear choices"){selections.removeAll()}.buttonStyle(.borderless)}
+                }
                 if manual {
                     VStack(alignment:.leading,spacing:6){
                         Text("After combining any unique edits on the desktop, run the checks again.").font(.footnote).foregroundStyle(Color.quiet)
@@ -2060,7 +2080,7 @@ private struct MergeRecovery:View {
                 if v.primaryAction != "repair-recheck" && !(manual && open) {
                     Button("Recheck merge"){send("repair-recheck")}.disabled(!canSend)
                 }
-                if v.agent != "desktop" && v.primaryAction != "repair-plan" && !v.missingConflictDetails {
+                if v.agent != "desktop" && v.primaryAction != "repair-plan" && !v.files.isEmpty {
                     Button(manual ? "Ask the agent again":"Fix with agent"){send("repair-plan")}.disabled(!canSend)
                 }
                 if !v.files.isEmpty && v.reason=="edits" {
@@ -2094,7 +2114,7 @@ private struct MergeRecovery:View {
     @ViewBuilder private func comparison(_ v:RepairDetail,_ o:RepairOffer)->some View {
         let reviewing=v.stage=="review"
         let indices=v.files.indices.filter{search.isEmpty || v.files[$0].path.localizedCaseInsensitiveContains(search)}
-        let shown=showAll || !search.isEmpty ? indices:Array(indices.prefix(4))
+        let shown=showAll || v.canChooseSides || !search.isEmpty ? indices:Array(indices.prefix(4))
         if reviewing {
             Text(v.approvalDetail).font(.footnote)
             if let draft=v.draft {
@@ -2117,17 +2137,31 @@ private struct MergeRecovery:View {
             let row=v.draft?.rows.first{$0.index==i}
             DisclosureGroup {
                 Text(file.path).font(.caption).textSelection(.enabled)
-                Text("Local   "+(file.local ?? "Deleted")+"\nTask    "+(file.committed ?? "Missing")).font(.caption.monospaced()).textSelection(.enabled)
+                Text("Local   "+(file.local ?? "Deleted")+"\nTask    "+(file.committed ?? "Deleted")).font(.caption.monospaced()).textSelection(.enabled)
             }label:{
                 VStack(alignment:.leading,spacing:4){
                     Text((file.path as NSString).lastPathComponent).font(.subheadline.weight(.medium))
                     Text(file.label).font(.caption).foregroundStyle(file.change=="same" ? Color.signal:Color.quiet)
+                    if v.wholeFile(i) {
+                        Label("Whole file · No text merge",systemImage:"doc.richtext").font(.caption).foregroundStyle(Color.orange)
+                    }
                     if let row {
-                        Text(row.choiceTitle).font(.caption.bold()).foregroundStyle(Color.linkBlue)
+                        Text(row.choice=="combined" ? row.choiceTitle:file.sideLabel(local:row.choice=="local")).font(.caption.bold()).foregroundStyle(Color.linkBlue)
                         Text(verbatim:row.why).font(.footnote).foregroundStyle(Color.quiet)
                     }
                     if v.agent=="resolve",v.choices.indices.contains(i){
-                        Text(v.choices[i]=="task" ? "Keep task version":"Keep current version").font(.caption.bold()).foregroundStyle(Color.linkBlue)
+                        Text(file.sideLabel(local:v.choices[i]=="role")).font(.caption.bold()).foregroundStyle(Color.linkBlue)
+                    }
+                }
+            }
+            if v.canChooseSides {
+                VStack(alignment:.leading,spacing:8) {
+                    ForEach(["L","T"],id:\.self){side in
+                        Button {selections[i]=side} label:{
+                            Label(file.sideLabel(local:side=="L"),systemImage:selections[i]==side ? "checkmark.circle.fill":"circle")
+                                .frame(maxWidth:.infinity,minHeight:40,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).disabled(!canSend)
+                        .accessibilityValue(selections[i]==side ? "Selected":"Not selected")
                     }
                 }
             }
@@ -2141,7 +2175,7 @@ private struct MergeRecovery:View {
                     .id(revision+"|"+file.path)
             }
         }
-        if !reviewing && search.isEmpty && v.files.count>4 {
+        if !reviewing && !v.canChooseSides && search.isEmpty && v.files.count>4 {
             Button(showAll ? "Show fewer files":"Show all \(v.files.count) files"){showAll.toggle()}
         }
         if reviewing && !search.isEmpty {
@@ -2177,6 +2211,7 @@ private struct MergeRecovery:View {
                 expanded=key
             }
             if loaded != key && value.agent=="question" {feedback="";feedbackRevision=key}
+            if value.canChooseSides {expanded=key;showAll=true}
             detail=value;loaded=key
         }catch{if key==revision && !Task.isCancelled{detail=nil;loaded=key}}
     }
@@ -2194,6 +2229,7 @@ private struct MergeRecovery:View {
     private func send(_ op:String,expected:RepairOffer?=nil,feedback:String=""){
         guard canSend,let device=host,let o=offer,let v=verified,let base=studio.space,base.scope==scope,
               expected==nil || expected==o,op != "repair-apply" || (expected==o && v.stage=="review"),
+              op != "repair-choose" || (expected==o && v.selection(selections)==feedback),
               let dest=studio.devices.first(where:{$0.feed==(op=="repair-consult" ? target:feed)}) else{
             status="The review changed. Refresh before trying again.";return
         }
@@ -2223,8 +2259,7 @@ struct WorkflowMergeChecks:View {
         return studio.verifiedReviews?.desktop.first{$0.feed==feed}?.items.first{$0.id==run.id}
     }
     private var entry:Entry? {
-        guard studio.space?.scope==scope else{return nil}
-        return studio.space?.visible.first{$0.path=="Docs/Studio/Reports/"+feed+".json"}
+        studio.mergeReportFile(scope:scope,feed:feed)
     }
     private var version:String {
         [scope,feed,run.id,entry?.blob?.h ?? "-",current?.mergeState ?? "-"].joined(separator:"/")
@@ -2255,14 +2290,20 @@ struct WorkflowMergeChecks:View {
                         .font(.caption).foregroundStyle(Color.quiet)
                 }
             }.padding(.bottom,5)
+            if let record=evidence,let gate=record.firstBlock,active.mergeBlocked || record.state == .stale {
+                VStack(alignment:.leading,spacing:5) {
+                    Label(gate.gate.title+" blocked",systemImage:"exclamationmark.triangle").font(.subheadline.bold()).foregroundStyle(.orange)
+                    Text(record.reviewIssue ?? gate.gate.suggestion).font(.footnote)
+                }
+            }
             if let offer=current?.mergeOffer(on:device,feed:feed),let session=device?.session {
                 NavigationLink {
                     MacMergeReview(feed:feed,scope:scope,session:session,offer:offer)
                         .id(scope+feed+session+offer.digest)
                 }label:{Label("Review changes and merge",systemImage:"arrow.triangle.merge").font(.headline)}
-            } else if active.mergeBlocked {
-                MergeRecovery(feed:feed,scope:scope,idea:run.id,paused:active.manualPause==true)
-                    .id(scope+feed+run.id+String(retry))
+            } else if active.mergeBlocked || (active.allDone && active.gate=="approved" && device?.repairs?.contains(where:{$0.id==run.id && $0.stage != "advice"})==true) {
+                MergeRecovery(feed:feed,scope:scope,idea:run.id,paused:active.manualPause==true,refreshNumber:retry)
+                    .id(scope+feed+run.id)
             } else if active.mergeState=="merged" {
                 Label("Merged on "+studio.desktopName(feed),systemImage:"checkmark.circle").foregroundStyle(Color.signal)
             } else if current==nil || device?.online != true {
@@ -2270,7 +2311,9 @@ struct WorkflowMergeChecks:View {
             } else if current?.manualPause==true {
                 Label("Resume this workflow before merging.",systemImage:"pause.circle")
             } else if let issue=evidence?.reviewIssue {
-                Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                if evidence?.state != .stale || evidence?.firstBlock==nil {
+                    Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                }
             } else if loaded==version && active.mergeState=="ready to merge" {
                 Label("The desktop completed checks but hasn’t shared an approvable diff. Refresh to fetch the latest review. Private or oversized changes need desktop review.",systemImage:"lock.shield").foregroundStyle(.orange)
             } else if loaded==version {
@@ -2304,25 +2347,18 @@ struct WorkflowMergeChecks:View {
     private func refresh()async{
         guard !refreshing else{return}
         refreshing=true;defer{refreshing=false}
-        async let desktops:Void=studio.pollDesktops()
-        await studio.sync()
-        await studio.refreshReviewIndex()
-        await desktops
-        guard studio.space?.scope==scope else{return}
+        let epoch=studio.foregroundEpoch
+        await studio.refreshMerge(scope:scope)
+        guard !Task.isCancelled,epoch==studio.foregroundEpoch,studio.space?.scope==scope else{return}
         await load()
         retry+=1;refreshed=Date()
     }
     private func load() async {
         let key=version
-        guard let base=studio.space,base.scope==scope,let file=entry else{
-            snapshot=nil;problem=false;loaded=key;return
-        }
         do {
-            guard let length=file.blob?.size,(1...1500000).contains(length) else{throw Issue.invalid}
-            let link=try await studio.client()
-            let report=try DesktopReport.decode(try await link.contents(file,in:base),feed:feed)
+            let report=try await studio.mergeEvidence(scope:scope,feed:feed,idea:run.id)
             guard !Task.isCancelled,key==version else{return}
-            snapshot=report.reports.project?.mergeChecks?.first{$0.id==run.id}
+            snapshot=report?.snapshot
             problem=false;loaded=key
         } catch {
             guard !Task.isCancelled,key==version else{return}
@@ -2337,6 +2373,48 @@ private struct MacMergeReview: View {
     @EnvironmentObject private var studio:Studio
     let feed,scope,session:String
     let offer:MacMerge
+    @State private var replacement:MacMerge?
+    @State private var newSession:String?
+    @State private var loading=false
+    @State private var refreshCount=0
+    var body:some View {
+        let latest=replacement ?? offer,owner=newSession ?? session
+        VerifiedMergeReview(feed:feed,scope:scope,session:owner,offer:latest,refreshCount:refreshCount,
+                            refreshing:loading,refresh:refresh)
+            // Drop the old confirmation, filters, checked bytes and ticket
+            // together whenever a replacement session or digest is selected.
+            .id([scope,feed,owner,latest.id,latest.digest].joined(separator:"/"))
+    }
+    private func refresh() async {
+        guard !loading,scope==studio.space?.scope else{return}
+        let epoch=studio.foregroundEpoch
+        loading=true
+        defer {loading=false}
+        await studio.refreshMerge(scope:scope)
+        guard !Task.isCancelled,scope==studio.space?.scope,epoch==studio.foregroundEpoch else{return}
+        if let device=studio.devices.first(where:{$0.feed==feed}),
+           let next=device.reviewOffers(in:studio.verifiedReviews).first(where:{$0.id==offer.id}),
+           let session=device.session {
+            replacement=next
+            newSession=session
+        }
+        refreshCount+=1
+    }
+}
+
+private struct VerifiedMergeReview: View {
+    @EnvironmentObject private var studio:Studio
+    let feed,scope,session:String
+    let offer:MacMerge
+    let refreshCount:Int
+    let refreshing:Bool
+    let refresh:() async -> Void
+    @State private var checkedKey=""
+    @State private var loading=false
+    private var reportKey:String {
+        let hash=studio.mergeReportFile(scope:scope,feed:feed)?.blob?.h ?? "-"
+        return "\(studio.foregroundEpoch)/\(hash)/\(refreshCount)"
+    }
     @State private var detail:MacMerge.Detail?
     @State private var reviewed:Data?
     @State private var sending=false
@@ -2356,21 +2434,27 @@ private struct MacMergeReview: View {
         return run==nil || run?.mergeOffer(on:device,feed:feed)==offer
     }
     private var identity:DecisionIdentity {DecisionIdentity(scope:scope,feed:feed,idea:offer.id,kind:"merge",digest:offer.digest)}
-    private var enabled:Bool { current && device?.ready==true && reviewed?.digest==offer.digest && !sending && receipt==nil && !identity.pending(on:device) }
+    private var enabled:Bool {
+        current && device?.ready==true && reviewed?.digest==offer.digest && !sending && receipt==nil &&
+        !identity.pending(on:device) && !refreshing && !loading && checkedKey==reportKey && problem==nil
+    }
     var body:some View {
         List {
             if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
             else if identity.pending(on:device) { PendingPhoneDecision(identity:identity,device:device) }
             else if !current {
-                Label("This review expired. Check the Mac connection and open the latest changes.",systemImage:"clock").foregroundStyle(.orange)
+                Label("This review expired or the owning desktop went offline. Refresh to load the latest verified changes.",systemImage:"clock").foregroundStyle(.orange)
             }
-            if let problem {
-                Text(problem).foregroundStyle(.orange)
-                if current && reviewed==nil { Button("Load again"){Task{await load()}} }
+            if let problem {Text(problem).foregroundStyle(.orange)}
+            if !current || problem != nil || refreshing || receipt != nil {
+                Button {Task{await refresh()}} label:{
+                    if refreshing {ProgressView("Refreshing review…")}
+                    else {Label("Refresh review",systemImage:"arrow.clockwise")}
+                }.disabled(refreshing || sending)
             }
-            if let d=detail {
+            if let d=detail,current,checkedKey==reportKey {
                 Section {
-                    Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                    Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
                     Text(d.title).font(.headline).textSelection(.enabled)
                     VStack(alignment:.leading,spacing:6) {
                         Text(d.source+" · "+String(d.head.prefix(8))).foregroundStyle(.secondary)
@@ -2402,7 +2486,7 @@ private struct MacMergeReview: View {
                             Label(sending ? "Sending to desktop…" : "Approve and merge…",systemImage:"arrow.triangle.merge").font(.headline)
                         }.disabled(!enabled)
                     } footer: {
-                        Text("Save open Unity scenes first. The Mac checks both branches again and creates one local merge commit. Push separately. You can use Undo merge on the Mac.")
+                        Text("Save open Unity scenes first. The desktop checks both branches again before creating a local merge commit. Push separately.")
                     }
                 }
             } else if problem==nil && current {ProgressView("Checking the reviewed changes…")}
@@ -2410,11 +2494,13 @@ private struct MacMergeReview: View {
         .scrollContentBackground(.hidden).background(Color.ink)
         .navigationTitle("Review merge")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id:offer.digest+String(current)){
-            if !current { confirmation=false;return }
+        .refreshable {if !sending {await refresh()}}
+        .task(id:offer.digest+String(current)+reportKey){
+            confirmation=false;checkedKey="";reviewed=nil;detail=nil;problem=nil
+            guard current else{return}
             await load()
         }
-        .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
+        .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on desktop?",isPresented:$confirmation,titleVisibility:.visible) {
             Button("Approve and merge on desktop"){Task{await decide()}}
         } message: {
             if let d=detail {
@@ -2461,16 +2547,23 @@ private struct MacMergeReview: View {
     }
     private func load() async {
         guard current,reviewed==nil else{return}
-        problem=nil
+        let key=reportKey
+        loading=true;problem=nil
+        defer {if key==reportKey {loading=false}}
         do {
             let link=try await studio.client()
             let data=try await link.object(scope,offer.digest)
             let value=try offer.verified(data)
+            let evidence=try await studio.mergeEvidence(scope:scope,feed:feed,idea:offer.id)
             try Task.checkCancellation()
-            guard current else{throw Issue.stale}
-            detail=value;reviewed=data
+            guard current,key==reportKey else{throw Issue.stale}
+            if let evidence,evidence.snapshot.conflicts(with:value,captured:evidence.captured) {
+                problem=evidence.snapshot.reviewIssue ?? "The desktop reported a different candidate or a failed check. Refresh after the current checks finish."
+                return
+            }
+            detail=value;reviewed=data;checkedKey=key
         } catch {
-            if !Task.isCancelled {problem="Can’t verify these changes. Reconnect the same workspace or review them on the Mac."}
+            if !Task.isCancelled,key==reportKey {problem="Can’t verify these changes. Reconnect the owning desktop and refresh this review."}
         }
     }
     private func decide() async {
@@ -2478,12 +2571,16 @@ private struct MacMergeReview: View {
         sending=true
         defer {sending=false}
         do {
+            let key=reportKey
+            await studio.pollDesktops()
             let link=try await studio.client()
-            guard current,base.scope==studio.space?.scope,let latest=device,latest.ready,latest.session==mac.session,
+            guard !Task.isCancelled,current,key==reportKey,checkedKey==key,problem==nil,!loading,!refreshing,
+                  base.scope==studio.space?.scope,let latest=device,latest.ready,latest.session==mac.session,
                   identity.reserve(ticket,action:.merge,on:latest) else {throw Issue.stale}
             receipt=try await link.runOnDesktop(latest,in:base,id:ticket,decision:.merge,merge:offer,reviewed:reviewed)
             problem=nil
-        } catch {problem="Couldn’t confirm the merge. Check Recent requests on this Mac before trying again."}
+        } catch Issue.stale {problem="The review changed. Refresh to verify the latest commits before approving."}
+          catch {problem="Couldn’t confirm the merge. Check Recent requests before trying again."}
         await studio.pollDesktops()
     }
 }
@@ -3272,6 +3369,12 @@ private struct DesktopTaskSummary:View {
 
 struct DesktopWorkflowControl:View {
     @EnvironmentObject private var studio:Studio
+    @EnvironmentObject private var account:AccountCloud
+    @State private var saved:DesktopControlIntent?
+    @State private var loaded=false
+    @State private var absent=false
+    @State private var retrying=false
+    @State private var forgetting=false
     let run:DesktopActivity.Run
     let feed:String
     let task:DesktopActivity.Step?
@@ -3282,11 +3385,39 @@ struct DesktopWorkflowControl:View {
     private var device:DesktopDevice? {studio.devices.first{$0.feed==feed}}
     private var deleting:Bool {!run.unfinished && run.gate != "awaiting-approval"}
     private var endLabel:String {deleting ? "Delete workflow":"Cancel workflow"}
-    private var enabled:Bool {device?.ready==true && !sending && studio.onlineFeeds.contains(feed)}
+    private var store:DesktopControlStore? {
+        guard let owner=account.owner,account.workspace===studio else{return nil}
+        return studio.controlStore(owner:owner,feed:feed,idea:run.id,task:task?.id)
+    }
+    private var route:DesktopControlIntent.Route? {
+        guard let store,let session=device?.session,let phone=account.studioDevice else{return nil}
+        let current=DesktopControlIntent.Route(owner:store.owner,project:store.project,phone:phone,scope:store.scope,feed:feed,session:session)
+        return current.valid ? current:nil
+    }
+    private var key:String {
+        let parts=[account.owner,account.studioDevice,studio.profile?.project,studio.space?.scope,feed,device?.session,run.id,task?.id]
+        return studio.foregroundEpoch.uuidString + parts.compactMap{$0}.joined(separator:"/")
+    }
+    private var enabled:Bool {loaded && route != nil && device?.ready==true && !sending && studio.onlineFeeds.contains(feed)}
+    private func sendable(_ intent:DesktopControlIntent)->Bool {
+        guard route==intent.route,let device,studio.onlineFeeds.contains(feed),
+              let current=studio.verifiedReviews?.desktop.first(where:{$0.id==feed})?.items.first(where:{$0.id==run.id}),
+              current.controlRevision==run.controlRevision else{return false}
+        return intent.canSend(device,run:current,task:task?.id)
+    }
     var body:some View {
         if task==nil {
             WorkflowFilm(idea:run.id,feed:feed).id(feed + "/" + run.id + "/" + (studio.space?.scope ?? ""))
         }
+        Group {
+            if let saved {recovery(saved).disabled(sending)}
+            else {normal}
+            if sending {ProgressView("Checking desktop request…").font(.footnote)}
+            if let receipt {Text((device?.confirmed(receipt) ?? receipt).message).font(.footnote)}
+            if let error {Text(error).font(.footnote).foregroundStyle(.secondary)}
+        }.buttonStyle(.borderless).task(id:key) {await restore()}
+    }
+    @ViewBuilder private var normal:some View {
         Group {
             if run.controlRevision != nil,device?.pauseVersion==1 {
                 if let task {
@@ -3311,26 +3442,121 @@ struct DesktopWorkflowControl:View {
             } else if task==nil,device?.online==true {
                 Text("Reopen this desktop with MAGS 43 or later for workflow controls.").font(.footnote)
             }
-        }.buttonStyle(.borderless).disabled(!enabled)
-        if let receipt {Text((device?.confirmed(receipt) ?? receipt).message).font(.footnote)}
-        if let error {Text(error).font(.footnote)}
+        }.disabled(!enabled)
+        if run.controlRevision != nil,device?.pauseVersion==1,route==nil,!sending {
+            Text("Reconnect to this desktop and refresh your account to control this workflow.").font(.footnote)
+        }
+    }
+    @ViewBuilder private func recovery(_ intent:DesktopControlIntent)->some View {
+        let action=DesktopDevice.Receipt(id:"",op:intent.body["op"] ?? "",state:"queued").action
+        Text(action+" · Saved on this phone").font(.subheadline.bold())
+        if intent.route != route {
+            Text("The phone or desktop session changed. Check the workflow on the original desktop. This phone won’t resend the request.").font(.footnote)
+        } else {
+            if absent {
+                if sendable(intent) {
+                    Text("The service has no record of this request. You can send the same request again.").font(.footnote)
+                    Button("Retry same request…"){retrying=true}
+                        .confirmationDialog(action+" on "+studio.desktopName(feed)+"?",isPresented:$retrying,titleVisibility:.visible) {
+                            Button(action,role:["delete-workflow","cancel-workflow"].contains(intent.body["op"] ?? "") ? .destructive:nil) {
+                                start(intent,retry:true)
+                            }
+                            Button("Keep saved",role:.cancel){}
+                        } message:{Text("MAGS will check the receipt again before sending the original request.")}
+                } else {
+                    Text("No receipt found. Reconnect and refresh. If the workflow has changed, review it before starting a new request.").font(.footnote)
+                }
+            }
+            Button("Check saved request") {start(intent,checkOnly:true)}
+        }
+        Button("Forget saved request…",role:.destructive) {forgetting=true}
+            .confirmationDialog("Forget this request on this phone?",isPresented:$forgetting,titleVisibility:.visible) {
+                Button("Forget saved request",role:.destructive) {
+                    do {
+                        guard let store,saved==intent else{throw Issue.stale}
+                        try store.clear(intent)
+                        saved=nil;error=nil;absent=false;receipt=nil
+                    } catch {self.error="Couldn’t clear the saved request. Refresh and try again."}
+                }
+                Button("Keep saved",role:.cancel){}
+            } message:{Text("This won’t cancel an accepted request. Check the desktop before making another change.")}
+    }
+    private func restore() async {
+        loaded=false;absent=false;receipt=nil;error=nil;saved=nil;sending=false
+        guard let store else{return}
+        do {
+            saved=try store.read()
+            loaded=true
+            if let saved,saved.route==route {
+                sending=true
+                await complete(saved,checkOnly:true,retry:false)
+            }
+        } catch {self.error="Couldn’t read a saved desktop request. Unlock this phone and refresh."}
     }
     private func send(_ op:String) {
-        guard enabled,let device,let base=studio.space else{return}
+        guard enabled,saved==nil,let device,let route,let store else{return}
+        do {
+            let intent=try DesktopControlIntent.make(op,route:route,run:run,task:task?.id,device:device)
+            guard sendable(intent) else{throw Issue.stale}
+            try store.reserve(intent)
+            saved=intent
+            start(intent)
+        } catch {self.error="Couldn’t save this request. Refresh the workflow before trying again."}
+    }
+    private func start(_ intent:DesktopControlIntent,checkOnly:Bool=false,retry:Bool=false) {
+        guard !sending,intent==saved,route==intent.route,!retry || absent else{return}
         sending=true
-        error=nil
-        Task {
-            defer {sending=false}
-            do {
-                let api=try await studio.client()
-                guard studio.space?.scope==base.scope,self.device?.session==device.session,
-                      studio.verifiedReviews?.desktop.first(where:{$0.id==feed})?.items.first(where:{$0.id==run.id})?.controlRevision==run.controlRevision else {throw Issue.stale}
-                receipt=try await api.controlWorkflow(op,run:run,task:task?.id,device:device,in:base)
-            } catch {self.error="Couldn’t confirm the request. Check this desktop and refresh."}
-            await studio.pollDesktops()
-            await studio.sync()
-            await studio.refreshReviewIndex()
+        Task {await complete(intent,checkOnly:checkOnly,retry:retry)}
+    }
+    private func complete(_ intent:DesktopControlIntent,checkOnly:Bool,retry:Bool) async {
+        let identity=key
+        defer {if identity==key {sending=false}}
+        error=nil;absent=false
+        func current()throws {
+            guard !Task.isCancelled,key==identity,route==intent.route,saved==intent,
+                  let store,try store.read()==intent else{throw Issue.stale}
         }
+        do {
+            try current()
+            let api=try await studio.client()
+            try current()
+            var result:DesktopDevice.Receipt?
+            if checkOnly || retry {
+                let status=try await api.workflowStatus(intent,route:intent.route)
+                try current()
+                switch status {
+                case .absent:
+                    receipt=nil
+                    if checkOnly {absent=true;return}
+                case .found(let existing):result=existing
+                }
+            }
+            if result==nil {
+                guard !checkOnly,sendable(intent),let device else{throw Issue.stale}
+                result=try await api.controlWorkflow(intent,route:intent.route,run:run,task:task?.id,device:device)
+                try current()
+            }
+            guard let result,let store else{throw Issue.invalid}
+            receipt=result
+            if result.state != "queued" {
+                try store.clear(intent)
+                saved=nil
+            }
+        } catch {
+            guard identity==key,!Task.isCancelled else{return}
+            switch error {
+            case Issue.conflict:self.error="Another request may be pending. Check recent desktop requests. Nothing was retried."
+            case Issue.server(400),Issue.server(404),Issue.server(422):
+                self.error="This service can’t verify the request. Check the desktop and update MAGS before retrying."
+            default:self.error="Couldn’t confirm the request. Reconnect and check the saved request before taking another action."
+            }
+        }
+        guard !Task.isCancelled,identity==key,!checkOnly else{return}
+        await studio.pollDesktops()
+        guard identity==key else{return}
+        await studio.sync()
+        guard identity==key else{return}
+        await studio.refreshReviewIndex()
     }
 }
 

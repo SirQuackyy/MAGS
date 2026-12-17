@@ -354,6 +354,32 @@ struct BoardTiming {
         guard let current=space else { return }
         _ = try? await reviews(in:current)
     }
+    func refreshMerge(scope:String) async {
+        guard !Task.isCancelled,space?.scope==scope else{return}
+        let epoch=foregroundEpoch
+        async let desktops:Void=pollDesktops()
+        async let board:Void=pollWorkflows()
+        await sync()
+        guard !Task.isCancelled,foregroundEpoch==epoch,space?.scope==scope else{return}
+        await refreshReviewIndex()
+        _=await (desktops,board)
+    }
+    func mergeReportFile(scope:String,feed:String)->Entry? {
+        guard space?.scope==scope else{return nil}
+        return space?.visible.first{$0.path=="Docs/Studio/Reports/"+feed+".json"}
+    }
+    func mergeEvidence(scope:String,feed:String,idea:String) async throws -> (snapshot:MergeSnapshot,captured:Int64)? {
+        guard let base=space,base.scope==scope else{throw Issue.stale}
+        guard let file=mergeReportFile(scope:scope,feed:feed) else{return nil}
+        let epoch=foregroundEpoch
+        guard let length=file.blob?.size,(1...1500000).contains(length) else{throw Issue.invalid}
+        let link=try await client()
+        let report=try DesktopReport.decode(try await link.contents(file,in:base),feed:feed)
+        try Task.checkCancellation()
+        guard epoch==foregroundEpoch,mergeReportFile(scope:scope,feed:feed)==file else{throw Issue.stale}
+        guard let snapshot=report.reports.project?.mergeChecks?.first(where:{$0.id==idea}) else{return nil}
+        return (snapshot,report.captured)
+    }
     // Immutable, verified previews can be reused while the same session still offers them.
     private var repairCache:[String:RepairDetail]=[:]
     private var repairLoads:[String:(id:UUID,task:Task<RepairDetail,Error>)]=[:]
@@ -392,6 +418,7 @@ struct BoardTiming {
             case "repair-inspect":return "Comparing files…"
             case "repair-plan":return "Agent preparing a draft…"
             case "repair-prepare":return "Preparing a backup…"
+            case "repair-choose":return "Preparing a draft of your file choices…"
             case "repair-apply":return "Applying changes and checking the merge…"
             case "repair-recheck":return "Checking completed branches…"
             case "repair-consult":return "Waiting for a second opinion…"
@@ -409,7 +436,11 @@ struct BoardTiming {
         Task {
             @MainActor func active()->Bool {space?.scope==base.scope && repairRequests[key]?.id==id}
             do{
-                let reply=try await client().requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id,feedback:feedback)
+                let api=try await client()
+                guard active(),let host=devices.first(where:{$0.feed==owner.feed && $0.session==session}),
+                      let dest=devices.first(where:{$0.feed==target.feed && $0.session==target.session}),
+                      host.repairs?.contains(offer)==true else{throw Issue.stale}
+                let reply=try await api.requestRepair(op,offer:offer,owner:host,target:dest,in:base,ticket:id,feedback:feedback)
                 guard active() else{return}
                 repairRequests[key]?.receipt=reply
                 for pass in 0..<110 {
@@ -439,7 +470,15 @@ struct BoardTiming {
                 }
                 if active(){repairRequests[key]?.error="Still waiting for a result. Refresh before trying again."}
             }catch{
-                if active(){repairRequests[key]?.error="Couldn’t confirm the result. Refresh before sending another request."}
+                guard active() else{return}
+                switch error {
+                case Issue.server(let code) where op=="repair-choose" && [400,404,422].contains(code):
+                    repairRequests[key]?.error="File choices aren’t available on this connection. Refresh or open the owning desktop. No draft was confirmed."
+                case Issue.stale,Issue.conflict:
+                    repairRequests[key]?.error="The desktop, comparison or branch changed. Refresh to review the latest version."
+                default:
+                    repairRequests[key]?.error="Couldn’t confirm the result. Check Recent requests before sending another request."
+                }
             }
         }
     }
@@ -561,6 +600,11 @@ struct BoardTiming {
 
     private var accountToken:(() async throws -> String)?
     private var journal:Journal?
+    func controlStore(owner:String,feed:String,idea:String,task:String?)->DesktopControlStore? {
+        guard paired,let journal,let scope=space?.scope,let project=profile?.project,
+              credentials?.subject==owner else{return nil}
+        return DesktopControlStore(journal:journal,owner:owner,project:project,scope:scope,feed:feed,idea:idea,task:task)
+    }
     func deviceInbox(_ scope:String)->DeviceInbox? {
         journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
     }

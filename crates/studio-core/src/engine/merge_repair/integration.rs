@@ -184,7 +184,8 @@ impl Studio {
 
     pub(super) fn with_inspection(&self, prior: RepairView) -> RepairView {
         match self.scan_repair(&prior.id) {
-            Ok(mut next) if next.binding == prior.binding && !next.files.is_empty() => {
+            Ok(mut next) if next.binding == prior.binding
+                && (!next.files.is_empty() || (next.stage == "manual" && !next.validation.is_empty())) => {
                 next.backup = prior.backup;
                 next
             }
@@ -214,7 +215,7 @@ impl Studio {
                 continue;
             }
             let v = self.with_inspection(prior);
-            if !v.files.is_empty() {
+            if !v.files.is_empty() || (v.stage == "manual" && !v.validation.is_empty()) {
                 if let Err(e) = self.save_repair(&v) {
                     self.log(
                         Level::Warn,

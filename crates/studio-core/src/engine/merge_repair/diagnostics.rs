@@ -18,6 +18,10 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
             "missing its project base",
         ]) {
             "The target or one of the task branches moved. Rebuild the combined candidate and review its new checks."
+        } else if msg.contains("missing required test fixture") {
+            "A required test fixture is missing from the checked candidate. Restore the declared test input on the owning desktop and recheck QA. Completed tasks are saved."
+        } else if msg.contains("empty required test fixture") {
+            "A required test fixture is empty. Restore its expected contents on the owning desktop and recheck QA."
         } else if any(&["lfs", "large file storage"]) {
             "The repository is missing verified Git LFS bytes. Restore the pinned object on the owning desktop before checking again."
         } else if any(&[
@@ -130,14 +134,201 @@ pub(super) fn note_assets(view: &mut RepairView) {
         .count();
     if count > 0 {
         view.validation.push(format!("{count} whole-file decisions. Compare the local and task revisions by object ID. Binary and Unity assets cannot be combined as text."));
-    } else if view.files.is_empty() {
-        view.validation.push("Git found no current conflicting paths. Refresh the task and target revisions, then recheck the candidate. No file decision was applied.".into());
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{command, fixture, NEW, SCRIPT};
     use super::*;
+    use crate::engine::merge_checks::{Check, Gate};
+    use crate::worktree::commit_all;
+    use std::fs;
+
+    const CONFLICT: &str =
+        "Task integration paused. Conflict integrating move into unity-systems: A.cs";
+
+    #[tokio::test]
+    async fn clean_reinspection_preserves_the_reason_and_never_authorizes_an_empty_plan(
+    ) -> Result<()> {
+        let (_tmp, s, id, role, _task) = fixture().await;
+        fs::remove_file(role.join(NEW))?;
+        git(&role, &["restore", "--", SCRIPT])?;
+        let before = git(&role, &["rev-parse", "HEAD"])?;
+        s.db.meta_set(&format!("merge-blocked:{id}"), CONFLICT)?;
+        let mut old = s.repair_seed(&id)?;
+        old.mark("inspected");
+        old.backup = Some(before.trim().into());
+        s.save_repair(&old)?;
+        s.recover_empty_inspections();
+        let inspected = s.repair_view(&id)?;
+        assert_eq!(inspected.stage, "manual");
+        assert_eq!(inspected.agent, "desktop");
+        assert_eq!(inspected.backup, old.backup);
+        assert!(inspected.files.is_empty() && !inspected.composer);
+        assert_eq!(inspected.validation.len(), 1);
+        assert!(inspected.validation[0].contains("no conflicting paths"));
+        assert!(!inspected.validation[0].contains("limit"));
+        s.recover_empty_inspections();
+        assert_eq!(inspected.digest(), s.repair_view(&id)?.digest());
+        assert!(command(&s, &id, "repair-apply").await.is_err());
+        assert_eq!(before, git(&role, &["rev-parse", "HEAD"])?);
+        assert_eq!(s.db.tasks(&id)?[0].0.attempts, 2);
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn binary_content_beyond_git_probe_is_read_only_and_retains_both_ids() -> Result<()> {
+        let (_tmp, s, id, role, _task) = fixture().await;
+        fs::remove_file(role.join(NEW))?;
+        let mut raw = vec![b'a'; 32_000];
+        raw.extend_from_slice(b"\0private-marker");
+        fs::write(role.join(SCRIPT), &raw)?;
+        commit_all(&role, "embedded binary")?;
+        s.db.meta_set(&format!("merge-blocked:{id}"), CONFLICT)?;
+        command(&s, &id, "repair-inspect").await?;
+        let review = s.repair_view(&id)?;
+        assert_eq!(review.stage, "manual");
+        assert!(!review.composer && review.draft.is_none());
+        assert!(review
+            .validation
+            .iter()
+            .any(|line| line.contains("binary data")));
+        let file = &review.files[0];
+        assert!(file.local.is_some() && file.committed.is_some() && file.local != file.committed);
+        assert!(!s.phone_repairs().to_string().contains("private-marker"));
+        assert!(command(&s, &id, "repair-apply").await.is_err());
+        assert_eq!(fs::read(role.join(SCRIPT))?, raw);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn historical_and_fresh_vetoes_are_one_row_per_gate_without_leaking_messages(
+    ) -> Result<()> {
+        let (_tmp, s, id, _, _) = fixture().await;
+        let raw = "Could not publish the checked candidate. Destination changed /Users/private";
+        let mut rows = Vec::new();
+        for gate in [Gate::Revisions, Gate::Rules, Gate::Tasks, Gate::Integration] {
+            rows.push(Check::passed(gate));
+            rows.push(Check::blocked(gate));
+            rows.push(Check::passed(gate));
+        }
+        let checked = crate::db::now_ms();
+        let evidence = format!("merge-evidence:{id}");
+        let block = format!("merge-blocked:{id}");
+        s.db.meta_set(&block, raw)?;
+        let legacy = json!({"binding":digest(raw),"checked":checked,"pin":null,"rows":rows});
+        s.db.meta_set(&evidence, &legacy.to_string())?;
+        for stored in [false, true] {
+            if stored {
+                s.remember_checks(&id, checked, None, Some(raw), rows.clone());
+                let saved: Value = serde_json::from_str(&s.db.meta_get(&evidence)?.unwrap())?;
+                assert_eq!(saved["rows"].as_array().unwrap().len(), 4);
+            }
+            let report = &s.companion_merge_checks()[0];
+            let checks = report["rows"].as_array().unwrap();
+            assert_eq!(checks.len(), 4);
+            assert!(checks
+                .iter()
+                .all(|r| r["state"] == "blocked" && r["count"] == 1));
+            assert!(!report.to_string().contains("private"));
+        }
+        s.db.meta_set(&block, CONFLICT)?;
+        for with_evidence in [false, true] {
+            if with_evidence {
+                s.remember_checks(
+                    &id,
+                    checked,
+                    None,
+                    Some(CONFLICT),
+                    vec![Check::blocked(Gate::Tasks)],
+                );
+            }
+            assert_eq!(
+                s.companion_merge_checks()[0]["rows"][0]["gate"],
+                "conflicts"
+            );
+        }
+        assert_eq!(
+            reason("plugin gate(s) failed; conflicts: private").0,
+            "plugins"
+        );
+        assert_eq!(
+            reason("merged 1 branch; merge-gate violations: output; conflicts: private").0,
+            "rules"
+        );
+        assert_eq!(
+            reason("permission denied: Conflict integrating move into roles").0,
+            "queue"
+        );
+        s.db.meta_set(&block, "plugin gate(s) failed; conflicts: private")?;
+        let mut mistaken = s.repair_seed(&id)?;
+        mistaken.reason = "conflict".into();
+        mistaken.backup = Some("a".repeat(40));
+        mistaken.mark("inspected");
+        s.save_repair(&mistaken)?;
+        let current = s.repair_view(&id)?;
+        assert_eq!(current.reason, "plugins");
+        assert_eq!(current.stage, "blocked");
+        assert_eq!(current.backup, mistaken.backup);
+        assert_ne!(current.digest(), mistaken.digest());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_broken_or_moved_pins_cannot_hide_the_report_or_keep_a_green_revision(
+    ) -> Result<()> {
+        let (tmp, s, id, _, _) = fixture().await;
+        let checked = crate::db::now_ms();
+        let key = format!("phone-merge-pin:{id}");
+        s.db.meta_delete(&format!("merge-blocked:{id}"))?;
+        s.db.meta_set(&format!("merge-done:{id}"), &checked.to_string())?;
+        for broken in [
+            None,
+            Some("123:stale prefix"),
+            Some(&format!("{checked}:broken")),
+        ] {
+            if let Some(value) = broken {
+                s.db.meta_set(&key, value)?;
+            }
+            let report = &s.companion_merge_checks()[0];
+            assert_eq!(report["state"], "blocked");
+            assert_eq!(
+                report["rows"],
+                json!([{"gate":"revisions","state":"blocked","count":1}])
+            );
+            assert!(report.get("base").is_none() && report.get("head").is_none());
+        }
+        let pin = s.phone_pin(&id)?;
+        let (_, base, head): (String, String, String) = serde_json::from_str(&pin)?;
+        s.db.meta_set(&key, &format!("{checked}:{pin}"))?;
+        s.remember_checks(
+            &id,
+            checked,
+            Some(pin),
+            None,
+            vec![Check::passed(Gate::Revisions)],
+        );
+        fs::write(tmp.path().join("new-base.txt"), "later")?;
+        commit_all(tmp.path(), "moved project target")?;
+        let report = &s.companion_merge_checks()[0];
+        assert_eq!(report["state"], "stale");
+        assert_eq!(report["base"], base);
+        assert_eq!(report["head"], head);
+        assert_eq!(
+            report["rows"],
+            json!([{"gate":"revisions","state":"blocked","count":1}])
+        );
+        assert!(s.verified(&id).is_err());
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn diagnostics_are_stage_specific_and_never_echo_private_details() {
         for (cause, detail) in [
@@ -147,6 +338,8 @@ mod tests {
             ("Unity rewrote", "import"),
             ("error CS1234", "Compilation"),
             ("Required test was Skipped", "QA"),
+            ("Required executable checks: Missing required test fixture Tests/Peer.txt for task review", "A required test fixture is missing"),
+            ("Empty required test fixture", "A required test fixture is empty"),
             ("independent-peers", "multiplayer"),
             (
                 "Required QA evidence missing. Configure a trusted QA runner",

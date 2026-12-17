@@ -114,17 +114,26 @@ fn checklist(root: &std::path::Path, db: &Db) -> Value {
     json!({"version":version,"verdict":current.verdict,"items":rows})
 }
 impl Studio {
+    /// The same bounded, read-only project checks used by the full report.
+    /// Desktop review polls do not need to rebuild release, usage or crash history.
+    pub fn companion_merge_project(&self) -> Value {
+        let root = &self.paths.root;
+        let editor = UnityBridge::new(root, self.config().unity.editor_path.clone());
+        json!({"mergeChecks":bounded(json!(self.companion_merge_checks()),64000),
+               "bundleCommitted":crate::bootstrap::bundle_committed(root),
+               "bridgeOnline":editor.is_online(),
+               "initialized":root.join(".gamedev-studio/studio.db").is_file()})
+    }
+
     pub fn companion_reports(&self) -> Value {
         let root = &self.paths.root;
         let db = &self.db;
         let summary = |v: Result<Value>, max| bounded(v.unwrap_or(Value::Null), max);
-        let editor = UnityBridge::new(root, self.config().unity.editor_path.clone());
         json!({"v":1,
             "usage":summary(usage_rows(db),560000),"performance":summary(performance(db),320000),
             "crashes":summary(crash_reports(db),250000),"jam":summary(jam_report(db),12000),
             "sessions":summary(sessions(root),64000),"release":bounded(checklist(root,db),48000),
-            "project":{"mergeChecks":bounded(json!(self.companion_merge_checks()),64000),"bundleCommitted":crate::bootstrap::bundle_committed(root),"bridgeOnline":editor.is_online(),
-                       "initialized":root.join(".gamedev-studio/studio.db").is_file()}
+            "project":self.companion_merge_project()
         })
     }
 }

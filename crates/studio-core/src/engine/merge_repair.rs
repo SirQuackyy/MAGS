@@ -44,7 +44,12 @@ pub struct RepairView {
     pub validation: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<draft::Batch>,
+    #[serde(rename = "sideSelection", default, skip_serializing_if = "is_false")]
+    pub side_selection: bool,
+    #[serde(rename = "wholeFiles", default, skip_serializing_if = "Vec::is_empty")]
+    pub whole_files: Vec<usize>,
 }
+fn is_false(value: &bool) -> bool { !*value }
 impl RepairView {
     fn original_files(&self) -> &[RepairFile] {
         &self.files[..self
@@ -58,6 +63,9 @@ impl RepairView {
     fn mark(&mut self, stage: &str) {
         self.at = crate::db::now_ms().max(self.at + 1);
         self.stage = stage.to_string();
+        if stage != "inspected" { self.side_selection = false; }
+        self.whole_files = self.files.iter().enumerate()
+            .filter_map(|(index,f)| draft::whole_only(&f.path).then_some(index)).collect();
     }
     pub fn explanation(&self) -> &'static str {
         match self.reason.as_str(){
@@ -85,15 +93,14 @@ fn reason(s: &str) -> (&'static str, String) {
             return ("edits", r.into());
         }
     }
-    if s.contains("Conflict integrating ") || s.contains("; conflicts:") {
-        ("conflict", String::new())
-    } else if s.starts_with("plugin gate(s) failed") {
-        ("plugins", String::new())
-    } else if s.contains("merge-gate violations:") {
-        ("rules", String::new())
-    } else {
-        ("queue", String::new())
-    }
+    use super::merge_checks::{failure_gate, Gate};
+    let kind = match failure_gate(s) {
+        Gate::Conflicts => "conflict",
+        Gate::Plugins => "plugins",
+        Gate::Rules => "rules",
+        _ => "queue",
+    };
+    (kind, String::new())
 }
 fn safe(p: &str, role: &str) -> bool {
     let low = p.to_ascii_lowercase();
@@ -375,6 +382,8 @@ impl Studio {
             composer: true,
             validation,
             batch: None,
+            side_selection: false,
+            whole_files: Vec::new(),
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -385,6 +394,11 @@ impl Studio {
         let mut v: RepairView = serde_json::from_str(&raw)?;
         if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
+        }
+        // Older clients inferred conflicts from quoted plugin or rule output.
+        // Never reuse a draft for another stage, even with the same message.
+        if v.reason != seed.reason {
+            return Ok(RepairView { backup: v.backup, ..seed });
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)
         {
@@ -403,6 +417,24 @@ impl Studio {
             "merge",
             format!("{} · repair {}", v.id, v.stage),
         );
+        Ok(())
+    }
+    // A durable phone receipt and the state it acknowledges must survive a
+    // crash together. A racing retry must never overwrite a prior decision.
+    fn begin_ticketed_repair(&self, view: &RepairView, ticket: Option<&str>) -> Result<()> {
+        let Some(ticket) = ticket else { return self.save_repair(view) };
+        let key = format!("merge-repair:{}", view.id);
+        let value = serde_json::to_string(view)?;
+        self.db.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')", [ticket])?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [&key, &value],
+            )?;
+            tx.commit()
+        })?;
+        self.log(Level::Info, "merge", format!("{} · repair {}", view.id, view.stage));
         Ok(())
     }
     pub fn phone_repairs(&self) -> Value {
@@ -466,14 +498,18 @@ impl Studio {
                 let mut v=self.repair_seed(id)?;
                 if v.reason!="conflict" {return Err(err);}
                 let msg=err.to_string();
-                let why=if msg.contains("rename") || msg.contains("special file") {
+                let why=if msg.starts_with("No pending") {
+                    "The current Git comparison has no conflicting paths. Recheck the current branches. If the same failure returns, check the desktop Git merge driver and branch history. No resolution was applied."
+                } else if msg.contains("rename") || msg.contains("special file") {
                     "A rename, link or file mode needs desktop review. Check both destinations before rechecking."
-                } else if msg.contains("Large") || msg.contains("owning desktop") || msg.contains("binary") {
+                } else if msg.contains("Binary source") {
+                    "Git detected binary data in a source file. Compare the original objects on the owning desktop. A text patch cannot preserve these bytes."
+                } else if msg.contains("Large") || msg.contains("owning desktop") {
                     "The change exceeds the safe review limit. Inspect the original versions on the owning desktop."
+                } else if msg.contains("Missing") || msg.contains("changed") {
+                    "The branch history changed. Refresh the branches and run the checks again."
                 } else if msg.contains("Save") || msg.contains("checkout") {
                     "The managed checkout has local edits or a Git operation in progress. Save those edits or finish Git on the desktop."
-                } else if msg.contains("No pending") || msg.contains("Missing") || msg.contains("changed") {
-                    "The branch history changed. Refresh the branches and run the checks again."
                 } else {
                     "The conflict is outside the supported file or role rules. Resolve it in the managed checkout on the desktop before rechecking."
                 };
@@ -553,6 +589,7 @@ impl Studio {
         diagnostics::note_assets(&mut v);
         v.snapshot = self.repair_snapshot(&v, &tips)?;
         v.mark("inspected");
+        v.side_selection = self.can_choose_sides(&v);
         Ok(v)
     }
 }
@@ -658,10 +695,12 @@ impl Studio {
             return result;
         }
         ensure!(
-            (body.is_empty() || (op == "repair-plan" && draft::context_ok(&body)))
+            (body.is_empty() || (op == "repair-plan" && draft::context_ok(&body))
+                || (op == "repair-choose" && draft::valid_sides(&body)))
                 && matches!(
                     op.as_str(),
                     "repair-inspect"
+                        | "repair-choose"
                         | "repair-plan"
                         | "repair-apply"
                         | "repair-dismiss"
@@ -681,6 +720,17 @@ impl Studio {
             bail!("Review changed or another action is running");
         }
         let _slot=self.executing_reservation(&id);
+        // Another request may have completed between reading the offer and
+        // acquiring this workflow's execution slot.
+        let mut current = self.repair_view(&id)?;
+        // Our own reservation now masks a previously interrupted attempt.
+        if prior.stage == "interrupted" && matches!(current.stage.as_str(), "working" | "checking") {
+            current.stage = "interrupted".into();
+        }
+        if current.digest() != revision {
+            if let Some(k) = ticket { self.db.meta_set(&k, "stale")?; }
+            bail!("Review changed. Refresh before continuing");
+        }
         let result = self
             .clone()
             .perform_repair(&prior, &op, ticket, &body, false)
@@ -711,6 +761,13 @@ impl Studio {
         let id = &prior.id;
         let mut v = self.repair_seed(id)?;
         ensure!(v.binding == prior.binding, "Workflow changed");
+        if op == "repair-choose" {
+            ensure!(!automatic, "A manual selection requires a live reviewer");
+            let (studio, plan, choices) = (self.clone(), prior.clone(), feedback.to_string());
+            let prepared = tokio::task::spawn_blocking(move || studio.chosen_draft(&plan, &choices)).await??;
+            ensure!(self.repair_view(id)?.digest() == prior.digest(), "Review changed. Inspect again.");
+            return self.begin_ticketed_repair(&prepared, ticket.as_deref());
+        }
         if op == "repair-apply" {
             ensure!(
                 prior.stage == "review" && !prior.files.is_empty(),
@@ -742,10 +799,7 @@ impl Studio {
         } else {
             "working"
         });
-        self.save_repair(&v)?;
-        if let Some(k) = ticket {
-            self.db.meta_set(&k, "started")?;
-        }
+        self.begin_ticketed_repair(&v, ticket.as_deref())?;
         if op == "repair-dismiss" {
             return Ok(());
         }
@@ -935,10 +989,8 @@ fn conflicted(
     let entries = merge
         .conflicts()?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    ensure!(
-        !entries.is_empty() && entries.len() <= 256,
-        "Inspect these conflicts on the owning desktop"
-    );
+    ensure!(!entries.is_empty(), "No pending task conflicts");
+    ensure!(entries.len() <= 256, "Inspect these conflicts on the owning desktop");
     let mut files = Vec::new();
     for (i, c) in entries.into_iter().enumerate() {
         let item=c.our.as_ref().or(c.their.as_ref()).context("Missing conflict versions")?;
@@ -950,7 +1002,9 @@ fn conflicted(
         for e in [c.our.as_ref(),c.their.as_ref(),c.ancestor.as_ref()].into_iter().flatten() {
             ensure!(e.path==item.path && e.mode==0o100644,"Renamed or special file");
             let b=repo.find_blob(e.id)?;
-            ensure!(if whole {b.size()<=8388608} else {!b.is_binary() && b.size()<1000000},"Large or binary source");
+            ensure!(if whole {b.size()<=8388608} else {b.size()<1000000},"Large conflict file");
+            ensure!(whole || (!b.is_binary() && !b.content().contains(&0)
+                && std::str::from_utf8(b.content()).is_ok()), "Binary source");
         }
         files.push(RepairFile{path:p.clone(),change:"conflict".into(),local:c.our.as_ref().map(|e|e.id.to_string()),committed:c.their.as_ref().map(|e|e.id.to_string())});
         if let Some(picks) = choices {

@@ -1,2 +1,4 @@
 # Docs are compiled into the app/tests (include_str!) and parsed line by line: keep LF everywhere.
 *.md text eol=lf
+# Git Bash also executes the release and native handoff scripts on Windows.
+*.sh text eol=lf
