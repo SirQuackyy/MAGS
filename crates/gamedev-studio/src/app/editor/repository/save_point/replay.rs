@@ -152,6 +152,13 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 w.focus(&focus, cx);
                 w.dispatch_action(Box::new(crate::app::palette::SavePoint), cx);
             } else if let Some(position) = position {
+                let size = w.viewport_size();
+                let (x, y) = (f32::from(position.x), f32::from(position.y));
+                let (width, height) = (f32::from(size.width), f32::from(size.height));
+                println!("MAGS_SAVE_POINT {step} {x} {y} {width} {height}");
+                if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+                    return false;
+                }
                 let button = MouseButton::Left;
                 w.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {

@@ -162,7 +162,7 @@ def run(binary, out, lfs, same_size=False, legacy=False):
                     edited = True
                 if not legacy and len(rows) >= 10 and not stale:
                     unchanged()
-                    need(rows[9].get("error") == "Changed", "Stale confirmation was accepted")
+                    need(rows[9].get("error") == "Changed", "Expected visible Changed refusal after stale click, observed " + str(rows[9].get("state")))
                     stale = True
                 time.sleep(.04)
             need(proc.returncode == 0, "GPUI process failed")

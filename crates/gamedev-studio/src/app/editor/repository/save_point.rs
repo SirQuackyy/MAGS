@@ -554,6 +554,44 @@ impl StudioApp {
                 short(plan.tree()),
                 index + 1
             )));
+        // Keep the impact and decision together above a potentially long
+        // patch. The previous bottom row could fall outside a compact dock.
+        let writable = self
+            .editor
+            .repo_browser
+            .save_scope
+            .as_ref()
+            .is_some_and(|s| s.writable());
+        let mut actions =
+            row()
+                .flex_wrap()
+                .child(self.save_action("refresh-save", "Refresh".into(), None, cx));
+        if writable {
+            let suffix = if approval.is_some() {
+                " and approve plan"
+            } else {
+                ""
+            };
+            let plural = if n == 1 { "" } else { "s" };
+            panel = panel
+                .child(div().text_color(rgb(WARN)).child(
+                    "Commits all listed files. Unsaved Unity edits stay outside this commit.",
+                ))
+                .when(approval.is_none(), |d| {
+                    d.child(label(
+                        "Local only   ·   No push, checkpoint or workflow approval",
+                    ))
+                });
+            actions = actions.child(self.save_action(
+                "confirm-save",
+                format!("Commit {n} file{plural}{suffix}"),
+                Some(plan.clone()),
+                cx,
+            ));
+        } else {
+            panel = panel.child(label("Read-only preview"));
+        }
+        panel = panel.child(actions);
         for i in first..end {
             let f = &plan.files()[i];
             let shown = plan.clone();
@@ -646,51 +684,6 @@ impl StudioApp {
                     .child(line.clone()),
             );
         }
-        #[cfg(debug_assertions)]
-        if self
-            .editor
-            .repo_browser
-            .save_scope
-            .as_ref()
-            .is_some_and(|s| !s.writable())
-        {
-            return Some(
-                panel
-                    .child(patch)
-                    .child(label("Offline test · read-only preview"))
-                    .child(self.save_action("refresh-save", "Refresh".into(), None, cx)),
-            );
-        }
-        Some(
-            panel
-                .child(patch)
-                .child(div().text_color(rgb(WARN)).child(
-                    "Commits all listed files. Unsaved Unity edits stay outside this commit.",
-                ))
-                .when(approval.is_none(), |d| {
-                    d.child(label(
-                        "Local only   ·   No push, checkpoint or workflow approval",
-                    ))
-                })
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(self.save_action("refresh-save", "Refresh".into(), None, cx))
-                        .child(self.save_action(
-                            "confirm-save",
-                            format!(
-                                "Commit {n} file{}{}",
-                                if n == 1 { "" } else { "s" },
-                                if approval.is_some() {
-                                    " and approve plan"
-                                } else {
-                                    ""
-                                }
-                            ),
-                            Some(plan.clone()),
-                            cx,
-                        )),
-                ),
-        )
+        Some(panel.child(patch))
     }
 }
