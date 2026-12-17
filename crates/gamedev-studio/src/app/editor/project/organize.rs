@@ -155,7 +155,32 @@ impl MoveControls {
     }
 }
 
+// Pin the attachment when the form opens. Recapturing the active Studio
+// only at confirmation would accept a replacement at the same path.
+#[derive(Clone)]
+struct MoveOrigin {
+    root: PathBuf,
+    lab: Option<PathBuf>,
+    owner: Option<std::sync::Weak<studio_core::engine::Studio>>,
+    connection: async_channel::WeakSender<(Operation, Instant)>,
+}
+
+impl MoveOrigin {
+    fn current(&self, studio: Option<Arc<studio_core::engine::Studio>>) -> bool {
+        self.connection.upgrade().is_some_and(|s| !s.is_closed())
+            && scene_dispatch::same_project(
+                &self.root, self.lab.as_deref(), self.owner.as_ref(),
+                studio.as_ref().map(|s| (s.paths.root.as_path(), s)),
+            )
+    }
+
+    fn matches(&self, link: &Connection) -> bool {
+        self.root == link.root && self.connection.upgrade().is_some_and(|s| s.same_channel(&link.send))
+    }
+}
+
 pub(super) struct MoveForm {
+    origin: MoveOrigin,
     controls: MoveControls,
     window: gpui::AnyWindowHandle,
     source: PathBuf,
@@ -466,6 +491,14 @@ impl StudioApp {
             return;
         }
         let Some(epoch) = e.asset_epoch() else { return };
+        let Some(link) = &e.link else { return };
+        let origin = MoveOrigin {
+            root: link.root.clone(),
+            lab: e.lab.clone(),
+            owner: self.backend.studio().map(|s| Arc::downgrade(&s)),
+            connection: link.send.downgrade(),
+        };
+        if !origin.current(self.backend.studio()) { return; }
         let Some(p) = e.project.peek.as_ref() else {
             return;
         };
@@ -520,6 +553,7 @@ impl StudioApp {
         e.project.suspend(cx);
         e.panel = Panel::Project;
         e.project.form = Some(MoveForm {
+            origin,
             controls: MoveControls::fresh(),
             window: handle,
             source,
@@ -556,6 +590,11 @@ impl StudioApp {
         {
             return;
         }
+        if !form.origin.matches(link) || !form.origin.current(self.backend.studio()) {
+            form.notice = "Project connection changed. Cancel this review and reopen it.".into();
+            cx.notify();
+            return;
+        }
         let text = form.field.read(cx).text.clone();
         let to = match destination(&form.source, &text) {
             Ok(p) => p,
@@ -580,17 +619,11 @@ impl StudioApp {
         }
         let dest = to.clone();
         let expected = epoch.clone();
-        let lab = e.lab.clone();
+        let origin = form.origin.clone();
+        let worker = origin.clone();
         let backend = Arc::downgrade(&self.backend);
-        let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
         let task = self.backend.rt.spawn(async move {
-            let current = || backend.upgrade().is_some_and(|b| {
-                let active = b.studio();
-                scene_dispatch::same_project(
-                    &root, lab.as_deref(), owner.as_ref(),
-                    active.as_ref().map(|s| (s.paths.root.as_path(), s)),
-                )
-            });
+            let current = || backend.upgrade().is_some_and(|b| worker.current(b.studio()));
             ensure!(current(), "Project changed. Reconnect before moving.");
             let s=session(&root,&epoch).await?;
             let from=from.as_path();
@@ -609,6 +642,7 @@ impl StudioApp {
                 verify_moved_asset(&root,from,&dest,&id,&epoch,&importer,&done)?;
                 done
             } else {
+                ensure!(current(), "Project changed. Reconnect before reviewing.");
                 let reply=s.request("editor_objects",json!({"action":"assetPlan","source":wire(from),"destination":wire(&dest),"guid":id,"sha256":sha})).await?;
                 let r=&reply["plan"];
                 ensure!(r["epoch"]==epoch && r["guid"]==id && r["source"]==wire(from) && r["destination"]==wire(&dest) && r["sha256"]==sha && r["importer"]==importer && reply["token"].as_str().is_some_and(|v|!v.is_empty()),"Unity returned different move details.");
@@ -623,6 +657,9 @@ impl StudioApp {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Unable to reach Unity.")));
             let _ = app.update(cx, |s, cx| {
                 let e = &mut s.editor;
+                let same = e.asset_epoch().as_ref() == Some(&expected)
+                    && e.link.as_ref().is_some_and(|l| origin.matches(l))
+                    && origin.current(s.backend.studio());
                 if apply {
                     if !e
                         .project
@@ -637,7 +674,7 @@ impl StudioApp {
                     if original {
                         e.project.form = None;
                     }
-                    if outcome.is_ok() && e.asset_epoch().as_ref() == Some(&expected) {
+                    if outcome.is_ok() && same {
                         e.message = format!("Moved to {}", wire(&to));
                         if original && e.lower == Panel::Project && s.tab == Tab::Home {
                             e.search.clear();
@@ -651,7 +688,6 @@ impl StudioApp {
                     }
                     e.refresh_project(cx);
                 } else {
-                    let same = e.asset_epoch().as_ref() == Some(&expected);
                     let Some(f) = e.project.form.as_mut().filter(|f| f.field == field) else {
                         return;
                     };
@@ -679,6 +715,29 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_form_refuses_a_new_connection_at_the_same_root() {
+        let root = PathBuf::from("fixture");
+        let (send, rx) = async_channel::bounded(1);
+        let origin = MoveOrigin {
+            root: root.clone(), lab: Some(root.clone()), owner: None,
+            connection: send.downgrade(),
+        };
+        let mut session = Connection {
+            root, send,
+            updates: async_channel::bounded(1).1,
+            frames: async_channel::bounded(1).1,
+            game: async_channel::bounded(1).1,
+        };
+        assert!(origin.current(None) && origin.matches(&session));
+        let original = std::mem::replace(&mut session.send, async_channel::bounded(1).0);
+        assert!(!origin.matches(&session));
+        drop(rx);
+        assert!(!origin.current(None));
+        drop(original);
+        assert!(!origin.current(None));
+    }
+
     #[test]
     fn move_controls_cannot_confirm_a_repainted_form_or_replacement_review() {
         let editing = MoveControls::fresh();
