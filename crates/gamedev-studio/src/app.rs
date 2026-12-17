@@ -2,6 +2,7 @@
 
 mod studio;
 mod decisions;
+mod checkpoints;
 mod render_check;
 pub(crate) mod editor;
 mod workflow;
@@ -153,6 +154,7 @@ pub struct StudioApp {
     preview: Entity<AssetPreview>,
     pitches: Vec<PitchRow>,
     checkpoints: Vec<CheckpointRow>,
+    checkpoint_review: checkpoints::State,
     toolchain: Option<toolchain_manager::ToolchainStatus>,
     confirm_install: Option<String>,
     issues: Vec<studio_core::forge::Issue>,
@@ -497,6 +499,7 @@ impl StudioApp {
             preview,
             pitches: vec![],
             checkpoints: vec![],
+            checkpoint_review: Default::default(),
             toolchain: None,
             confirm_install: None,
             issues: vec![],
@@ -1525,30 +1528,6 @@ impl StudioApp {
                         })))
                 }))
             }))
-    }
-
-    fn checkpoints_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = self.nav.sections.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(sections.panel("Restore points")
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Git snapshot + agent thread state before/after every step. Rewind restores files and reverts the Codex thread (thread/revert)."))
-                .children(self.checkpoints.iter().rev().take(100).map(|c| {
-                let id = c.id;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().w(px(60.)).text_xs().text_color(rgb(MUTED)).child(ts_label(c.created_ms)))
-                    .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} #{} — {}", c.task_id, c.step, c.label)))
-                    .child(button(("rw", id as u64), "⟲ Rewind to here", WARN).on_click(cx.listener(move |this, _, _, _| {
-                        if let Some(s) = this.backend.studio() {
-                            this.backend.spawn("rewind", async move { s.rewind(id).await });
-                        }
-                    })))
-            })))
     }
 
     fn toolchain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
