@@ -380,6 +380,30 @@ class CameraTrace(unittest.TestCase):
         with self.assertRaises(driver.Refusal):
             self.run_trace(self.trace(), curve=True)
 
+    def test_motion_parts_runner_passes_the_same_variant_to_the_child_and_trace_verifier(self):
+        # All launch, ticket, heartbeat and replay interfaces are mocked.
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            lab = root / "Lab"
+            lab.mkdir()
+            binary = root / "mock"
+            binary.write_bytes(b"\xcf\xfa\xed\xfe MAGS_CAMERA_READ_DONE MAGS_CAMERA_READ_BLOCKED "
+                               b"MAGS_CAMERA_READ_PID MAGS_CAMERA_READ_STATE story-camera-read "
+                               b"MAGS_CAMERA_READ_MOTION readDuration MAGS_CAMERA_READ_MOTION_PARTS start-before")
+            with (patch.object(driver.sys, "platform", "darwin"), patch.object(driver.os, "access", return_value=True),
+                  patch.object(driver, "fingerprint", return_value={}),
+                  patch.object(fixture, "verify", return_value={"ticket":"mock"}) as check,
+                  patch.object(fixture, "fresh"), patch.object(driver.threading, "Timer"),
+                  patch.object(driver.subprocess, "Popen") as child,
+                  patch.object(driver, "verify", side_effect=driver.Refusal("stop at the trace")) as verify):
+                with self.assertRaisesRegex(driver.Refusal, "stop at the trace"):
+                    driver.run(lab, 99, binary, root/"Result", 4, motion_parts=True)
+                options = dict(cue=False, curve=False, motion=True, motion_parts=True)
+                self.assertEqual(check.call_args.kwargs, options)
+                self.assertEqual(verify.call_args.kwargs, options)
+                for key in ("MAGS_CAMERA_READ_MOTION", "MAGS_CAMERA_READ_MOTION_PARTS"):
+                    self.assertEqual(child.call_args.kwargs["env"][key], "1")
+
     def test_partial_motion_requires_visible_edges_preserved_offset_and_both_raw_revisions(self):
         options = dict(motion=True, motion_parts=True)
         trace = self.trace(**options)
