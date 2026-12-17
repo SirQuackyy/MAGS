@@ -1,5 +1,5 @@
-//! Patch only the source number tokens. Re-serializing the script loses TOML
-//! comments, Markdown prose, original precision and the user's clip notation.
+//! Patch timing tokens, adding a duration only after a reviewed first trim.
+//! Keep TOML comments, Markdown prose, precision and clip notation intact.
 use super::*;
 use anyhow::{bail, ensure, Context as _, Result};
 use serde::Deserialize;
@@ -303,14 +303,44 @@ impl Source {
         let duration = imported.and_then(|v| v.clip_duration);
         (
             start + f64::from(delta[0]) / RATE,
-            self.duration
-                .as_ref()
-                .map(|d| duration.unwrap_or(d.value) + f64::from(delta[1]) / RATE),
+            duration
+                .or_else(|| self.duration.as_ref().map(|d| d.value))
+                .map(|n| n + f64::from(delta[1]) / RATE),
         )
     }
 
     pub fn render(&self, delta: [i32; 2]) -> Result<(String, CutscenePlan)> {
         self.render_from(delta, None)
+    }
+
+    // Insert next to the exact, already-verified "at" number. Never search
+    // for the clip or key name in comments, Markdown, or neighboring tables.
+    fn first_duration(&self, seconds: &str) -> Result<(Range<usize>, String)> {
+        let end = self.start.range.end;
+        let tail = self.base[end..].trim_start_matches([' ', '\t']);
+        if tail.starts_with([',', '}']) {
+            return Ok((end..end, format!(", duration = {seconds}")));
+        }
+        let begin = self.base[..self.start.range.start]
+            .rfind('\n')
+            .map_or(0, |i| i + 1);
+        let line = &self.base[begin..self.start.range.start];
+        let prefix = line.trim_start_matches([' ', '\t']);
+        let field = prefix.trim_end().strip_suffix('=').map(str::trim_end);
+        ensure!(
+            matches!(field, Some("at" | "\"at\"" | "'at'")),
+            "Add an explicit duration in the script before importing this clip."
+        );
+        let space = &line[..line.len() - prefix.len()];
+        let newline = if self.base[..begin].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        Ok((
+            begin..begin,
+            format!("{space}duration = {seconds}{newline}"),
+        ))
     }
 
     pub fn render_from(
@@ -323,15 +353,22 @@ impl Source {
             at >= -1e-10 && at <= self.shot_length + 1e-10,
             "Cue must stay inside this shot."
         );
+        let number = |seconds: f64| {
+            // Recalculate from the original offset, never a rounded preview.
+            format!("{seconds:.9}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        };
         let mut edits = vec![];
         if delta[0] != 0 || imported.is_some_and(|v| v.original != v.time) {
-            edits.push((&self.start, at.clamp(0., self.shot_length)));
+            edits.push((
+                self.start.range.clone(),
+                number(at.clamp(0., self.shot_length)),
+            ));
         }
         if delta[1] != 0 || imported.is_some_and(|v| v.clip_duration.is_some()) {
-            let Some(d) = &self.duration else {
-                bail!("Clip length comes from the asset.");
-            };
-            let seconds = length.context("Missing duration.")?;
+            let seconds = length.context("Clip length comes from the asset.")?;
             ensure!(seconds > 1e-9, "Duration must stay positive.");
             if imported.is_some_and(|v| v.clip_duration.is_some()) {
                 ensure!(
@@ -339,21 +376,27 @@ impl Source {
                     "Keep the imported trim at least 50 ms long and inside the shot."
                 );
             }
-            ensure!(
-                seconds + at <= self.shot_length.max(d.value + self.start.value) + 1e-9,
-                "Trim would run past the shot."
-            );
-            edits.push((d, seconds));
+            if let Some(d) = &self.duration {
+                ensure!(
+                    seconds + at <= self.shot_length.max(d.value + self.start.value) + 1e-9,
+                    "Trim would run past the shot."
+                );
+                edits.push((d.range.clone(), number(seconds)));
+            } else {
+                let original = imported.and_then(|v| v.source_duration).context(STALE)?;
+                ensure!(
+                    matches!(self.key.kind, Kind::Motion(_, _))
+                        && original.is_finite()
+                        && seconds <= original,
+                    "Keep the trim within the original animation length."
+                );
+                edits.push(self.first_duration(&number(seconds))?);
+            }
         }
-        edits.sort_by_key(|(t, _)| std::cmp::Reverse(t.range.start));
+        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         let mut text = self.base.to_string();
-        for (t, seconds) in edits {
-            // Recalculate from the original offset, never a rounded preview.
-            let value = format!("{seconds:.9}");
-            text.replace_range(
-                t.range.clone(),
-                value.trim_end_matches('0').trim_end_matches('.'),
-            );
+        for (range, value) in edits {
+            text.replace_range(range, &value);
         }
         let plan = cutscene::plan(&cutscene::parse(&text)?, &self.name)?;
         Ok((text, plan))

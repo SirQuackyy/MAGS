@@ -227,6 +227,11 @@ impl Transport {
             }
         }
         d.frame = frame;
+        // Undo of a first trim restores the source-driven clip. It has no
+        // editable duration token until the imported trim is redone.
+        if d.times().1.is_none() {
+            d.length = false;
+        }
         d.revision = Arc::new(());
         d.review = None;
         self.notice = None;
@@ -334,12 +339,14 @@ impl Transport {
         let p = &self.source.as_ref().unwrap().2;
         let (kind, colour) = m.style();
         let title = m.title(p);
-        let text = if d.length {
-            format!(
-                "Length    {:.3} → {:.3} s",
-                old_length.unwrap(),
-                length.unwrap()
-            )
+        let text = if let (true, Some(length)) = (d.length, length) {
+            if let Some(original) = old_length {
+                format!("Length    {original:.3} → {length:.3} s")
+            } else {
+                format!("Length    Source → {length:.3} s")
+            }
+        } else if let (None, Some(n)) = (old_length, length) {
+            format!("In shot   {time:.3} s   ·   Length   {n:.3} s")
         } else {
             format!("In shot    {orig:.3} → {time:.3} s")
         };

@@ -43,7 +43,26 @@ impl Timing {
                 event.lane == Lane::Animation && duration.is_finite(),
                 CHANGED
             );
-            let actual = plan.animations[event.index].duration.context(CHANGED)?;
+            let selected = &plan.animations[event.index];
+            let actual = selected.duration.context(CHANGED)?;
+            if let Some(asset) = snapshot.source_duration {
+                ensure!(
+                    self.source.times([0; 2]).1.is_none()
+                        && actual <= asset
+                        && plan.shots.iter().any(
+                            |s| s.id == selected.shot && selected.time + actual <= s.end + 1e-9
+                        )
+                        && !plan
+                            .animations
+                            .iter()
+                            .enumerate()
+                            .any(|(i, a)| i != event.index
+                                && selected.target == a.target
+                                && a.time < selected.time + actual - 1e-9
+                                && a.duration.is_none_or(|n| a.time + n > selected.time + 1e-9)),
+                    "Keep the trim inside the shot and clear of other clips on this actor."
+                );
+            }
             ensure!(
                 frame.delta[1] != 0 || actual == duration,
                 "This length cannot be represented exactly in the script."
@@ -136,12 +155,19 @@ impl Transport {
                 format!("Unity marker {marker:.3} s  ·  Receiver actions stay in Unity")
             }
             _ if v.clip_duration.is_some() => {
-                let old = d.source.times([0; 2]).1.unwrap();
                 let duration = v.clip_duration.unwrap();
-                format!(
-                    "Length {old} → {duration} s  ·  End {:.3} s  ·  Same source animation",
-                    v.time + duration
-                )
+                if let Some(asset) = v.source_duration {
+                    format!(
+                        "Source {asset:.3} s  ·  Add duration {duration:.3} s  ·  End {:.3} s",
+                        v.time + duration
+                    )
+                } else {
+                    let old = d.source.times([0; 2]).1.unwrap_or(duration);
+                    format!(
+                        "Length {old} → {duration} s  ·  End {:.3} s  ·  Same source animation",
+                        v.time + duration
+                    )
+                }
             }
             _ => format!("Unity animation {:.3} s  ·  Keep clip and duration", v.time),
         };
@@ -256,6 +282,7 @@ mod tests {
             marker: Some(0.117),
             clip: Some(time),
             clip_duration: None,
+            source_duration: None,
             time,
             offset: time,
         }
@@ -346,6 +373,97 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn first_animation_trim_preserves_source_comments_and_undo_removes_the_new_token() {
+        let inline = BODY.replace("at=0.9, duration=1.3", "at=0.90000001");
+        let table = BODY.replace(
+            r#"animations=[{target="Tower", clip="Assets/Tower.fbx#Wave", at=0.9, duration=1.3}]
+triggers=[{target="Tower",trigger="Wave",at=0.117}]"#,
+            r#"triggers=[{target="Tower",trigger="Wave",at=0.117}]
+[[shot.animations]]
+  target = "Tower"
+  clip = "Assets/Tower.fbx#Wave"
+  at = 0.90000001 # hold this offset"#,
+        );
+        for (text, expected, time) in [
+            (
+                inline.clone(),
+                inline.replace("at=0.90000001", "at=0.90000001, duration = 0.75"),
+                0.9,
+            ),
+            (
+                inline.clone(),
+                inline.replace("at=0.90000001", "at=0.825, duration = 0.75"),
+                0.825,
+            ),
+            (
+                table.clone(),
+                table.replace("  at = 0.90000001", "  duration = 0.75\n  at = 0.90000001"),
+                0.9,
+            ),
+        ] {
+            let md = |text: &str| {
+                format!("# π\n```toml\n{text}\n```\nPreserve this note.").replace('\n', "\r\n")
+            };
+            let text = md(&text);
+            let (dir, path, mut t) = timeline(&text, Lane::Animation);
+            t.arm(None).unwrap();
+            let mut s = snapshot(&t, time);
+            s.marker = None;
+            s.source_duration = Some(1.);
+            s.clip_duration = Some(0.75);
+            s.offset = if time == s.original { 0.90000001 } else { time };
+            t.compare_cue(s.clone()).unwrap();
+            assert_eq!(t.source.as_ref().unwrap().2.animations[0].duration, None);
+            let mut stale = s.clone();
+            stale.source_duration = Some(0.95);
+            assert!(t.accept_cue(&stale).is_err());
+            t.accept_cue(&s).unwrap();
+            let Edit::Timing(d) = &mut t.draft.as_mut().unwrap().edit else {
+                panic!()
+            };
+            assert_eq!(d.times(), (s.offset, Some(0.75)));
+            d.length = true;
+            t.adjust(Command::Undo).unwrap();
+            let d = t.draft.as_ref().and_then(Draft::timing).unwrap();
+            assert_eq!(d.times(), (0.90000001, None));
+            assert!(!d.length);
+            t.adjust(Command::Redo).unwrap();
+            assert!(t
+                .commit_reviewed(dir.path(), None, None, Some(&stale))
+                .is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            t.commit_reviewed(dir.path(), None, None, Some(&s)).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), md(&expected));
+        }
+    }
+
+    #[test]
+    fn first_trim_refuses_an_unproven_length_or_a_later_nudge_beyond_the_asset() {
+        let text = BODY.replace(", duration=1.3", "");
+        let (_dir, _path, mut t) = timeline(&text, Lane::Animation);
+        t.arm(None).unwrap();
+        let mut s = snapshot(&t, 0.9);
+        s.marker = None;
+        s.clip_duration = Some(0.75);
+        assert!(t.compare_cue(s.clone()).is_err());
+        s.source_duration = Some(0.8);
+        t.compare_cue(s.clone()).unwrap();
+        t.accept_cue(&s).unwrap();
+        let Edit::Timing(d) = &mut t.draft.as_mut().unwrap().edit else {
+            panic!()
+        };
+        d.length = true;
+        t.adjust(Command::Branch(true)).unwrap();
+        let before = t.source.as_ref().unwrap().2.clone();
+        assert!(t.adjust(Command::Branch(true)).is_err());
+        assert_eq!(&t.source.as_ref().unwrap().2, &before);
+        assert_eq!(
+            t.draft.as_ref().and_then(Draft::timing).unwrap().undo.len(),
+            2
+        );
     }
 
     #[test]

@@ -54,6 +54,37 @@ class CameraHandoff(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "verified camera replay"):
             chain.validate_input(self.root, request)
 
+    def test_current_run_rejects_earlier_counts_and_incomplete_results(self):
+        clean = dict(mode="EditMode", passed=125, failed=0, skipped=0, inconclusive=0, failures=[])
+        chain.verify_result(clean, chain.CURRENT_CASES)
+        for change in (dict(passed=121), dict(passed=124), dict(mode="PlayMode"), dict(failed=1),
+                       dict(skipped=1), dict(inconclusive=1), dict(failures=[{"message": "error"}])):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                chain.verify_result({**clean, **change}, chain.CURRENT_CASES)
+
+    def test_earlier_receipt_requires_its_original_source_and_never_dispatches(self):
+        (self.root / ".mags-disposable").touch()
+        (self.root / chain.STAMP).write_text(chain.PLAN_DIGEST)
+        code = self.root / chain.MEDIA / "Editor/TimelineOwnershipTests.cs"
+        code.parent.mkdir(parents=True)
+        code.write_bytes(b"archive")
+        folder = self.root.parent / "test100"
+        folder.mkdir()
+        (folder / "verified.exit").write_text("0")
+        report = folder / "EditMode.json"
+        result = dict(mode="EditMode", passed=121, failed=0, skipped=0, inconclusive=0)
+        report.write_text(json.dumps(result))
+        with patch.object(chain, "session", side_effect=AssertionError("must stay offline")), \
+                patch.object(chain, "HISTORICAL_OWNERSHIP", chain.sha(b"archive")):
+            self.assertEqual(chain.archive(self.root)["passed"], 121)
+            report.write_text(json.dumps({**result, "passed": 125}))
+            with self.assertRaises(RuntimeError):
+                chain.archive(self.root)
+            report.write_text(json.dumps(result))
+            code.write_bytes(b"other")
+            with self.assertRaises(RuntimeError):
+                chain.archive(self.root)
+
     def test_lost_receipt_cannot_dispatch_twice(self):
         chain.install(self.root, self.files)
         for item in [chain.SCENE, chain.TIMELINE]:

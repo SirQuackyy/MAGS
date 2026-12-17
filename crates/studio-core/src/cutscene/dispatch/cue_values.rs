@@ -22,8 +22,10 @@ pub struct CueValues {
     pub original: f64,
     pub marker: Option<f64>,
     pub clip: Option<f64>,
-    /// Only a changed, explicitly authored animation length can be imported.
+    /// A changed, supported right edge on the saved animation.
     pub clip_duration: Option<f64>,
+    /// Present only when importing a first explicit trim from the source asset.
+    pub source_duration: Option<f64>,
     pub time: f64,
     pub offset: f64,
 }
@@ -39,6 +41,7 @@ struct Receipt {
     marker: Option<f64>,
     clip: Option<f64>,
     clip_duration: Option<f64>,
+    source_duration: Option<f64>,
 }
 
 const AMBIGUOUS: &str = "Use a unique marker name or animation clip per actor across the Timeline.";
@@ -111,6 +114,7 @@ impl ReviewedCutscene {
             marker,
             clip,
             clip_duration,
+            source_duration,
         } = receipt;
         let expected = self.cue_request(source)?;
         ensure!(
@@ -127,6 +131,7 @@ impl ReviewedCutscene {
                 && !scene_path.contains([':', '#'])
                 && !scene_path.chars().any(char::is_control)
                 && self.plan.scene.as_ref().is_none_or(|s| s == &scene_path)
+                && (source_duration.is_none() || clip_duration.is_some())
                 && marker.is_some() == cue["signal"].is_object()
                 && clip.is_some() == (cue["audio"].is_object() || cue["animation"].is_object()),
             "The Editor, scene or selected cue changed. Read the cue again."
@@ -164,9 +169,19 @@ impl ReviewedCutscene {
                 anyhow::bail!("Only a scripted animation clip can import a length.")
             };
             let a = &self.plan.animations[i];
-            let scripted = a
-                .duration
-                .context("This clip takes its length from the animation asset.")?;
+            let scripted = match (a.duration, source_duration) {
+                (Some(authored), None) => authored,
+                (None, Some(asset)) => {
+                    ensure!(
+                        asset.is_finite()
+                            && (0.0..=10_000_000.0).contains(&asset)
+                            && length < asset.min(self.plan.duration - time) - 1e-6,
+                        "Only a shorter trim from a verified animation source can add a duration."
+                    );
+                    asset
+                }
+                _ => anyhow::bail!("Read the original animation length again in Unity."),
+            };
             if time == original {
                 // An unchanged left edge may have more precision in the
                 // source than Unity's millisecond plan. Preserve its token.
@@ -212,6 +227,7 @@ impl ReviewedCutscene {
             marker,
             clip,
             clip_duration,
+            source_duration,
             time,
             offset,
         })
@@ -245,7 +261,8 @@ impl ReviewedCutscene {
                     "scenePath": self.plan.scene, "root": self.plan.root_name,
                     "timelinePath": self.plan.timeline_path, "planSha256": plan_digest(&self.plan)?,
                     "duration": self.plan.duration, "cue":cue,
-                    "readDuration": matches!(source, CueSource::Animation(_))
+                    "readDuration": matches!(source, CueSource::Animation(_)),
+                    "readSourceDuration": matches!(source, CueSource::Animation(i) if self.plan.animations[i].duration.is_none())
                 }),
             )
             .await?;
@@ -379,6 +396,42 @@ signals=[{name="Flash",at=0.5}]
             bad["clipDuration"] = json!(0.825);
             assert!(r.verify_cue(source, "session", bad).is_err());
         }
+    }
+
+    #[test]
+    fn first_animation_trim_requires_the_source_length_and_an_exact_shorter_clip() {
+        let text = BODY.replace("at=0.3,duration=1.0", "at=0.2998");
+        let (_dir, r) = fixture(&text);
+        let source = CueSource::Animation(0);
+        let read = |time, length: Option<f64>, asset: Option<f64>| {
+            let mut raw = receipt(&r, source, None, Some(time));
+            raw["clipDuration"] = json!(length);
+            raw["sourceDuration"] = json!(asset);
+            r.verify_cue(source, "session", raw)
+        };
+        let trim = read(1.3, Some(0.75), Some(1.)).unwrap();
+        assert_eq!((trim.original, trim.offset), (1.3, 0.2998));
+        assert_eq!(trim.source_duration, Some(1.0));
+        assert!(read(1.525, Some(0.75), Some(1.0)).is_ok());
+        assert!(read(1.525, None, None).is_ok()); // A start-only read from a legacy bridge.
+        for (length, asset) in [
+            (Some(0.75), None),
+            (None, Some(1.0)),
+            (Some(0.75), Some(0.5)),
+            (Some(0.75), Some(0.75)),
+            (Some(0.75), Some(1e11)),
+            (Some(0.049), Some(1.0)),
+            (Some(0.5001), Some(1.0)),
+        ] {
+            assert!(read(1.525, length, asset).is_err());
+        }
+        // In a source-length clip a natural cap at the end is not a trim.
+        assert!(read(3.5, Some(0.5), Some(2.)).is_err());
+        let (_dir, r) = fixture(BODY);
+        let mut claimed = receipt(&r, source, None, Some(1.3));
+        claimed["clipDuration"] = json!(0.75);
+        claimed["sourceDuration"] = json!(1.0);
+        assert!(r.verify_cue(source, "session", claimed).is_err());
     }
 
     #[test]

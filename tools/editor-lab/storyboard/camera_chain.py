@@ -6,6 +6,10 @@ from roundtrip import (HERE, MEDIA, PLAN_DIGEST, SCENE, STAMP, TIMELINE, checked
                        need, session, sha, snapshot, verify_sources)
 
 CANONICAL_PLAN = "513d24647ca3a00971e0ac965bfdd121f3354e24ec8517bc80289ad833c578a7"
+# Four first-trim cases join the 121 earlier Timeline cases. A historical
+# receipt may be inspected offline but can never satisfy the current run.
+CURRENT_CASES = 125
+HISTORICAL_OWNERSHIP = "16a7f35502888ad32e234910933cc60a63aec0e52490381d59a23a2b917062ad"
 SCRIPT = "Project/Design/cutscenes/pier-lights.toml"
 PLAN = "Library/MagsCameraPlan.json"
 TESTS = ("readback/TimelineKeyframeTests.cs", "readback/TimelineOwnershipTests.cs",
@@ -34,10 +38,11 @@ def sources(root, content):
          and checked(root, SCENE).is_file() and checked(root, TIMELINE).is_file()
          and not (root / ".git").exists(), "Expected a closed copy of the built Timeline fixture")
     verify_sources(root)
-    bridge = "Packages/com.studio.agentbridge/Editor/Commands/CutsceneCommands.cs"
-    need(checked(root, bridge).read_bytes() ==
-         (HERE.parents[2] / "crates/studio-templates/bundle" / bridge).read_bytes(),
-         "Use the matching bridge in the disposable clone")
+    for name in ("CutsceneCommands.cs", "CutsceneCueRead.cs"):
+        bridge = f"Packages/com.studio.agentbridge/Editor/Commands/{name}"
+        need(checked(root, bridge).read_bytes() ==
+             (HERE.parents[2] / "crates/studio-templates/bundle" / bridge).read_bytes(),
+             "Use the matching bridge in the disposable clone")
     files = {checked(root, PLAN): content}
     for rel in TESTS:
         path = checked(root, f"{MEDIA}/Editor/{Path(rel).name}")
@@ -74,19 +79,45 @@ def run(root, files, pid):
     send, epoch = session(root, pid)
     snapshot(send, epoch, True)
     need(fingerprint() == before, "The original scene or Timeline changed")
-    need(result["mode"] == "EditMode" and result["passed"] == 121
-         and result["failed"] == result["skipped"] == result["inconclusive"] == 0,
+    verify_result(result, CURRENT_CASES)
+
+
+def verify_result(result, expected):
+    need(result["mode"] == "EditMode" and result["passed"] == expected
+         and result["failed"] == result["skipped"] == result["inconclusive"] == 0
+         and not result.get("failures"),
          "Inspect the Timeline test results in the attached disposable Editor")
+
+
+def archive(root):
+    """Read only the old attached fixture, never dispatch to an Editor."""
+    need(root.name == "Lab" and checked(root, ".mags-disposable").is_file()
+         and checked(root, STAMP).read_text() == PLAN_DIGEST
+         and not checked(root, "Temp/UnityLockfile").exists(), "Expected a closed historical lab")
+    code = checked(root, f"{MEDIA}/Editor/TimelineOwnershipTests.cs")
+    need(sha(code.read_bytes()) == HISTORICAL_OWNERSHIP, "Not the archived 121-case Timeline fixture")
+    folder = checked(root.parent, "test100")
+    need(checked(folder, "verified.exit").read_text().strip() == "0", "Not a verified archive")
+    result = json.loads(checked(folder, "EditMode.json").read_text())
+    verify_result(result, 121)
+    return {"scope": "historical Timeline EditMode receipt only", "passed": 121,
+            "sourceTrimCases": "not present"}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "run"])
-    for key in ("root", "native", "plan"):
-        parser.add_argument(key, type=Path)
+    parser.add_argument("action", choices=["prepare", "run", "archive"])
+    parser.add_argument("root", type=Path)
+    for key in ("native", "plan"):
+        parser.add_argument(key, type=Path, nargs="?")
     parser.add_argument("--pid", type=int)
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
+    if args.action == "archive":
+        need(args.native is None and args.plan is None and args.pid is None, "Archive requires only a Lab path")
+        print(json.dumps(archive(root)))
+        raise SystemExit(0)
+    need(args.native and args.plan, "Prepare and run require the native replay and plan")
     files = sources(root, validate_input(args.native.resolve(strict=True), args.plan))
     if args.action == "prepare":
         install(root, files)

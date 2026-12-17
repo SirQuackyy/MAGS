@@ -101,7 +101,7 @@ namespace Studio.AgentBridge
         }
 
         static double Motion(TrackAsset[] tracks, PlayableDirector director, JObject animation, double total,
-            bool readDuration, ref string proof, out double? length)
+            bool readDuration, bool readSource, ref string proof, out double? length, out double? sourceLength)
         {
             var target = CutsceneCameraRead.Unique(director.gameObject.scene, (string)animation["target"]);
             var animator = target.GetComponent<Animator>();
@@ -121,15 +121,14 @@ namespace Studio.AgentBridge
             if (parts.Length == 1 ? !AssetDatabase.IsMainAsset(motion.clip) :
                 AssetDatabase.LoadAllAssetsAtPath(parts[0]).OfType<AnimationClip>().Count(c => c.name == parts[1]) != 1)
                 throw new CliException(Unsupported);
-            // Only an explicit script duration can round-trip a saved right edge.
-            // Keep the historical start-only contract for old clients and for
-            // source-driven lengths. Never infer time stretch or a clip-in.
-            length = null;
+            // Legacy clients can only represent an existing duration token.
+            // A first trim requires explicit opt-in and the verified source length.
+            length = sourceLength = null;
             var clip = found[0];
             double? original = (double?)animation["duration"];
             double expected = original ?? motion.clip.length;
             double projected = Math.Max(.05, Math.Min(expected, total - clip.start));
-            if (readDuration && original.HasValue && Math.Abs(clip.duration - projected) > 1e-6)
+            if (readDuration && (original.HasValue || readSource) && Math.Abs(clip.duration - projected) > 1e-6)
             {
                 double seconds = Seconds(clip.duration);
                 if (seconds < .05 || seconds > motion.clip.length + 1e-6 ||
@@ -137,6 +136,12 @@ namespace Studio.AgentBridge
                     clip.blendInDuration > 0 || clip.blendOutDuration > 0 ||
                     matching[0].GetClips().Any(c => c != clip && c.start < clip.end - 1e-9 && c.end > clip.start + 1e-9))
                     throw new CliException("Use a plain animation trim inside the source clip without blends or overlaps.");
+                if (!original.HasValue)
+                {
+                    if (!(motion.clip.length > 0 && motion.clip.length <= 10000000 && seconds < projected - 1e-6))
+                        throw new CliException("Shorten the original animation without extending or looping it.");
+                    sourceLength = (double)motion.clip.length;
+                }
                 expected = seconds;
                 length = seconds;
             }
@@ -162,7 +167,7 @@ namespace Studio.AgentBridge
             var tracks = timeline.GetOutputTracks().Take(1025).ToArray();
             if (tracks.Length > 1024) throw new CliException(Unsupported);
             double total = Seconds((double)args["duration"]);
-            double? marker = null, clip = null, length = null;
+            double? marker = null, clip = null, length = null, sourceLength = null;
             double original;
             if (cue["signal"] is JObject signal && cue["animation"] == null)
             {
@@ -181,7 +186,8 @@ namespace Studio.AgentBridge
             {
                 original = Seconds((double)animation["time"]);
                 bool readDuration = args["readDuration"]?.Type == JTokenType.Boolean && (bool)args["readDuration"];
-                clip = Motion(tracks, director, animation, total, readDuration, ref proof, out length);
+                bool readSource = args["readSourceDuration"]?.Type == JTokenType.Boolean && (bool)args["readSourceDuration"];
+                clip = Motion(tracks, director, animation, total, readDuration, readSource, ref proof, out length, out sourceLength);
             }
             else throw new CliException(Unsupported);
             if (!changed && (length.HasValue || (marker.HasValue && marker != original) || (clip.HasValue && clip != original)))
@@ -192,6 +198,7 @@ namespace Studio.AgentBridge
                 ["planSha256"] = plan, ["revision"] = revision, ["cue"] = cue.DeepClone(),
                 ["marker"] = marker, ["clip"] = clip };
             if (length.HasValue) result["clipDuration"] = length.Value;
+            if (sourceLength.HasValue) result["sourceDuration"] = sourceLength.Value;
             return result;
         }
     }
