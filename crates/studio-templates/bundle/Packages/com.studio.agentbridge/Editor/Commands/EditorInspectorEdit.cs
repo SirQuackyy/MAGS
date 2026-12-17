@@ -581,11 +581,20 @@ namespace Studio.AgentBridge
                      !SameValue(new JArray(old.Select(Scalar)),info["value"])))
                     throw new CliException("Color or alpha changed. Refresh Inspector.");
             }
+            bool rendering=kind=="RenderingLayerMask";
+            if (!rendering && (args["renderingReview"]!=null || (string)args["kind"]=="RenderingLayerMask"))
+                throw new CliException("This field is not a Renderer mask. Refresh the component.");
             bool mask=kind=="LayerMask";
             bool flags=kind=="ScriptFlags";
             if (!flags && (args["flagEdit"]!=null || (string)args["kind"]=="ScriptFlags"))
                 throw new CliException("The field is not a supported script flag set. Refresh Inspector.");
-            if (flags)
+            if (rendering)
+            {
+                uint requested=EditorInspectorLayers.ReviewedRendering(info,args);
+                p.uintValue=requested;
+                if (p.uintValue!=requested) throw new CliException("Unity could not preserve the rendering layer mask.");
+            }
+            else if (flags)
             {
                 int requested=ReviewedFlags(info,args);
                 p.intValue=requested;
@@ -603,6 +612,8 @@ namespace Studio.AgentBridge
                 (string)args["numberBits"]!=BitConverter.DoubleToInt64Bits(p.doubleValue).ToString("x16",CultureInfo.InvariantCulture)))
                 throw new CliException("The entered double could not be verified. Refresh Inspector.");
             var expected=EditorInspector.EditValue(EditorInspector.Property(p));
+            if (rendering && !JToken.DeepEquals(expected,args["value"]))
+                throw new CliException("The requested rendering mask could not be verified.");
             if (info["coordinateEdit"]!=null || color)
             {
                 var raw=(JArray)args["value"];
@@ -619,6 +630,7 @@ namespace Studio.AgentBridge
             {
                 if (!c) throw new CliException("The edited component disappeared.");
                 if (mask) EditorInspectorLayers.CheckTable(args);
+                if (rendering) EditorInspectorLayers.ReviewedRendering(info,args);
                 using var current=new SerializedObject(c);
                 using var check=current.FindProperty(path);
                 if (check==null || !SameValue(expected,EditorInspector.EditValue(EditorInspector.Property(check))))
@@ -634,6 +646,7 @@ namespace Studio.AgentBridge
             {
                 guard();
                 if (mask) EditorInspectorLayers.CheckTable(args);
+                if (rendering) EditorInspectorLayers.ReviewedRendering(info,args);
                 if (flags && ReviewedFlags(info,args)!=(int)expected)
                     throw new CliException("Flag review changed. Reopen this field.");
             });

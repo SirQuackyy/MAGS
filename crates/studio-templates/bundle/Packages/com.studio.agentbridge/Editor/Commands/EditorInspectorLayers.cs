@@ -14,31 +14,44 @@ namespace Studio.AgentBridge
         // URP script fields use the dedicated serialized type. Some built-in
         // Renderers still expose only their exact native uint field. Never
         // infer this for arbitrary scripts with a matching field name.
-        internal static void DescribeRendering(SerializedProperty p,JObject row)
+        static JArray RenderingTable(out uint named)
+        {
+            named=0;
+            // Preserve holes. GetDefinedRenderingLayerNames is compacted and
+            // cannot be used to infer a serialized bit index.
+            int count=RenderingLayerMask.GetRenderingLayerCount();
+            if (count<0 || count>32) return null;
+            var slots=new JArray();
+            for (int bit=0;bit<32;bit++)
+            {
+                string name=bit<count ? RenderingLayerMask.RenderingLayerToName(bit) ?? "" : "";
+                if (name.Length>96) return null;
+                foreach (char c in name) if (char.IsControl(c)) return null;
+                slots.Add(name);
+                if (!string.IsNullOrWhiteSpace(name)) named|=1u<<bit;
+            }
+            return slots;
+        }
+
+        static bool NativeRendering(SerializedProperty p) =>
+            p.depth==0 && p.propertyPath=="m_RenderingLayerMask" && p.serializedObject.targetObject is Renderer &&
+            (p.propertyType==SerializedPropertyType.RenderingLayerMask ||
+             (p.propertyType==SerializedPropertyType.Integer && p.numericType==SerializedPropertyNumericType.UInt32));
+
+        internal static void DescribeRendering(SerializedProperty p,JObject row,bool writable)
         {
             try
             {
-                bool typed=p.propertyType==SerializedPropertyType.RenderingLayerMask;
-                if (!typed && !(p.propertyType==SerializedPropertyType.Integer &&
-                    p.numericType==SerializedPropertyNumericType.UInt32 &&
-                    p.propertyPath=="m_RenderingLayerMask" && p.serializedObject.targetObject is Renderer)) return;
+                if (p.propertyType!=SerializedPropertyType.RenderingLayerMask && !NativeRendering(p)) return;
                 if (p.hasMultipleDifferentValues || p.serializedObject.isEditingMultipleObjects ||
                     (bool?)row["editable"]!=false || row["numberEdit"]!=null || row["layerMaskEdit"]!=null) return;
-                // Preserve holes. Defined names alone are a compact list, so
-                // its index does not necessarily match the serialized bit.
-                int count=RenderingLayerMask.GetRenderingLayerCount();
-                if (count<0 || count>32) return;
-                var slots=new JArray();
-                for (int bit=0;bit<32;bit++)
-                {
-                    string name=bit<count ? RenderingLayerMask.RenderingLayerToName(bit) ?? "" : "";
-                    if (name.Length>96) return;
-                    foreach (char c in name) if (char.IsControl(c)) return;
-                    slots.Add(name);
-                }
+                var slots=RenderingTable(out uint named);
+                if (slots==null) return;
                 row["renderingMaskPreview"]=new JObject {
                     ["version"]=1,["mask"]=p.uintValue,["slots"]=slots
                 };
+                if (writable && named!=0 && NativeRendering(p))
+                    row["renderingMaskEdit"]=1;
             }
             catch (Exception)
             {
@@ -46,6 +59,27 @@ namespace Studio.AgentBridge
             }
         }
 #endif
+
+        // Layer settings live outside the component fingerprint. Compare every
+        // slot at review, after Undo flush, and after Unity applied the change.
+        internal static uint ReviewedRendering(JObject info,JObject args)
+        {
+#if UNITY_6000_0_OR_NEWER
+            var slots=RenderingTable(out uint named);
+            var preview=info["renderingMaskPreview"] as JObject;
+            if (slots!=null && named!=0 && preview!=null && (int?)info["renderingMaskEdit"]==1 &&
+                args["page"]?.Type==JTokenType.Integer && args["propertyPage"]?.Type==JTokenType.Integer &&
+                (string)args["kind"]=="RenderingLayerMask" && args["previousMask"]==null &&
+                args["layerTable"]==null && args["numberBits"]==null &&
+                args["value"]?.Type==JTokenType.Integer && uint.TryParse(args["value"].ToString(),out uint after) &&
+                JToken.DeepEquals(slots,preview["slots"]) && JToken.DeepEquals(preview,args["renderingReview"]))
+            {
+                uint before=(uint)preview["mask"];
+                if (before!=after && ((before^after)&~named)==0) return after;
+            }
+#endif
+            throw new CliException("Rendering layers or unnamed bits changed. Refresh the Renderer.");
+        }
 
         static bool Supported(SerializedProperty p)
         {

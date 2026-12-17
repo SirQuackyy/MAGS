@@ -83,7 +83,7 @@ impl Preview<'_> {
     pub fn tip(&self, bit: usize) -> String {
         let status = if self.on(bit) { "On" } else { "Off" };
         format!(
-            "Rendering layer {} · {status}\nBit value 0x{:08X}\nChange rendering layers in Unity.",
+            "Rendering layer {} · {status}\nBit value 0x{:08X}\nRendering layers are separate from GameObject layers.",
             self.layer(bit),
             1u32 << bit
         )

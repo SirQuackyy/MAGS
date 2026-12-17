@@ -9,8 +9,14 @@ pub(in crate::app::editor::components) fn picker(
     let command = &draft.command;
     let text = &draft.input.read(cx).text;
     let flags = command["kind"] == flags::KIND;
-    let (names, before, editable, staged) = if flags {
-        let table = flags::mapping(&command["flagEdit"])?;
+    let rendering = command["kind"] == render_mask::KIND;
+    let named_only = flags || rendering;
+    let (names, before, editable, staged) = if named_only {
+        let table = if rendering {
+            render_mask::mapping(&command["renderingReview"])?
+        } else {
+            flags::mapping(&command["flagEdit"])?
+        };
         (
             table.slots,
             table.before,
@@ -49,12 +55,12 @@ pub(in crate::app::editor::components) fn picker(
     for (id, title, action) in [
         (
             "component-layers-all",
-            if flags { "All named" } else { "All 32" },
+            if named_only { "All named" } else { "All 32" },
             Pick::All,
         ),
         (
             "component-layers-none",
-            if flags { "Clear named" } else { "None" },
+            if named_only { "Clear named" } else { "None" },
             Pick::None,
         ),
     ] {
@@ -72,7 +78,7 @@ pub(in crate::app::editor::components) fn picker(
         .overflow_y_scroll();
     for (bit, name) in names.iter().enumerate() {
         let name = name.as_str()?;
-        if flags && name.is_empty() {
+        if named_only && name.trim().is_empty() {
             continue;
         }
         let label = if name.is_empty() { "Unnamed" } else { name };
@@ -88,7 +94,13 @@ pub(in crate::app::editor::components) fn picker(
             .when(on == Some(true), |d| d.bg(rgb(0x304d79)))
             .tooltip(crate::app::perf::tip(format!(
                 "{} {bit}  ·  {label}",
-                if flags { "Bit" } else { "Layer" }
+                if flags {
+                    "Bit"
+                } else if rendering {
+                    "Rendering layer"
+                } else {
+                    "Layer"
+                }
             )))
             .child(div().w(px(18.)).child(match on {
                 Some(true) => "✓",

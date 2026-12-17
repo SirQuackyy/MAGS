@@ -49,6 +49,9 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
     }
     let path = text(p, "path");
     if let Some(kind) = summary_edit(p) {
+        if kind == render_mask::KIND {
+            return render_mask::draft(key, p);
+        }
         if kind == flags::KIND {
             return flags::draft(key, p);
         }
@@ -451,7 +454,7 @@ impl Cards<'_> {
                         .tooltip(tip(sample.help())),
                 );
             }
-            if !editable || preview.is_some() {
+            if !editable || preview.is_some() || mask.is_some() {
                 let read = div()
                     .id(("property-text", index))
                     .flex_1()
@@ -748,6 +751,29 @@ mod tests {
         p["layerMaskEdit"] = json!(1);
         assert!(rendering::read(&p).is_none());
         assert!(request("component", &p, true).is_none());
+    }
+
+    #[test]
+    fn rendering_edit_keeps_the_unsigned_table_separate_from_game_object_layers() {
+        let mut slots = vec![""; 32];
+        slots[0] = "Default";
+        slots[5] = "Glow";
+        let p = json!({"path":"m_RenderingLayerMask","depth":0,"kind":"summary","value":"2147483649",
+            "label":"Rendering Layer Mask","editable":false,"renderingMaskEdit":1,
+            "renderingMaskPreview":{"version":1,"mask":0x80000001u32,"slots":slots}});
+        let q = request("renderer", &p, false).unwrap();
+        assert_eq!(q["kind"], "RenderingLayerMask");
+        assert_eq!(q["value"], "0");
+        assert_eq!(q["renderingReview"]["mask"], 0x80000001u32);
+        assert!(q.get("layerTable").is_none() && q.get("previousMask").is_none());
+        assert!(!handoff::preview_field(&p));
+        let mut blocked = p.clone();
+        blocked["layerTable"] = json!(slots);
+        assert!(request("renderer", &blocked, true).is_none());
+        blocked = p.clone();
+        blocked.as_object_mut().unwrap().remove("renderingMaskEdit");
+        assert!(handoff::preview_field(&blocked));
+        assert!(request("renderer", &blocked, true).is_none());
     }
 
     #[test]
