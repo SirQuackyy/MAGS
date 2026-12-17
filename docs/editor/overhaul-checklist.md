@@ -562,7 +562,7 @@ A fresh local merge then showed the exact non-collider lantern moving from (0°,
 
 Tools on iPhone now uses the same 66 destinations and 191 tool IDs. The workspace directory supplies role forms. A panel can suggest files by format, open the checkpoint preview, and prepare a contextual plan. Restricted tools remain restricted.
 
-The palette resolves 191 registered tool IDs and common terms such as graybox, lightmaps and foley. Favorite and recent tools reopen their original panels without dispatch. Only tool IDs persist. Tool-specific controls, manual actions and result handoffs still vary by destination.
+The palette resolves 191 registered tool IDs and common terms such as graybox, lightmaps and foley. Favorite and recent tools reopen their original panels without dispatch. Only tool IDs persist. Tool-specific controls, manual actions and result handoffs still vary by destination. The [per-tool integration audit](tool-integration-review.md) covers all 66 destinations and specifies a result preview and next action for each of the 191 tools. Native checks exercised the shared ability form, combat comparison and camera diagram. Per-tool execution and result acceptance remain open.
 
 - [x] Use Ctrl+K and Cmd+K to find and pin a tool. Restart, open its assigned panel, unpin and restart again. Confirm the recent item opens the same tool and that only tool IDs are persisted.
 - [x] Run the local mesh auditor without Codex from Forge. Match findings to the displayed GLB, switch between four tiers and clear the prior findings on selection change.
@@ -646,6 +646,8 @@ Material map inspection passed 12 native observations and compared five exact ch
 Reimport and sprite repair now capture the displayed receipt, Unity epoch, Forge visit and exact correction digest. Tests rejected a newer approval with the same bytes, changed destination, changed commit, replaced selection, reconnect and changed repair hash. Attached Unity correction remains a separate test.
 
 Asset Forge steps through reference PNG mip levels on the same RGBA or individual channel across A/B. The enlarged preview kept Stage visible at 740 points with a saved Scene beside it. The native replay preserved source hashes and unrelated staging. A separate regression replay verified tile repair, staged restart and import at original resolution. See pass100/forge-mip-cj/mip-result.json and pass100/forge-tile-cj.log.
+
+Audio Review now seeks silently from the waveform, carries the cue across A/B, and clamps it to both clips' duration. The native fixture verified ten steps and unchanged assets. An acoustic output check remains open. See pass100/audio-cue-cp/cues.json.
 
 The material preview shows its attached Editor's cached compiler messages beside the thumbnail. A live native test displayed the exact Metal compiler error of a broken fixture shader, refused a stale material hash and kept the scene and 339 source files unchanged. The platform and revision stay tied to the same attached Editor. See pass100/material-status-ck/interactive-first-message/verified.json.
 

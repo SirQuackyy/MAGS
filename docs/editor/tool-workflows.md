@@ -4,7 +4,7 @@
 
 Each fixed destination has a place in the editor and two suggested next destinations. Tool IDs have one primary home. An existing manual surface can also link to a tool from other contexts. Navigation does not submit a job, send a prompt, edit a project or grant a permission.
 
-The group is the proposed navigation label in Studio. The approved home is recorded separately to preserve the original mapping. The center view, Inspector and return flow below are design and acceptance targets. Some pages still render older controls. A checked inventory is not a completed tool redesign. The current schema digests are in [role-inventory.json](role-inventory.json).
+The group is the proposed navigation label in Studio. The approved home is recorded separately to preserve the original mapping. The center view, Inspector and return flow below are design and acceptance targets. Some pages still render older controls. A checked inventory is not a completed tool redesign. The current schema digests are in [role-inventory.json](role-inventory.json). The [integration audit](tool-integration-review.md) specifies a preview and next action for every registered tool.
 
 ## Shared interaction checklist
 

@@ -1,0 +1,696 @@
+# Every Studio tool and its result workflow
+
+MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12fe2d66bb5c5`.
+
+**191 registered tools · 66 stable destinations · eight roles.** The approved panel map, compiled MCP role grants and schemas, and desktop forms matched exactly. The catalog check sent only `tools/list` from a temporary project with disposable preferences. The MCP registration source matches the audited desktop revision. Details on groups, inputs and role grants are in [Studio tools and handoffs](tool-workflows.md) and [the compiled role inventory](role-inventory.json).
+
+## What the current desktop supports
+
+- Every registered ID has one searchable primary home. Open it from Tools or the palette and keep Scene visible. The shared Inspector edits typed inputs, validates the current payload, previews inputs, checks role and runtime requirements, and can add the reviewed payload to a draft. Opening a tool or inspecting a payload has no execution side effect. A workflow step keeps its own assigned role and ordering.
+- Source inspection found explicit result wiring in Materials, Texture Upscale, VFX, Store Kit and Music. Project and Asset Forge share file selection and media review. Review supports selected image, mesh and audio variants. Dedicated panels also have their own actions, including attached Scene and Game, Animator, Cutscenes, Lighting, Build, and Workspace. Their result paths and coverage are uneven. For example, selecting a generated material channel and selecting a compiler diagnostic lead to purpose-built views. The generic form can display a validated payload for an unrelated tool, but that payload is the input.
+- Native macOS GPUI fixtures checked the shared ability form, combat example and camera diagram. The form validated, attached its previewed inputs to a draft, and preserved text Undo/Redo. The combat and camera checks exercised interactive previews without a provider or connected Editor. Those checks are representative of the stated surfaces. The table below records the intended review and handoff for each command. It carries no per-tool execution pass.
+
+## Implementation order
+
+1. **Result context and navigation.** Retain one Scene and keep the relevant tool dock visible. Give each completed operation a source-bound selection containing the run, project identity, role, resolved revision, and output identity. Opening a result and returning from Review should retain the original tool, selection, draft, and keyboard focus. Use Project asset identity and existing Review contracts for files. A status, query or command with no content artifact gets its own typed report or receipt.
+2. **Artists and designers.** Share image, model, animation, waveform and interactive table viewers across their contexts. Start with equivalent inputs and one stable camera or cue for A/B. Add viewport ghosts for spatial draft results. Expose units, intended files, conflicts and Stage eligibility alongside controls. Keep thumbnail, audio, motion and shader compatibility evidence distinct.
+3. **Engineering and QA.** Add replay time ranges, compiler/source navigation, code/asset diffs, measurements tied to the run and target, and a clear stale state. Playtests, coverage, checkpoints and merge checks should open the exact saved run or SHA in context. A replay or retry uses explicit eligibility based on verified facts and the same request identity where supported.
+4. **Service, deployment and permissions.** Surface account requirements, role grants, toolchain state and independently verified receipts. Ask the existing policy and budget gates before any execution. Chat and Activity deep-link to the current job. No opening, filtering or comparing result data should enqueue another attempt.
+
+Acceptance for each row includes keyboard entry and return, correct disabled focus, source and revision validation, and accessible labels or text for the visual result. Use fixture input checks for the surface, attached Unity for eligible local writes, and distinct authenticated cloud and real-device evidence when a tool requires them. The matching approval must use the platform's existing gate for that result.
+
+## Review and handoff by destination
+
+The destination context comes from the approved workflow map. Each command row describes the result people should inspect and the next compatible action. Empty destinations have manual actions and destinations to link. The detailed acceptance stays open unless a verified checklist item covers it.
+
+
+### Projects
+
+#### home
+
+Start from recent project or saved draft. Keep recent scenes and resume point in view. Inspector covers project health and open work.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `game_context_snapshot` | Context snapshot with source links and freshness → resume a project or draft |
+
+#### backlog
+
+Start from idea or issue. Keep ordered work list and estimates in view. Inspector covers scope and readiness.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `backlog` | Issue list or proposed field diff with impacted milestones → Blueprint or Workflows |
+
+#### pitches
+
+Start from pitch or imported issue. Keep concept alternatives and notes in view. Inspector covers promote or keep as discussion.
+
+Manual or routing surface. Continue to `backlog`, `design-doc`.
+
+#### jam
+
+Start from time box or prototype. Keep scope board and playable milestones in view. Inspector covers time remaining and cuts.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `jam_status` | Time remaining, scope and milestone board → Backlog or Playtests |
+
+### World
+
+#### scene-dressing
+
+Start from scene selection or placement volume. Keep placement ghosts and occupancy map in view. Inspector covers density, seed and exclusions.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `dressing_apply` | Ghost placements with accepted/rejected counts → apply a reviewed set |
+| `dressing_plan` | Density overlay with exclusions and seed controls → Dressing Apply |
+| `dressing_probe` | Ground clearance and rejected placement reasons → Dressing Plan |
+| `prop_scatter` | Seeded transform ghosts with density and occupancy toggles → Dressing Review |
+
+#### levels
+
+Start from layout specification or seed. Keep playable grid, spawn points and route overlays in view. Inspector covers connectivity and build parameters.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `level_generate` | Walkable plan with spawn routes and regenerate-by-seed → blockout |
+| `unity_blockout` | Selectable primitive ghosts and footprint → Scene |
+| `unity_level_build` | Before/after generated geometry with route connectivity → scene review |
+| `unity_scene_graph` | Searchable hierarchy with stable object selection → Scene and Inspector |
+
+#### sketch-level
+
+Start from sketch or reference map. Keep editable silhouette and generated blockout in view. Inspector covers scale, grid, anchors and bounds.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `level_sketch` | Source overlay with scale and blockout comparison → Levels |
+
+#### terrain
+
+Start from height map, biome or terrain tile. Keep elevation, slope, layers and seams in view. Inspector covers resolution, seed and neighbors.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `terrain_build` | Split heightfield and terrain bounds with cut/fill overlay → Scene |
+| `terrain_generate` | Height, slope and biome layers with seed comparison → Terrain Build |
+
+#### lighting
+
+Start from light, material or time of day. Keep fixed-camera preset comparison in view. Inspector covers intensity, overrides, probes and bake cost.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `lighting_apply` | Lighting A/B at the same camera and exposure → Save scene |
+| `lighting_bake` | Bake coverage, lightmap thumbnails and size → Lighting Review |
+| `lighting_presets` | Preset cards under one locked scene camera → light draft |
+| `lighting_probes` | Probe positions, cells and validity overlays → Lighting Apply |
+| `lighting_snapshot` | Referenced fixtures and render-setting snapshot → compare with current |
+
+#### environment
+
+Start from weather state or world preset. Keep time strip, weather, water and sky preview in view. Inspector covers transitions, volume scope and reset.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `environment_build` | Selectable generated zones and placement changes → Scene |
+| `environment_live` | Current environment rendered with time and weather scrub → environment draft |
+| `environment_spec` | Zone and dependency map with missing resources → Environment Build |
+
+### Project
+
+#### forge
+
+Start from source asset, prompt or variant. Keep matched variant viewer and source browser in view. Inspector covers generator, topology, dependencies and budget.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `asset_library_fetch` | Licensed source card and imported-file manifest → stage variant |
+| `asset_library_search` | Filterable source cards with license and rights → fetch selected asset |
+| `blender_batch` | Submitted Blender inputs and per-output turntables → Stage or inspect failure |
+| `blender_queue_lock` | Lock owner, queue wait and expiry → Blender queue |
+| `extmodels_import` | Source-vs-import turntable, format and material loss → Stage |
+| `extmodels_search` | Orbit or listed image with license and attribution → import selected model |
+| `image_generate` | Zoomable image variants, channels and provenance → Stage |
+| `import_fix` | Importer value diff and reimport impact → Project Review |
+| `mesh_budget_and_rig_auditor` | Mesh budget, UV and joint-selection overlays → export or repair |
+| `model_from_image` | Reference next to orbitable result with scale and materials → model postprocess or Stage |
+| `model_postprocess` | Before/after mesh, topology counts and UV checker → Stage |
+| `style_bible_checker` | Reference palette or style rules beside flagged features → annotation or revision |
+| `texture_tileable` | Tile grid, seam overlay and channel selector → Stage texture |
+| `unity_create_asset` | Object/icon/type and target folder preview → explicit creation |
+| `unity_import_settings` | Importer property and platform diff on exact GUID → Apply |
+| `unity_import_unitypackage` | Package contents, target collisions and license → review import plan |
+| `unity_prefab_wire` | Prefab hierarchy, references and changed properties → prefab review |
+
+#### materials
+
+Start from texture set, shader or selected mesh. Keep lit object, channel and shader comparisons in view. Inspector covers inputs, renderer, memory and assignments.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `material_from_textures` | Linked texture channels and shader sphere with missing inputs → material draft |
+| `material_generate` | Comparable shader spheres, maps and provenance → Stage |
+| `material_library` | Filterable swatches by surface, license and render pipeline → material draft |
+| `shader_check` | Compiler messages by platform and source line → editor or shader preview |
+| `shader_create` | Source and render-pipeline validation with target path → stage shader |
+| `shader_preview` | Locked light, mesh and camera A/B, diagnostics when available → Stage |
+| `texture_upscale` | At-scale image zoom and channel/mip A/B → Stage |
+| `unity_create_material` | Swatch and exact texture/property bindings → staged Unity material |
+
+#### vfx
+
+Start from emitter or effect preset. Keep loop, filmstrip and slow scrub in view. Inspector covers spawn, timing and frame budget.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `vfx_build` | Looped effect with spawn/death bounds and dependency list → prefab review |
+| `vfx_presets` | Thumbnail or loop under a consistent exposure → VFX Preview |
+| `vfx_preview` | Playback, speed, reset and transparent background toggle → Stage |
+
+### Animation
+
+#### animator
+
+Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact sheet in view. Inspector covers retargeting, avatar and root motion.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `animation_contact_sheet_renderer` | Ordered frame tiles with time and root movement → inspect clip |
+| `animator_build` | State graph and renames, transition/condition diff → review controller |
+| `animator_inspect` | Controller and state inspector with reference paths → Animator draft |
+| `animator_spec` | Editable state graph with timing and edge conditions → Animator Build |
+| `auto_rig` | Rigged model with bone and weight overlays → validate or retarget |
+| `retarget` | Source/target rigs side by side and contact markers → clip review |
+| `rig_setup` | Rig constraint graph and before/after pose → stage rig |
+| `unity_create_animator` | New controller graph, target path and default state → Project Review |
+
+#### anim-2d
+
+Start from sprite or image sequence. Keep onion skin, atlas and animation preview in view. Inspector covers slice, pivot, frame rate and rig.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `rig2d_setup` | Poseable layered sprite and joint hierarchy → stage rig |
+| `sprite_frames_generate` | Frame scrubber with onion skin and source contact sheet → pack or review |
+| `sprite_tool` | Sheet crop/playback with reversible field edits → stage variants |
+| `spritesheet_import` | Source atlas with detected rectangles and pivots → stage import |
+| `spritesheet_pack` | Pack utilization and zoomable padded borders → compare atlas |
+| `unity_sprite_animation` | Loop, event markers and pivot overlay → stage clip |
+| `unity_sprite_slice` | Source image with pixel-snapped crop and pivots → review importer |
+
+#### cutscenes
+
+Start from shot, cue or selected clip. Keep shot monitor and synchronized tracks in view. Inspector covers camera, blend, voice, signal and timing.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `cutscene_build` | Sequenced timeline, missing media and target bindings → Timeline Review |
+| `cutscene_preview` | Timeline playback/scrub and camera cuts → apply selected cut |
+| `cutscene_script` | Shot list and editable timeline captions → Cutscene Build |
+| `lipsync_bake` | Phoneme-to-curve overlay with waveform and end time → review clip |
+| `lipsync_generate` | Waveform and phoneme timing comparison → Lipsync Map or Bake |
+| `lipsync_map` | Viseme match table with scrub and unmapped warnings → Bake |
+
+### Audio
+
+#### music
+
+Start from cue, stem or adaptive state. Keep synchronized mix, waveform and transition loop in view. Inspector covers tempo, layers, intensity and peaks.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `audio_batch_master` | Reference vs mastered waveform with common cue, loudness and peak info → Stage |
+| `audio_generate` | Waveform, cue, loop and generation provenance → compare takes |
+| `music_analyze` | Section and timing markers with measured signal levels → Music Fix |
+| `music_build` | Arrangement playback with sections and stems → Stage |
+| `music_fix` | Original vs repaired clip and timing/level diff → Stage |
+| `music_hooks` | Cue catalog with jump-to-play marker → Music Project |
+| `music_project` | Track list, arrangement timeline and source provenance → Music Build |
+
+#### surface-audio
+
+Start from surface material, trigger or emitter. Keep footstep mapping, impact audition and reverb zones in view. Inspector covers variation, attenuation and uncovered surfaces.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `reverb_zones_build` | Audition inside/outside zone, visualize trigger and attenuation → stage zone |
+| `sfx_generate` | Common-cue A/B waveform with variation selector → Stage |
+| `surface_audio_build` | Surface clips next to material and footstep bindings → review bindings |
+| `surface_audio_map` | Surface-to-clip matrix and cue within selected surface → Surface Audio Build |
+
+### Gameplay
+
+#### tweak
+
+Start from runtime object or eligible field. Keep live play preview with original values in view. Inspector covers temporary overrides and Keep or Discard.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `tweak_list` | Type-filtered current values on the selected target → Tweak Set |
+| `tweak_set` | Exact value/property diff and reset → Apply to attached Unity |
+
+#### feel-tuner
+
+Start from character movement profile. Keep jump arc and response curves in view. Inspector covers acceleration, timing and test values.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `feel_apply` | Before/after motion trace and input-to-response timing → Apply |
+| `feel_profile` | Response curves and recorded input trace → Feel Apply |
+
+#### physics-fx
+
+Start from mesh or character. Keep cloth, joints or fracture simulation in view. Inspector covers mass, collision layers and cost.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `cloth_setup` | Constraint pins and animation scrub → stage cloth |
+| `destructible_build` | Intact/fractured 3D toggle with collider and debris stats → stage prefab |
+| `fracture_mesh` | Selectable shards with counts and limits → Destructible Build |
+| `ragdoll_build` | Poseable collider and joint overlay with ranges → review prefab |
+
+#### vehicles
+
+Start from vehicle controller. Keep torque and speed charts with test track in view. Inspector covers gearing, handling and drive type.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `vehicle_apply` | Input-aligned handling traces and property diff → Apply |
+| `vehicle_profile` | Editable steering/braking curves with metrics → Vehicle Apply |
+| `vehicle_test_track` | Track layout and maneuver checkpoints → Playtest |
+
+#### cameras
+
+Start from camera rig or tracked subject. Keep framing, safe areas and live camera view in view. Inspector covers lens, follow target and damping.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `camera_rig` | Rig graph and framing with safe zones → Camera Preview |
+| `camera_rig_build` | Scene camera arrows, target binding and generated changes → review rig |
+| `camera_rig_live` | Attached camera framing with focus/source labels → camera draft |
+| `camera_rig_preview` | Camera motion and blend A/B with key times → Camera Build |
+
+#### enemy-ai
+
+Start from behavior tree or active agent. Keep state trace and scene overlays in view. Inspector covers conditions, transitions and diagnostics.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `ai_debug` | Live state/path overlay with playhead and event trace → AI Tree draft |
+| `ai_tree_build` | Tree diff by node and blackboard dependencies → stage behavior |
+| `ai_tree_check` | Tree validation, cycle and missing-binding selection → fix selected branch |
+
+### Design
+
+#### design-doc
+
+Start from selected section or symbol. Keep structured design document and references in view. Inspector covers linked systems and revision.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `gdd_and_symbol_indexer` | Clickable symbol index with build revision and unmatched links → project file or doc |
+| `gdd_sections` | Section reader and textual diff → Design Doc draft |
+
+#### knowledge
+
+Start from search term or project topic. Keep ranked passages and sources in view. Inspector covers origin, owner and memory scope.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `knowledge_remember` | Record draft, origin, scope and duplicates → commit note |
+| `knowledge_search` | Ranked results with provenance and preview → open source |
+| `memory_append` | Exact scoped text diff → save memory |
+
+#### narrative
+
+Start from dialogue file or line. Keep branch map with voiced line playback in view. Inspector covers speaker, localization and validation.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `dialogue_check` | Dialogue flags with exact line and branch → edit dialogue draft |
+| `dialogue_lines` | Branching script with line IDs and placeholder cues → voice or localization |
+| `voice_dub` | Source/dub audition with rights and locale → Stage |
+| `voice_dub_status` | Durable job status and existing artifacts → review returned dub |
+| `voice_lines_generate` | Voice take waveform and captions → Stage |
+| `voice_list` | Voice cards with language, provider and permitted samples → voice generation draft |
+
+#### progression
+
+Start from quest or milestone. Keep reachability and critical path in view. Inspector covers prerequisites and dead ends.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `progression_check` | Milestone curve, unlock gates and selected rule diagnostics → tune progression |
+
+#### ui-flow
+
+Start from screen or selected control. Keep navigation graph and resolution previews in view. Inspector covers state, bindings and safe areas.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `input_rebind_ui_create` | Focused UI prototype and key conflict highlights → review prefab |
+| `ui_flow` | State graph and runnable screen routes → review flow |
+| `ui_resolution_matrix_renderer` | Responsive screenshot matrix with size, mask and clipping overlays → inspect variant |
+| `ui_screen_generate` | Interactive layout at multiple sizes with source controls → stage UI |
+
+#### tutorial
+
+Start from mechanic or onboarding step. Keep interactive walkthrough and triggers in view. Inspector covers input hint, conditions and completion.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `tutorial_mechanics` | Playable flow or step cards keyed to mechanics and completion triggers → Playtest |
+
+#### balance
+
+Start from table, row or simulation seed. Keep distributions and before/after charts in view. Inspector covers inputs, tolerances and outliers.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `balance_simulate` | Distribution plot and scenario/seed comparisons → compare data draft |
+| `data_table` | Accessible table with schema, changed cells and references → stage reviewed table |
+
+#### items
+
+Start from item or loot group. Keep icon, inventory card and simulated drops in view. Inspector covers stats, rarity, recipe and references.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `items_build` | Prefab and definition diff with binding health → stage items |
+| `items_design` | Searchable item cards and acquisition table → Item Build |
+| `items_icons` | Icon sheet at target sizes with transparent background → Stage icons |
+| `loot_simulate` | Drop-rate distribution and sampled rank → tune loot draft |
+
+#### abilities
+
+Start from ability or existing set. Keep timing curve and effect preview in view. Inspector covers costs, cooldown and validation.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `ability_balance` | Scenario comparison and exact damage/TTK inputs → balance draft |
+| `ability_build` | Affected definitions and behavior preview, grounded in current files → stage build |
+| `ability_design` | Ability timing, costs and balance examples → Ability Build |
+
+#### difficulty
+
+Start from profile or selected playtest. Keep challenge curves and cohort comparison in view. Inspector covers fit range, seed and samples.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `difficulty_fit` | Observed-vs-fit chart and residuals → difficulty profile |
+| `difficulty_profile` | Curve, checkpoints and outliers → simulate profile |
+| `difficulty_simulate` | Comparative completion distributions and failed runs → revise profile |
+
+### Engineering
+
+#### code-health
+
+Start from diagnostic or changed file. Keep linked issue list and source excerpts in view. Inspector covers rule, severity and proposed fix.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `code_health` | File-linked code hotspots and baseline comparisons → inspect source |
+| `unity_compile` | Compiler messages by Editor and project with exact file/line → Console |
+| `unity_console` | Filterable live messages, stack traces and grouping → source file |
+| `unity_live_eval` | Code, target Editor, declared effects and explicit execution receipt → Console |
+
+#### architecture
+
+Start from assembly or dependency. Keep module graph and constraint violations in view. Inspector covers rule source, ownership and dependencies.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `architecture_check` | Rule violations in dependency graph with source links → inspect rule or code |
+| `architecture_rules` | Readable policy diff with scope and examples → check architecture |
+| `netcode_check` | Replication-risk findings with relevant source and authority role → source review |
+
+#### coverage
+
+Start from class, system or candidate SHA. Keep coverage map and missing cases in view. Inspector covers test generator inputs and evidence.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `coverage_gaps` | Unexercised assertions and failing paths linked to sources → draft tests |
+| `coverage_map` | Coverage by module and revision, with file view → Coverage Gaps |
+| `tests_generate` | Generated source diff and test discovery → tests review |
+| `unity_run_tests` | EditMode/PlayMode result tree with failing stack and XML provenance → Console |
+
+#### upgrades
+
+Start from package or save schema. Keep version and migration diff in view. Inspector covers compatibility, backup and rollback.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `save_migration_scaffold` | Schema change plan with fixture/rollback steps → stage migration |
+| `save_schema_snapshot` | Field-level schema snapshot and compatibility flags → migration draft |
+| `unity_package_add` | Resolved versions, dependency tree and manifest diff → review install |
+
+### Game
+
+#### playtests
+
+Start from scene, route or QA candidate. Keep final Game view, event ruler and replay in view. Inspector covers capture owner, device, seed and SHA.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `playtest_list` | Recent session cards with build, seed and results → resume matching playback |
+| `unity_input_record` | Input timeline, device and interval with release markers → replay recording |
+| `unity_input_replay` | Input overlay at timeline time and playback mismatch receipts → Playtest Review |
+| `unity_multiplayer_scene` | Scene authority and peer join state → open matched session |
+| `unity_play_mode` | Attached Game view and authoritative state indicator → Pause or Stop |
+| `unity_play_session` | Session timeline with source/target and game view → Playtest Review |
+| `unity_play_step` | Before/after frame with time/step receipt → resume or stop |
+
+#### heatmaps
+
+Start from run or gameplay cohort. Keep spatial overlay and event density in view. Inspector covers time range, filters and sample count.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `playtest_heatmap` | Selectable heat layer with thresholds, denominators and recorded bounds → inspect sampled run |
+
+#### golden
+
+Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `golden_accept` | Before/after baseline record and exact capture digest → accept baseline explicitly |
+| `golden_capture` | Captured frame with camera and build identity → Golden Compare |
+| `golden_compare` | Image flicker and thresholded delta with exact pixel coords → review baseline |
+| `unity_screenshot` | Current capture with source camera and freshness → save capture or compare |
+
+#### soak
+
+Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `soak_report` | Memory/frame trends and time-ranged incidents → Performance or crash review |
+
+#### crashes
+
+Start from crash or player log. Keep symbolized trace and reproduction steps in view. Inspector covers build identity, platform and evidence.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `crash_list` | Symbolicated stack, build identity and optional log excerpt → source navigation |
+
+#### performance
+
+Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `build_size_report` | Size treemap with asset attribution and target → Project browser |
+| `perf_audit` | Frame-budget timeline and source-linked findings → Perf Fix draft |
+| `perf_fix` | Code/importer diff and exact before/after measurement proposal → fixes review |
+| `perf_history` | Comparable runs with hardware, build and scene metadata → inspect run |
+| `perf_verify` | Candidate vs baseline metrics with threshold failures → performance review |
+| `unity_profiler_gate` | Profiler samples, thresholds and failing frames → inspect capture |
+
+#### accessibility
+
+Start from screen or gameplay task. Keep contrast, focus, input and readability checks in view. Inspector covers severity, affected control and alternatives.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `accessibility_audit` | Issue overlays by screen, focus order and severity → UI Flow |
+
+#### devices
+
+Start from connected test target. Keep device sessions, player logs and screenshots in view. Inspector covers platform, availability and installation state.
+
+Manual or routing surface. Continue to `playtests`, `crashes`.
+
+### Agent
+
+#### workflows
+
+Start from active feature. Keep task graph, runs and files in view. Inspector covers blocker and next eligible action.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `studio_job` | Ordered jobs, declared writes, capability and cost → Review existing run or draft submission |
+
+#### activity
+
+Start from run, role or receipt. Keep time-ordered events with artifacts in view. Inspector covers duration, route and retry reason.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `report_progress` | Timeline event plus role, scope and exact job → workflow step |
+| `studio_status` | State, last update, dependency-blocked jobs and result links → inspect workflow |
+
+#### blueprint
+
+Start from proposed feature. Keep target reference and dependency table in view. Inspector covers constraints, critique and plan decision.
+
+Manual or routing surface. Continue to `workflows`, `review`.
+
+#### chat
+
+Start from selected object or file. Keep conversation with referenced assets in view. Inspector covers pinned context, route and budget.
+
+Manual or routing surface. Continue to `blueprint`, `activity`.
+
+#### review
+
+Start from pending submission. Keep current and proposed results with verified files in view. Inspector covers checks, feedback, destination and decision.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `submit_for_review` | Changes, staged assets, QA and candidate SHA → explicit tier decision |
+
+#### agent-review
+
+Start from role, turn or proposal. Keep trace, tool calls and quality findings in view. Inspector covers permissions, evidence and disposition.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `agent_stats` | Role metrics with time range, job links and missing records → inspect run |
+
+### Workspace
+
+#### checkpoints
+
+Start from saved project revision. Keep change list and restore comparison in view. Inspector covers digest, exclusions and recovery copy.
+
+Manual or routing surface. Continue to `workspace`, `workflows`.
+
+#### workspace
+
+Start from branch, project or checkpoint. Keep history, file changes and reconciliation in view. Inspector covers lFS, devices, jobs and service receipts.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `scene_merge_status` | Conflict list with exact three sides and hashes → recovery review |
+| `shared_kit_install` | Kit contents, dependencies and writes → explicit install |
+| `shared_kits_list` | Kit cards with version, provider and entitlement → inspect kit |
+| `shared_library_import` | Source identity, file hashes and license → stage imported asset |
+| `shared_library_search` | Filterable shared asset cards with access status → import asset |
+| `workspace_projects` | Workspace targets with branch, host and identity → open project |
+
+### Build
+
+#### release
+
+Start from release candidate. Keep readiness by revision and target in view. Inspector covers required checks, exceptions and output.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `release_prepare` | Artifact/target plan and diffs with required checks → release review |
+| `release_status` | Artifact receipts, signing/build state and source commit → inspect existing release |
+
+#### ship
+
+Start from build profile or platform. Keep scene list, artifacts and build history in view. Inspector covers runner, modules, signing and explicit publish plan.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `publish_plan` | Target-specific checklist, artifact and credentials status → explicit release review |
+| `steam_achievements` | Achievement IDs, trigger conditions and change diff → stage metadata |
+
+#### store-kit
+
+Start from capture, clip or store target. Keep crop guides and storefront previews in view. Inspector covers dimensions, regions and export formats.
+
+Manual or routing surface. Continue to `licenses`, `release`.
+
+#### game-ci
+
+Start from pipeline or commit. Keep job graph and log excerpts in view. Inspector covers runner, trigger, cost and artifacts.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `game_ci_preview` | Workflow matrix, dependencies and exact generated file diff → stage CI configuration |
+
+#### licenses
+
+Start from dependency or asset set. Keep attribution and unresolved rights in view. Inspector covers source, usage scope and blockers.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `license_audit` | Asset/license/attribution table with source confidence → review unresolved entries |
+
+#### devlog
+
+Start from feature, release or date range. Keep draft with selected clips and changes in view. Inspector covers audience, redactions and export.
+
+Manual or routing surface. Continue to `store-kit`, `release`.
+
+#### localization
+
+Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `l10n_visual_qa` | Screenshot matrix with locale expansion and clipping flags → string/source inspector |
+| `localization_string_extractor` | String preview with source links, duplicates and omissions → review export |
+| `unity_localization_tables` | Locale/key diff and missing translations → stage Unity tables |
+
+### Settings
+
+#### usage
+
+Start from account, run or date range. Keep cost and token history in view. Inspector covers limits, alerts and remaining allowance.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `usage_report` | Filterable measured usage by source/currency with period → inspect job |
+
+#### settings
+
+Start from project or machine preference. Keep scoped settings and current layout in view. Inspector covers effective value, source and reset.
+
+Manual or routing surface. Continue to `usage`, `toolchain`.
+
+#### setup
+
+Start from selected project or starter kit. Keep readiness checks and proposed file list in view. Inspector covers pinned versions, permissions and missing steps.
+
+| Registered tool | Result preview and handoff to implement or verify |
+|---|---|
+| `doctor_quick` | Health and capabilities with isolated actionable diagnostics → open settings section |
+| `system_kits_list` | Supported kit versions, needs and sources → inspect kit |
+| `unity_setup_project` | Project creation plan with Unity version and output path → review creation |
+| `unity_starter_kit_install` | Starter kit manifest and detected target collisions → review install |
+| `unity_starter_scene` | Scene graph and estimated references before creation → inspect generated scene |
+| `unity_system_kit_hookup` | Proposed changes by package and affected asset → review hookup |
+
+#### toolchain
+
+Start from runtime or provider. Keep detected capabilities and compatibility in view. Inspector covers executable, version and private credential status.
+
+Manual or routing surface. Continue to `setup`, `settings`.
+
+### Tools
+
+#### tools
+
+Start from selection or search text. Keep grouped tool destinations in view. Inspector covers requirements, restrictions and favorites.
+
+Manual or routing surface. Continue to `forge`, `playtests`.
