@@ -225,7 +225,7 @@ impl Report {
     }
 
     pub(super) fn alert(&self) -> bool {
-        !matches!(self.counts, Some([1.., 0, 0, 0]))
+        !matches!(self.counts, Some([passed, 0, 0, 0]) if passed > 0)
     }
 
     fn candidate(&self) -> String {
@@ -239,7 +239,7 @@ impl Report {
 
     pub(super) fn description(&self) -> (&'static str, String, String) {
         let title = match self.counts {
-            Some([_, n @ 1.., _, _]) => format!("EditMode · {n} failed"),
+            Some([_, n, _, _]) if n > 0 => format!("EditMode · {n} failed"),
             Some([0, ..]) => "EditMode · no passes".into(),
             Some([_, 0, 0, 0]) => "EditMode".into(),
             Some(_) => "EditMode · incomplete".into(),
