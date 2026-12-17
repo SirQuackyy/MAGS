@@ -873,6 +873,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn opening_a_project_does_not_wait_for_or_publish_stale_checks() {
+        let (dir, s, id) = fixture().await;
+        let stale = s.merge_offer(&id).unwrap();
+        fs::write(dir.path().join("other.txt"), "new work").unwrap();
+        commit_all(dir.path(), "advance project").unwrap();
+        let before = s.db.tasks(&id).unwrap();
+        s.shutdown().await;
+        drop(s);
+        let (tx, _rx) = crate::events::channel();
+        let scoped = Studio::open_for_review(dir.path(), StudioConfig::default(), tx).unwrap();
+        assert!(scoped.background.lock().is_empty());
+        assert!(scoped.merge_offer(&id).is_err());
+        assert!(scoped.advanced_integration(&id).unwrap());
+        assert!(Studio::open_for_review(dir.path(),StudioConfig::default(),crate::events::channel().0).is_err());
+        drop(scoped);
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await.unwrap();
+        assert!(!s.background.lock().is_empty());
+        assert!(s.merge_offer(&id).is_err());
+        assert!(s.advanced_integration(&id).unwrap());
+        s.refresh_integrations().await;
+        let fresh = s.merge_offer(&id).unwrap();
+        assert_ne!(stale.base, fresh.base);
+        assert!(s.main_merge_commit(&id).is_none());
+        assert_eq!(s.db.tasks(&id).unwrap()[0].0.attempts, before[0].0.attempts);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn project_updates_are_checked_before_the_phone_can_approve() {
         let (dir, s, id) = fixture().await;
         let root = dir.path();

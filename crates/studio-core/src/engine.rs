@@ -206,13 +206,25 @@ impl Studio {
         cfg: StudioConfig,
         events: EventTx,
     ) -> Result<Arc<Self>> {
+        Self::open_mode(lease, cfg, events, true)
+    }
+
+    /// The operator requested one check. Keep the normal exclusive project
+    /// lease and evidence guards, without starting unrelated background work.
+    pub fn open_for_review(root: &Path, cfg: StudioConfig, events: EventTx) -> Result<Arc<Self>> {
+        let lease = ProjectLease::try_acquire(root)?
+            .context("Another MAGS engine owns this project")?;
+        Self::open_mode(lease, cfg, events, false)
+    }
+
+    fn open_mode(lease: ProjectLease, cfg: StudioConfig, events: EventTx, background: bool) -> Result<Arc<Self>> {
         let paths = ProjectPaths::new(&lease.paths.root);
         let root = lease.paths.root.clone();
         let db = Db::open(&paths.db_path())?;
-        db.meta_delete("service-drain-v2")?;
+        if background { db.meta_delete("service-drain-v2")?; }
         // Import an existing user's choice once. A later toggle on another
         // project must never start this checkout's queued work.
-        if crate::config::account_binding_path(&root).is_some_and(|p| p.is_file())
+        if background && crate::config::account_binding_path(&root).is_some_and(|p| p.is_file())
             && db.meta_get("account-auto-enabled")?.is_none() {
             db.meta_set("account-auto-enabled", if cfg.autopilot.enabled {"yes"} else {"no"})?;
         }
@@ -253,11 +265,14 @@ impl Studio {
         if crate::config::account_migration_held(&root) {
             studio.gate.pause_manual("Project migration in progress");
         }
+        if !background { return Ok(studio); }
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
         studio.recover_planning()?;
         studio.db.reconcile_retries()?;
-        studio.refresh_integrations().await;
+        // A stale merge can require a cold Unity import and both test suites.
+        // Let the integration poller do that work after account sync and the
+        // scheduler can start. merge_offer and merge_to_main always verify pins.
         studio.start_pollers();
         let owner=studio.paths.root.clone();
         tokio::task::spawn_blocking(move ||{
