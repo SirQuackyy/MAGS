@@ -522,6 +522,10 @@ namespace Studio.AgentBridge
                     throw new CliException("Editor session changed. Refresh before continuing.");
                 if (req.Command=="build_scene_order" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Scene order requires the attached desktop.");
+                if (req.Command=="editor_objects" &&
+                    ((string)req.Args["action"]=="selectGroup" || (string)req.Args["action"]=="editGroupLights") &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Group selection and editing require the attached desktop.");
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
                     (string)req.Args["op"]=="revert" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Inspector revert requires the attached desktop.");
