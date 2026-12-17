@@ -145,6 +145,11 @@ def replace_external(root, script, expected):
 
 
 def run(args, observe=None):
+    duplicate = getattr(args, "duplicate", False)
+    if duplicate:
+        from story_camera_duplicate import STEPS as steps, verify as validate
+    else:
+        steps, validate = STEPS, verify
     need(not args.output.exists() and not args.output.is_symlink(), "Use a fresh output path")
     sources = (args.approach, args.beacon, Path(__file__).parent / "storyboard/pier-lights.toml")
     need(all(p.is_file() and p.stat().st_size <= 16 * 1024 * 1024 for p in sources),
@@ -153,6 +158,9 @@ def run(args, observe=None):
     binary, out, root, script, env = prepare(args)
     for marker in MARKERS[1:]:
         (root / marker).touch(exist_ok=False)
+    if duplicate:
+        (root / ".mags-camera-duplicate").touch(exist_ok=False)
+        env["MAGS_CAMERA_DUPLICATE"] = "1"
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CAMERA_EXACT="1", MAGS_CHECK_DRAW="1")
     before = snapshot(root)
     expected = revision(script)
@@ -167,8 +175,8 @@ def run(args, observe=None):
                 need(time.monotonic() < end, "Exact camera replay timed out")
                 trace = rows(log)
                 need(revision(script) == expected, "Camera inputs unexpectedly wrote the source")
-                if not replaced and len(trace) >= STEPS.index("race") + 1:
-                    need([r["before"] for r in trace] == STEPS[:STEPS.index("race") + 1],
+                if not replaced and len(trace) >= steps.index("race") + 1:
+                    need([r["before"] for r in trace] == steps[:steps.index("race") + 1],
                          "Missed the external replacement window")
                     expected = replace_external(root, script, expected)
                     replaced = True
@@ -182,21 +190,26 @@ def run(args, observe=None):
                 app.wait(timeout=10)
 
     trace = rows(log, final=True)
-    verify(trace)
+    validate(trace)
     need(replaced and revision(script) == expected, "External edit lost or stale source not exercised")
     before[SCRIPT] = hashlib.sha256(expected[1]).hexdigest()
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before,
          "Unexpected changes to the disconnected project")
     need([revision(p) for p in sources] == originals, "Original fixture input changed")
     report = dict(scope="native disconnected GPUI", observations=len(trace), observedSaves=0,
-                  textInput="GPUI focused field", fieldUndo=True, imeHeld=True,
+                  textInput="GPUI focused field",
                   inactiveWindowSteps=[r["before"] for r in trace if not r["windowActive"]],
                   rejectedCollision=True, staleApplyRefused=True, externalSizeAndMtimePreserved=True,
-                  externalEditPreserved=True, exactKeyEdits=1, cameraUndoSteps=1,
+                  externalEditPreserved=True, cameraUndoSteps=1,
                   sourcesUnchanged=True, scriptSha256=before[SCRIPT])
+    if duplicate:
+        report.update(duplicatedKeys=1, sourceKeyPreserved=True, previewMatched=True, cancelledSecondCopy=True)
+    else:
+        report.update(fieldUndo=True, imeHeld=True, exactKeyEdits=1)
     with (out / "result.json").open("x") as result:
         print(json.dumps(report, indent=2), file=result)
-    print(f"Passed {len(trace)} exact camera observations, text Undo, one camera Undo and stale refusal")
+    action = "pose duplication" if duplicate else "text Undo"
+    print(f"Passed {len(trace)} exact camera observations, {action}, one camera Undo and stale refusal")
 
 
 if __name__ == "__main__":
@@ -204,4 +217,5 @@ if __name__ == "__main__":
     for name in ("approach", "beacon", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--duplicate", action="store_true", help="Preview and duplicate a pose without saving")
     run(parser.parse_args())
