@@ -26,6 +26,7 @@ pub(super) struct Components {
     stamp: Value,
     field: Option<field::Draft>,
     picker: ui::catalog::Picker,
+    reveal_slot: std::rc::Rc<std::cell::Cell<Option<u64>>>,
 }
 fn identity(state: &Value) -> Value {
     if state["componentInspector"] != 1
@@ -42,6 +43,7 @@ fn identity(state: &Value) -> Value {
 }
 impl Components {
     fn renew(&mut self) {
+        self.reveal_slot.set(None);
         self.token = Some(Arc::new(()));
     }
     fn accepts(&self, ticket: &Option<Arc<()>>) -> bool {
@@ -95,7 +97,11 @@ impl Components {
         self.confirm = None;
         self.renew();
         let Ok(state) = result else {
-            self.notice = "Change or read not confirmed. Refresh before trying again.".into();
+            self.notice = if args["op"] == "read" && args.get("expectedSlots").is_some() {
+                "The component list could not be verified. Refresh and search again.".into()
+            } else {
+                "Change or read not confirmed. Refresh before trying again.".into()
+            };
             self.data = Value::Null;
             self.catalog = Value::Null;
             return;
@@ -118,12 +124,18 @@ impl Components {
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
         if args["op"] == "catalog"
-            || (args["op"] == "read" && self.data["detail"]["key"] != args["key"])
+            || (args["op"] == "read"
+                && (self.data["detail"]["key"] != args["key"]
+                    || self.data["browse"].is_object()
+                    || args["browse"].is_object()))
         {
             self.scroll.scroll_to_top_of_item(1);
         }
         if args["op"] != "catalog" {
             self.data = state["inspector"].clone();
+            if args["op"] == "read" && args["focusSlot"] == self.data["focusSlot"] {
+                self.reveal_slot.set(args["focusSlot"].as_u64());
+            }
         }
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
@@ -229,8 +241,10 @@ impl StudioApp {
         } else if c.confirm.is_some() {
             return;
         }
-        if !matches!(q["op"].as_str(), Some("read" | "catalog" | "search"))
-            && e.state["playing"] != false
+        if !matches!(
+            q["op"].as_str(),
+            Some("read" | "catalog" | "search" | "findAttached")
+        ) && e.state["playing"] != false
         {
             c.notice = "Components are read-only in Play Mode.".into();
             return;
@@ -239,7 +253,7 @@ impl StudioApp {
             e.find_component_reference(q);
             return;
         }
-        if matches!(op.as_str(), "edit" | "search") {
+        if matches!(op.as_str(), "edit" | "search" | "findAttached") {
             self.edit_component_field(q, cx);
             return;
         }

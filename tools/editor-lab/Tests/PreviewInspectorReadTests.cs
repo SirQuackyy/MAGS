@@ -467,4 +467,86 @@ public sealed class PreviewInspectorReadTests
         row["referenceStatus"] = "external";
         Assert.That(Matches(from, "second"), Is.False);
     }
+
+    static JObject Search(string filter = "all", string query = "", int page = 0) =>
+        new JObject { ["browse"]=new JObject { ["filter"]=filter, ["query"]=query, ["page"]=page } };
+
+    [Test]
+    public void AttachedSearchScansAllPagesAndRevealsOnlyTheReviewedDisabledTwin()
+    {
+        var boxes = Enumerable.Range(0, 18).Select(_ => go.AddComponent<BoxCollider>()).ToArray();
+        boxes[0].enabled = boxes[14].enabled = false;
+        boxes[6].hideFlags = HideFlags.HideInInspector;
+        var undo = Undo.GetCurrentGroup();
+        var before = Read();
+        JObject Browse(JObject options) => (JObject)Call("Read", go, options);
+        Assert.That((int)before["slotSummary"]["disabled"], Is.EqualTo(2));
+        Assert.That((int)before["slotSummary"]["missing"], Is.Zero);
+        Assert.That(before["browse"], Is.Null);
+        var filtered = Browse(Search("disabled"));
+        Assert.That((string)filtered["signature"], Is.EqualTo((string)before["signature"]));
+        var off = filtered["browse"]["items"].ToArray();
+        CollectionAssert.AreEqual(new[] { 2, 16 }, off.Select(i => (int)i["slot"]).ToArray());
+        Assert.That((string)off[1]["key"], Is.EqualTo(Key(boxes[14])));
+        var typed = Browse(Search(query: "unityengine.boxcollider", page: 2))["browse"];
+        Assert.That((int)typed["pages"], Is.EqualTo(3));
+        Assert.That((int)typed["count"], Is.EqualTo(18));
+        Assert.That(typed["items"].Count(), Is.EqualTo(2));
+        Assert.That((int)typed["items"][0]["slot"], Is.EqualTo(18));
+        var hidden = Browse(Search(query: "#8"))["browse"]["items"].Single();
+        Assert.That((bool)hidden["hidden"], Is.True);
+        Assert.That((string)hidden["key"], Is.Empty);
+        Assert.That((int)Browse(Search(query: "Box Collider"))["browse"]["count"], Is.EqualTo(18));
+        Assert.That((int)Browse(Search(query: "not-on-object"))["browse"]["count"], Is.Zero);
+
+        var open = new JObject {
+            ["page"]=1, ["key"]=off[1]["key"], ["focusSlot"]=16, ["expectedSlots"]=filtered["signature"]
+        };
+        var selected = Browse(open);
+        Assert.That((int)selected["focusSlot"], Is.EqualTo(16));
+        Assert.That((string)selected["detail"]["key"], Is.EqualTo(Key(boxes[14])));
+        Assert.That((bool)selected["components"][7]["enabled"], Is.False);
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        Assert.That(boxes[14].enabled, Is.False);
+        open["key"] = Key(boxes[13]);
+        Refused(() => Browse(open));
+        open["key"] = Key(boxes[14]);
+        open["page"] = 0;
+        Refused(() => Browse(open));
+        open["page"] = 1;
+        boxes[0].enabled = true;
+        Refused(() => Browse(open));
+        Refused(() => Browse(Search("all", "", 3)));
+        Refused(() => Browse(Search("remove")));
+        Refused(() => Browse(Search(query: new string('x', 97))));
+    }
+
+    [Test]
+    public void MissingScriptOnAnotherPageHasAReadOnlyLocationAndNoMutationIdentity()
+    {
+        // Model Unity's null slot without breaking a script in an imported project.
+        var slots = new Component[] { go.transform }.Concat(
+            Enumerable.Range(0, 7).Select(_ => (Component)go.AddComponent<BoxCollider>()))
+            .Concat(new Component[] { null }).ToArray();
+        JObject ReadFixture(JObject options) => (JObject)Call("ReadSlots", go, slots, options);
+        var index = ReadFixture(Search("missing"));
+        Assert.That((int)index["slotSummary"]["missing"], Is.EqualTo(1));
+        Assert.That(index["components"].Any(i => (bool)i["missing"]), Is.False);
+        var missing = index["browse"]["items"].Single();
+        Assert.That((int)missing["slot"], Is.EqualTo(9));
+        Assert.That((string)missing["key"], Is.Empty);
+        var open = new JObject { ["focusSlot"]=9, ["page"]=1, ["expectedSlots"]=index["signature"] };
+        var page = ReadFixture(open);
+        Assert.That((int)page["focusSlot"], Is.EqualTo(9));
+        Assert.That(page["detail"], Is.Null);
+        var row = page["components"].Single();
+        Assert.That((bool)row["missing"], Is.True);
+        Assert.That((bool)row["removable"], Is.False);
+        Assert.That((bool)row["toggleable"], Is.False);
+        open["key"] = row["key"];
+        Refused(() => ReadFixture(open));
+        open.Remove("key");
+        slots[8] = go.AddComponent<BoxCollider>();
+        Refused(() => ReadFixture(open));
+    }
 }

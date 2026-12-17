@@ -6,6 +6,7 @@ use crate::app::editor::shell::{label, row};
 use crate::app::perf::tip;
 use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELECTED, TEXT, WARN};
 use gpui::{Div, FontWeight, Stateful};
+mod attached;
 pub(super) mod catalog;
 mod properties;
 
@@ -218,6 +219,15 @@ impl StudioApp {
                 json!({"op":"unity"}),
                 cx,
             ));
+        } else if panel.data["browse"].is_object() && panel.catalog.is_null() {
+            title = title.child(cards.control(
+                "attached-close",
+                0,
+                "Close",
+                "Return to the component list",
+                json!({"op":"read","page":panel.data["page"]}),
+                cx,
+            ));
         } else if panel.confirm.is_none() && panel.catalog.is_null() && panel.token.is_some() {
             let page = panel.data["page"].as_u64().unwrap_or_default();
             let mut request = json!({"op":"read","page":page});
@@ -266,6 +276,12 @@ impl StudioApp {
         let Some(rows) = data["components"].as_array() else {
             return body;
         };
+        if data["slotSummary"].is_object() {
+            body = body.child(cards.attached_tools(cx));
+            if data["browse"].is_object() {
+                return body.child(cards.attached_matches(cx));
+            }
+        }
         let page = data["page"].as_u64().unwrap_or(0);
         if let Some(pager) = cards.pages(
             data,
@@ -392,6 +408,8 @@ impl Cards<'_> {
         let key = text(item, "key");
         let slot = slot_number(&self.app.editor.components.data, index);
         let missing = item["missing"] == true;
+        let focused =
+            slot.is_some() && slot == self.app.editor.components.data["focusSlot"].as_u64();
         let passive = !can_expand(item);
         let expanded = has_detail(item, detail);
         let name = match text(item, "name") {
@@ -405,7 +423,13 @@ impl Cards<'_> {
             .bg(rgb(PANEL))
             .rounded_md()
             .border_1()
-            .border_color(rgb(if expanded { 0x476797 } else { BORDER }));
+            .border_color(rgb(if focused {
+                ACCENT
+            } else if expanded {
+                0x476797
+            } else {
+                BORDER
+            }));
         let mut head = row()
             .px_1()
             .h(px(29.))
@@ -480,7 +504,17 @@ impl Cards<'_> {
                     .when(enabled, |d| d.bg(rgb(0x2858c9))),
                 );
             } else {
-                head = head.child(label(caption).px_1());
+                let hint = if item["toggleable"] == true {
+                    "Expand this component to review its enable control."
+                } else {
+                    "This component cannot be toggled from MAGS."
+                };
+                head = head.child(
+                    label(caption)
+                        .id(("component-state", index))
+                        .px_1()
+                        .tooltip(tip(hint)),
+                );
             }
         }
         if expanded && item["removable"] == true && slot.is_some() {
@@ -496,6 +530,9 @@ impl Cards<'_> {
                 .flex_none()
                 .text_color(rgb(ERR)),
             );
+        }
+        if let Some(slot) = slot.filter(|_| focused) {
+            head = self.reveal_attached(head, slot, cx);
         }
         card = card.child(head);
         if passive {
