@@ -1034,7 +1034,7 @@ impl Editor {
         let was_paused = self.state["paused"] == true;
         match update {
             Reply::Connected(peer) => {
-                self.journal.connected();
+                self.journal.connected(now());
                 self.version = peer.version.clone();
                 self.peer = Some(peer);
                 self.message = "Loading hierarchy…".into();
@@ -1345,6 +1345,9 @@ impl Editor {
                 }
             }
         }
+        if self.connected {
+            self.observe_play_origin(now());
+        }
         if self.state["playing"] == true && was_stopped {
             self.journal.clear_context();
         }
@@ -1559,10 +1562,8 @@ impl StudioApp {
     }
     fn editor_tick(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
-        let root = e
-            .lab
-            .clone()
-            .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()));
+        let studio = self.backend.studio();
+        let root = e.lab.clone().or_else(|| studio.as_ref().map(|s| s.paths.root.clone()));
         let visible = !e.legacy && root.is_some();
         self.tick_storyboard(
             visible && self.tab == Tab::Cutscenes && !self.palette_open,
@@ -1570,7 +1571,9 @@ impl StudioApp {
         );
         if visible && self.tab==Tab::Forge { self.observe_forge(cx); }
         let e = &mut self.editor;
-        let reset = e
+        // A hidden editor can retain a journal even after releasing its link.
+        let owner_changed = !e.journal.belongs_to(e.lab.as_deref(), studio.as_ref());
+        let reset = owner_changed || e
             .link
             .as_ref()
             .is_some_and(|l| Some(&l.root) != root.as_ref())
@@ -1581,7 +1584,7 @@ impl StudioApp {
             e.project.clear(cx);
             e.project.close_preview(cx);
             let mut next = Editor::new();
-            if e.link
+            if !owner_changed && e.link
                 .as_ref()
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
             {
@@ -1675,6 +1678,7 @@ impl StudioApp {
             let keys = e.keys.clone();
             let activity = e.activity.clone();
             let preview_size = e.preview_size;
+            e.journal.bind_project(&root, studio.as_ref().filter(|_| e.lab.is_none()));
             e.link = Some(Connection {
                 root: root.clone(),
                 send,
@@ -1697,7 +1701,7 @@ impl StudioApp {
             e.refresh_project(cx);
             e.message = "Connecting to Unity…".into();
             let backend = Arc::downgrade(&self.backend);
-            let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
+            let owner = studio.as_ref().map(Arc::downgrade);
             let lab = e.lab.clone();
             let scene_focus = e.scene_focus.clone();
             let history = e.diagnostics.history.clone();

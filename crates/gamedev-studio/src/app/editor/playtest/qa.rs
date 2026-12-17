@@ -113,7 +113,8 @@ impl Editor {
     pub(in crate::app::editor) fn check_play_origin(&mut self) {
         // A game can visit another scene and come back before Stop. Matching
         // only the endpoints would associate those inputs with the wrong scene.
-        let Some(run) = self.journal.qa.playing.as_ref() else {
+        let qa = &self.journal.qa;
+        let Some(run) = qa.playing.as_ref().or(qa.stopped.as_ref()) else {
             return;
         };
         if self

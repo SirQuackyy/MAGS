@@ -4,6 +4,9 @@ use super::*;
 use shell::{col, label, row};
 use std::collections::VecDeque;
 pub(super) mod evidence;
+mod ownership;
+use ownership::{HistoryToken, JournalOwner};
+use studio_core::engine::Studio;
 pub(super) mod qa;
 use evidence::Frames;
 
@@ -68,6 +71,8 @@ impl Event {
 
 #[derive(Default)]
 pub(super) struct Journal {
+    project: Option<JournalOwner<Studio>>,
+    identity: HistoryToken,
     start: Option<Instant>,
     entries: VecDeque<(u64, Duration, Event, Frames)>,
     frames: evidence::Work,
@@ -81,6 +86,22 @@ pub(super) struct Journal {
 }
 
 impl Journal {
+    pub(super) fn bind_project(&mut self, root: &std::path::Path, owner: Option<&Arc<Studio>>) {
+        self.project = Some(JournalOwner::new(root, owner));
+    }
+
+    pub(super) fn belongs_to(&self, lab: Option<&std::path::Path>, owner: Option<&Arc<Studio>>) -> bool {
+        // The lab path, when present, is the sole source of this editor link.
+        let project = owner.filter(|_| lab.is_none()).map(|s| (s.paths.root.as_path(), s));
+        self.project.as_ref().map_or_else(|| self.entries.is_empty(), |scope| {
+            scope.matches(lab, project)
+        })
+    }
+
+    fn owns_event(&self, history: &HistoryToken, id: u64) -> bool {
+        self.identity.matches(history) && self.entries.iter().any(|r| r.0 == id)
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn has_detail(&self) -> bool {
         self.selected.is_some()
@@ -161,6 +182,9 @@ impl Journal {
         } else {
             (i + 1).min(self.entries.len() - 1)
         };
+        if next != i {
+            self.enlarged = None;
+        }
         self.selected = Some(self.entries[next].0);
     }
 
@@ -262,6 +286,7 @@ impl Journal {
                     .bg(rgb(0xffffff)),
             );
         }
+        let history = self.identity.clone();
         let track = track.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |app, ev: &gpui::MouseDownEvent, w, cx| {
@@ -272,7 +297,7 @@ impl Journal {
                 }
                 let fraction = f32::from(ev.position.x - b.origin.x) / width;
                 if let Some(id) = Self::closest(&marks, fraction) {
-                    app.inspect_play_event(id, false, w, cx);
+                    app.inspect_play_event(&history, id, false, w, cx);
                     cx.stop_propagation();
                 }
             }),
@@ -287,6 +312,7 @@ impl Journal {
             .child(track)
             .child(label(stamp(self.entries.front().unwrap().1)))
             .when_some(latest, |d, id| {
+                let history = self.identity.clone();
                 d.child(
                     div()
                         .id("playtest-unconfirmed")
@@ -294,16 +320,17 @@ impl Journal {
                         .cursor_pointer()
                         .child(format!("Check {alerts}"))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            app.inspect_play_event(id, false, w, cx)
+                            app.inspect_play_event(&history, id, false, w, cx);
                         })),
                 )
             })
     }
 
-    pub(super) fn panel(&self, cx: &mut Context<StudioApp>) -> gpui::Div {
+    pub(super) fn panel(&self, editor: &Editor, cx: &mut Context<StudioApp>) -> gpui::Div {
         let mut list = col().id("playtest-log").overflow_y_scroll().flex_1().p_1();
         for (id, elapsed, event, _) in &self.entries {
             let key = *id;
+            let history = self.identity.clone();
             let selected = self.selected == Some(key);
             let (source, action, detail) = event.description();
             let t = elapsed.as_secs();
@@ -330,7 +357,7 @@ impl Journal {
                     d.child(label(detail).truncate())
                 })
                 .on_click(cx.listener(move |app, _, w, cx| {
-                    app.inspect_play_event(key, true, w, cx);
+                    app.inspect_play_event(&history, key, true, w, cx);
                 }));
             #[cfg(debug_assertions)]
             let item = match key {
@@ -348,15 +375,19 @@ impl Journal {
         }
         let selected = self.entries.iter().find(|e| Some(e.0) == self.selected);
         let info = selected
-            .map(|(_, elapsed, event, _)| {
+            .map(|(id, elapsed, event, frames)| {
                 let (source, action, detail) = event.description();
                 let hint = match event {
                     Event::Reply(_, false, _) => "Check Unity before retrying",
                     Event::Capture(_) | Event::Input(..) => "Observed locally",
                     _ => source,
                 };
+                let source = match event {
+                    Event::Qa(_) => "Recorded QA",
+                    _ => frames.label(editor),
+                };
                 format!(
-                    "{}.{:03}s   {action} · {detail}   ·   {hint}",
+                    "{source} · #{id}   {}.{:03}s   {action} · {detail}   ·   {hint}",
                     elapsed.as_secs(),
                     elapsed.subsec_millis()
                 )
@@ -375,13 +406,14 @@ impl Journal {
                         ))).child(label(format!("Git {}", head.chars().take(10).collect::<String>()))))
                 })
                 .when_some(selected.and_then(|r| self.counterpart(r.0).map(|other| (r.0, other))), |row, (from, (to, title))| {
+                    let history = self.identity.clone();
                     let link = div().id("playtest-qa-link").flex_none().px_2().cursor_pointer()
                         .text_color(rgb(0x9dbaff)).hover(|d| d.bg(rgb(0x374154))).child(title)
                         .tooltip(crate::app::perf::tip("Same Git revision at Play, Stop and both EditMode checks. The selected event provides context. No replay or cause is inferred.".to_owned()))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             let j = &app.editor.journal;
                             if j.selected == Some(from) && j.counterpart(from).is_some_and(|r| r.0 == to) {
-                                app.inspect_play_event(to, false, w, cx);
+                                app.inspect_play_event(&history, to, false, w, cx);
                             }
                         }));
                     #[cfg(debug_assertions)]
@@ -397,7 +429,7 @@ impl Journal {
                 .child(list)
                 .when_some(selected, |d, (id, _, event, frames)| match event {
                     Event::Qa(report) => d.child(report.panel()),
-                    _ => d.child(frames.panel(*id, self.enlarged, cx)),
+                    _ => d.child(frames.panel(&self.identity, *id, self.enlarged, cx)),
                 }),
         )
     }
@@ -406,21 +438,32 @@ impl Journal {
 impl StudioApp {
     fn inspect_play_event(
         &mut self,
+        history: &HistoryToken,
         id: u64,
         toggle: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let e = &self.editor;
+        if !e.journal.owns_event(history, id)
+            || !e.journal.belongs_to(e.lab.as_deref(), self.backend.studio().as_ref())
+            || !self.editor_visible() || !self.editor_unobstructed()
+            || e.mode != Mode::Playtest || e.journal.browsing || e.maximized
+        {
+            return false;
+        }
         self.editor.release();
         let j = &mut self.editor.journal;
-        if !j.entries.iter().any(|row| row.0 == id) {
-            return;
+        // Releasing captured keys can append a row and evict the oldest event.
+        if !j.owns_event(history, id) {
+            return false;
         }
         j.selected = (!(toggle && j.selected == Some(id))).then_some(id);
         j.enlarged = None;
         self.editor.panel = Panel::Game;
         w.focus(&self.pane_focus(w), cx);
         cx.notify();
+        true
     }
 }
 

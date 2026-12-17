@@ -18,6 +18,7 @@ type Images = [Option<Arc<RenderImage>>; 2];
 #[derive(Default)]
 pub(super) struct Work {
     session: u64,
+    boundary: ownership::Boundary,
     active: Option<Arc<()>>,
     // Only finished thumbnails can have atlas entries. The tick drains
     // these before dispatching any more resize work, even when hidden.
@@ -27,6 +28,7 @@ pub(super) struct Work {
 #[derive(Default)]
 pub(super) struct Frames {
     session: u64,
+    generation: u64,
     observed: u64,
     slots: [Slot; 2], // final Game, Scene camera
 }
@@ -85,6 +87,13 @@ impl Slot {
 
 impl Frames {
     fn observe(e: &Editor, at: u64, room: bool) -> Self {
+        let slot = |frame: &Picture, held: bool| {
+            if !e.journal.frames.boundary.accepts(frame.capture) {
+                Slot::missing("Earlier view")
+            } else {
+                Slot::at(frame, at, held, room)
+            }
+        };
         let game = if !e.connected {
             Slot::missing("Unity offline")
         } else if e.state["playing"] != true {
@@ -92,7 +101,7 @@ impl Frames {
         } else if e.link.as_ref().is_none_or(|l| l.game.is_closed()) {
             Slot::missing("No Game stream")
         } else if let Some(frame) = e.game_status(at).frame {
-            Slot::at(frame, at, e.state["paused"] == true, room)
+            slot(frame, e.state["paused"] == true)
         } else {
             Slot::missing("No final frame")
         };
@@ -106,12 +115,13 @@ impl Frames {
             e.preview_gate.accepts(p.capture)
                 && e.game.as_ref().is_none_or(|g| g.stream <= p.stream)
         }) {
-            Slot::at(frame, at, false, room)
+            slot(frame, false)
         } else {
             Slot::missing("No camera frame")
         };
         Self {
             session: e.journal.frames.session,
+            generation: e.journal.frames.boundary.generation,
             observed: at,
             slots: [game, scene],
         }
@@ -178,6 +188,17 @@ fn thumbnail(image: &RenderImage) -> Option<Arc<RenderImage>> {
 }
 
 impl Editor {
+    // Process every authoritative state transition. A scene can change and
+    // return without any input or Play command in between.
+    pub(in crate::app::editor) fn observe_play_origin(&mut self, at: u64) {
+        self.check_play_origin();
+        self.journal.frames.boundary.observe(
+            self.state["activeScene"].as_str(),
+            self.state["playing"].as_bool(),
+            at,
+        );
+    }
+
     pub(in crate::app::editor) fn record_play(&mut self, event: Event) {
         self.check_play_origin();
         let room = self.journal.room();
@@ -191,8 +212,9 @@ impl Editor {
 }
 
 impl Journal {
-    pub(in crate::app::editor) fn connected(&mut self) {
+    pub(in crate::app::editor) fn connected(&mut self, at: u64) {
         self.frames.session += 1;
+        self.frames.boundary.reset(at);
     }
 
     fn room(&self) -> bool {
@@ -257,8 +279,25 @@ impl Journal {
 }
 
 impl Frames {
+    pub(super) fn label(&self, e: &Editor) -> &'static str {
+        if self.session != e.journal.frames.session {
+            "Recorded · prior connection"
+        } else if !e.connected {
+            "Recorded · Unity offline"
+        } else if self.generation != e.journal.frames.boundary.generation {
+            "Recorded · earlier view"
+        } else if self.slots[0].stamp.is_some() && e.link.as_ref().is_none_or(|l| l.game.is_closed()) {
+            "Recorded · Game lost"
+        } else if self.slots[1].stamp.is_some() && e.link.as_ref().is_none_or(|l| l.frames.is_closed()) {
+            "Recorded · camera lost"
+        } else {
+            "Recorded"
+        }
+    }
+
     pub(super) fn panel(
         &self,
+        history: &HistoryToken,
         id: u64,
         enlarged: Option<usize>,
         cx: &mut Context<StudioApp>,
@@ -279,7 +318,7 @@ impl Frames {
                 "Scene camera"
             };
             let mut title = source.to_owned();
-            let mut tip = format!("Event #{id} · {source} · connection {}", self.session);
+            let mut tip = format!("Recorded event #{id} · {source} · connection {} · in memory", self.session);
             let mut subtitle = "Unavailable".to_owned();
             if let Some(stamp) = &slot.stamp {
                 let age = self.observed - stamp.capture;
@@ -291,7 +330,7 @@ impl Frames {
                     ""
                 };
                 title = format!("{source} #{}", stamp.seq);
-                subtitle = format!("{age} ms old{qualifier}");
+                subtitle = format!("{age} ms before{qualifier}");
                 tip.push_str(&format!(
                     " · stream {} · frame #{} · captured {} ms UTC · {age} ms before event",
                     stamp.stream, stamp.seq, stamp.capture
@@ -327,6 +366,7 @@ impl Frames {
             } else {
                 " · Click to enlarge"
             });
+            let history = history.clone();
             let observed = self.observed;
             cards = cards.child(
                 col()
@@ -350,7 +390,9 @@ impl Frames {
                         {
                             return;
                         }
-                        app.inspect_play_event(id, false, w, cx);
+                        if !app.inspect_play_event(&history, id, false, w, cx) {
+                            return;
+                        }
                         let journal = &mut app.editor.journal;
                         if journal.selected == Some(id) {
                             journal.enlarged = (enlarged != Some(side)).then_some(side);

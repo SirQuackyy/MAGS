@@ -180,6 +180,7 @@ async fn run(
             let window = s.editor.windows.main?;
             let e = &mut s.editor;
             e.journal = examples(&root, &expected, &prior);
+            e.journal.bind_project(&root, None);
             e.mode = Mode::Playtest;
             e.maximized = false;
             e.message = "Offline QA fixture · simulated EditMode receipts".into();
