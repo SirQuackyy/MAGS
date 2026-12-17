@@ -208,7 +208,7 @@ public sealed class TimelineOwnershipTests
     [TestCase("unbound director")]
     [TestCase("director points elsewhere")]
     [TestCase("case alias")]
-    [TestCase("extra director")]
+    [TestCase("shared timeline")]
     [TestCase("no receiver")]
     [TestCase("extra receiver")]
     [TestCase("no rig")]
@@ -250,7 +250,14 @@ public sealed class TimelineOwnershipTests
                 : problem == "unbound director" ? null : timeline;
             AddDirector(root, binding);
         }
-        if (problem == "extra director") AddDirector(root, timeline);
+        // Unity only permits one PlayableDirector per GameObject. A second
+        // object may share the same asset, even when the object is inactive.
+        if (problem == "shared timeline")
+        {
+            var other = Node("Shared director");
+            AddDirector(other, timeline);
+            other.SetActive(false);
+        }
         if (problem != "no receiver") root.AddComponent<SignalReceiver>();
         if (problem == "extra receiver") root.AddComponent<SignalReceiver>();
         if (problem != "no rig") Node("Cameras", problem == "nested rig" ? Node("Container", root) : root);

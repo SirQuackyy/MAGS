@@ -221,6 +221,12 @@ namespace Studio.AgentBridge
                 directors[0].playableAsset != asset || root.GetComponents<SignalReceiver>().Length != 1 ||
                 root.transform.Find(CamerasName) == null)
                 throw new CliException("The named root and Timeline do not match a generated rig. Restore the original director or use another cutscene name.");
+            // A director can also live on a different, inactive root or
+            // in another loaded scene. Replacing its shared asset would break it.
+            if (Resources.FindObjectsOfTypeAll<PlayableDirector>().Any(other =>
+                    other && other != directors[0] && other.gameObject.scene.IsValid() &&
+                    other.gameObject.scene.isLoaded && other.playableAsset == asset))
+                throw new CliException("Another loaded director uses this Timeline. Give the cutscene its own asset before rebuilding.");
             return root;
         }
 

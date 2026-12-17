@@ -77,7 +77,7 @@ impl Transport {
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(f);
         let enabled = !draft.stale;
-        let mut control = |slot: usize, text: String, color, action: Act, active: bool| {
+        let control = |slot: usize, text: String, color, action: Act, active: bool| {
             let revision = c.revision.clone();
             button(("key-command", slot), text, color)
                 .relative()
