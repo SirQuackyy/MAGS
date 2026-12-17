@@ -72,7 +72,9 @@ def damage_archived_result(root, log, merged_id):
     (root / ".git/mags-copy-damaged").touch(exist_ok=False)
 
 
-def run(desktop, out, recovery=None, paired=False, resolve=None, archive=False):
+def run(desktop, out, recovery=None, paired=False, resolve=None, archive=False, pending=False):
+    require(not pending or (not archive and resolve in ("ours", "theirs", "merge")),
+            "Use --pending with a single supported stage and a fresh lab")
     require(not archive or resolve == "merge", "Use --archive only with --resolve merge")
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
@@ -268,6 +270,9 @@ def run(desktop, out, recovery=None, paired=False, resolve=None, archive=False):
         if resolve == "merge":
             require(git("cat-file", "blob", merged_id) == MERGED, "Published text differs from reviewed document")
         verify_resolution(resolve, root, folders, rows, stages, before, after, merged_id, archive)
+        if pending:
+            from workspace_pending import replay
+            replay(desktop, out, root, env, folders[0].name)
         return
     if recovery:
         verify_recovery(recovery, root, folders, rows, stages, before)
@@ -552,9 +557,13 @@ if __name__ == "__main__":
     parser.add_argument("--resolve", choices=["ours", "theirs", "stale", "reopen", "merge"],
                         help="Review, cancel, recheck and explicitly stage one matching text document")
     parser.add_argument("--archive", action="store_true", help="After --resolve merge, inspect and damage the saved result")
+    parser.add_argument("--pending", action="store_true",
+                        help="Inspect installed, prepared and invalid journal fixtures from a new reviewed stage")
     args = parser.parse_args()
+    if args.pending and (args.archive or args.resolve not in ("ours", "theirs", "merge")):
+        parser.error("--pending requires --resolve ours, theirs or merge without --archive")
     if args.archive and args.resolve != "merge":
         parser.error("--archive requires --resolve merge")
     if sum(map(bool, [args.pair, args.recovery, args.resolve])) > 1:
         parser.error("Each scenario needs a fresh output folder")
-    run(args.desktop, args.out, args.recovery, args.pair, args.resolve, args.archive)
+    run(args.desktop, args.out, args.recovery, args.pair, args.resolve, args.archive, args.pending)

@@ -519,13 +519,13 @@ impl StudioApp {
         if let Some(proof) = &data.interruption_proof {
             panel = panel.child(self.interruption_card(proof, cx));
         } else if let Some(interrupted) = &data.interrupted {
-            panel = panel.child(
-                label(format!(
+            let warning = label(format!(
                 "{} Inspect .git/mags-resolve.pending and index.lock in Git. No retry was made.",
                 interrupted.message()
             ))
-                .text_color(rgb(0xffbe75)),
-            );
+            .id("interruption-unavailable")
+            .text_color(rgb(0xffbe75));
+            panel = panel.child(compare::measure("interruption-unavailable", warning, cx));
         }
         if let Some(saved) = &e.repo_browser.staged {
             let proof = format!(

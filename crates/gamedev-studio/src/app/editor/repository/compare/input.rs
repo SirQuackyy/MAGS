@@ -28,6 +28,55 @@ pub(super) fn measure(
     )
 }
 
+fn pending_fixture(root: &std::path::Path) -> bool {
+    std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("conflict-review")
+        && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+        && [
+            ".mags-disposable",
+            ".git/mags-pending-fixture",
+            ".git/mags-conflict-fixture",
+            ".git/mags-resolve.pending",
+        ]
+        .iter()
+        .all(|p| root.join(p).symlink_metadata().is_ok_and(|m| m.is_file()))
+        && [
+            ".git/mags-resolve-fixture",
+            ".git/mags-stage-reviewed",
+            ".git/mags-archive-fixture",
+        ]
+        .iter()
+        .all(|p| {
+            root.join(p)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
+fn pending_proof(e: &Editor, visible: bool) -> Option<serde_json::Value> {
+    use studio_core::gitops::inspection::recovery::resolve::Interrupted;
+    let data = e.repo.as_ref()?.details.as_ref()?;
+    let state = data.interrupted.as_ref()?;
+    let targets = e.lab_targets.borrow();
+    let linked = targets.contains_key("inspect-interrupted-copy");
+    let withheld = targets.contains_key("interruption-unavailable");
+    if visible && (linked == withheld || linked != data.interruption_proof.is_some()) {
+        return None;
+    }
+    let state = match state {
+        Interrupted::Installed => "installed",
+        Interrupted::Prepared => "prepared",
+        Interrupted::Unknown => "unknown",
+    };
+    let evidence = data.interruption_proof.as_ref().map(|p| {
+        json!({
+            "head":p.head, "blob":p.blob, "manifest":p.manifest,
+            "original":p.original_index, "candidate":p.reviewed_index,
+            "work":p.working_sha256, "lock":p.candidate_lock,
+        })
+    });
+    Some(json!({"state":state,"linked":linked,"withheld":withheld,"evidence":evidence}))
+}
+
 impl StudioApp {
     pub(in crate::app::editor) fn check_conflict_review(&mut self, cx: &mut Context<Self>) {
         self._tasks.push(cx.spawn(async move |this,cx|{
@@ -43,7 +92,18 @@ impl StudioApp {
             let reopen=mode.as_deref()==Some("reopen");
             let merged=mode.as_deref()==Some("merge");
             let archived=merged && std::env::var("MAGS_CONFLICT_MERGED_ARCHIVE").as_deref()==Ok("1");
-            let steps:&[&str]=if archived {
+            let pending=std::env::var("MAGS_CONFLICT_PENDING").ok();
+            let inspecting=pending.is_some();
+            if inspecting && (!matches!(pending.as_deref(),Some("installed"|"prepared"|"unknown"))
+                || mode.is_some() || recover || stale || paired) {
+                cx.update(|cx|cx.quit());
+                return;
+            }
+            let steps:&[&str]=if pending.as_deref()==Some("unknown") {
+                &["ctrl-0","right","finish"]
+            } else if inspecting {
+                &["ctrl-0","inspect-interrupted-copy","up","down","recovery-back","finish"]
+            } else if archived {
                 &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-merge","resolve-cancel",
                   "resolve-review","resolve-merge","hold-stage","resolve-confirm","recovery-history",
                   "down","down","down","hold-damage","recovery-recheck","up","up","up",
@@ -91,6 +151,8 @@ impl StudioApp {
                             || !lab.join(".git/mags-conflict-fixture").is_file() || lab.join("ProjectSettings").exists() {
                             return None;
                         }
+                        if inspecting && (!pending_fixture(lab) || e.capture || e.drag.is_some()
+                            || e.camera_drag.is_some() || !app.editor_unobstructed()) {return None}
                         if resolving && (!super::resolve::fixture(lab) || e.capture || e.drag.is_some()
                             || e.camera_drag.is_some() || !app.editor_unobstructed()) {return None}
                         if archived && !lab.join(".git/mags-archive-fixture").symlink_metadata().is_ok_and(|m|m.is_file()) {
@@ -101,7 +163,8 @@ impl StudioApp {
                         let b=&e.repo_browser;
                         let c=&b.compare;
                         let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
-                        let expected=if reopen && i>=10 {6}
+                        let expected=if pending.as_deref()==Some("installed") {4}
+                            else if reopen && i>=10 {6}
                             else if archived && i>=11 {4}
                             else if matches!(mode.as_deref(),Some("ours"|"theirs"|"merge")) && key=="finish" {4}else{5};
                         if c.loading.is_some() || c.recovery_busy() || b.staging.is_some() || e.repo_pending
@@ -115,7 +178,7 @@ impl StudioApp {
                         if (history || archived) && key=="recovery-recheck" && !lab.join(".git/mags-copy-damaged").is_file() {return None;}
                         if stale && key=="recovery-save" && !lab.join(".git/mags-index-shifted").is_file() {return None;}
                         if key=="resolve-confirm" && !lab.join(".git/mags-stage-reviewed").is_file() {return None}
-                        if key.starts_with("resolve-") || key.contains(' ') || key=="compare-identities" || key=="compare-pair" || key.starts_with("recovery-") {
+                        if key=="inspect-interrupted-copy" || key.starts_with("resolve-") || key.contains(' ') || key=="compare-identities" || key=="compare-pair" || key.starts_with("recovery-") {
                             click=Some(e.lab_targets.borrow().get(key)?.center());
                         }
                         let target=entries.and_then(|entries|entries.get(b.index));
@@ -127,11 +190,16 @@ impl StudioApp {
                             StagePreview::Image{..}=>"image",StagePreview::Lfs{..}=>"lfs",
                             StagePreview::Text{..}=>"text",StagePreview::Oversize{..}=>"oversize",
                         }));
+                        let observation=if inspecting && i>0 {
+                            if e.repo_checked.is_none() || app.tab!=Tab::Workspace {return None}
+                            Some(pending_proof(e,archive.is_none())?)
+                        } else {None};
                         println!("MAGS_CONFLICT {}",json!({
+                            "interruption":observation,
                             "step":key, "tab": format!("{:?}",app.tab),
                             "recovery":c.recovery.sample(), "archive":archive,
                             "preserved":b.archive.as_ref().filter(|_|both).and_then(|history|history.verified_pair()),
-                            "savedPreview":b.archive.as_ref().filter(|_|archived).and_then(|history|history.selected_proof()),
+                            "savedPreview":b.archive.as_ref().filter(|_|archived || inspecting).and_then(|history|history.selected_proof()),
                             "resolution":c.resolution.sample(),
                             "versions":receipt.filter(|_|reopen || merged).map(|v|&v.data.blob_sha256),
                             "proposal":match &c.resolution {
@@ -151,7 +219,7 @@ impl StudioApp {
                             "counts":aligned.map(|a|a.counts), "groups":aligned.map(|a|&a.blocks),
                         }));
                         e.lab_targets.borrow_mut().clear();
-                        if resolving {
+                        if resolving || inspecting {
                             use std::io::Write;
                             std::io::stdout().flush().ok()?;
                             ctx.notify();
@@ -167,7 +235,7 @@ impl StudioApp {
                 }
                 if key=="hold-review" || key=="hold-damage" || key=="hold-stage" {continue;}
                 let Some(handle)=handle else {break};
-                if resolving || recover {
+                if resolving || recover || inspecting {
                     for n in 0..30 {
                         let active=cx.update_window(handle,|_,w,cx|{
                             if !w.is_window_active() && n==3 && !activated {
@@ -182,7 +250,7 @@ impl StudioApp {
                     }
                 }
                 let sent=cx.update_window(handle,|_,w,cx| {
-                    if (resolving || recover) && !w.is_window_active() {return false}
+                    if (resolving || recover || inspecting) && !w.is_window_active() {return false}
                     if let Some(position)=click {
                         let button=MouseButton::Left;
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
