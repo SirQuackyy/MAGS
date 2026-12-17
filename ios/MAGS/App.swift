@@ -590,16 +590,7 @@ private struct AccountLanding:View {
     var body:some View {
         VStack(alignment:.leading,spacing:18) {
             if account.owner == nil {
-                Blueprint().frame(height:160)
-                Text("Your studio, anywhere").font(.largeTitle.bold())
-                Text("Sign in with the same account on your computer and phone to share projects and manage cloud access.").foregroundStyle(.secondary)
-                Button { Task {await account.login(false)} } label:{
-                    Text("Sign in").frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-                Button { Task {await account.login(true)} } label:{
-                    Text("Create account").frame(maxWidth:.infinity)
-                }.buttonStyle(.bordered)
-                Label("Use your email and an authenticator app. Password recovery is available at sign-in.",systemImage:"lock.shield").font(.footnote).foregroundStyle(.secondary)
+                NativeAccountForm(account:account)
             } else {
                 HStack {Text("Your studio").font(.title.bold());Spacer()
                     Button("Refresh"){Task{await account.perform{try await account.refresh()}}}
@@ -713,12 +704,14 @@ private struct AccountWorkspace: View {
                 Picker("View",selection:$section){
                     Text("Workflows").tag(0)
                     Text("Jobs").tag(1)
+                    Text("Files").tag(3)
                     Text("History").tag(2)
                 }.pickerStyle(.segmented)
                 if let text=account.notice{Label(text,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
                 if let date=lastUpdate{Text("Last checked "+date.formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)}
                 if section==0 {workflows}
                 else if section==1 {jobList}
+                else if section==3 {AccountFiles(account:account,owner:owner,project:project)}
                 else {
                     Text("Imported Studio runs").font(.headline)
                     if history.isEmpty{Text("No previous runs.")}
@@ -734,7 +727,7 @@ private struct AccountWorkspace: View {
         .toolbar{Button{Task{await refresh()}} label:{Image(systemName:"arrow.clockwise")}.disabled(account.busy)}
         .task {
             while !Task.isCancelled {
-                if UIApplication.shared.applicationState == .active {await refresh()}
+                if UIApplication.shared.applicationState == .active && section != 3 {await refresh()}
                 do{ try await Task.sleep(for:.seconds(15)) }catch{return}
             }
         }
@@ -823,5 +816,164 @@ private struct AccountWorkspace: View {
             if prompt.trimmingCharacters(in:.whitespacesAndNewlines)==text {prompt=""}
             jobs=try await account.projectRequest(project,owner,"jobs")["jobs"] as? [[String:Any]] ?? []
         }}
+    }
+}
+
+private struct AccountFiles: View {
+    @ObservedObject var account:AccountCloud
+    let owner:String
+    let project:String
+    @State private var directory=""
+    @State private var rows=[[String:Any]]()
+    @State private var limited=false
+    @State private var loading=false
+    @State private var error:String?
+    var body:some View {
+        VStack(alignment:.leading,spacing:12){
+            HStack {
+                if !directory.isEmpty {
+                    Button{directory=directory.split(separator:"/").dropLast().joined(separator:"/")} label:{Image(systemName:"chevron.left")}
+                }
+                Text(directory.isEmpty ? "Repository":directory).font(.headline)
+                Spacer()
+                Button{Task{await load()}} label:{Image(systemName:"arrow.clockwise")}.disabled(loading)
+            }
+            if loading {ProgressView()}
+            if let error{Text(error).foregroundStyle(.orange)}
+            if limited {Text("This directory is too large to show in full.").font(.caption)}
+            if !loading && rows.isEmpty && error==nil {Text("No visible files here.").foregroundStyle(.secondary)}
+            ForEach(rows.indices,id:\.self){ index in
+                let item=rows[index]
+                if let name=item["name"] as? String,let path=item["path"] as? String {
+                    if item["kind"] as? String=="dir" {
+                        Button{directory=path}label:{Label(name,systemImage:"folder.fill")}
+                    } else if let size=item["size"] as? Int, size<=96000 {
+                        NavigationLink{AccountDocument(account:account,owner:owner,project:project,path:path).id(project+path)}
+                            label:{Label(name,systemImage:"doc.text")}
+                    } else {Label(name+" · Large file",systemImage:"doc").foregroundStyle(.secondary)}
+                    Divider()
+                }
+            }
+        }.task(id:directory){await load()}
+    }
+    private func load() async {
+        let folder=directory
+        rows=[];limited=false;loading=true;error=nil
+        defer{if folder==directory{loading=false}}
+        do{
+            let reply=try await account.projectRequest(project,owner,"files",["action":"list","path":folder])
+            guard directory==folder,!Task.isCancelled else{return}
+            rows=reply["entries"] as? [[String:Any]] ?? []
+            limited=reply["limited"] as? Bool == true
+        }catch{if !Task.isCancelled && directory==folder{self.error="Couldn’t load this folder. Check GitHub access and try again."}}
+    }
+}
+
+private struct AccountDocument: View {
+    @ObservedObject var account:AccountCloud
+    let owner:String
+    let project:String
+    let path:String
+    @State private var draft=""
+    @State private var base=""
+    @State private var sha:String?
+    @State private var busy=false
+    @State private var status:String?
+    @State private var confirm=false
+    @State private var reload=false
+    @Environment(\.dismiss) var dismiss
+    var body:some View{
+        VStack(alignment:.leading,spacing:10){
+            Text(path).font(.caption).foregroundStyle(.secondary)
+            if let status {Text(status).font(.callout).foregroundStyle(.orange)}
+            if busy {ProgressView()}
+            if sha != nil {
+                TextEditor(text:$draft).font(.system(.footnote,design:.monospaced))
+                    .autocorrectionDisabled().textInputAutocapitalization(.never).disabled(busy)
+                HStack{
+                    Button("Reload"){reload=true}
+                    Spacer()
+                    Button("Save to GitHub"){confirm=true}.buttonStyle(.borderedProminent)
+                        .disabled(draft==base || draft.utf8.count>96000)
+                }.disabled(busy)
+            }else{Spacer()}
+        }.padding().navigationTitle("Project file").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busy || draft != base)
+        .toolbar{if !busy && draft != base{Button("Discard edits",role:.destructive){reload=true}}}
+        .task{await read()}
+        .confirmationDialog("Commit this edit to your private repository?",isPresented:$confirm){
+            Button("Save"){Task{await save()}}
+        }
+        .confirmationDialog("Discard this draft and reload from GitHub?",isPresented:$reload){
+            Button("Reload",role:.destructive){Task{await read()}}
+        }
+    }
+    private func read() async {
+        guard !busy else{return};busy=true;defer{busy=false}
+        do{
+            let r=try await account.projectRequest(project,owner,"files",["action":"read","path":path])
+            guard r["path"] as? String==path,let encoded=r["content"] as? String,
+                  let bytes=Data(base64Encoded:encoded,options:.ignoreUnknownCharacters),!bytes.contains(0),
+                  let value=String(data:bytes,encoding:.utf8),!value.hasPrefix("version https://git-lfs.github.com/spec"),
+                  let hash=r["sha"] as? String else{throw Issue.invalid}
+            draft=value;base=value;sha=hash;status=nil
+        }catch{status="Couldn’t open this file. Only small UTF-8 text files can be edited here."}
+    }
+    private func save() async {
+        guard !busy,let sha,draft != base,draft.utf8.count<=96000 else{return}
+        let text=draft
+        busy=true;defer{busy=false}
+        do{
+            let data:[String:Any]=["action":"save","path":path,"expectedSha":sha,"content":Data(text.utf8).base64EncodedString()]
+            let r=try await account.projectRequest(project,owner,"files",data)
+            guard r["path"] as? String==path,let newSHA=r["sha"] as? String else{throw Issue.invalid}
+            self.sha=newSHA;base=text;status="Saved to GitHub."
+        }catch Issue.conflict{status="A different version was saved. Your draft is still here. Copy your edits before reloading."}
+        catch{status="Save unconfirmed. Keep this draft until you check GitHub."}
+    }
+}
+private struct NativeAccountForm:View {
+    @ObservedObject var account:AccountCloud
+    @State private var email=""
+    @State private var password=""
+    @State private var code=""
+    @Environment(\.scenePhase) private var phase
+    private func send(_ resend:Bool=false){
+        let pw=password,otp=code
+        password="";code=""
+        Task {await account.authenticate(email:email,password:pw,code:otp,resend:resend)}
+    }
+    var body:some View{
+        let step=account.step
+        let newPassword=step == .signUp || step == .reset
+        VStack(alignment:.leading,spacing:14) {
+            if step == .signIn {Blueprint().frame(height:116)}
+            Text(step.rawValue).font(.largeTitle.bold())
+            if step == .signIn || step == .signUp || step == .forgot {
+                TextField("Email",text:$email).keyboardType(.emailAddress).textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+            }
+            if step == .signIn || newPassword {
+                SecureField(newPassword ? "New password":"Password",text:$password)
+                    .textContentType(newPassword ? .newPassword:.password).textFieldStyle(.roundedBorder)
+            }
+            if newPassword {Text("Use 12 or more characters with upper and lowercase letters, a number and a symbol.").font(.footnote).foregroundStyle(.secondary)}
+            if let key=account.setupKey {
+                Text("Add this setup key in your authenticator, then enter the six-digit code.")
+                Text(key).textSelection(.enabled).font(.system(.footnote,design:.monospaced)).privacySensitive()
+                    .opacity(phase == .active ? 1:0)
+            }
+            if step == .mfa || step == .verify || step == .reset {
+                SecureField(step == .mfa ? "Authenticator code":"Email code",text:$code).textContentType(.oneTimeCode).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+            }
+            Button{send()}label:{Text(step.rawValue).frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+            if step == .signIn {
+                Button("Create account"){account.change(.signUp)}.buttonStyle(.bordered)
+                Button("Forgot password?"){account.change(.forgot)}
+            }else{
+                if step == .verify{Button("Resend code"){send(true)}}
+                Button("Back to sign in"){account.change(.signIn)}
+            }
+        }.onChange(of:step){_,_ in password="";code=""}
     }
 }

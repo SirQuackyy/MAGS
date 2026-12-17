@@ -1,118 +1,233 @@
 //! Account and project identities come from the verified Cognito service.
-use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use serde_json::{Value, json};
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    io::{Read, Write},
-    net::TcpListener,
+    io::Write,
     time::{Duration, Instant},
 };
-use url::Url;
+
 use uuid::Uuid;
 
 pub const API: &str = "https://5nwp0td4pi.execute-api.us-east-1.amazonaws.com";
 const AUTH: &str = "https://mags-accounts-v2-080533181565.auth.us-east-1.amazoncognito.com";
 const CLIENT: &str = "h93n6igd9hssnnhs6et4pgnae";
-const CALLBACK: &str = "http://localhost:49843/callback";
-
-fn nonce() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+const IDP: &str = "https://cognito-idp.us-east-1.amazonaws.com/";
+#[derive(Clone, Default)]
+pub enum Step {
+    #[default]
+    SignIn,
+    SignUp,
+    Verify(String),
+    Forgot,
+    Reset(String),
+    Challenge {
+        session: String,
+        user: String,
+        secret: Option<String>,
+    },
 }
-pub struct Login {
-    listener: TcpListener,
-    verifier: String,
-    state: String,
-    pub url: String,
+pub enum Next {
+    Form(Step, &'static str),
+    SignedIn(Login),
 }
-impl Login {
-    pub fn begin(create: bool) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 49843))?;
-        listener.set_nonblocking(true)?;
-        let verifier = nonce();
-        let state = nonce();
-        let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-        let mut url = Url::parse(AUTH)?.join(if create {
-            "/signup"
-        } else {
-            "/oauth2/authorize"
-        })?;
-        url.query_pairs_mut().extend_pairs([
-            ("response_type", "code"),
-            ("client_id", CLIENT),
-            ("redirect_uri", CALLBACK),
-            ("scope", "openid email mags/sync"),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", &challenge),
-            ("state", &state),
-        ]);
-        Ok(Self {
-            listener,
-            verifier,
-            state,
-            url: url.to_string(),
-        })
-    }
-    fn receive(self) -> Result<Value> {
-        let end = Instant::now() + Duration::from_secs(300);
-        while Instant::now() < end {
-            let (mut stream, peer) = match self.listener.accept() {
-                Ok(v) => v,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(100));
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            if !peer.ip().is_loopback() {
-                continue;
-            }
-            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-            let mut bytes = vec![];
-            let mut buf = [0u8; 1024];
-            while bytes.len() < 8192 && !bytes.windows(4).any(|p| p == b"\r\n\r\n") {
-                let Ok(n) = stream.read(&mut buf) else { break };
-                if n == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buf[..n]);
-            }
-            let Some(code) = parse_callback(&String::from_utf8_lossy(&bytes), &self.state) else {
-                let _ = stream.write_all(
-                    b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid callback.",
-                );
-                continue;
-            };
-            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n\r\n<title>MAGS</title><h1>Return to MAGS</h1><p>You can close this tab. Check your account in the desktop app.</p>");
-            drop(stream);
-            return exchange(&[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", CALLBACK),
-                ("code_verifier", &self.verifier),
-            ]);
+pub struct Login(Value);
+fn field(data: &Value, key: &str) -> Result<String> {
+    Ok(data[key]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .context("missing field")?
+        .to_owned())
+}
+fn cognito(action: &str, body: Value) -> Result<Value> {
+    let mut r = agent()
+        .post(IDP)
+        .header("Content-Type", "application/x-amz-json-1.1")
+        .header(
+            "X-Amz-Target",
+            format!("AWSCognitoIdentityProviderService.{action}").as_str(),
+        )
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send(body.to_string())?;
+    let status = r.status();
+    let value: Value = serde_json::from_str(&r.body_mut().read_to_string()?)?;
+    if status != 200 {
+        let kind = value["__type"]
+            .as_str()
+            .unwrap_or("")
+            .split('#')
+            .next_back()
+            .unwrap_or("");
+        match kind {
+            "UserNotConfirmedException" => bail!("unverified"),
+            "InvalidPasswordException" => bail!("policy"),
+            "CodeMismatchException" | "ExpiredCodeException" => bail!("invalid-code"),
+            "TooManyRequestsException" | "LimitExceededException" => bail!("throttled"),
+            _ => bail!("authorization failed"),
         }
-        bail!("login timed out")
+    }
+    Ok(value)
+}
+fn normalize(v: &Value) -> Result<Value> {
+    let r = &v["AuthenticationResult"];
+    let expires = r["ExpiresIn"]
+        .as_u64()
+        .filter(|n| (1..=3600).contains(n))
+        .context("invalid lifetime")?;
+    Ok(
+        json!({"access_token":field(r,"AccessToken")?,"refresh_token":format!("native:{}",field(r,"RefreshToken")?),"expires_in":expires}),
+    )
+}
+fn next(r: Value, email: &str) -> Result<Next> {
+    if r.get("AuthenticationResult").is_some() {
+        return Ok(Next::SignedIn(Login(normalize(&r)?)));
+    }
+    let session = field(&r, "Session")?;
+    let user = r["ChallengeParameters"]["USERNAME"]
+        .as_str()
+        .or_else(|| r["ChallengeParameters"]["USER_ID_FOR_SRP"].as_str())
+        .unwrap_or(email)
+        .to_owned();
+    match r["ChallengeName"].as_str() {
+        Some("MFA_SETUP") => {
+            let setup = cognito("AssociateSoftwareToken", json!({"Session":session}))?;
+            Ok(Next::Form(
+                Step::Challenge {
+                    session: field(&setup, "Session")?,
+                    user,
+                    secret: Some(field(&setup, "SecretCode")?),
+                },
+                "Add the setup key to your authenticator, then enter the six-digit code.",
+            ))
+        }
+        Some("SOFTWARE_TOKEN_MFA") => Ok(Next::Form(
+            Step::Challenge {
+                session,
+                user,
+                secret: None,
+            },
+            "Enter the six-digit code from your authenticator.",
+        )),
+        _ => bail!("unsupported challenge"),
     }
 }
-fn parse_callback(raw: &str, state: &str) -> Option<String> {
-    let mut lines = raw.lines();
-    let mut fields = lines.next()?.split_ascii_whitespace();
-    if fields.next()? != "GET" || !lines.any(|s| s.eq_ignore_ascii_case("Host: localhost:49843")) {
-        return None;
+pub fn native(
+    stage: Step,
+    email: String,
+    password: String,
+    code: String,
+    resend: bool,
+) -> Result<Next> {
+    use Step::*;
+    let email = email.trim();
+    match stage {
+        SignUp => {
+            cognito(
+                "SignUp",
+                json!({"ClientId":CLIENT,"Username":email,"Password":password,"UserAttributes":[{"Name":"email","Value":email}]}),
+            )?;
+            Ok(Next::Form(
+                Verify(email.to_owned()),
+                "Check your email for a verification code.",
+            ))
+        }
+        Verify(user) => {
+            if resend {
+                cognito(
+                    "ResendConfirmationCode",
+                    json!({"ClientId":CLIENT,"Username":user}),
+                )?;
+                return Ok(Next::Form(Verify(user), "Check your email for a new code."));
+            }
+            cognito(
+                "ConfirmSignUp",
+                json!({"ClientId":CLIENT,"Username":user,"ConfirmationCode":code.trim()}),
+            )?;
+            Ok(Next::Form(
+                SignIn,
+                "Email verified. Sign in to set up your authenticator.",
+            ))
+        }
+        Forgot => {
+            cognito(
+                "ForgotPassword",
+                json!({"ClientId":CLIENT,"Username":email}),
+            )?;
+            Ok(Next::Form(
+                Reset(email.to_owned()),
+                "Enter the email code and a new password.",
+            ))
+        }
+        Reset(user) => {
+            cognito(
+                "ConfirmForgotPassword",
+                json!({"ClientId":CLIENT,"Username":user,"ConfirmationCode":code.trim(),"Password":password}),
+            )?;
+            Ok(Next::Form(SignIn, "Password updated. Sign in again."))
+        }
+        SignIn => {
+            let r = cognito(
+                "InitiateAuth",
+                json!({"ClientId":CLIENT,"AuthFlow":"USER_PASSWORD_AUTH","AuthParameters":{"USERNAME":email,"PASSWORD":password}}),
+            );
+            match r {
+                Err(e) if e.to_string() == "unverified" => Ok(Next::Form(
+                    Verify(email.into()),
+                    "Verify your email to continue.",
+                )),
+                _ => next(r?, email),
+            }
+        }
+        Challenge {
+            mut session,
+            user,
+            secret,
+        } => {
+            let mut answers = json!({"USERNAME":user});
+            let name = if secret.is_some() {
+                let v = cognito(
+                    "VerifySoftwareToken",
+                    json!({"Session":session,"UserCode":code.trim()}),
+                )?;
+                ensure!(v["Status"] == "SUCCESS", "invalid-code");
+                session = field(&v, "Session")?;
+                "MFA_SETUP"
+            } else {
+                answers["SOFTWARE_TOKEN_MFA_CODE"] = json!(code.trim());
+                "SOFTWARE_TOKEN_MFA"
+            };
+            let r = cognito(
+                "RespondToAuthChallenge",
+                json!({"ClientId":CLIENT,"ChallengeName":name,"ChallengeResponses":answers,"Session":session}),
+            )?;
+            next(r, email)
+        }
     }
-    let target = fields.next()?;
-    let query = target.strip_prefix("/callback?")?;
-    let pairs: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
-    let single = |key: &str| {
-        let mut xs = pairs.iter().filter(|(k, _)| k == key);
-        let v = xs.next()?.1.to_string();
-        (xs.next().is_none() && !v.is_empty()).then_some(v)
-    };
-    if single("state")? != state || pairs.iter().any(|(k, _)| k == "error") {
-        return None;
+}
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn incomplete_mfa_never_signs_in() {
+        assert!(next(json!({"ChallengeName":"MFA_SETUP"}), "test").is_err());
+        assert!(next(json!({"ChallengeName":"UNKNOWN","Session":"test"}), "test").is_err());
+        let step = next(
+            json!({"ChallengeName":"SOFTWARE_TOKEN_MFA","Session":"test"}),
+            "test",
+        )
+        .unwrap();
+        assert!(matches!(
+            step,
+            Next::Form(Step::Challenge { secret: None, .. }, _)
+        ));
+        assert!(normalize(
+            &json!({"AuthenticationResult":{"AccessToken":"invalid","ExpiresIn":7200}})
+        )
+        .is_err());
     }
-    single("code")
 }
 fn agent() -> ureq::Agent {
     #[cfg(any(windows, target_os = "macos"))]
@@ -246,7 +361,12 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
     }
     *cache = None;
     let grant = if let Some(flow) = flow {
-        flow.receive()?
+        flow.0
+    } else if let Some(refresh) = saved.as_deref().and_then(|s| s.strip_prefix("native:")) {
+        normalize(&cognito(
+            "GetTokensFromRefreshToken",
+            json!({"ClientId":CLIENT,"RefreshToken":refresh}),
+        )?)?
     } else {
         exchange(&[
             ("grant_type", "refresh_token"),
@@ -404,40 +524,18 @@ pub fn perform(_: Action) -> Result<Overview> {
     bail!("secure credential store unavailable")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn callback_binds_host_path_nonce_and_unique_code() {
-        let ok = "GET /callback?state=abc&code=xyz HTTP/1.1\r\nHost: localhost:49843\r\n\r\n";
-        assert_eq!(parse_callback(ok, "abc").as_deref(), Some("xyz"));
-        for invalid in [
-            "state=q",
-            "state=abc&state=q",
-            "state=abc&code=spoof",
-            "state=abc&error=bad",
-        ] {
-            assert!(parse_callback(&ok.replace("state=abc", invalid), "abc").is_none());
-        }
-        assert!(parse_callback(&ok.replace("localhost", "example.org"), "abc").is_none());
-        assert!(parse_callback(&ok.replace("callback", "other"), "abc").is_none());
-    }
-}
-
 type Engine = std::sync::Arc<studio_core::engine::Studio>;
 use std::path::Path;
 fn binding_file(root: &Path) -> Result<std::path::PathBuf> {
-    let dir = studio_core::config::studio_config_dir()
-        .context("missing config")?
-        .join("account-projects");
-    let root = root.canonicalize()?;
-    Ok(dir.join(B64.encode(Sha256::digest(root.as_os_str().as_encoded_bytes()))))
+    studio_core::config::account_binding_path(root).context("missing project or config")
 }
-pub fn has_binding(root:&Path)->bool{
-    binding_file(root).map(|p|match p.symlink_metadata(){
-        Err(err) if err.kind()==std::io::ErrorKind::NotFound=>false,
-        _=>true
-    }).unwrap_or(true)
+pub fn has_binding(root: &Path) -> bool {
+    binding_file(root)
+        .map(|p| match p.symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            _ => true,
+        })
+        .unwrap_or(true)
 }
 pub fn binding(root: &Path) -> Option<(String, String)> {
     let path = binding_file(root).ok()?;
@@ -475,11 +573,9 @@ pub fn unbind(root: &Path, owner: &str, id: &str) -> Result<()> {
 }
 fn check_project(me: &Value, a: &str, p: &str) -> Result<()> {
     ensure!(me["accountId"].as_str() == Some(a));
-    ensure!(
-        projects(me)?
-            .iter()
-            .any(|row| row.id == p && row.status == "READY")
-    );
+    ensure!(projects(me)?
+        .iter()
+        .any(|row| row.id == p && row.status == "READY"));
     Ok(())
 }
 #[cfg(any(windows, target_os = "macos"))]
@@ -521,7 +617,8 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     ensure!(state["projectId"] == p && (state["online"] == false || state["current"] == true));
     let mut body = json!({"op":"publish","revision":state["revision"]});
     let req = &state["request"];
-    if state["current"] == true && state["online"] == true && req["state"] == "waiting" {
+    let held = studio_core::config::account_migration_held(root);
+    if !held && state["current"] == true && state["online"] == true && req["state"] == "waiting" {
         let take = |key: &str| -> Result<String> {
             Ok(req[key].as_str().context("invalid command")?.into())
         };
@@ -541,14 +638,18 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
                 .companion_request(id.clone(), op, String::new(), idea, stamp),
         )?;
         body["receipt"] = json!(id);
-        body["state"] = json!(
-            engine
-                .db
-                .meta_get(&format!("mags-desktop-run:{id}"))?
-                .unwrap_or_else(|| "failed".into())
-        );
+        body["state"] = json!(engine
+            .db
+            .meta_get(&format!("mags-desktop-run:{id}"))?
+            .unwrap_or_else(|| "failed".into()));
     }
-    let runs = json!(engine.db.account_activity()?);
+    let mut rows = engine.db.account_activity()?;
+    if held {
+        for row in &mut rows {
+            row["controllable"] = json!(false);
+        }
+    }
+    let runs = json!(rows);
     if state["current"] == true
         && state["online"] == true
         && state["runs"] == runs

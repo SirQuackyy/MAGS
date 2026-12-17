@@ -117,6 +117,10 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
 
 pub struct SettingsForm {
     attempted: bool,
+    email: Entity<TextInput>,
+    password: Entity<TextInput>,
+    code: Entity<TextInput>,
+    step: account::Step,
     pending_create: Option<(String,String,String)>,
     account: account::Overview,
     account_busy: bool,
@@ -151,6 +155,10 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
+            email:input(cx,"Email",String::new()),
+            password:cx.new(|cx|TextInput::new(cx,"Password",false).masked()),
+            code:cx.new(|cx|TextInput::new(cx,"Verification code",false).masked()),
+            step:Default::default(),
             attempted: false,pending_create:None, account: Default::default(), account_busy: false, account_note: String::new(),
             account_name: input(cx, "New project name", String::new()),
             cloud_model: input(cx, "Cloud model ID", String::new()),
@@ -215,6 +223,39 @@ impl StudioApp {
         }
         "Select project".into()
     }
+    fn change_form(&mut self,step:account::Step,cx:&mut Context<Self>){
+        let s=&mut self.settings;
+        if s.account_busy{return}
+        s.step=step;s.account_note.clear();
+        for field in [&s.password,&s.code] {field.update(cx,|t,cx|{t.text.clear();cx.notify()});}
+        cx.notify();
+    }
+    fn submit_auth(&mut self,resend:bool,cx:&mut Context<Self>){
+        let s=&mut self.settings;
+        if s.account_busy{return}
+        let stage=s.step.clone();
+        let email=s.email.read(cx).text.clone();
+        let password=s.password.update(cx,|f,cx|{cx.notify();f.take()});
+        let code=s.code.update(cx,|f,cx|{cx.notify();f.take()});
+        s.account_busy=true;s.account_note="Checking with Cognito…".into();cx.notify();
+        cx.spawn(async move|this,cx|{
+            let result=cx.background_executor().spawn(async move{account::native(stage,email,password,code,resend)}).await;
+            let _=this.update(cx,|app,cx|{
+                app.settings.account_busy=false;
+                match result {
+                    Ok(account::Next::Form(step,note))=>{app.change_form(step,cx);app.settings.account_note=note.into();}
+                    Ok(account::Next::SignedIn(login))=>{app.change_form(account::Step::SignIn,cx);app.account_action(account::Action::Login(login),cx);}
+                    Err(error)=>app.settings.account_note=match error.to_string().as_str(){
+                        "invalid-code"=>"That code is incorrect or expired. Try a fresh code.",
+                        "throttled"=>"Too many attempts. Wait a few minutes and try again.",
+                        "policy"=>"Use at least 12 characters with upper and lowercase letters, a number and a symbol.",
+                        _=>"Couldn’t verify this request. Check your details and connection, or start sign-in again."
+                    }.into()
+                }
+                cx.notify()
+            });
+        }).detach();
+    }
     fn account_action(&mut self, action:account::Action, cx:&mut Context<Self>){
         if self.settings.account_busy {return}
         let signing_out=matches!(&action,account::Action::Logout);
@@ -224,7 +265,7 @@ impl StudioApp {
         let model_edit=match &action {account::Action::SaveModel(mode,..)=>Some(*mode),_=>None};
         self.settings.account_busy=true;
         self.settings.account_note="Connecting securely…".into();
-        if let account::Action::Login(ref flow)=action {cx.open_url(&flow.url)}
+
         cx.notify();
         cx.spawn(async move |this,cx|{
             let result=cx.background_executor().spawn(async move{account::perform(action)}).await;
@@ -341,20 +382,27 @@ impl StudioApp {
                     .child(button("account-portal",if s.account.github.is_none(){"Sign in to GitHub"}else{"Manage account"},ACCENT).on_click(cx.listener(|_,_,_,cx|cx.open_url(&format!("{}/login",account::API)))))
                     .child(button("account-exit","Sign out",MUTED).on_click(cx.listener(|this,_,_,cx|this.account_action(account::Action::Logout,cx)))));
         } else {
-            let login=|id:&'static str,label:&'static str,create:bool,cx:&mut Context<Self>|button(id,label,if create{MUTED}else{ACCENT})
-                .on_click(cx.listener(move|this,_,_,cx|{
-                    if this.settings.account_busy{return}
-                    match account::Login::begin(create){
-                        Ok(flow)=>this.account_action(account::Action::Login(flow),cx),
-                        Err(_)=>{this.settings.account_note="Close the other sign-in window and try again.".into();cx.notify();}
-                    }
-                }));
-            panel=panel.child(div().text_sm().text_color(rgb(TEXT)).child("Your studio, anywhere"))
-                .child(div().text_sm().text_color(rgb(MUTED)).child("Use one account on your computer and phone. Sign in securely in your browser."))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(login("account-login","Sign in",false,cx))
-                    .child(login("account-signup","Create account",true,cx))
-                    .child(button("account-resume","Resume session",MUTED).on_click(cx.listener(|this,_,_,cx|this.account_action(account::Action::Resume,cx)))));
+            use account::Step::*;
+            let title=match &s.step{SignIn=>"Sign in",SignUp=>"Create account",Verify(_)=>"Verify email",Forgot=>"Send reset code",Reset(_)=>"Reset password",Challenge{..}=>"Verify sign-in"};
+            panel=panel.child(div().text_lg().child(title));
+            if matches!(s.step,SignIn|SignUp|Forgot){panel=panel.child(s.email.clone());}
+            if matches!(s.step,SignUp|Reset(_)){panel=panel.child(div().text_sm().text_color(rgb(MUTED)).child("Use 12 or more characters with upper and lowercase letters, a number and a symbol."));}
+            if matches!(s.step,SignIn|SignUp|Reset(_)){panel=panel.child(s.password.clone());}
+            if let Challenge{secret:Some(secret),..}=&s.step{
+                panel=panel.child(div().text_sm().child(format!("Authenticator setup key · {secret}")));
+            }
+            if matches!(s.step,Verify(_)|Reset(_)|Challenge{..}){panel=panel.child(s.code.clone());}
+            let mut controls=div().flex().flex_wrap().gap_2()
+                .child(primary("native-login",if s.account_busy{"Please wait…"}else{title},ACCENT).on_click(cx.listener(|app,_,_,cx|app.submit_auth(false,cx))));
+            if matches!(s.step,SignIn){
+                controls=controls.child(button("new-account","Create account",ACCENT).on_click(cx.listener(|app,_,_,cx|app.change_form(SignUp,cx))))
+                    .child(button("reset-password","Forgot password?",MUTED).on_click(cx.listener(|app,_,_,cx|app.change_form(Forgot,cx))))
+                    .child(button("account-resume","Resume session",MUTED).on_click(cx.listener(|app,_,_,cx|app.account_action(account::Action::Resume,cx))));
+            }else{
+                controls=controls.child(button("back-login","Back to sign in",MUTED).on_click(cx.listener(|app,_,_,cx|app.change_form(SignIn,cx))));
+                if matches!(s.step,Verify(_)){controls=controls.child(button("resend","Resend code",ACCENT).on_click(cx.listener(|app,_,_,cx|app.submit_auth(true,cx))));}
+            }
+            panel=panel.child(controls);
         }
         if !s.account_note.is_empty(){panel=panel.child(div().text_sm().text_color(rgb(MUTED)).child(s.account_note.clone()));}
         panel
@@ -632,12 +680,7 @@ impl SessionHost {
     pub(crate) fn connect(root:&std::path::Path,expected:&str,project:&str)->anyhow::Result<()> {
         use anyhow::ensure;
         ensure!(root.is_absolute() && root.join(".gamedev-studio/studio.db").is_file());
-        let data=if let Ok(saved)=account::perform(account::Action::Resume){saved}else{
-            let login=account::Login::begin(false)?;
-            ensure!(std::process::Command::new("/usr/bin/open").arg(&login.url).status()?.success());
-            println!("Waiting for Cognito in the default browser");
-            account::perform(account::Action::Login(login))?
-        };
+        let data=account::perform(account::Action::Resume)?;
         ensure!(data.owner==expected && data.github.is_some(),"Different account. No folder was connected.");
         ensure!(data.projects.iter().any(|p|p.id==project && p.status=="READY"));
         let checked=account::perform(account::Action::Select(project.into(),data.owner))?;

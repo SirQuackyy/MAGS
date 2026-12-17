@@ -243,6 +243,9 @@ impl Studio {
             budget: Default::default(),
             runners: Default::default(),
         });
+        if crate::config::account_migration_held(&root) {
+            studio.gate.pause_manual("Project migration in progress");
+        }
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
         studio.recover_planning()?;
@@ -2905,6 +2908,7 @@ impl Studio {
     }
 
     pub fn resume_all(self: &Arc<Self>) {
+        if crate::config::account_migration_held(&self.paths.root) { return; }
         self.budget_resume_all_once();
         self.gate.resume_now();
         self.emit(StudioEvent::RateLimit { paused_until_ms: Some(0), reason: "resumed".into() });

@@ -18,6 +18,8 @@ impl Studio {
         pause: bool,
         request: Option<(&str, &str)>,
     ) -> Result<()> {
+        anyhow::ensure!(pause || !crate::config::account_migration_held(&self.paths.root),
+                        "Project migration in progress");
         let mut channels = self.pause_signals.lock();
         let Some(drain) = self.db.change_pause(idea, task, pause, request)? else {
             if let Some((ticket, _)) = request {

@@ -157,17 +157,115 @@ import SwiftUI
         catch Issue.conflict {notice="A newer change was saved. Refresh and review it before trying again."}
         catch {notice="Couldn’t sync your account. Check your connection or sign in again."}
     }
-    func login(_ create:Bool) async {
+    enum Step:String {case signIn="Sign in",signUp="Create account",verify="Verify email",forgot="Send reset code",reset="Reset password",mfa="Verify sign-in"}
+    @Published var step:Step = .signIn
+    @Published private(set) var setupKey:String?
+    private var session:String?
+    private var username=""
+    private var address=""
+    func change(_ next:Step){
+        session=nil;setupKey=nil;username="";address="";notice=nil;step=next
+    }
+    private func idp(_ method:String,_ fields:[String:Any]) async throws -> [String:Any] {
+        let url=URL(string:"https://cognito-idp.us-east-1.amazonaws.com/")!
+        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:18)
+        req.httpMethod="POST"
+        req.setValue("application/x-amz-json-1.1",forHTTPHeaderField:"Content-Type")
+        req.setValue("AWSCognitoIdentityProviderService."+method,forHTTPHeaderField:"X-Amz-Target")
+        req.httpBody=try JSONSerialization.data(withJSONObject:fields)
+        let (bytes,response)=try await NoRedirect.session.data(for:req)
+        guard let res=response as? HTTPURLResponse,res.url==url,bytes.count<100000,
+              let data=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else {throw Issue.account}
+        if res.statusCode != 200 {
+            let kind=(data["__type"] as? String ?? "").split(separator:"#").last
+            switch kind {
+            case "UserNotConfirmedException":throw LoginIssue.verify
+            case "TooManyRequestsException","LimitExceededException":throw LoginIssue.wait
+            case "CodeMismatchException","ExpiredCodeException":throw LoginIssue.invalidCode
+            case "InvalidPasswordException":throw LoginIssue.password
+            default:throw Issue.account
+            }
+        }
+        return data
+    }
+    private enum LoginIssue: Error {case verify,wait,invalidCode,password}
+    private func credential(_ response:[String:Any]) async throws -> Credential {
+        guard let grant=response["AuthenticationResult"] as? [String:Any],
+              let token=grant["AccessToken"] as? String,let refresh=grant["RefreshToken"] as? String,
+              let expires=grant["ExpiresIn"] as? Int,(1...3600).contains(expires) else {throw Issue.account}
+        let me=try await Self.request("/me",token:token)
+        guard let id=me["accountId"] as? String,UUID(uuidString:id) != nil else{throw Issue.account}
+        return Credential(subject:id,access:token,refresh:"native:"+refresh,expires:Date().addingTimeInterval(Double(expires)))
+    }
+    func authenticate(email:String,password:String,code:String,resend:Bool=false) async {
         await perform {
-            let grant=try await signIn.login(Self.profile,create:create)
-            try KeyStore.save(grant,key:slot)
-            try await refresh(register:true)
+            let client=Self.profile.clientId
+            let name=email.trimmingCharacters(in:.whitespacesAndNewlines)
+            let otp=code.trimmingCharacters(in:.whitespacesAndNewlines)
+            do{
+                let result:[String:Any]
+                switch step {
+                case .signUp:
+                    _=try await idp("SignUp",["ClientId":client,"Username":name,"Password":password,"UserAttributes":[["Name":"email","Value":name]]])
+                    address=name; step = .verify;notice="Enter the code we emailed you.";return
+                case .verify:
+                    if resend {
+                        _=try await idp("ResendConfirmationCode",["ClientId":client,"Username":address])
+                        notice="Check your email for the new code.";return
+                    }
+                    _=try await idp("ConfirmSignUp",["ClientId":client,"Username":address,"ConfirmationCode":otp])
+                    change(.signIn);notice="Email verified. Sign in to set up your authenticator.";return
+                case .forgot:
+                    _=try await idp("ForgotPassword",["ClientId":client,"Username":name])
+                    address=name; step = .reset; notice="Use the code in your email to reset your password.";return
+                case .reset:
+                    _=try await idp("ConfirmForgotPassword",["ClientId":client,"Username":address,"Password":password,"ConfirmationCode":otp])
+                    change(.signIn);notice="Password updated. Sign in again.";return
+                case .signIn:
+                    result=try await idp("InitiateAuth",["AuthFlow":"USER_PASSWORD_AUTH","ClientId":client,"AuthParameters":["USERNAME":name,"PASSWORD":password]])
+                case .mfa:
+                    guard var current=session,!username.isEmpty else{throw Issue.account}
+                    let setup=setupKey != nil
+                    var answers=["USERNAME":username]
+                    if setup{
+                        let v=try await idp("VerifySoftwareToken",["Session":current,"UserCode":otp])
+                        guard v["Status"] as? String=="SUCCESS",let s=v["Session"] as? String else{throw LoginIssue.invalidCode}
+                        current=s
+                    }else{answers["SOFTWARE_TOKEN_MFA_CODE"]=otp}
+                    result=try await idp("RespondToAuthChallenge",["ClientId":client,"Session":current,"ChallengeName":setup ? "MFA_SETUP":"SOFTWARE_TOKEN_MFA","ChallengeResponses":answers])
+                }
+                if let challenge=result["ChallengeName"] as? String{
+                    let fields=result["ChallengeParameters"] as? [String:String]
+                    username=fields?["USERNAME"] ?? fields?["USER_ID_FOR_SRP"] ?? name
+                    guard let next=result["Session"] as? String else{throw Issue.account}
+                    if challenge=="MFA_SETUP" {
+                        let v=try await idp("AssociateSoftwareToken",["Session":next])
+                        guard let key=v["SecretCode"] as? String,let s=v["Session"] as? String else{throw Issue.account}
+                        setupKey=key;session=s
+                    }else if challenge=="SOFTWARE_TOKEN_MFA" {session=next;setupKey=nil}
+                    else{throw Issue.account}
+                    step = .mfa;return
+                }
+                let grant=try await credential(result)
+                try KeyStore.save(grant,key:slot)
+                change(.signIn)
+                try await refresh(register:true)
+            }catch LoginIssue.verify{address=name;step = .verify;notice="Verify your email first."}
+            catch LoginIssue.wait{notice="Too many attempts. Wait a few minutes before retrying."}
+            catch LoginIssue.invalidCode{notice="That code is incorrect or expired. Try a fresh one."}
+            catch LoginIssue.password{notice="Choose a longer password with a number, symbol and mixed case."}
+            catch{notice="Couldn’t verify your account. Check your details and connection, or start sign-in again."}
         }
     }
     func token() async throws -> String {
         guard var saved=KeyStore.load(slot),owner==nil || saved.subject==owner else{throw Issue.account}
         if saved.expires.timeIntervalSinceNow<45 {
-            saved=try await signIn.renew(Self.profile,old:saved)
+            if let refresh=saved.refresh,refresh.hasPrefix("native:"){
+                let grant=try await idp("GetTokensFromRefreshToken",["ClientId":Self.profile.clientId,"RefreshToken":String(refresh.dropFirst(7))])
+                let next=try await credential(grant)
+                guard next.subject==saved.subject else{throw Issue.account}
+                saved=next
+            }else{saved=try await signIn.renew(Self.profile,old:saved)}
             try KeyStore.save(saved,key:slot)
         }
         return saved.access

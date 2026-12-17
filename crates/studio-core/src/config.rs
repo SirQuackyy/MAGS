@@ -380,6 +380,25 @@ pub fn studio_config_dir() -> Option<PathBuf> {
     Some(if cfg!(target_os = "macos") { home.join("Library/Application Support/gamedev-studio") } else { home.join(".config/gamedev-studio") })
 }
 
+/// Keep an operator's migration hold outside the checked-out repository.
+/// A project file or a phone request cannot release a local maintenance hold.
+pub fn account_binding_path(root: &std::path::Path) -> Option<PathBuf> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use sha2::{Digest, Sha256};
+    let root = root.canonicalize().ok()?;
+    let name = URL_SAFE_NO_PAD.encode(Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    Some(studio_config_dir()?.join("account-projects").join(name))
+}
+
+pub fn account_migration_held(root: &std::path::Path) -> bool {
+    account_binding_path(root).is_some_and(|path| {
+        match path.with_extension("hold").symlink_metadata() {
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            Ok(_) => true,
+        }
+    })
+}
+
 /// Data dir (logs, bin, tools, skills, caches): `%LOCALAPPDATA%\gamedev-studio` on Windows,
 /// `~/Library/Application Support/gamedev-studio` on macOS, `$XDG_DATA_HOME/gamedev-studio`
 /// (or `~/.local/share/gamedev-studio`) on Linux; `XDG_DATA_HOME` also wins on macOS.
