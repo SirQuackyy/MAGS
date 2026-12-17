@@ -39,6 +39,92 @@ struct Seal {
 
 type Trust = BTreeMap<String, BTreeSet<String>>;
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::engine) static TEST_QA_DATA: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn qa_data() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(test) = TEST_QA_DATA.with(|d| d.borrow().clone()) {
+        return Some(test);
+    }
+    crate::config::studio_data_dir()
+}
+
+#[derive(Debug)]
+pub(in crate::engine) struct WaitingForSignatures(String);
+impl std::fmt::Display for WaitingForSignatures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Required QA evidence missing. {}", self.0)
+    }
+}
+impl std::error::Error for WaitingForSignatures {}
+
+/// Captured during verification. Revalidated without the DB at the final
+/// publication boundary, including inside Companion's SQLite transaction.
+#[derive(Debug)]
+pub(in crate::engine) struct Accepted {
+    pub(in crate::engine) digest: String,
+    witnesses: Vec<(String, String, Vec<String>)>,
+    files: Vec<(String, String)>,
+    run: Option<(String, String)>,
+}
+
+fn trust_for(root: &Path, data: &Path) -> Result<Trust> {
+    ensure!(
+        data.is_absolute() && data.symlink_metadata()?.is_dir(),
+        "Invalid QA trust directory"
+    );
+    let qa = archive::directory(data, "qa", false)?;
+    ensure!(
+        !qa.canonicalize()?.starts_with(root.canonicalize()?),
+        "Configure QA trust outside the project"
+    );
+    Ok(serde_json::from_slice(&read_file(
+        &qa.join("trust-v1.json"),
+        65536,
+    )?)?)
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.trim() == s && !s.chars().any(char::is_control)
+}
+
+impl Accepted {
+    pub(in crate::engine) fn recheck(&self, root: &Path) -> Result<()> {
+        self.recheck_at(root, qa_data().as_deref())
+    }
+
+    fn recheck_at(&self, root: &Path, data: Option<&Path>) -> Result<()> {
+        if self.witnesses.is_empty() && self.files.is_empty() {
+            return Ok(());
+        }
+        let (head, run) = self.run.as_ref().context("Missing QA run")?;
+        let archive = archive::run(root, head, run)?;
+        for (name, expected) in &self.files {
+            let file = archive.join(name);
+            archive::regular(&file)?;
+            ensure!(
+                review::sha256_file(&file)? == *expected,
+                "Archived {name} changed before approval"
+            );
+        }
+        if self.witnesses.is_empty() {
+            return Ok(());
+        }
+        let folder = archive::directory(&archive, "acceptance", false)?;
+        let trust = trust_for(root, data.context("Missing QA trust directory")?)?;
+        for (stage, challenge, expected) in &self.witnesses {
+            ensure!(
+                attest(&folder, challenge, stage, &trust)? == *expected,
+                "Signed QA evidence changed. Recheck the candidate."
+            );
+        }
+        Ok(())
+    }
+}
+
 fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
     ensure!(
@@ -96,8 +182,9 @@ fn verify_statement(
     ensure!(
         statement.role == role
             && statement.challenge == challenge
-            && !statement.instance.trim().is_empty()
-            && !statement.session.trim().is_empty(),
+            && valid_id(&statement.instance)
+            && valid_id(&statement.session)
+            && statement.partner.as_deref().is_none_or(valid_id),
         "QA receipt for another candidate, run or role"
     );
     ensure!(
@@ -116,6 +203,7 @@ fn verify_statement(
     ))
 }
 fn attest(folder: &Path, challenge: &str, kind: &str, trust: &Trust) -> Result<Vec<String>> {
+    from_hex(challenge, 32)?;
     let mut witnesses = vec![];
     for role in match kind {
         "independent-peers" => vec!["host", "guest"],
@@ -128,7 +216,7 @@ fn attest(folder: &Path, challenge: &str, kind: &str, trust: &Trust) -> Result<V
         );
     }
     if let [(a, ka, _), (b, kb, _)] = witnesses.as_slice() {
-        ensure!(ka!=kb && a.instance!=b.instance && a.session==b.session
+        ensure!(ka!=kb && !a.instance.eq_ignore_ascii_case(&b.instance) && a.session==b.session
             && a.partner.as_ref()==Some(&b.instance) && b.partner.as_ref()==Some(&a.instance),
             "Independent peers need distinct trusted keys, reciprocal instance IDs and the same session");
     }
@@ -146,6 +234,58 @@ fn owner_review(bp: &FeatureBlueprint) -> bool {
 }
 
 impl Studio {
+    /// A wake-up hint only. Reconstruct and validate every challenge and all
+    /// executable proofs again in publish_candidate before advancing any ref.
+    pub(in crate::engine) fn signed_qa_arrived(
+        &self,
+        id: &str,
+        head: &str,
+        runs: &[Run],
+        scope: &str,
+    ) -> Result<bool> {
+        let raw = self
+            .db
+            .meta_get(&format!("qa-acceptance-v1:{id}"))?
+            .context("No QA hold")?;
+        let report: Value = serde_json::from_str(&raw)?;
+        ensure!(
+            report["schema"] == 1
+                && report["policy"] == POLICY
+                && report["head"] == head
+                && report["inputs"] == scope,
+            "QA hold is stale"
+        );
+        let checks = report["checks"].as_array().context("Invalid QA hold")?;
+        let archive = &runs.first().context("No QA run")?.archive;
+        let folder = archive::directory(
+            &archive::run(&self.paths.root, head, archive)?,
+            "acceptance",
+            false,
+        )?;
+        let trust = trust_for(
+            &self.paths.root,
+            &qa_data().context("Missing QA trust directory")?,
+        )?;
+        let mut signed = false;
+        for row in checks {
+            match row["stage"].as_str().context("Missing QA stage")? {
+                stage @ ("independent-peers" | "console" | "rendering") => {
+                    attest(
+                        &folder,
+                        row["hash"].as_str().context("Missing QA challenge")?,
+                        stage,
+                        &trust,
+                    )?;
+                    signed = true;
+                }
+                "owner-review" => (), // remains a separate, manual decision
+                _ if row["outcome"] != "passed" => return Ok(false),
+                _ => (),
+            }
+        }
+        Ok(signed)
+    }
+
     pub(in crate::engine) fn needs_owner_review(&self, id: &str) -> Result<bool> {
         let row = self.db.idea(id)?.context("Missing workflow")?;
         Ok(row.blueprint.as_ref().is_some_and(owner_review))
@@ -161,7 +301,7 @@ impl Studio {
         head: &str,
         scope: &str,
         record: bool,
-    ) -> Result<String> {
+    ) -> Result<Accepted> {
         let required = self.required_runs(id, None, base, head)?;
         let mut rows = Vec::<Value>::new();
         let mut gaps = Vec::<String>::new();
@@ -185,8 +325,16 @@ impl Studio {
             };
             rows.push(json!({"stage":stage,"name":name,"outcome":outcome,"hash":evidence,"signatures":signatures}));
         };
-        let archive = self.paths.studio_dir().join("verification").join(head);
+        let mut witnesses = vec![];
+        let mut files = vec![];
         for run in runs {
+            files.push((format!("{}.log", run.stage), run.log.clone()));
+            if let Some(expected) = &run.context {
+                files.push(("CompilerContext.json".into(), expected.clone()));
+            }
+            if let Some(expected) = &run.xml {
+                files.push((format!("{}.xml", run.stage), expected.clone()));
+            }
             let key = match run.stage.as_str() {
                 "Compile" => {
                     receipt("Compile", "Scripts", &run.log, Ok(vec![]));
@@ -196,11 +344,10 @@ impl Studio {
                 "PlayMode" => "play-mode",
                 _ => bail!("Unexpected verification stage"),
             };
-            let xml = fs::read_to_string(
-                archive
-                    .join(&run.archive)
-                    .join(format!("{}.xml", run.stage)),
-            )?;
+            let xml_path = archive::run(&self.paths.root, head, &run.archive)?
+                .join(format!("{}.xml", run.stage));
+            archive::regular(&xml_path)?;
+            let xml = fs::read_to_string(&xml_path)?;
             let evidence = run.xml.as_ref().context("Missing suite receipt")?;
             ensure!(
                 &crate::phone_assets::digest(&xml) == evidence,
@@ -216,16 +363,18 @@ impl Studio {
         }
         if !required.attested.is_empty() {
             let bp = self.db.idea(id)?.context("Missing workflow")?.blueprint;
-            let folder = archive
-                .join(&runs.first().context("Missing candidate run")?.archive)
-                .join("acceptance");
-            if record {
-                fs::create_dir_all(&folder)?;
-            }
-            let trust = crate::config::studio_data_dir()
-                .map(|p| p.join("qa/trust-v1.json"))
-                .and_then(|path| read_file(&path, 65536).ok())
-                .and_then(|raw| serde_json::from_slice::<Trust>(&raw).ok());
+            let run = &runs.first().context("Missing candidate run")?.archive;
+            let folder = archive::directory(
+                &archive::run(&self.paths.root, head, run)?,
+                "acceptance",
+                record,
+            )?;
+            let trust = qa_data()
+                .context("No trusted runner configured for this check")
+                .and_then(|data| {
+                    trust_for(&self.paths.root, &data)
+                        .context("Configure a trusted QA runner in qa/trust-v1.json")
+                });
             for (stage, name) in &required.attested {
                 let challenge_body = serde_json::to_string(
                     &json!({"schema":"mags-qa-v1","workflow":id,"base":base,"head":head,
@@ -254,8 +403,11 @@ impl Studio {
                 }
                 let proof = trust
                     .as_ref()
-                    .context("No trusted runner configured for this check")
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))
                     .and_then(|keys| attest(&folder, &key, stage, keys));
+                if let Ok(signatures) = &proof {
+                    witnesses.push((stage.clone(), key.clone(), signatures.clone()));
+                }
                 receipt(stage, name, &key, proof);
             }
         }
@@ -267,12 +419,20 @@ impl Studio {
             self.db
                 .meta_set(&format!("qa-acceptance-v1:{id}"), &report.to_string())?;
         }
+        if !gaps.is_empty() && required.attested.len() == gaps.len() + witnesses.len() {
+            return Err(WaitingForSignatures(gaps.join(" · ")).into());
+        }
         ensure!(
             gaps.is_empty(),
             "Required QA evidence missing. {}",
             gaps.join(" · ")
         );
-        planning::digest(&report)
+        Ok(Accepted {
+            digest: planning::digest(&report)?,
+            files,
+            witnesses,
+            run: runs.first().map(|r| (head.to_owned(), r.archive.clone())),
+        })
     }
 }
 
@@ -285,7 +445,14 @@ mod tests {
     #[test]
     fn signatures_are_bound_to_candidate_and_independent_observers() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let folder = dir.path();
+        let root = dir.path();
+        let head = "c".repeat(40);
+        fs::create_dir(root.join(".gamedev-studio"))?;
+        let folder = archive::candidate(root, &head, true)?
+            .join("run-test")
+            .join("acceptance");
+        fs::create_dir_all(&folder)?;
+        let folder = folder.as_path();
         let mut trust = Trust::new();
         let challenge = "a".repeat(64);
         let keys = (0..2)
@@ -332,6 +499,54 @@ mod tests {
             attest(folder, &challenge, "independent-peers", &trust)?.len(),
             2
         );
+        let external = tempfile::tempdir()?;
+        let qa = external.path().join("qa");
+        fs::create_dir(&qa)?;
+        let file = qa.join("trust-v1.json");
+        let accepted = Accepted {
+            digest: String::new(),
+            files: vec![],
+            witnesses: vec![(
+                "independent-peers".into(),
+                challenge.clone(),
+                attest(folder, &challenge, "independent-peers", &trust)?,
+            )],
+            run: Some((head, "run-test".into())),
+        };
+        let recheck = || accepted.recheck_at(root, Some(external.path()));
+        assert!(recheck().is_err());
+        fs::write(&file, serde_json::to_vec(&trust)?)?;
+        recheck()?;
+        fs::write(&file, b"{}")?;
+        assert!(recheck().is_err());
+        fs::write(&file, serde_json::to_vec(&trust)?)?;
+        write(0, "host", "h", "g", "replacement", 0)?;
+        write(1, "guest", "g", "h", "replacement", 0)?;
+        assert!(attest(folder, &challenge, "independent-peers", &trust).is_ok());
+        assert!(
+            recheck().is_err(),
+            "A different passing peer session replaced the reviewed one"
+        );
+        write(0, "host", "h", "g", "s", 0)?;
+        write(1, "guest", "g", "h", "s", 0)?;
+        recheck()?;
+        for spoof in ["h ", "H", "h\n"] {
+            write(0, "host", "h", spoof, "s", 0)?;
+            write(1, "guest", spoof, "h", "s", 0)?;
+            assert!(attest(folder, &challenge, "independent-peers", &trust).is_err());
+        }
+        write(0, "host", "h", "g", "s", 0)?;
+        let local = root.join("qa");
+        fs::create_dir(&local)?;
+        fs::write(local.join("trust-v1.json"), serde_json::to_vec(&trust)?)?;
+        assert!(accepted.recheck_at(root, Some(root)).is_err());
+        let unsigned = Accepted {
+            digest: String::new(),
+            files: vec![],
+            run: None,
+            witnesses: vec![],
+        };
+        unsigned.recheck_at(root, None)?;
         for (n, peer, session, skips) in [
             (0, "h", "s", 0),
             (1, "h", "x", 0),

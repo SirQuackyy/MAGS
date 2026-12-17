@@ -369,6 +369,14 @@ impl Backend {
                     takeover=crate::worker::request_verified_return(&root)?;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Some(request)=takeover.as_ref() {
+                    if !request.renew(std::time::SystemTime::now())? {
+                        // The previous owner changed or this process slept.
+                        // Drop the stale intent before rechecking any new owner.
+                        takeover=None;
+                        announced=false;
+                    }
+                }
             };
             if crate::app::SessionHost::bound(&root) {
                 let path=root.clone();

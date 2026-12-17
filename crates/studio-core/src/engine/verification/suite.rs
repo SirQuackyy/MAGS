@@ -12,19 +12,58 @@ pub(in crate::engine) struct Assessment {
 }
 
 fn matches_name(case: Node<'_, '_>, test: &str) -> bool {
-    // A display name is not a qualified identity. NUnit parameterized methods
-    // carry an invocation suffix in fullname and an exact class/method pair.
-    if let Some((class, method)) = test.rsplit_once('.') {
-        return case.attribute("fullname") == Some(test)
-            || (case.attribute("classname") == Some(class)
-                && case.attribute("methodname") == Some(method))
-            || (case.attribute("fullname").is_none()
-                && case.attribute("classname").is_none()
-                && case.attribute("name") == Some(test));
+    // NUnit display names can be set by the test author. Never let an alias
+    // impersonate another method when the runner emitted its real identity.
+    let full = case.attribute("fullname");
+    let identity = test.split_once('(').map_or(test, |(name, _)| name);
+    let (wanted_class, wanted_method) = identity
+        .rsplit_once('.')
+        .map_or((None, identity), |(class, method)| (Some(class), method));
+    if let Some(method) = case.attribute("methodname") {
+        if method != wanted_method {
+            return false;
+        }
+        if let Some(class) = wanted_class {
+            let actual = case
+                .attribute("classname")
+                .or_else(|| full.and_then(|s| s.split('(').next()?.rsplit_once('.').map(|p| p.0)));
+            if actual != Some(class) {
+                return false;
+            }
+        }
+        return identity == test
+            || full == Some(test)
+            || (wanted_class.is_none() && case.attribute("name") == Some(test));
     }
-    case.attribute("name") == Some(test)
-        || case.attribute("fullname") == Some(test)
-        || case.attribute("methodname") == Some(test)
+    if let Some(class) = wanted_class {
+        if case.attribute("classname").is_some_and(|c| c != class) {
+            return false;
+        }
+    }
+    match full {
+        Some(full) => {
+            full == test
+                || (wanted_class.is_none()
+                    && full.rsplit_once('.').is_some_and(|(_, name)| name == test))
+        }
+        None => case.attribute("name") == Some(test),
+    }
+}
+
+fn passed(case: Node<'_, '_>) -> bool {
+    case.attribute("result") == Some("Passed")
+        && case
+            .attribute("executed")
+            .is_none_or(|v| v.eq_ignore_ascii_case("true"))
+        && !matches!(
+            case.attribute("runstate"),
+            Some("NotRunnable" | "Ignored" | "Skipped")
+        )
+        && !matches!(
+            case.attribute("label"),
+            Some("Invalid" | "Error" | "Cancelled")
+        )
+        && !case.descendants().any(|n| n.has_tag_name("failure"))
 }
 
 /// Assessing a test run records deferrals for the task log. Releasing a
@@ -33,9 +72,7 @@ pub(super) fn require_passes(text: &str, names: Option<&BTreeSet<String>>) -> Re
     let doc = roxmltree::Document::parse(text)?;
     let cases = doc.descendants().filter(|n| n.has_tag_name("test-case"));
     ensure!(
-        cases
-            .clone()
-            .any(|c| c.attribute("result") == Some("Passed")),
+        cases.clone().any(passed),
         "No Unity test executed successfully. All observed cases were deferred."
     );
     for name in names.into_iter().flatten() {
@@ -52,7 +89,7 @@ pub(super) fn require_passes(text: &str, names: Option<&BTreeSet<String>>) -> Re
                 .unwrap_or_default();
             identities.insert((class, case.attribute("methodname").unwrap_or(name)));
             ensure!(
-                case.attribute("result") == Some("Passed"),
+                passed(case),
                 "Required test '{name}' was {}. {}",
                 case.attribute("result").unwrap_or("missing"),
                 describe(case)
@@ -294,6 +331,11 @@ pub(in crate::engine) fn assess(
     for &case in &cases {
         match case.attribute("result") {
             Some("Passed") => {
+                ensure!(
+                    self::passed(case),
+                    "Contradictory Unity result · {}",
+                    describe(case)
+                );
                 passed += 1;
                 continue;
             }
@@ -409,6 +451,27 @@ mod tests {
             assert!(assess(&xml, None).is_err(), "{xml}");
         }
     }
+    #[test]
+    fn displayed_passes_cannot_override_execution_or_method_identity() {
+        let named = |s: &str| BTreeSet::from([s.to_owned()]);
+        let alias = r#"<test-run><test-case name="Required" fullname="Game.Required" classname="Game" methodname="Other" result="Passed"/></test-run>"#;
+        assert!(require_passes(alias, Some(&named("Required"))).is_err());
+        assert!(require_passes(alias, Some(&named("Game.Required"))).is_err());
+        assert!(require_passes(alias, Some(&named("Game.Other"))).is_ok());
+        let multiple = r#"<test-run><test-case name="Case(1.5)" fullname="Game.Case(1.5)" classname="Game" methodname="Case" result="Passed"/><test-case name="Case(2.5)" fullname="Game.Case(2.5)" classname="Game" methodname="Case" result="Skipped"/></test-run>"#;
+        assert!(require_passes(multiple, Some(&named("Game.Case(1.5)"))).is_ok());
+        assert!(require_passes(multiple, Some(&named("Game.Case"))).is_err());
+        for attr in [
+            r#"executed="False""#,
+            r#"label="Invalid""#,
+            r#"runstate="NotRunnable""#,
+        ] {
+            let xml = PEER.replace(r#"name="Local""#, &format!(r#"name="Local" {attr}"#));
+            assert!(assess(&xml, None).is_err());
+            assert!(require_passes(&xml, None).is_err());
+        }
+    }
+
     #[test]
     fn release_never_uses_skips_ambiguous_names_or_display_name_spoofing() {
         let named = |s: &str| BTreeSet::from([s.to_owned()]);

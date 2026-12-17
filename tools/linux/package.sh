@@ -9,6 +9,8 @@ OUT="${2:?output dir}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NAME=gamedev-studio-linux-x64
 STAGE="$OUT/$NAME"
+# Reject stale build outputs or a half-staged adapter before changing the archive.
+python3 "$ROOT/tools/portable/companion.py" verify "$BIN" --offline
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 if [[ -d "$BIN/semantic" ]]; then cp -R "$BIN/semantic" "$STAGE/"; fi

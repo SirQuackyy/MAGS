@@ -1,12 +1,12 @@
 //! `gdd_and_symbol_indexer`: tree-sitter C# symbols, Unity asset GUIDs from
 //! `.meta` files and GDD sections, searchable through SQLite FTS5.
-//! Stored in `.gamedev-studio/index.db`, rebuilt incrementally by mtime.
+//! Stored in `.gamedev-studio/index.db`, refreshed by file identity and timestamp.
 
 mod bindings;
 pub(crate) mod context;
 pub use bindings::Binding;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -15,6 +15,7 @@ use tree_sitter::{Node, Parser};
 const SCHEMA: &str = r#"
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS file_identity (path TEXT PRIMARY KEY, stamp TEXT NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols USING fts5(
     name, kind, namespace, base, signature, doc, file UNINDEXED, line UNINDEXED, tokenize='unicode61'
 );
@@ -71,6 +72,20 @@ pub struct SymbolIndex {
     root: PathBuf,
 }
 
+// Preserve the existing millisecond column for older clients. The side table
+// invalidates entries on migration and catches most restored or coalesced mtimes.
+fn stamp(p: &Path) -> Option<(i64, String)> {
+    let m = std::fs::metadata(p).ok()?;
+    let age = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let stamp = format!("v2:{}:{}", age.as_nanos(), m.len());
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{stamp}:{}:{}:{}", m.ino(), m.ctime(), m.ctime_nsec())
+    };
+    Some((age.as_millis() as i64, stamp))
+}
+
 fn mtime(p: &Path) -> i64 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
@@ -90,10 +105,14 @@ fn skip_dir(name: &str) -> bool {
 
 impl SymbolIndex {
     pub fn open(root: &Path) -> Result<Self> {
-        let db = root.join(".gamedev-studio").join("index.db");
-        std::fs::create_dir_all(db.parent().unwrap())?;
+        let root = root.canonicalize()?;
+        let dir = root.join(".gamedev-studio");
+        let db = dir.join("index.db");
+        std::fs::create_dir_all(&dir)?;
+        anyhow::ensure!(dir.canonicalize()? == dir && !db.is_symlink(), "Symbol index is outside the project");
         let conn = Connection::open(&db)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.pragma_update(None, "trusted_schema", "OFF")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn, root: root.to_path_buf() })
     }
@@ -109,7 +128,7 @@ impl SymbolIndex {
         let tx = self.conn.transaction()?;
         for top in ["Assets", "Packages", "Docs"] {
             let dir = root.join(top);
-            if !dir.exists() {
+            if !dir.is_dir() || dir.is_symlink() || dir.canonicalize()? != dir {
                 continue;
             }
             let walker = walkdir::WalkDir::new(&dir).into_iter().filter_entry(|e| {
@@ -126,10 +145,13 @@ impl SymbolIndex {
                 }
                 stats.files_scanned += 1;
                 let r = rel(&root, p);
+                let Some((m, identity)) = stamp(p) else { continue; };
                 seen.insert(r.clone());
-                let m = mtime(p);
-                let old: Option<i64> = tx.query_row("SELECT mtime FROM files WHERE path=?1", [&r], |row| row.get(0)).ok();
-                if old == Some(m) {
+                let old: Option<(i64,String)> = tx.query_row(
+                    "SELECT f.mtime,i.stamp FROM files f JOIN file_identity i ON i.path=f.path WHERE f.path=?1",
+                    [&r], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional()?;
+                if old.is_some_and(|(time, previous)| time == m && previous == identity) {
                     continue;
                 }
                 stats.files_reindexed += 1;
@@ -166,6 +188,8 @@ impl SymbolIndex {
                     }
                     _ => {}
                 }
+                tx.execute("INSERT INTO file_identity(path,stamp) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp",
+                    params![r, identity])?;
                 tx.execute(
                     "INSERT INTO files(path,mtime) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime",
                     params![r, m],
@@ -181,6 +205,7 @@ impl SymbolIndex {
         for p in stale {
             tx.execute("DELETE FROM bindings WHERE asset=?1",[&p])?;
             tx.execute("DELETE FROM files WHERE path=?1", [&p])?;
+            tx.execute("DELETE FROM file_identity WHERE path=?1", [&p])?;
             tx.execute("DELETE FROM symbols WHERE file=?1", [&p])?;
             tx.execute("DELETE FROM gdd WHERE file=?1", [&p])?;
             if let Some(asset) = p.strip_suffix(".meta") {
@@ -336,18 +361,21 @@ fn leading_doc(n: Node<'_>, src: &str) -> String {
     }
     docs.reverse();
     let joined = docs.join(" ");
-    let re = regex::Regex::new(r"<[^>]+>").unwrap();
-    re.replace_all(&joined, "").trim().to_owned()
+    static TAGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
+    TAGS.replace_all(&joined, "").trim().to_owned()
 }
 
 pub fn parse_csharp(parser: &mut Parser, src: &str, file: &str) -> Vec<Symbol> {
     let Some(tree) = parser.parse(src, None) else { return vec![] };
     let mut out = vec![];
-    walk(tree.root_node(), src, file, "", "", &mut out);
+    walk(tree.root_node(), src, file, "", "", &mut out, 0);
     out
 }
 
-fn walk(n: Node<'_>, src: &str, file: &str, ns: &str, owner: &str, out: &mut Vec<Symbol>) {
+fn walk(n: Node<'_>, src: &str, file: &str, ns: &str, owner: &str, out: &mut Vec<Symbol>, depth: usize) {
+    // Generated or malformed expressions can be much deeper than a task
+    // thread's stack. Skip pathological nesting in this advisory lookup.
+    if depth >= 96 { return; }
     let kind = n.kind();
     let mut ns = ns.to_owned();
     let mut owner = owner.to_owned();
@@ -428,7 +456,7 @@ fn walk(n: Node<'_>, src: &str, file: &str, ns: &str, owner: &str, out: &mut Vec
     }
     let mut cursor = n.walk();
     for c in n.named_children(&mut cursor) {
-        walk(c, src, file, &ns, &owner, out);
+        walk(c, src, file, &ns, &owner, out, depth + 1);
     }
 }
 

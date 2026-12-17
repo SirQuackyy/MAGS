@@ -169,7 +169,15 @@ impl Studio {
                 }
             }
         }
-        if let Ok(extra) = crate::coordination::knowledge::related(&self.db, idea, node) {
+        // Lookup only. Do not create or reset a checkout to provide an advisory hint.
+        let checkout = self.task_checkout(idea, node).ok().map(|(path, _)| path);
+        let source = match checkout.as_deref() {
+            Some(path) if path.is_dir() => Some(path),
+            _ if !node.role.needs_worktree() && !admission::needs_doc_checkout(node)
+                && matches!(self.db.meta_get(&format!("plan-v1:{idea}")), Ok(None)) => Some(self.paths.root.as_path()),
+            _ => None,
+        };
+        if let Ok(extra) = crate::coordination::knowledge::related_at(&self.db, idea, node, source) {
             if !extra.is_empty() {
                 upstream.push(extra);
             }

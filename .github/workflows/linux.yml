@@ -20,6 +20,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libfontconfig-dev libfreetype-dev
+      - name: Test portable package validation against disposable fixtures
+        run: python tools/portable/test_companion.py
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
@@ -52,6 +54,8 @@ jobs:
             bash "$RUNNER_TEMP/smoke/gamedev-studio-linux-x64/install.sh" --no-launch
           test -x "$RUNNER_TEMP/smoke/data/gamedev-studio/app/gamedev-studio"
           grep -q '^Exec="' "$RUNNER_TEMP/smoke/data/applications/gamedev-studio.desktop"
+      - name: Exercise the installed supervisor, preflight and standby cancellation
+        run: python3 tools/portable/smoke.py "$RUNNER_TEMP/smoke/data/gamedev-studio/app" --offline
       - name: Test both installed binaries and the glibc baseline
         run: bash tools/linux/check-runtime.sh "$RUNNER_TEMP/smoke/data/gamedev-studio/app"
       - name: Check the live Blender MCP proxy in a disposable display

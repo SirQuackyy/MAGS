@@ -19,12 +19,20 @@ pub(super) fn rejects_integration(summary: &str) -> bool {
             ["notes", "qa", rest @ ..] => rest,
             // Avoid making ordinary prose, failure counts or historical
             // examples into a new approval requirement.
-            ["hold", "integration", ..] | ["fail", "for", "integration", ..] => return true,
+            ["hold", "integration", ..]
+            | ["fail", "for", "integration", ..]
+            | ["do", "not", "merge", ..]
+            | ["do", "not", "integrate", ..] => return true,
             _ => return false,
         };
         matches!(
             heading,
-            ["fail" | "failed" | "blocked", ..] | ["hold", "integration", ..] | ["no", "go", ..]
+            [
+                "fail" | "failed" | "blocked" | "reject" | "rejected" | "hold",
+                ..
+            ] | ["do", "not", "merge" | "integrate", ..]
+                | ["must", "not", "merge" | "integrate", ..]
+                | ["no", "go", ..]
         )
     })
 }
@@ -51,6 +59,10 @@ mod tests {
             "Recommendation — Hold integration until peer verification.",
             "NOTES: QA FAIL. 705 tests passed.",
             "Verdict: NO-GO",
+            "Integration verdict — REJECTED",
+            "QA status — HOLD",
+            "**Do not merge.** The runner saw a desync.",
+            "Recommendation: must not integrate until the test passes",
         ] {
             assert!(rejects_integration(report), "{report}");
         }

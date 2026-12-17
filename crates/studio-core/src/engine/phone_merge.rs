@@ -26,6 +26,8 @@ struct FileChange {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Offer {
+    #[serde(skip)]
+    acceptance: verification::Accepted,
     id: String,
     title: String,
     branch: String,
@@ -328,7 +330,7 @@ impl Studio {
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
         self.require_upstream_merges(idea)?;
-        self.verified(idea)?;
+        let (proof, acceptance)=self.verified_with_receipts(idea)?;
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128
@@ -398,6 +400,9 @@ impl Studio {
             })
             .collect();
         let (branch, base, head): (String, String, String) = serde_json::from_str(&pin)?;
+        ensure!(proof.checked.to_string()==checked && proof.head==head
+            && proof.inputs.base==base && proof.inputs.branch==branch,
+            "Branches changed since the checks");
         ensure!(
             !branch.starts_with("studio/") && branch.len() <= 180,
             "Use the game branch"
@@ -427,6 +432,7 @@ impl Studio {
             "Invalid title"
         );
         Ok(Offer {
+            acceptance,
             id: idea.to_owned(),
             title,
             branch,
@@ -562,6 +568,9 @@ impl Studio {
                         && branch_head(&repo, idea)? == plan.head,
                     "Review changed branches"
                 );
+                // commit_phone_merge holds the DB mutex. Do not re-enter Studio's
+                // DB here. Re-read the trusted keys and exact signed observations.
+                plan.acceptance.recheck(root)?;
                 super::evidence::advance(root,&plan.branch,&plan.base,&prepared)?;
                 Ok(prepared)
             })?;
@@ -595,15 +604,29 @@ mod tests {
     const EXTRA: &str = "Assets/_Project/Scripts/Orchard.cs";
 
     async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String) {
+        fixture_with_qa(false).await
+    }
+
+    async fn fixture_with_qa(signed: bool) -> (tempfile::TempDir, Arc<Studio>, String) {
         let dir = init_repo();
         fs::write(
             dir.path().join(".gitignore"),
             "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n",
         )
         .unwrap();
+        let mut config=StudioConfig::default();
+        if signed {
+            fs::create_dir_all(dir.path().join("ProjectSettings")).unwrap();
+            fs::write(dir.path().join("ProjectSettings/ProjectVersion.txt"),"m_EditorVersion: 6000.0.0f1").unwrap();
+            fs::write(dir.path().join(format!("{SCRIPT}.meta")),"guid: 77b15aa6f0504e78be5905dc868af666\n").unwrap();
+            config.unity.version="fixture-runner".into();
+            config.autopilot.enabled=true;
+            config.autopilot.auto_merge_to_main=false;
+            config.autopilot.stop_on_failure=false;
+        }
         commit_all(dir.path(), "ignore local state").unwrap();
         let (tx, _rx) = crate::events::channel();
-        let studio = Studio::open(dir.path(), StudioConfig::default(), tx)
+        let studio = Studio::open(dir.path(), config, tx)
             .await
             .unwrap();
         let id = studio
@@ -615,6 +638,14 @@ mod tests {
                 None,
             )
             .unwrap();
+        if signed {
+            let mut bp=crate::blueprint::quick_edit_blueprint("Collect ten pears");
+            bp.tasks[0].id="review".into();
+            bp.tasks[0].role=Role::QaTelemetry;
+            bp.tasks[0].contract.checks=vec!["console".into(),"owner-review".into()];
+            bp.activated_agents=vec![Role::QaTelemetry];
+            studio.db.set_blueprint(&id,&bp).unwrap();
+        }
         studio.db.set_gate(&id, GateState::Approved).unwrap();
         let task = TaskNode {
             id: "review".into(),
@@ -634,7 +665,9 @@ mod tests {
             "class A { public const int Goal = 10; }\n",
         )
         .unwrap();
-        fs::write(wt.path.join(EXTRA), "class Orchard {}\n").unwrap();
+        if !signed {
+            fs::write(wt.path.join(EXTRA), "class Orchard {}\n").unwrap();
+        }
         commit_all(&wt.path, "ten pears").unwrap();
         studio.clone().merge_queue(&id,false).await;
         // The offer can display a legacy report without any diagnostic rows,
@@ -643,6 +676,75 @@ mod tests {
         (dir, studio, id)
     }
 
+
+    #[tokio::test]
+    async fn delayed_signed_qa_resumes_the_exact_candidate_without_replaying_work() -> Result<()> {
+        use ring::{rand::SystemRandom,signature::{Ed25519KeyPair, KeyPair}};
+        use serde_json::{json,Value};
+        let data=tempfile::tempdir()?;
+        // Test-local trust. Never write to the actual machine's QA keys.
+        verification::TEST_QA_DATA.with(|d| d.replace(Some(data.path().to_path_buf())));
+        let (dir,s,id)=fixture_with_qa(true).await;
+        let wait=format!("qa-wait-v1:{id}");
+        let pending:Value=serde_json::from_str(&s.db.meta_get(&wait)?.with_context(||format!(
+            "Expected an offline QA wait, got {:?}",s.db.meta_get(&format!("merge-blocked:{id}"))))?)?;
+        let head=pending["head"].as_str().unwrap();
+        let run=pending["runs"][0]["archive"].as_str().unwrap();
+        let archive=s.paths.studio_dir().join("verification").join(head);
+        let folder=archive.join(run).join("acceptance");
+        let challenge=fs::read_dir(&folder)?.next().unwrap()?.path();
+        let key=crate::phone_assets::digest(&fs::read_to_string(&challenge)?);
+        let base=git(dir.path(),&["rev-parse","HEAD"])?;
+        let tasks=s.db.tasks(&id)?;
+        assert!(!s.resume_signed_qa(&id)?);
+        assert!(s.merge_offer(&id).is_err());
+        let pair=Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
+        let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let pk=hex(pair.public_key().as_ref());
+        let body=serde_json::to_vec(&json!({"role":"console","challenge":key,"instance":"vm1",
+            "session":"session","outcome":"passed","assertions":25,"failures":0,"skipped":0,"inconclusive":0}))?;
+        let seal=pair.sign(&[b"MAGS-QA-v1\0".as_slice(),&body].concat());
+        fs::write(folder.join(format!("{key}.console.evidence.json")),&body)?;
+        fs::write(folder.join(format!("{key}.console.signature.json")),
+            serde_json::to_vec(&json!({"publicKey":pk,"signature":hex(seal.as_ref())}))?)?;
+        assert!(!s.resume_signed_qa(&id)?);
+        fs::create_dir(data.path().join("qa"))?;
+        let trust=data.path().join("qa/trust-v1.json");
+        fs::write(&trust,serde_json::to_vec(&json!({"console":[pk]}))?)?;
+        let pause=format!("mags-pause:{id}");
+        s.db.meta_set(&pause,"1")?;
+        assert!(!s.resume_signed_qa(&id)?);
+        s.db.meta_delete(&pause)?;
+        s.cfg.write().autopilot.auto_merge_to_main=true;
+        assert!(!s.resume_signed_qa(&id)?,"A changed policy must invalidate the waiting proof");
+        s.cfg.write().autopilot.auto_merge_to_main=false;
+        s.service_integrations().await?;
+        let proof=s.verified(&id)?;
+        assert_eq!(proof.head,head);
+        assert_eq!(serde_json::to_value(&proof.runs)?,pending["runs"]);
+        assert_eq!(fs::read_dir(archive)?.count(),1);
+        assert_eq!(s.db.tasks(&id)?[0].0.attempts,tasks[0].0.attempts);
+        assert!(s.db.meta_get(&wait)?.is_none());
+        assert!(!s.resume_signed_qa(&id)?);
+        assert!(!s.qa_allows_automatic_merge(&id));
+        let offer=s.merge_offer(&id)?;
+        let expected=crate::phone_assets::digest(&encode(&offer)?);
+        let log=folder.parent().unwrap().join("Compile.log");
+        let original=fs::read(&log)?;
+        fs::write(&log,"a different compile")?;
+        assert!(offer.acceptance.recheck(dir.path()).is_err());
+        fs::write(&log,original)?;
+        offer.acceptance.recheck(dir.path())?;
+        fs::write(&trust,b"{}")?;
+        assert!(offer.acceptance.recheck(dir.path()).is_err());
+        s.approve_phone_merge(&id,&expected,"qa-revoked")?;
+        assert_eq!(git(dir.path(),&["rev-parse","HEAD"])?,base);
+        assert_eq!(s.db.meta_get("qa-revoked")?.as_deref(),Some("stale"));
+        s.shutdown().await;
+        verification::TEST_QA_DATA.with(|d| d.replace(None));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn integration_poll_finishes_once_after_transient_holds_clear() {

@@ -548,7 +548,17 @@ pub fn perform(action: Action) -> Result<Overview> {
                 format!(
                     "{} · {} · {}",
                     j["kind"].as_str().unwrap_or("Job"),
-                    j["status"].as_str().unwrap_or("Unknown"),
+                    match (j["status"].as_str(),j["editorState"].as_str(),j["providerFailure"].as_str()) {
+                        (_,_,Some("unity-compile")) => "Unity compilation failed",
+                        (_,_,Some("unity-tests")) => "Unity tests failed",
+                        (_,_,Some("unity-evidence")) => "Test evidence incomplete",
+                        (_,_,Some("unity-interrupted")) => "Unity stopped reporting progress",
+                        (_,_,Some("unity-execution")) => "Unity verification unavailable",
+                        (Some("RUNNING"),Some("queued"),_) => "Waiting for Unity",
+                        (Some("RUNNING"),Some("running"),_) => "Unity checks in progress",
+                        (Some("RUNNING"),Some("interrupted"),_) => "Unity worker interrupted",
+                        (status,_,_) => status.unwrap_or("Unknown"),
+                    },
                     j["jobId"]
                         .as_str()
                         .unwrap_or("")

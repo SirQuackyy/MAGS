@@ -839,7 +839,7 @@ impl SessionHost {
                 if let Some(view)=state.lock().unwrap().get_mut(&root){view.adapter_unavailable=verified.is_err();}
                 verified?;
                 let mut child=studio_proc::tokio_command(&node)
-                    .arg(&adapter).arg(&root).current_dir(adapter.parent().unwrap())
+                    .arg(&adapter).arg(crate::worker::companion_project(&root)?).current_dir(adapter.parent().unwrap())
                     .env_clear().envs(crate::worker::companion_env()?)
                     .env("MAGS_CONFIG_DIR",config)
                     .env("MAGS_ELEVEN_V4","1").env("MAGS_COMPOSER_V2","1")

@@ -2,7 +2,9 @@
 # Validate packaged binaries in place. Never substitute a developer build.
 set -euo pipefail
 dir="$(cd "$1" && pwd)"
-for name in gamedev-studio gamedev-studio-mcp; do
+names=(gamedev-studio gamedev-studio-mcp)
+if [[ -e "$dir/mags-node" ]]; then names+=(mags-node); fi
+for name in "${names[@]}"; do
     binary="$dir/$name"
     test -x "$binary"
     required=$(readelf --version-info --wide "$binary" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)

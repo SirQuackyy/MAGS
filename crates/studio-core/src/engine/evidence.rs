@@ -1,5 +1,6 @@
 //! Portable merge evidence. A UI timestamp is never authorization to apply.
 use super::*;
+mod recovery;
 use anyhow::ensure;
 use git2::{Oid, Repository, RepositoryState};
 use serde::{Deserialize, Serialize};
@@ -263,7 +264,13 @@ impl Studio {
         runs: Vec<verification::Run>,
     ) -> Result<(i64, String)> {
         self.verify_tool(id, &runs, &initial.base, head)?;
-        let acceptance=self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true)?;
+        let acceptance=match self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true) {
+            Ok(proof)=>proof,
+            Err(e)=>{
+                self.save_qa_wait(id,initial,head,checks,&runs,&e)?;
+                return Err(e);
+            }
+        };
         let _project = self.write_guard("project")?;
         ensure!(
             self.inspect_candidate(id, c, initial)? == head,
@@ -282,6 +289,7 @@ impl Studio {
             "Required checks did not finish"
         );
         self.verify_outputs_in_tree(id, head)?;
+        acceptance.recheck(root)?;
         let path = self.worktrees.path_for(&format!("integration-{id}"));
         if initial.green != head {
             if path.join(".git").exists() {
@@ -324,7 +332,7 @@ impl Studio {
             checked,
             runs,
             checks: checks.to_vec(),
-            acceptance,
+            acceptance: acceptance.digest,
         };
         self.db.record_merge_checks(
             id,
@@ -339,6 +347,9 @@ impl Studio {
         self.verified(id).is_ok()
     }
     pub(super) fn verified(&self, id: &str) -> Result<Proof> {
+        self.verified_with_receipts(id).map(|(proof, _)|proof)
+    }
+    pub(super) fn verified_with_receipts(&self, id:&str) -> Result<(Proof, verification::Accepted)> {
         self.ensure_open_workflow(id)?;
         ensure!(
             self.db
@@ -364,11 +375,12 @@ impl Studio {
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
         self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
+        let acceptance=self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)?;
         ensure!(
-            self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)? == proof.acceptance,
+            acceptance.digest == proof.acceptance,
             "QA receipt changed. Recheck this candidate before approval."
         );
-        Ok(proof)
+        Ok((proof,acceptance))
     }
 }
 

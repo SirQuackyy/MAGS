@@ -45,6 +45,28 @@ pub(crate) struct View {
     pub pinned: BTreeSet<String>,
 }
 
+/// Busy and transient I/O failures do not change eligibility. Keep ownership,
+/// offer no work, and re-read from storage after a bounded backoff. Structural
+/// and decoding errors need repair and must never fall through to integration.
+pub(crate) fn retry_after(error: &anyhow::Error, failures: u32) -> Option<std::time::Duration> {
+    use rusqlite::ErrorCode::*;
+    match error
+        .downcast_ref::<rusqlite::Error>()?
+        .sqlite_error_code()?
+    {
+        DatabaseBusy
+        | DatabaseLocked
+        | SchemaChanged
+        | FileLockingProtocolFailed
+        | SystemIoFailure
+        | CannotOpen
+        | DiskFull => Some(std::time::Duration::from_millis(
+            (100_u64 << failures.min(6)).min(3000),
+        )),
+        _ => None,
+    }
+}
+
 impl View {
     pub(crate) fn reconcile_after(&self, now: i64) -> std::time::Duration {
         // Never wait indefinitely for a lost notification or a clock step.
@@ -548,6 +570,28 @@ mod tests {
         )?;
         assert_eq!(count, 1);
         Ok(())
+    }
+
+    #[test]
+    fn transient_reads_back_off_but_corruption_never_selects_a_merge() {
+        let error = |code| {
+            anyhow::Error::new(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                None,
+            ))
+        };
+        for code in [
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_FULL,
+            rusqlite::ffi::SQLITE_IOERR,
+        ] {
+            let e = error(code).context("reading eligibility");
+            assert_eq!(retry_after(&e, 0).unwrap().as_millis(), 100);
+            assert_eq!(retry_after(&e, u32::MAX).unwrap().as_millis(), 3000);
+        }
+        assert!(retry_after(&error(rusqlite::ffi::SQLITE_CORRUPT), 1).is_none());
+        assert!(retry_after(&anyhow::anyhow!("unknown graph"), 1).is_none());
     }
 
     #[test]

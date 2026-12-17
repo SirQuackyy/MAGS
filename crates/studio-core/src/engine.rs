@@ -1918,15 +1918,27 @@ impl Studio {
         let _execution=self.executing_reservation(&idea);
         let mut warned_deadlock = false;
         let mut emitted = None;
-        loop {
+        let mut read_failures = 0_u32;
+        let mut terminal = None;
+        let (done,total) = loop {
             if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             let view = match self.db.scheduler_view(&idea) {
-                Ok(d) => d,
+                Ok(d) => { read_failures = 0; d },
                 Err(e) => {
-                    self.log(Level::Error, "scheduler", format!("{idea}: {e:#}"));
-                    break;
+                    self.admission.lock().withdraw(&idea);
+                    terminal = None;
+                    let Some(delay) = crate::db::scheduler::retry_after(&e,read_failures) else {
+                        self.log(Level::Error, "scheduler", format!("{idea}: scheduling stopped before integration: {e:#}"));
+                        return;
+                    };
+                    if read_failures == 0 || read_failures.is_multiple_of(20) {
+                        self.log(Level::Warn, "scheduler", format!("{idea}: workflow state unavailable. Retrying after {delay:?}: {e:#}"));
+                    }
+                    read_failures = read_failures.saturating_add(1);
+                    tokio::time::sleep(delay).await;
+                    continue;
                 }
             };
             let dag=&view.dag;
@@ -1952,8 +1964,16 @@ impl Studio {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
-                break;
+                // Recheck the exact terminal generation once after all
+                // checkpoints settle. A changed graph returns to normal scheduling.
+                if terminal.as_ref() != Some(&view.version) {
+                    terminal = Some(view.version.clone());
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                break dag.progress();
             }
+            terminal = None;
             let satisfied = self.scheduler_assets(&idea,&view).unwrap_or_default();
             let running: HashSet<String> = self.running.lock().iter().filter(|(i, _)| i == &idea).map(|(_, t)| t.clone()).collect();
             let budget_blocked = self.budget.blocks_idea(&idea);
@@ -2057,24 +2077,19 @@ impl Studio {
                 _ = self.wake.notified() => {}
                 _ = tokio::time::sleep(reconcile) => {}
             }
-        }
+        };
         self.admission.lock().withdraw(&idea);
-        // Stay in `executing` until the merge queue is through, so observers (the
-        // autopilot) never see "all done, not merged, not executing" mid-merge.
-        if let Ok(view) = self.db.scheduler_view(&idea) {
-            if view.cancelled || view.held || !view.approved { return; }
-            let (done, total) = view.dag.progress();
-            if done == total && total > 0 {
-                self.clone().merge_queue(&idea, true).await;
-                // Keep ownership until the entire repair and recheck have settled.
-                // Never sweep pre-existing reviews or restart completed tasks.
-                if self.cfg.read().autopilot.auto_resolve_conflicts {
-                    self.clone().resolve_new_block(&idea).await;
-                }
-            } else {
-                self.log(Level::Warn, "scheduler", format!("{idea}: finished with {done}/{total} tasks done"));
-                self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
+        // Keep the execution reservation until the entire merge settles.
+        if done == total && total > 0 {
+            self.clone().merge_queue(&idea, true).await;
+            // Keep ownership until the entire repair and recheck have settled.
+            // Never sweep pre-existing reviews or restart completed tasks.
+            if self.cfg.read().autopilot.auto_resolve_conflicts {
+                self.clone().resolve_new_block(&idea).await;
             }
+        } else {
+            self.log(Level::Warn, "scheduler", format!("{idea}: finished with {done}/{total} tasks done"));
+            self.toast("Feature finished with failures", &format!("{idea}: {done}/{total} tasks done"));
         }
         self.wake.notify_waiters();
     }

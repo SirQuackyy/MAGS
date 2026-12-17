@@ -7,6 +7,10 @@ use std::process::Stdio;
 fn negative_qa(summary: &str) -> bool {
     super::super::qa_hold::rejects_integration(summary) || summary.lines().any(|line| {
         let line = line.to_ascii_lowercase();
+        static ZERO_COUNTS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let line=ZERO_COUNTS.get_or_init(||regex::Regex::new(
+            r"\b(?:0+|no)\s+(?:failures?|failed|blocked|inconclusive)\b"
+        ).unwrap()).replace_all(&line,"");
         let line = line.trim_matches(|c: char| !c.is_alphanumeric());
         (line.contains("verdict")
             || line.starts_with("fail")
@@ -359,6 +363,10 @@ mod tests {
         ));
         assert!(negative_qa("**FAIL for integration.**"));
         assert!(!negative_qa("Verdict — PASS"));
+        assert!(!negative_qa("QA verdict: PASS. 31 passed, 0 failed, 0 blocked, no failures."));
+        assert!(negative_qa("QA verdict: 31 passed, 0 failed, 1 blocked."));
+        assert!(negative_qa("QA verdict: 31 passed, 10 failed."));
+        assert!(negative_qa("Recommendation: do not merge."));
         assert!(!crate::config::AutopilotConfig::default().auto_resolve_conflicts);
     }
     #[tokio::test]

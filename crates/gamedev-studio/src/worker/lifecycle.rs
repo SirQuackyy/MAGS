@@ -36,7 +36,11 @@ pub(super) fn replace(path: &Path, data: &[u8]) -> Result<()> {
         fs::rename(&staging, path)?;
         #[cfg(unix)]
         if let Some(parent) = path.parent() {
-            let parent=if parent.as_os_str().is_empty(){Path::new(".")}else{parent};
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
             File::open(parent)?.sync_all()?;
         }
         Ok(())
@@ -101,6 +105,8 @@ pub(super) fn allowed(path: &Path, binding: &str, inherited: bool) -> bool {
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 pub struct Pulse {
     schema: u8,
+    #[serde(default)]
+    renewable: bool,
     token: String,
     binding: String,
     at: u64,
@@ -127,6 +133,7 @@ pub(super) fn write_pulse(
 ) -> Result<()> {
     let pulse = Pulse {
         schema: 1,
+        renewable: true,
         token: token.into(),
         binding: binding.into(),
         at: seconds(clock).context("Clock unavailable")?,
@@ -138,24 +145,65 @@ pub(super) fn write_pulse(
 }
 
 pub(super) fn current(path: &Path, binding: &str, clock: SystemTime) -> Option<Pulse> {
+    let record = owner_pulse(path)?;
+    (record.binding == binding && seconds(clock)?.checked_sub(record.at)? <= 20).then_some(record)
+}
+
+// An older worker writes the identity file but never publishes a pulse. A
+// leftover pulse from an unrelated process must not mask that older protocol.
+// A suspended modern worker keeps its protocol even if its display is stale.
+fn owner_pulse(path: &Path) -> Option<Pulse> {
     let record: Pulse =
         serde_json::from_slice(&read_small(&path.with_extension("pulse")).ok()?).ok()?;
-    (record.schema == 1
-        && record.binding == binding
-        && record.token.as_bytes() == read_small(path).ok()?
-        && seconds(clock)?.checked_sub(record.at)? <= 20)
+    (record.schema == 1 && read_small(path).ok().as_deref() == Some(record.token.as_bytes()))
         .then_some(record)
 }
 
-// This lock belongs exclusively to a verified UI. A cancelled or killed process
-// cannot leave a valid transfer request, even if its files survive.
+pub(super) fn supports_takeover(path: &Path) -> bool {
+    owner_pulse(path).is_some()
+}
+
+fn recent_request(request: &Path, now: SystemTime) -> bool {
+    request
+        .symlink_metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|meta| meta.modified().ok())
+        .is_some_and(|stamp| !needs_recheck(stamp, now))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    owner: String,
+    caller: String,
+}
+
+impl Intent {
+    fn lock(&self, path: &Path) -> Option<PathBuf> {
+        let id = Uuid::parse_str(&self.caller).ok()?;
+        Some(path.with_extension(format!("caller-{id}")))
+    }
+}
+
+fn intent_live(path: &Path, intent: &Intent) -> bool {
+    intent
+        .lock(path)
+        .is_some_and(|lock| lock.is_file() && matches!(exclusive(&lock), Ok(None)))
+}
+
+// Older builds held .switch and wrote a raw token. With a renewable host,
+// .switch only serializes changes to .transfer. Each caller holds its own
+// crash-released lock so a sleeping requester can be replaced after expiry.
 pub(crate) struct Takeover {
-    _guard: File,
-    request: PathBuf,
+    guard: Option<File>,
+    caller: Option<PathBuf>,
+    marker: PathBuf,
+    token: Vec<u8>,
+    payload: Vec<u8>,
 }
 impl Takeover {
     pub(super) fn acquire(path: &Path) -> Result<Self> {
-        let guard = exclusive(&path.with_extension("switch"))?
+        let mutex = exclusive(&path.with_extension("switch"))?
             .context("Another window is taking control")?;
         let token = read_small(path)?;
         ensure!(
@@ -163,29 +211,134 @@ impl Takeover {
             "Invalid host identity"
         );
         let request = path.with_extension("transfer");
-        replace(&request, &token)?;
-        Ok(Self {
-            _guard: guard,
-            request,
-        })
+        let pulse = owner_pulse(path)
+            .filter(|pulse| pulse.token.as_bytes() == token)
+            .context("The host changed during verification. Open this project again.")?;
+        if !pulse.renewable {
+            replace(&request, &token)?;
+            return Ok(Self {
+                guard: Some(mutex),
+                caller: None,
+                marker: path.to_owned(),
+                payload: token.clone(),
+                token,
+            });
+        }
+        if let Some(previous) = read_small(&request)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Intent>(&b).ok())
+        {
+            if intent_live(path, &previous) {
+                ensure!(
+                    previous.owner.as_bytes() != token
+                        || !recent_request(&request, SystemTime::now()),
+                    "Another window is taking control"
+                );
+            } else if let Some(file) = previous.lock(path) {
+                // IDs are generated afresh for every attempt. Never unlink the
+                // shared .switch lock or a caller's active lock.
+                if let Ok(Some(released)) = exclusive(&file) {
+                    drop(released);
+                    let _ = fs::remove_file(file);
+                }
+            }
+        }
+        let intent = Intent {
+            owner: String::from_utf8(token.clone())?,
+            caller: Uuid::new_v4().to_string(),
+        };
+        let lock = intent.lock(path).context("Invalid caller identity")?;
+        let guard = exclusive(&lock)?.context("Caller lock unavailable")?;
+        let payload = serde_json::to_vec(&intent)?;
+        let claim = Self {
+            guard: Some(guard),
+            caller: Some(lock),
+            marker: path.to_owned(),
+            token,
+            payload,
+        };
+        replace(&request, &claim.payload)?;
+        Ok(claim)
+    }
+
+    // Do not let a suspended UI renew an obsolete transfer. The caller has
+    // to recheck the current host, database and account before trying again.
+    pub(crate) fn renew(&self, now: SystemTime) -> Result<bool> {
+        let mutex = if self.caller.is_some() {
+            exclusive(&self.marker.with_extension("switch"))?
+        } else {
+            None
+        };
+        let request = self.marker.with_extension("transfer");
+        // The worker removes its marker just before dropping ProjectLease.
+        // Keep the supervisor fenced through that narrow shutdown interval.
+        let rotated = self.marker.try_exists()?
+            && read_small(&self.marker).ok().as_ref() != Some(&self.token);
+        if !recent_request(&request, now)
+            || rotated
+            || read_small(&request).ok().as_ref() != Some(&self.payload)
+        {
+            return Ok(false);
+        }
+        // A second window may be briefly checking this same claim. Skip one
+        // write instead of cancelling a valid transfer or touching a successor.
+        if self.caller.is_some() && mutex.is_none() {
+            return Ok(true);
+        }
+        let file = OpenOptions::new().write(true).open(&request)?;
+        if now
+            .duration_since(file.metadata()?.modified()?)
+            .is_ok_and(|age| age >= Duration::from_secs(4))
+        {
+            file.set_modified(now)?;
+        }
+        Ok(true)
     }
 }
 impl Drop for Takeover {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.request);
+        let request = self.marker.with_extension("transfer");
+        let lock = self.caller.as_ref().and_then(|_| {
+            exclusive(&self.marker.with_extension("switch"))
+                .ok()
+                .flatten()
+        });
+        if (self.caller.is_none() || lock.is_some())
+            && read_small(&request).ok().as_ref() == Some(&self.payload)
+        {
+            let _ = fs::remove_file(request);
+        }
+        drop(self.guard.take());
+        if let Some(caller) = &self.caller {
+            let _ = fs::remove_file(caller);
+        }
     }
+}
+
+fn active_intent(path: &Path, owner: Option<&str>) -> bool {
+    let request = path.with_extension("transfer");
+    let Ok(bytes) = read_small(&request) else {
+        return false;
+    };
+    if let Ok(intent) = serde_json::from_slice::<Intent>(&bytes) {
+        return owner.is_none_or(|token| token == intent.owner)
+            && recent_request(&request, SystemTime::now())
+            && intent_live(path, &intent);
+    }
+    // Old UI versions did not renew, so their kernel lock is the liveness
+    // proof. They remain supported during a rolling upgrade.
+    bytes.len() == 64
+        && bytes.iter().all(u8::is_ascii_hexdigit)
+        && owner.is_none_or(|token| bytes == token.as_bytes())
+        && matches!(exclusive(&path.with_extension("switch")), Ok(None))
 }
 
 pub(super) fn takeover_pending(path: &Path, token: &str) -> bool {
-    if read_small(&path.with_extension("transfer")).ok().as_deref() != Some(token.as_bytes()) {
-        return false;
-    }
-    matches!(exclusive(&path.with_extension("switch")), Ok(None))
+    active_intent(path, Some(token))
 }
 
 pub(super) fn reopening(path: &Path) -> bool {
-    let lock = path.with_extension("switch");
-    lock.exists() && !matches!(exclusive(&lock), Ok(Some(_)))
+    active_intent(path, None)
 }
 
 pub(crate) fn needs_recheck(last: SystemTime, now: SystemTime) -> bool {
@@ -201,7 +354,80 @@ mod tests {
         let path = dir.path().join("project");
         let token = "a".repeat(64);
         replace(&path, token.as_bytes()).unwrap();
+        write_pulse(&path, &token, "user", 0, true, false, SystemTime::now()).unwrap();
         (dir, path, token)
+    }
+    #[test]
+    fn suspended_ui_does_not_own_a_transfer_after_its_heartbeat_expires() {
+        let (_dir, path, token) = host();
+        let intent = Takeover::acquire(&path).unwrap();
+        assert!(intent.renew(SystemTime::now()).unwrap());
+        let old = SystemTime::now() - Duration::from_secs(50);
+        OpenOptions::new()
+            .write(true)
+            .open(path.with_extension("transfer"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!takeover_pending(&path, &token));
+        assert!(!reopening(&path));
+        assert!(!intent.renew(SystemTime::now()).unwrap());
+        let replacement = Takeover::acquire(&path).unwrap();
+        assert!(!intent.renew(SystemTime::now()).unwrap());
+        drop(intent);
+        assert!(replacement.renew(SystemTime::now()).unwrap());
+        assert!(takeover_pending(&path, &token));
+        drop(replacement);
+        assert!(!reopening(&path));
+    }
+    #[test]
+    fn a_rolling_upgrade_honors_the_old_switch_protocol_in_both_directions() {
+        let (_dir, path, token) = host();
+        let old_pulse = serde_json::json!({"token":token,"schema":1,"binding":"account","at":1,"active":0,"connected":true,"draining":false});
+        replace(
+            &path.with_extension("pulse"),
+            &serde_json::to_vec(&old_pulse).unwrap(),
+        )
+        .unwrap();
+        assert!(supports_takeover(&path));
+        let modern = Takeover::acquire(&path).unwrap();
+        assert_eq!(
+            read_small(&path.with_extension("transfer")).unwrap(),
+            token.as_bytes()
+        );
+        assert!(exclusive(&path.with_extension("switch")).unwrap().is_none());
+        drop(modern);
+        write_pulse(&path, &token, "account", 0, true, false, SystemTime::now()).unwrap();
+        let old = exclusive(&path.with_extension("switch")).unwrap().unwrap();
+        replace(&path.with_extension("transfer"), token.as_bytes()).unwrap();
+        assert!(takeover_pending(&path, &token));
+        assert!(Takeover::acquire(&path).is_err());
+        drop(old);
+        assert!(!takeover_pending(&path, &token));
+    }
+    #[test]
+    fn supervisor_cannot_win_the_interval_between_marker_cleanup_and_unlock() {
+        let (_dir, path, _) = host();
+        let request = Takeover::acquire(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(request.renew(SystemTime::now()).unwrap());
+        assert!(reopening(&path));
+        drop(request);
+        assert!(!reopening(&path));
+    }
+    #[test]
+    fn stale_pulse_cannot_force_old_owner_through_new_protocol() {
+        let (_dir, path, token) = host();
+        fs::remove_file(path.with_extension("pulse")).unwrap();
+        assert!(!supports_takeover(&path));
+        assert!(Takeover::acquire(&path).is_err());
+        let old = SystemTime::now() - Duration::from_secs(50);
+        write_pulse(&path, &token, "user", 0, true, false, old).unwrap();
+        assert!(supports_takeover(&path));
+        let intent = Takeover::acquire(&path).unwrap();
+        replace(&path, &[b'b'; 64]).unwrap();
+        assert!(!supports_takeover(&path));
+        assert!(!intent.renew(SystemTime::now()).unwrap());
     }
     #[test]
     fn stale_caller_cannot_revoke_a_successor_or_leave_a_deadlock() {
@@ -210,6 +436,9 @@ mod tests {
         assert!(reopening(&path));
         assert!(takeover_pending(&path, &token));
         assert!(!takeover_pending(&path, &"b".repeat(64)));
+        let contender = exclusive(&path.with_extension("switch")).unwrap().unwrap();
+        assert!(first.renew(SystemTime::now()).unwrap());
+        drop(contender);
         assert!(Takeover::acquire(&path).is_err());
         drop(first);
         replace(&path.with_extension("transfer"), token.as_bytes()).unwrap();
@@ -270,6 +499,7 @@ mod crash_tests {
         let path = dir.path().join("owner-fixture");
         let token = "e".repeat(64);
         replace(&path, token.as_bytes()).unwrap();
+        write_pulse(&path, &token, "user", 0, true, false, SystemTime::now()).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["crash_tests::takeover_child", "--test-threads=1"])
             .env("MAGS_TEST_TAKEOVER_CHILD", "1")

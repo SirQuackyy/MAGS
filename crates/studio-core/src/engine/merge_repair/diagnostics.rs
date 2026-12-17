@@ -33,6 +33,28 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
         ]) {
             "An output or its receipt is missing or changed. Verify the producer’s saved files and pinned revision before retrying integration."
         } else if any(&[
+            "configure a trusted qa runner",
+            "no trusted runner",
+            "qa trust directory",
+        ]) {
+            "The owning desktop needs a trusted QA runner for this check. Configure its public key outside the project. Completed work is saved."
+        } else if any(&[
+            "signer is not trusted",
+            "invalid qa signature",
+            "signed qa evidence changed",
+        ]) {
+            "A QA signature changed or lost trust. Verify the runner identity and obtain a fresh signature for this candidate before approving."
+        } else if any(&[
+            "linked or invalid qa",
+            "qa receipt changed",
+            "qa challenge changed",
+            "changed suite evidence",
+            "archived compile.log",
+        ]) {
+            "The saved QA evidence changed or is no longer a regular file. Restore the original results or recheck this candidate before approving."
+        } else if any(&["invalid console evidence", "invalid rendering evidence"]) {
+            "Waiting for signed QA results from the console or rendering runner. With automatic recovery enabled, MAGS rechecks this candidate when the results arrive."
+        } else if any(&[
             "independent-peers",
             "invalid host evidence",
             "invalid guest evidence",
@@ -126,6 +148,16 @@ mod tests {
             ("error CS1234", "Compilation"),
             ("Required test was Skipped", "QA"),
             ("independent-peers", "multiplayer"),
+            (
+                "Required QA evidence missing. Configure a trusted QA runner",
+                "public key",
+            ),
+            (
+                "Required QA evidence missing. Invalid QA signature",
+                "signature",
+            ),
+            ("Linked or invalid QA directory", "original results"),
+            ("Missing or invalid rendering evidence", "rendering runner"),
             ("provider quota", "provider"),
             ("approval required", "approval"),
             ("architecture:", "assembly"),

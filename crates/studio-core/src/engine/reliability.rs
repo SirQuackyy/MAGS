@@ -259,6 +259,20 @@ impl Studio {
         let Ok(policy)=self.can_automate() else { return Ok(()) };
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
         if self.finish_ready()? { return Ok(()); }
+        // Only resume a fully checked, still-pinned candidate held solely for
+        // external signatures. The usual merge policy still controls Apply.
+        if !policy.stop_on_failure && !self.team_settings().enabled {
+            for id in self.integration_candidates("qa-wait-v1")? {
+                if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
+                    || self.manual_apply_only(&id) || crate::models::auto_merge_blocked(&self.db,&id)
+                    || self.db.manually_paused(&id,None)? {continue;}
+                match self.resume_signed_qa(&id) {
+                    Ok(true)=>return Ok(()),
+                    Ok(false)=>(),
+                    Err(e)=>self.log(Level::Warn,"verification",format!("{id} · Waiting for valid QA evidence. {e:#}")),
+                }
+            }
+        }
         // After a desktop update an existing proof may be stale even on the
         // same Git tip. Do not wait for an unrelated long-lived run to end.
         for id in self.integration_candidates("merge-done")? {

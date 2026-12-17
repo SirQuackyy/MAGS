@@ -64,6 +64,8 @@ jobs:
 
   windows:
     needs: version
+    env:
+      MAGS_COMPANION_DIGEST: ${{ vars.MAGS_COMPANION_WINDOWS_DIGEST }}
     runs-on: windows-latest
     outputs:
       signed: ${{ steps.sig.outputs.enabled }}
@@ -82,6 +84,19 @@ jobs:
       - name: Check Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
+      - name: Verify and stage the pinned Companion package before compilation
+        shell: bash
+        env:
+          MAGS_COMPANION_URL: ${{ vars.MAGS_COMPANION_WINDOWS_URL }}
+        run: bash tools/portable/stage-release.sh
+      - name: Verify the staged adapter with the native compile-time pin
+        shell: bash
+        env:
+          MAGS_TEST_COMPANION_DIR: ${{ github.workspace }}/target/release
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gamedev-studio --bin gamedev-studio worker::adapter::tests::staged_companion_matches_compiled_digest -- --exact --ignored | tee portable-test.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed' portable-test.log
       - name: Build release
         shell: bash
         run: |
@@ -135,21 +150,9 @@ jobs:
           cd tools/semantic
           dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature --force
           dotnet build -c Release -o ../../target/release/semantic
-      - name: Package gamedev-studio-windows-x64.zip
+      - name: Package and exercise the installed Windows host and Companion
         shell: pwsh
-        run: |
-          $out = "gamedev-studio-windows-x64"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item target/release/gamedev-studio.exe, target/release/gamedev-studio-mcp.exe, README.md, LICENSE, NOTICE, docs/SETUP.md $out
-          Copy-Item -Recurse target/release/semantic $out
-          if ((Test-Path target/release/AccountSync) -or (Test-Path target/release/mags-node.exe)) {
-            if (!(Test-Path target/release/AccountSync/manifest.json) -or !(Test-Path target/release/mags-node.exe)) {
-              throw "Incomplete Windows Companion package."
-            }
-            Copy-Item -Recurse target/release/AccountSync $out
-            Copy-Item target/release/mags-node.exe $out
-          }
-          Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
+        run: ./tools/portable/package-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -247,6 +250,8 @@ jobs:
 
   linux:
     needs: version
+    env:
+      MAGS_COMPANION_DIGEST: ${{ vars.MAGS_COMPANION_LINUX_DIGEST }}
     # Keep the desktop and MCP glibc baseline stable.
     runs-on: ubuntu-24.04
     steps:
@@ -270,6 +275,19 @@ jobs:
       - name: Check Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
+      - name: Verify and stage the pinned Companion package before compilation
+        shell: bash
+        env:
+          MAGS_COMPANION_URL: ${{ vars.MAGS_COMPANION_LINUX_URL }}
+        run: bash tools/portable/stage-release.sh
+      - name: Verify the staged adapter with the native compile-time pin
+        shell: bash
+        env:
+          MAGS_TEST_COMPANION_DIR: ${{ github.workspace }}/target/release
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gamedev-studio --bin gamedev-studio worker::adapter::tests::staged_companion_matches_compiled_digest -- --exact --ignored | tee portable-test.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed' portable-test.log
       - name: Build release (Wayland + X11)
         shell: bash
         run: |
@@ -296,6 +314,7 @@ jobs:
           export XDG_DATA_HOME="$RUNNER_TEMP/installation/data"
           export XDG_BIN_HOME="$RUNNER_TEMP/installation/bin"
           bash "$RUNNER_TEMP/linux-check/gamedev-studio-linux-x64/install.sh" --no-launch
+          python3 tools/portable/smoke.py "$XDG_DATA_HOME/gamedev-studio/app"
           sudo apt-get install -y --no-install-recommends blender xvfb xauth python3-requests python3-venv
           python3 -m venv "$RUNNER_TEMP/blender-venv"
           "$RUNNER_TEMP/blender-venv/bin/python3" -m pip install --only-binary=:all: mcp-for-blender==2.5.2

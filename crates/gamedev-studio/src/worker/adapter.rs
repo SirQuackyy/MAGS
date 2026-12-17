@@ -10,6 +10,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// The binding filename is the hash of std::fs::canonicalize, including
+// Windows' extended prefix. Pass those exact bytes to both sidecar modes.
+// Keep the engine's shorter path for project and supervisor bookkeeping.
+pub(crate) fn companion_project(root: &Path) -> Result<PathBuf> {
+    let binding = root.canonicalize()?;
+    #[cfg(windows)]
+    ensure!(
+        windows_binding_matches(
+            root.to_str().context("Invalid Windows project path")?,
+            binding.to_str().context("Invalid Windows binding path")?
+        ),
+        "Project path changed during verification"
+    );
+    #[cfg(not(windows))]
+    ensure!(root == binding, "Project path changed during verification");
+    Ok(binding)
+}
+
+#[cfg(any(windows, test))]
+fn windows_binding_matches(engine: &str, binding: &str) -> bool {
+    // Mirrors studio_core::guard::dunce_canonical. A UNC authority must never
+    // be reduced to a drive, a relative path, or a different server.
+    let Some(path) = binding.strip_prefix(r"\\?\") else {
+        return engine == binding;
+    };
+    if path.starts_with(r"UNC\") {
+        engine == binding
+    } else {
+        engine == path
+    }
+}
+
 pub(crate) fn companion_paths(exe: &Path) -> Result<(PathBuf, PathBuf)> {
     let dir = exe
         .parent()
@@ -148,6 +180,29 @@ pub(crate) fn companion_env() -> Result<BTreeMap<OsString, OsString>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_binding_paths_preserve_extended_drive_and_unc_identity() {
+        assert!(windows_binding_matches(r"D:\game A", r"\\?\D:\game A"));
+        assert!(!windows_binding_matches(r"E:\game A", r"\\?\D:\game A"));
+        let share = r"\\?\UNC\server\share\Game";
+        assert!(windows_binding_matches(share, share));
+        assert!(!windows_binding_matches(r"UNC\server\share\Game", share));
+        assert!(!windows_binding_matches(r"\\?\UNC\other\share\Game", share));
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    #[ignore = "requires a verified portable release staged before compilation"]
+    fn staged_companion_matches_compiled_digest() {
+        let dir = std::env::var_os("MAGS_TEST_COMPANION_DIR").expect("staged helper directory");
+        let root = std::path::PathBuf::from(dir).canonicalize().unwrap();
+        let (node, entry) = companion_paths(&root.join("gamedev-studio")).unwrap();
+        assert_eq!(
+            option_env!("MAGS_COMPANION_DIGEST").expect("missing compile-time Companion pin"),
+            std::env::var("MAGS_COMPANION_DIGEST").expect("missing expected Companion pin")
+        );
+        verify(&node, &entry).unwrap();
+    }
+
     #[test]
     fn portable_pin_covers_runtime_entrypoint_and_every_import() {
         let dir = tempfile::tempdir().unwrap();

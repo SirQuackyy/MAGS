@@ -73,13 +73,23 @@ else
     exit 1
   fi
   step "Building (release, Wayland + X11) — the first build takes a while"
-  (cd "$REPO" && cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop)
   SRC="${CARGO_TARGET_DIR:-$REPO/target}/release"
+  if [[ "$SRC" != /* ]]; then SRC="$REPO/$SRC"; fi
+  if [[ -n "${MAGS_COMPANION_DIGEST:-}" || -e "$SRC/AccountSync" || -e "$SRC/mags-node" ]]; then
+    python3 "$REPO/tools/portable/companion.py" verify "$SRC"
+  fi
+  (cd "$REPO" && cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop)
   README="$REPO/README.md"
   SETUP="$REPO/docs/SETUP.md"
   DESKTOP_SRC="$REPO/tools/linux/gamedev-studio.desktop"
 fi
 
+if [[ -e "$SRC/AccountSync" || -e "$SRC/mags-node" ]]; then
+  [[ -x "$SRC/mags-node" && -f "$SRC/AccountSync/manifest.json" && -f "$SRC/AccountSync/clients/account-companion.mjs" ]] || {
+    echo "Incomplete Companion package. Nothing was installed." >&2
+    exit 1
+  }
+fi
 step "Installing to $APP_DIR"
 mkdir -p "$APP_DIR" "$(dirname "$DESKTOP")" "$(dirname "$LINK")"
 if [ "$SRC" -ef "$APP_DIR" ]; then

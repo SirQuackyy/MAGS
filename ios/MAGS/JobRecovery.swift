@@ -39,6 +39,7 @@ enum JobRecovery {
         let generation:Int
         let saved,dueAt:Int64?
         let device,waitReason,providerFailure,effectState,cleanupState,outboxState:String?
+        let editorState,expiryReason:String?
         let repairScopes:[Repair]?
         var id:String {jobId}
         var name:String {
@@ -66,6 +67,11 @@ enum JobRecovery {
         }
         var title:String {
             if uncertain {return "Provider result unconfirmed"}
+            if status=="RUNNING" {
+                if editorState=="queued" { return "Waiting for the Unity Editor" }
+                if editorState=="running" { return "Unity checks in progress" }
+                if editorState=="interrupted" { return "Unity stopped responding" }
+            }
             if canOffer {return "Choose a desktop"}
             if cleanupState=="NEEDS_REPAIR" {return "Cleanup needs attention"}
             if outboxState=="NEEDS_REPAIR" {return "Delivery needs attention"}
@@ -96,6 +102,8 @@ enum JobRecovery {
             case "COMMITTED":return "The provider result was saved."
             default:break
             }
+            if let issue = unityIssue(providerFailure) { return issue }
+            if status=="EXPIRED" && expiryReason=="launch-timeout" {return "The worker never confirmed startup. Check service capacity before retrying."}
             switch providerFailure {
             case "openai-authentication","openai-permission":return "Check the provider key and project permissions in Account."
             case "openai-model":return "Check the selected model and its availability in Account."

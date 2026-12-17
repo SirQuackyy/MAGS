@@ -3,7 +3,7 @@
 mod adapter;
 mod lifecycle;
 use crate::{app::SessionHost, backend::Backend};
-pub(crate) use adapter::{companion_env, companion_paths, verify as verify_companion};
+pub(crate) use adapter::{companion_env, companion_paths, companion_project, verify as verify_companion};
 use anyhow::{Context, Result, ensure};
 pub(crate) use lifecycle::{needs_recheck,Pulse as HostPulse};
 use sha2::{Digest, Sha256};
@@ -37,7 +37,9 @@ pub fn request_return(root: &Path) -> Result<()> {
         bytes.len() == 64 && bytes.iter().all(|c| c.is_ascii_hexdigit()),
         "Invalid service identity"
     );
-    lifecycle::replace(&f.with_extension("drain"), &bytes)
+    let target=f.with_extension("drain");
+    if std::fs::read(&target).ok().as_ref()==Some(&bytes){return Ok(())}
+    lifecycle::replace(&target, &bytes)
 }
 
 fn binding_hash(root: &Path) -> Result<String> {
@@ -50,6 +52,8 @@ fn binding_hash(root: &Path) -> Result<String> {
 }
 
 pub(crate) fn background_enabled(root: &Path) -> bool {
+    // The account runner's inherited opt-in cannot enroll an offline project.
+    if SessionHost::identity(root).is_none(){return false}
     marker(root)
         .and_then(|f| {
             Ok(lifecycle::allowed(
@@ -152,7 +156,7 @@ pub(crate) fn request_verified_return(root: &Path) -> Result<Option<lifecycle::T
     if !f.try_exists()? {
         return Ok(None);
     }
-    if f.with_extension("pulse").exists() {
+    if lifecycle::supports_takeover(&f) {
         return Ok(Some(lifecycle::Takeover::acquire(&f)?));
     }
     // Compatibility with an installed pre-host build.
@@ -247,7 +251,7 @@ pub(crate) async fn probe_companion(root:&Path)->Result<()>{
         verify_companion(&node,&adapter)?;
         Ok((node,adapter))
     }).await??;
-    let mut child=studio_proc::tokio_command(node).arg(&adapter).arg("--standby").arg(root)
+    let mut child=studio_proc::tokio_command(node).arg(&adapter).arg("--standby").arg(companion_project(root)?)
         .current_dir(adapter.parent().context("Adapter directory")?)
         .env_clear().envs(companion_env()?)
         .env("MAGS_CONFIG_DIR",studio_core::config::studio_config_dir().context("Configuration unavailable")?)
@@ -429,16 +433,21 @@ pub fn command() -> Result<bool> {
         std::io::stdout().flush()?;
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line)?;
-        ensure!(line.trim() == "RECHECK", "Uncommitted transfer");
+        // Build 70 sent TRANSFER directly. It has already committed its drain
+        // and will exit; still refresh all checks before the new worker starts.
+        let legacy = line.trim()=="TRANSFER";
+        ensure!(legacy || line.trim()=="RECHECK", "Uncommitted transfer");
         // The first check may now be hours old if Unity was running.
         b.rt.block_on(preflight(&b, &root))?;
         b.rt.block_on(probe_companion(&root))?;
         ensure!(SessionHost::identity(&root)==pinned,"Project changed while draining");
-        println!("MAGS_WORKER_VERIFIED");
-        std::io::stdout().flush()?;
-        line.clear();
-        std::io::stdin().lock().read_line(&mut line)?;
-        ensure!(line.trim() == "TRANSFER", "Uncommitted transfer");
+        if !legacy {
+            println!("MAGS_WORKER_VERIFIED");
+            std::io::stdout().flush()?;
+            line.clear();
+            std::io::stdin().lock().read_line(&mut line)?;
+            ensure!(line.trim() == "TRANSFER", "Uncommitted transfer");
+        }
     }
     ensure!(
         SessionHost::identity(&root) == pinned,
@@ -447,7 +456,7 @@ pub fn command() -> Result<bool> {
     let f = marker(&root)?;
     let binding = binding_hash(&root)?;
     ensure!(
-        !supervised || (lifecycle::allowed(&f, &binding, inherited) && !lifecycle::reopening(&f)),
+        !supervised || (pinned.is_some() && lifecycle::allowed(&f, &binding, inherited) && !lifecycle::reopening(&f)),
         "Background execution was withdrawn"
     );
     let token = hex(&Sha256::digest(format!(
@@ -462,21 +471,35 @@ pub fn command() -> Result<bool> {
         let mut announced = false;
         let started = std::time::Instant::now();
         let mut verified = started;
-        let mut next_check = started + Duration::from_secs(40);
+        let mut publication_failed=false;
+        let mut blocked=false;
         loop {
             // An abandoned handoff or failed engine open must not leave a
             // sleeping process preventing the supervisor from retrying.
-            if !announced && started.elapsed() > Duration::from_secs(120) {
+            if !announced && started.elapsed() > Duration::from_secs(120) && b.studio().is_none() {
                 break;
             }
             while b.rx.try_recv().is_ok() {}
             if let Some(s) = b.studio() {
-                if !announced {
-                    lifecycle::replace(&f, token.as_bytes())?;
-                    announced = true;
-                }
                 let status = (s.running_count(), b.sessions.connected(&root), s.draining());
-                if reported != Some(status) || last_pulse.elapsed() >= Duration::from_secs(6) {
+                if !announced && !publication_failed {
+                    // A previous process can have left a pulse. Publish the new
+                    // generation before its identity becomes eligible for return.
+                    let written=lifecycle::write_pulse(&f,&token,&binding,status.0,status.1,status.2,std::time::SystemTime::now())
+                        .and_then(|()|lifecycle::replace(&f,token.as_bytes()));
+                    if written.is_err() {
+                        // Never unwind a live engine because the status volume is
+                        // full. Stop admissions and allow running work to checkpoint.
+                        tracing::warn!("Cannot publish host identity. Draining this project before retry.");
+                        s.set_session_ready(false);
+                        publication_failed=true;
+                    }else{
+                        reported=Some(status);
+                        last_pulse=std::time::Instant::now();
+                        announced = true;
+                    }
+                }
+                if announced && (reported != Some(status) || last_pulse.elapsed() >= Duration::from_secs(6)) {
                     if lifecycle::write_pulse(
                         &f,
                         &token,
@@ -492,12 +515,14 @@ pub fn command() -> Result<bool> {
                         last_pulse = std::time::Instant::now();
                     }
                 }
-                let mut retire = SessionHost::identity(&root) != pinned
+                let mut retire = publication_failed || SessionHost::identity(&root) != pinned
                     || studio_core::config::account_migration_held(&root)
                     || (supervised && !lifecycle::allowed(&f, &binding, inherited));
-                if pinned.is_some() && !retire && std::time::Instant::now() >= next_check {
-                    next_check = std::time::Instant::now() + Duration::from_secs(40);
-                    if preflight(&b, &root).await.is_ok() {
+                if pinned.is_some() && !retire {
+                    // SessionPool already checks the account and project. A
+                    // second blocking request here could starve lease renewal
+                    // and shrink the takeover window below one network timeout.
+                    if b.sessions.connected(&root) && s.session_ready() {
                         verified = std::time::Instant::now();
                     }
                     retire = verified.elapsed() >= Duration::from_secs(120);
@@ -508,7 +533,8 @@ pub fn command() -> Result<bool> {
                         == Some(token.as_bytes());
                 if retiring || transfer() {
                     let drain = Drain::wait_while(&b, || {
-                        if last_pulse.elapsed() >= Duration::from_secs(5) {
+                        while b.rx.try_recv().is_ok() {}
+                        if announced && last_pulse.elapsed() >= Duration::from_secs(5) {
                             let _ = lifecycle::write_pulse(
                                 &f,
                                 &token,
@@ -522,10 +548,19 @@ pub fn command() -> Result<bool> {
                         }
                         retiring || transfer()
                     })
-                    .await?;
-                    if let Some(gate) = drain {
-                        gate.commit();
-                        break;
+                    .await;
+                    match drain {
+                        Ok(Some(gate))=>{gate.commit();break;}
+                        Ok(None)=>{blocked=false;}
+                        Err(_)=>{
+                            // A busy or full SQLite volume can refuse the
+                            // phase marker. Never exit an active project.
+                            if !blocked {
+                                tracing::warn!("Host checkpoint deferred. Retaining the project lock and retrying.");
+                            }
+                            blocked=true;
+                            if retiring {s.set_session_ready(false);}
+                        }
                     }
                 }
             }
@@ -654,6 +689,9 @@ fn supervise(inherited: bool) -> Result<bool> {
                 .projects
                 .iter()
                 .filter_map(|p| p.path.canonicalize().ok())
+                // Use the same normalized root as the UI for policy, pulse
+                // and project locks. Windows drive paths lose the verbatim prefix.
+                .map(|path| ProjectPaths::new(path).root)
                 .collect();
             let roots: Vec<_> = roots
                 .into_iter()

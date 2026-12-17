@@ -1,18 +1,73 @@
-import SwiftUI
+import Foundation
 
-private struct LiveMessage: Decodable,Identifiable {
+struct LiveMessage: Decodable,Identifiable {
     let seq,stamp:Int64
     let key,role,kind,title,text,task:String
     var id:String { key }
 }
-private struct LivePage: Decodable {
+struct LivePage: Decodable {
+    struct Stream:Decodable,Equatable {
+        let scope,run,anchor:String
+        let after:Int64
+        var query:[String:Any] {["scope":scope,"run":run,"anchor":anchor,"after":after]}
+    }
     let runs:[LiveRun]
     let events:[LiveMessage]
+    let stream:Stream?
+    let reset:Bool?
 }
-private func feed(_ studio:Studio,_ scope:String,run:String?=nil,after:Int64=0) async throws -> LivePage {
+
+// The cursor is a receipt for a particular event, not a device clock. A
+// restore, history eviction or replacement can start a new retained window.
+struct LiveTimeline {
+    private(set) var run:LiveRun?
+    private(set) var messages:[LiveMessage]=[]
+    private(set) var stream:LivePage.Stream?
+    private(set) var after:Int64=0
+    private(set) var unavailable=false
+
+    mutating func apply(_ page:LivePage,scope:String,initial:LiveRun)throws {
+        let reset=page.reset==true
+        guard page.runs.count<=1,page.events.count<=100,(!reset || page.stream != nil),
+              Set(page.events.map(\.key)).count==page.events.count else {throw Issue.invalid}
+        var next:Int64=reset ? 0:after
+        for event in page.events {
+            guard !event.key.isEmpty,event.seq>next else {throw Issue.invalid}
+            next=event.seq
+        }
+        if let cursor=page.stream {
+            guard cursor.scope==scope,cursor.run==initial.id,cursor.anchor.isDigest,cursor.after==next else {throw Issue.invalid}
+        }
+        if let fresh=page.runs.first {
+            guard fresh.id==initial.id,fresh.source==initial.source else {throw Issue.stale}
+            // New service replies are bound to this request and its cursor.
+            // A restored source may legitimately have an earlier task stamp.
+            if page.stream != nil || fresh.stamp >= (run?.stamp ?? initial.stamp) {run=fresh}
+            unavailable=false
+        } else {
+            guard page.events.isEmpty else {throw Issue.invalid}
+            unavailable=true
+            if reset {run=nil}
+        }
+        if reset {messages=[]}
+        if !page.events.isEmpty {
+            let keys=Set(page.events.map(\.key))
+            messages.removeAll{keys.contains($0.key)}
+            messages.append(contentsOf:page.events)
+            if messages.count>2000 {messages.removeFirst(messages.count-2000)}
+        }
+        after=next
+        stream=page.stream
+    }
+}
+
+#if !ACTIVITY_REDUCER_TEST
+import SwiftUI
+
+private func feed(_ studio:Studio,_ scope:String,run:String,after:Int64,cursor:LivePage.Stream?) async throws -> LivePage {
     guard await studio.space?.scope==scope else { throw Issue.stale }
-    var query:[String:Any]=["action":"live","after":after]
-    if let run { query["run"]=run }
+    var query:[String:Any]=["action":"live","run":run,"after":after]
+    if let cursor { query["cursor"]=cursor.query }
     let row=try await studio.client().repository(scope:scope,query:query)
     return try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:row))
 }
@@ -171,16 +226,15 @@ struct LiveRunView:View {
         if let saved,!saved.tasks.isEmpty {return saved.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}}
         return run?.nodes ?? initial.nodes ?? []
     }
-    private var displayed:[LiveMessage] {messages.filter{selected==nil || $0.task==selected}}
+    private var displayed:[LiveMessage] {timeline.messages.filter{selected==nil || $0.task==selected}}
     private var checkpoint:(feed:String,workflow:DesktopActivity.Run)? {
         guard initial.source.hasPrefix("mac-") else{return nil}
         let feed=String(initial.source.dropFirst(4))
         guard let saved=studio.verifiedReviews?.desktop.first(where:{$0.feed==feed})?.items.first(where:{initial.source+"/"+$0.id==initial.id}) else{return nil}
         return (feed,saved)
     }
-    @State private var run:LiveRun?
-    @State private var messages:[LiveMessage]=[]
-    @State private var after:Int64=0
+    @State private var timeline=LiveTimeline()
+    private var run:LiveRun? {timeline.run}
     @State private var selected:String?
     @State private var mode=0
     @State private var note:String?
@@ -188,7 +242,7 @@ struct LiveRunView:View {
         List {
             Section {
                 HStack {
-                    StageLabel(title:(run ?? initial).state.capitalized)
+                    StageLabel(title:timeline.unavailable ? "Unavailable":(run ?? initial).state.capitalized)
                     Spacer()
                     Label(studio.originName(initial.source),systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
                 }
@@ -270,21 +324,12 @@ struct LiveRunView:View {
             repeat{
                 var full=false
                 do {
-                    let page=try await feed(studio,scope,run:initial.id,after:after)
+                    let page=try await feed(studio,scope,run:initial.id,after:timeline.after,cursor:timeline.stream)
                     try Task.checkCancellation()
                     guard studio.space?.scope==scope else{return}
-                    if let fresh=page.runs.first {
-                        guard fresh.id==initial.id,fresh.source==initial.source else{throw Issue.stale}
-                        if fresh.stamp >= (run?.stamp ?? 0){run=fresh}
-                    }
-                    if !page.events.isEmpty {
-                        let keys=Set(page.events.map(\.key))
-                        messages.removeAll{keys.contains($0.key)}
-                        messages.append(contentsOf:page.events)
-                        after=max(after,page.events.map(\.seq).max() ?? after)
-                        full=page.events.count==100
-                    }
-                    note=nil
+                    try timeline.apply(page,scope:scope,initial:initial)
+                    full=page.events.count==100
+                    note=timeline.unavailable ? "No current activity record for this workflow.":nil
                 } catch { if !Task.isCancelled{note=error.localizedDescription} }
                 if !full {try? await Task.sleep(for:.seconds(note==nil ? 3:10))}
             }while !Task.isCancelled
@@ -442,3 +487,4 @@ struct TaskGraph:View {
         }.frame(height:min(totalHeight,480))
     }
 }
+#endif

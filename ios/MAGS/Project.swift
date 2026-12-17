@@ -1,6 +1,17 @@
 import Foundation
 import CryptoKit
 
+func unityIssue(_ reason:String?) -> String? {
+    switch reason {
+    case "unity-compile":return "Unity found compilation errors. Review the compiler diagnostics before running tests."
+    case "unity-tests":return "Unity reported failing tests. Review the failed cases before merging."
+    case "unity-evidence":return "The test report was incomplete. Check for missing, skipped or inconclusive tests."
+    case "unity-interrupted":return "The assigned Unity Editor stopped reporting progress. Check the worker before resuming."
+    case "unity-execution":return "The Unity worker could not complete verification. Check the installed Editor, license and project version."
+    default:return nil
+    }
+}
+
 extension Data {
     var digest: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
     var web64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
@@ -233,6 +244,7 @@ struct Job: Codable, Identifiable, Equatable {
             }
         }
         guard needsAttention else {return nil}
+        if let issue = unityIssue(reason) {return issue}
         switch reason {
         case "input":return "The worker couldn’t verify the submitted request. Refresh available tools and check its inputs."
         case "checkout":return "The worker couldn’t open the requested revision. Check the project files and sync status before submitting again."

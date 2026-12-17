@@ -19,6 +19,16 @@ import Foundation
             "device":desk,"status":"WAITING","waitReason":"offer-timeout","generation":1]
         let row:JobRecovery.Record=try JobRecovery.decode(original)
         precondition(row.canOffer)
+        for failure in ["compile","tests","evidence","interrupted","execution"] {
+            let problem:JobRecovery.Record=try JobRecovery.decode(original.merging([
+                "kind":"companion-native","status":"FAILED","providerFailure":"unity-"+failure
+            ]){_,v in v})
+            precondition(!problem.guidance.isEmpty && !problem.canOffer)
+        }
+        let live:JobRecovery.Record=try JobRecovery.decode(original.merging([
+            "kind":"companion-native","status":"RUNNING","editorState":"running"
+        ]){_,v in v})
+        precondition(live.title=="Unity checks in progress")
         var count=0
         let sparse=try await JobRecovery.read(project:project,attention:true,cursor:nil){path,body in
             count+=1

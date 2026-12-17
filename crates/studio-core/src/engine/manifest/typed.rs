@@ -4,11 +4,10 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
-const LFS_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
 const MAX_INSPECTION: u64 = 128 * 1024 * 1024;
 
 fn materialize(repo: &Repository, bytes: &[u8], path: &str, kind: &str) -> Result<Vec<u8>> {
-    if !bytes.starts_with(LFS_PREFIX) {
+    let Some((p, hash, size)) = verification::cached_lfs(repo.commondir(), bytes, path)? else {
         ensure!(
             bytes.len() as u64 <= MAX_INSPECTION || kind == "binary",
             "Output {path} exceeds the bounded {kind} verifier"
@@ -18,42 +17,8 @@ fn materialize(repo: &Repository, bytes: &[u8], path: &str, kind: &str) -> Resul
         } else {
             bytes.to_vec()
         });
-    }
-    let body = std::str::from_utf8(bytes)?;
-    let mut lines = body.lines();
-    ensure!(
-        lines.next().map(str::as_bytes) == Some(LFS_PREFIX),
-        "Malformed LFS pointer for {path}"
-    );
-    let hash = lines
-        .next()
-        .and_then(|s| s.strip_prefix("oid sha256:"))
-        .filter(|s| {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-        .with_context(|| format!("Invalid LFS digest for {path}"))?;
-    let size = lines
-        .next()
-        .and_then(|s| s.strip_prefix("size "))
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|s| *s > 0)
-        .with_context(|| format!("Invalid LFS size for {path}"))?;
-    ensure!(lines.next().is_none(), "Unsupported LFS pointer for {path}");
-    let p = repo
-        .commondir()
-        .join("lfs/objects")
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(hash);
-    let meta = p
-        .symlink_metadata()
-        .with_context(|| format!("Missing cached LFS object for {path}"))?;
-    ensure!(
-        meta.is_file() && meta.len() == size,
-        "Wrong LFS object size or type for {path}"
-    );
+    };
+    ensure!(size > 0, "Empty LFS output for {path}");
     if kind == "binary" {
         ensure!(
             review::sha256_file(&p)? == hash,

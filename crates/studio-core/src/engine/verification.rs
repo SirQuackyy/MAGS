@@ -3,6 +3,11 @@
 use super::*;
 mod suite;
 mod acceptance;
+mod archive;
+pub(super) use archive::cached_lfs;
+pub(super) use acceptance::{Accepted, WaitingForSignatures};
+#[cfg(test)]
+pub(super) use acceptance::TEST_QA_DATA;
 mod context;
 mod progress;
 pub(super) const POLICY: &str = "unity-verified-v5";
@@ -86,28 +91,12 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
         fs::create_dir_all(target.parent().unwrap())?;
         let b = repo.find_blob(oid)?;
         let mut f = fs::File::create_new(&target)?;
-        if b.content()
-            .starts_with(b"version https://git-lfs.github.com/spec/v1\n")
-        {
-            let sha = std::str::from_utf8(b.content())?
-                .lines()
-                .find_map(|s| s.strip_prefix("oid sha256:"))
-                .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-                .context("Invalid LFS hash")?;
-            let p = repo
-                .commondir()
-                .join("lfs/objects")
-                .join(&sha[..2])
-                .join(&sha[2..4])
-                .join(sha);
-            std::io::copy(
-                &mut fs::File::open(p)
-                    .with_context(|| format!("Missing cached LFS content for {path}"))?,
-                &mut f,
-            )?;
+        if let Some((p,sha,size))=cached_lfs(repo.commondir(),b.content(),&path)? {
+            let file=fs::File::open(p).with_context(||format!("Missing cached LFS content for {path}"))?;
+            let copied=std::io::copy(&mut std::io::Read::take(file,size+1), &mut f)?;
             drop(f);
             ensure!(
-                review::sha256_file(&target)? == sha,
+                copied==size && review::sha256_file(&target)? == sha,
                 "Wrong LFS bytes for {path}"
             );
             hashes.insert(path, sha.to_owned());
@@ -479,8 +468,7 @@ impl Studio {
         let root = self.paths.root.clone();
         let sha = head.to_string();
         let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
-        let out = self.paths.studio_dir().join("verification").join(head);
-        fs::create_dir_all(&out)?;
+        let out = archive::candidate(&self.paths.root, head, true)?;
         let logs = tempfile::Builder::new()
             .prefix("run-")
             .tempdir_in(out)?
@@ -544,14 +532,15 @@ impl Studio {
             let mut child=cmd.spawn()?;
             let status=self.await_unity_stage(&mut child,&log,id,stage).await?;
             if !status.success() {
-                let issue = fs::read_to_string(&xml)
-                    .ok()
+                let issue = archive::regular(&xml).ok()
+                    .and_then(|_| fs::read_to_string(&xml).ok())
                     .as_deref()
                     .and_then(suite_issue)
                     .map(|reason| format!(" {reason}"))
                     .unwrap_or_default();
                 bail!("{stage} failed ({status}).{issue} See {}", log.display());
             }
+            archive::regular(&log)?;
             let text = fs::read_to_string(&log)?;
             ensure!(
                 !text.trim().is_empty()
@@ -567,6 +556,7 @@ impl Studio {
                     required.external.iter().cloned().collect::<Vec<_>>(),
                 )
             } else {
+                archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)?;
                 let assessed = suite(&text, required.names.get(key)).with_context(|| {
                     format!("{stage} verification incomplete. See {}", xml.display())
@@ -659,26 +649,18 @@ impl Studio {
             ensure!(
                 run.head == head
                     && run.editor == hash
-                    && run.archive == runs[0].archive
-                    && run.archive.starts_with("run-")
-                    && run
-                        .archive
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+                    && run.archive == runs[0].archive,
                 "Evidence belongs to another editor, revision or verification run"
             );
-            let dir = self
-                .paths
-                .studio_dir()
-                .join("verification")
-                .join(head)
-                .join(&run.archive);
+            let dir = archive::run(&self.paths.root, head, &run.archive)?;
             let log = dir.join(format!("{name}.log"));
+            archive::regular(&log)?;
             ensure!(
                 review::sha256_file(&log).is_ok_and(|h| h == run.log),
                 "Missing or changed {name} log. Recheck the merge."
             );
             if let Some(expected)=&run.context {
+                archive::regular(&dir.join("CompilerContext.json"))?;
                 ensure!(key=="compile" && review::sha256_file(&dir.join("CompilerContext.json")).is_ok_and(|h|h==*expected),
                     "Missing or changed Unity compiler context");
             }
@@ -691,6 +673,7 @@ impl Studio {
                 );
             } else {
                 let xml = dir.join(format!("{name}.xml"));
+                archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .with_context(|| format!("Missing {name} results. Recheck the merge."))?;
                 let assessed = suite(&text, required.names.get(key))?;
