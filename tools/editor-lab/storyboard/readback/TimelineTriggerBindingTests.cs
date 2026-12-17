@@ -97,11 +97,7 @@ public sealed class TimelineTriggerBindingTests
             controller.AddParameter("Enabled", AnimatorControllerParameterType.Bool);
             var machine = controller.layers[0].stateMachine;
             machine.defaultState = State(machine, "Idle", 0);
-            var transition = machine.AddAnyStateTransition(State(machine, "Opened", 1));
-            transition.hasExitTime = false;
-            transition.canTransitionToSelf = false;
-            transition.duration = 0;
-            transition.AddCondition(AnimatorConditionMode.If, 0, "Open");
+            ConfigureOpen(machine.AddAnyStateTransition(State(machine, "Opened", 1)));
             left = Actor("Left");
             right = Actor("Right");
         }
@@ -110,6 +106,15 @@ public sealed class TimelineTriggerBindingTests
             TearDown();
             throw;
         }
+    }
+
+    // The identity test swaps controllers with identical visible routes, including blend timing.
+    static void ConfigureOpen(AnimatorStateTransition transition)
+    {
+        transition.hasExitTime = false;
+        transition.canTransitionToSelf = false;
+        transition.duration = 0;
+        transition.AddCondition(AnimatorConditionMode.If, 0, "Open");
     }
 
     [TearDown]
@@ -479,7 +484,7 @@ public sealed class TimelineTriggerBindingTests
                     differentBase.AddParameter("Enabled", AnimatorControllerParameterType.Bool);
                     var machine = differentBase.layers[0].stateMachine;
                     machine.defaultState = machine.AddState("Idle");
-                    machine.AddAnyStateTransition(machine.AddState("Opened")).AddCondition(AnimatorConditionMode.If, 0, "Open");
+                    ConfigureOpen(machine.AddAnyStateTransition(machine.AddState("Opened")));
                     actor.runtimeAnimatorController = differentBase;
                 }
                 var swapped = Inspect(path);
