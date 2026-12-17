@@ -23,6 +23,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod inspection;
+pub use inspection::{AnimatorInspection, AnimatorTriggerOption};
 mod keyframes;
 pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_camera_motion, patch_shot_triggers, MAX_CAMERA_KEYS};
 
