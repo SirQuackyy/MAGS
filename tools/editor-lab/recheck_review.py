@@ -120,6 +120,15 @@ def run(args):
         print("Checked parents and tree", result["base"], result["candidate"], result["merge"])
         return
     need(len(proofs) == (1 if args.scenario == "discard" else 2), "Missing candidate proof")
+    bursts = [line for line in lines if line.startswith("MAGS_REVIEW_BURST ")]
+    submissions = [line for line in lines if line.startswith("MAGS_REVIEW_SUBMITTED ")]
+    if args.scenario == "discard":
+        need(not bursts and not submissions, "Discard unexpectedly submitted a merge")
+    else:
+        expected = next(step["review"]["generation"] for step in steps if step["step"] == "rv-merge")
+        need(bursts == ["MAGS_REVIEW_BURST 1 2 1"] and
+             submissions == [f"MAGS_REVIEW_SUBMITTED {expected}"],
+             "Repeated input did not submit exactly one painted review")
     for proof in proofs:
         need(proof["checked"] > 0 and proof["base"] == result["base"] and
              proof["tree"] == git("rev-parse", proof["head"] + "^{tree}"), "Wrong proof revision")

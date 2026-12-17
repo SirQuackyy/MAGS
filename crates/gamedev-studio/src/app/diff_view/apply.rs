@@ -50,6 +50,10 @@ impl StudioApp {
         }
         r.busy = true;
         r.applying = true;
+        #[cfg(debug_assertions)]
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck") {
+            println!("MAGS_REVIEW_SUBMITTED {generation}");
+        }
         r.inspected_run = None;
         let idea = r.idea.clone();
         let worker = studio.clone();

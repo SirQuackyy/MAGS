@@ -645,25 +645,34 @@ async fn replay(
                 }),
                 cx,
             );
-            w.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button,
-                    position,
-                    click_count: 1,
-                    first_mouse: false,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button,
-                    position,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
+            // Real rapid input, all before the completion task can repaint.
+            // The third press is a fresh single click on the old button.
+            let repeat = step == "rv-merge" && !recovery;
+            let clicks: &[usize] = if repeat { &[1, 2, 1] } else { &[1] };
+            for &click_count in clicks {
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        click_count,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position,
+                        click_count,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            }
+            if repeat {
+                println!("MAGS_REVIEW_BURST 1 2 1");
+            }
             Ok(())
         })??;
         if sample {
