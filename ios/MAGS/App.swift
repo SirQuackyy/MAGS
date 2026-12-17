@@ -586,7 +586,6 @@ private struct AccountLanding:View {
             if account.owner == nil {
                 NativeAccountForm(account:account)
             } else {
-                MacSignInButton()
                 if !settingsOnly {
                 HStack {Text("Your studio").font(.title.bold());Spacer()
                     Button("Refresh"){Task{await account.perform{try await account.refresh()}}}

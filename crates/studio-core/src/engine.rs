@@ -108,6 +108,10 @@ enum AdmissionSession {
     Verified(i64),
 }
 impl AdmissionSession {
+    fn initial(bound: bool) -> Self {
+        if bound { Self::Disconnected } else { Self::Local }
+    }
+
     fn current(&self, now: i64) -> bool {
         match self {
             Self::Local => true,
@@ -232,8 +236,8 @@ impl Studio {
         db.meta_delete("service-drain-v2")?;
         // Import an existing user's choice once. A later toggle on another
         // project must never start this checkout's queued work.
-        if crate::config::account_binding_path(&root).is_some_and(|p| p.is_file())
-            && db.meta_get("account-auto-enabled")?.is_none() {
+        let bound = crate::config::account_binding_path(&root).is_some_and(|p| p.is_file());
+        if bound && db.meta_get("account-auto-enabled")?.is_none() {
             db.meta_set("account-auto-enabled", if cfg.autopilot.enabled {"yes"} else {"no"})?;
         }
         let parallel = cfg.harness.max_parallel_agents.max(1);
@@ -241,7 +245,7 @@ impl Studio {
         let studio = Arc::new(Self {
             _project_lease: lease,
             draining: Default::default(),
-            session_ready: Default::default(),
+            session_ready: RwLock::new(AdmissionSession::initial(bound)),
             storage_low: Default::default(),
             shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
@@ -279,7 +283,12 @@ impl Studio {
         studio.recover_empty_inspections();
         studio.recover_planning()?;
         studio.db.reconcile_retries()?;
-        studio.refresh_integrations().await;
+        // A bound host has to publish its lease before it can sync. A large
+        // integration scan here could outlast the worker startup deadline.
+        // The single integration poller performs that scan after account sync.
+        if !bound {
+            studio.refresh_integrations().await;
+        }
         studio.start_pollers();
         let owner=studio.paths.root.clone();
         tokio::task::spawn_blocking(move ||{
@@ -652,7 +661,7 @@ impl Studio {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
                 s.sweep_sessions();
-                if s.draining() { continue; }
+                if s.draining() || !s.session_ready() { continue; }
                 // A long-running feature must not starve a different, completed
                 // candidate. Use the ordinary reservations and Unity queue.
                 if let Err(e) = s.service_integrations().await {
@@ -3131,6 +3140,35 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn account_startup_requires_sync_before_work() {
+        let repo = crate::worktree::tests::init_repo();
+        let path = crate::config::account_binding_path(repo.path()).unwrap();
+        let parent = path.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        let binding = tempfile::NamedTempFile::new_in(parent).unwrap();
+        binding.into_temp_path().persist_noclobber(&path).unwrap();
+        let _cleanup = tempfile::TempPath::try_from_path(&path).unwrap();
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(repo.path(), StudioConfig::default(), tx).await.unwrap();
+        assert!(!studio.session_ready());
+        studio.set_session_ready(true);
+        assert!(studio.session_ready());
+        studio.set_session_ready(false);
+        assert!(!studio.session_ready());
+        studio.shutdown().await;
+    }
+
+    #[test]
+    fn account_startup_respects_expiry_and_local_mode() {
+        assert!(AdmissionSession::initial(false).current(0));
+        assert!(!AdmissionSession::initial(true).current(0));
+        let session = AdmissionSession::Verified(1_000);
+        assert!(!session.current(999));
+        assert!(session.current(90_999));
+        assert!(!session.current(91_000));
+    }
 
     #[test]
     fn titles_and_schema() {

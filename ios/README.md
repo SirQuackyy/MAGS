@@ -2,8 +2,6 @@
 
 Use **Sign in** or **Create account** in Companion, then select or create a project. No pairing file is required. See [account setup](../docs/aws-accounts.md) and [computers, workflow graphs and output](../docs/cloud-sync.md) for build 70.
 
-In Companion 71.2, open **Computers → Approve Mac sign-in** to [authorize a computer from your iPhone](../docs/aws-accounts.md#approve-a-mac-from-companion-712).
-
 ## Historical release notes
 
 ## Companion 48 on engine-redesign
