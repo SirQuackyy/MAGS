@@ -47,7 +47,11 @@ pub(in crate::app) fn filters() -> bool {
     enabled() && std::env::var("MAGS_RESTORE_FILTER").as_deref() == Ok("1")
 }
 
-pub(in crate::app) fn check_filter(app: &StudioApp, ticket: &Ticket, removed: bool) -> Result<()> {
+pub(in crate::app) fn check_filter(
+    app: &StudioApp,
+    ticket: &Ticket,
+    removed: bool,
+) -> Result<bool> {
     let State::Ready(source, plan, view) = &app.checkpoint_review else {
         anyhow::bail!("No checkpoint review after filter click")
     };
@@ -57,18 +61,18 @@ pub(in crate::app) fn check_filter(app: &StudioApp, ticket: &Ticket, removed: bo
             && ticket
                 .2
                 .upgrade()
-                .is_some_and(|v| Arc::ptr_eq(&v, &app.nav.workflow_controls))
-            && Arc::ptr_eq(&ticket.0, source)
+                .is_some_and(|v| Arc::ptr_eq(&v, &app.nav.workflow_controls)),
+        "Checkpoint visit changed"
+    );
+    ensure!(
+        Arc::ptr_eq(&ticket.0, source)
             && Arc::ptr_eq(&ticket.1, plan)
-            && source.current(app).is_some()
-            && view.page == 0
-            && !view.loss_first
-            && controls.contains_key(if removed {
-                "restore-all"
-            } else {
-                "restore-cancel"
-            }),
-        "Wrong checkpoint owner or filter controls"
+            && source.current(app).is_some(),
+        "Checkpoint source or plan changed"
+    );
+    ensure!(
+        view.page == 0 && !view.loss_first,
+        "Filter changed page or order"
     );
     let order: Vec<_> = view
         .ordered(&plan.changes)
@@ -77,16 +81,28 @@ pub(in crate::app) fn check_filter(app: &StudioApp, ticket: &Ticket, removed: bo
         .collect();
     if removed {
         ensure!(
-            view.scope == Scope::Removed
-                && order == [1]
-                && !controls.contains_key("restore-confirm")
+            view.scope == Scope::Removed && order == [1],
+            "Removal filter did not select the exact file"
+        );
+        ensure!(
+            !controls.contains_key("restore-confirm"),
+            "Filtered review exposed confirmation"
         );
     } else {
         ensure!(
-            view.scope == Scope::All && order == [0, 1] && !controls.contains_key("restore-all")
+            view.scope == Scope::All && order == [0, 1],
+            "Return did not restore file order"
+        );
+        ensure!(
+            !controls.contains_key("restore-all"),
+            "Return left a stale control"
         );
     }
-    Ok(())
+    Ok(controls.contains_key(if removed {
+        "restore-all"
+    } else {
+        "restore-cancel"
+    }))
 }
 
 pub(in crate::app) fn idle(app: &StudioApp) -> bool {

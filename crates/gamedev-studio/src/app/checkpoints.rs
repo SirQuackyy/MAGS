@@ -342,7 +342,10 @@ impl StudioApp {
         let mut card=self.nav.sections.panel("Review restore")
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(chip(format!("{}  ·  Step {}",plan.task,plan.step),ACCENT))
-                .child(self.restore_button("cancel-restore","Cancel",MUTED,source,Action::Cancel,cx)))
+                .child(self.restore_button("cancel-restore","Cancel",MUTED,source,Action::Cancel,cx))
+                .when(files.scope != Scope::All, |d|d.child(self.restore_button(
+                    "restore-all-files","Review all files",ACCENT,source,
+                    Action::Browse(plan.clone(),files,Files{page:0,scope:Scope::All,..files}),cx))))
             .child(labeled("review-branch","Task branch",plan.branch.clone(),format!("{}\nAgent checkout   {}",plan.branch,plan.checkout)))
             .child(labeled("review-head","HEAD and index",format!("{} → {}",small(&plan.head),small(&plan.parent)),format!("{} → {}",plan.head,plan.parent)))
             .child(labeled("review-tree","Saved files",small(&plan.snapshot),plan.snapshot.clone()))
@@ -365,18 +368,6 @@ impl StudioApp {
         let page = files.page;
         let from = page * PAGE;
         let visible = files.scope.count(&plan.changes);
-        let before: usize = plan.changes.iter().map(|f| f.before_bytes).sum();
-        let after: usize = plan.changes.iter().map(|f| f.bytes).sum();
-        if !plan.changes.is_empty() {
-            let mut totals = div().flex().flex_wrap().gap_2().items_center().text_xs()
-                .child(format!("Changed files · HEAD {before} B → Saved {after} B"));
-            if visible > 1 {
-                totals = totals.child(self.restore_button("restore-file-order",
-                    if files.loss_first { "Show file order" } else { "Show losses first" }, MUTED, source,
-                    Action::Browse(plan.clone(), files, Files { page: 0, loss_first: !files.loss_first, ..files }), cx));
-            }
-            card = card.child(totals);
-        }
         let mut groups = div().flex().flex_wrap().items_center().gap_2().text_xs();
         let mut populated = 0;
         for (slot,(scope,title)) in Scope::GROUPS.into_iter().enumerate() {
@@ -390,6 +381,22 @@ impl StudioApp {
             groups=groups.child(div().flex().gap_1().items_center().child(button).child(count.to_string()));
         }
         if populated>1 {card=card.child(groups);}
+        if files.scope != Scope::All {
+            card=card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
+                "Showing {visible} of {} files. Restore applies the entire checkpoint.",plan.changes.len())));
+        }
+        let before: usize = plan.changes.iter().map(|f| f.before_bytes).sum();
+        let after: usize = plan.changes.iter().map(|f| f.bytes).sum();
+        if !plan.changes.is_empty() {
+            let mut totals = div().flex().flex_wrap().gap_2().items_center().text_xs()
+                .child(format!("All changes · HEAD {before} B → Saved {after} B"));
+            if visible > 1 {
+                totals = totals.child(self.restore_button("restore-file-order",
+                    if files.loss_first { "Show file order" } else { "Show losses first" }, MUTED, source,
+                    Action::Browse(plan.clone(), files, Files { page: 0, loss_first: !files.loss_first, ..files }), cx));
+            }
+            card = card.child(totals);
+        }
         for (i, f) in files.ordered(&plan.changes).into_iter().skip(from).take(PAGE) {
             let impact = files::detail(f);
             let detail = format!(
@@ -445,12 +452,7 @@ impl StudioApp {
             }
             card = card.child(pages);
         }
-        if files.scope != Scope::All {
-            return card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
-                "Showing {visible} of {} files. Restore applies the entire checkpoint.",plan.changes.len())))
-                .child(self.restore_button("restore-all-files","Review all files",ACCENT,source,
-                    Action::Browse(plan.clone(),files,Files{page:0,scope:Scope::All,..files}),cx));
-        }
+        if files.scope != Scope::All {return card;}
         card = card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
             "Reset {}. {}",
             plan.reset.join(", "),

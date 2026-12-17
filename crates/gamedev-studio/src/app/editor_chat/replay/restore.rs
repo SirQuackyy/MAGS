@@ -250,9 +250,24 @@ pub(super) async fn run(
                     s.editor.lab_targets.borrow_mut().clear();
                     cx.notify();
                 })?;
-                wait(cx, 250).await;
-                lab.this
-                    .update(cx, |s, _| receipt::check_filter(s, &ticket, removed))??;
+                let started = Instant::now();
+                loop {
+                    wait(cx, 120).await;
+                    let painted = lab.this.update(cx, |s, _| -> Result<_> {
+                        ensure!(
+                            owns(s, f) && s.offline_lab_window(lab.hub) == Some(lab.window),
+                            "Restore review lost its active window"
+                        );
+                        receipt::check_filter(s, &ticket, removed)
+                    })??;
+                    if painted {
+                        break;
+                    }
+                    ensure!(
+                        started.elapsed() < Duration::from_secs(4),
+                        "Missing fresh visible control after {name}"
+                    );
+                }
                 println!("MAGS_RESTORE_FILTER {label} {name}");
                 std::io::stdout().flush()?;
                 if removed && hold > 0 {
