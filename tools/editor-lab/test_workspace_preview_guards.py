@@ -9,6 +9,7 @@ import unittest
 
 from lfs_partial import expected_rows, verify as verify_partial
 from workspace_browser import require_transfer_input
+from workspace_sections import verify_manual
 from workspace_conflicts import ARCHIVE_ACTIONS, verify_saved_previews
 from workspace_transfer_peer import TransferPeer
 from workspace_transfer_risk import verify_risk
@@ -75,6 +76,31 @@ def transfer_sample():
         trace.append('MAGS_TRANSFER_RISK ' + json.dumps(dict(index=i, file=risk, pair='Working' if not i else None,
                      operation=False, unity=['Dirty', 'Dirty', 'ActiveOnly', 'Unverified'][i])))
     return '\n'.join(trace), proof
+
+
+class SyncFixtureTests(unittest.TestCase):
+    def test_retained_manual_confirmation_is_scoped_and_never_claims_live_evidence(self):
+        observations = []
+        keys = 'click repeat no-ack click not-started click conflict click restricted click confirmed show return'.split()
+        states = 'idle pending pending unconfirmed pending not-started pending conflict pending restricted pending confirmed confirmed'.split()
+        attempts = 0
+        for key, state in zip(keys, states):
+            evidence = dict(state=state, attempts=attempts, disabled=state == 'pending',
+                            receipt=state not in ('idle', 'pending'), connected=False)
+            observations.append((11 if key == 'return' else 2, dict(step=key, observed=evidence,
+                                 mainFocus=True, online=False, source='simulation')))
+            attempts += int(key == 'click')
+        verify_manual(observations)
+        for n, field, value in [(1, 'disabled', False), (2, 'attempts', 2), (3, 'state', 'confirmed'),
+                                (8, 'connected', True), (10, 'receipt', True), (12, 'state', 'idle')]:
+            sample = copy.deepcopy(observations)
+            sample[n][1]['observed'][field] = value
+            with self.subTest(step=n), self.assertRaises(ValueError):
+                verify_manual(sample)
+        with self.assertRaises(ValueError):
+            verify_manual(observations[:-1])
+        with self.assertRaises(ValueError):
+            verify_manual(observations[:-1]+[(7,observations[-1][1])])
 
 
 class PartialTransferTests(unittest.TestCase):

@@ -3,6 +3,8 @@
 mod archive;
 mod compare;
 mod lfs;
+#[cfg(debug_assertions)]
+mod manual_check;
 mod save_point;
 use super::shell::{col, label, row};
 use super::*;
@@ -1083,6 +1085,9 @@ async fn workspace_replay(
             })? {
                 break;
             }
+        }
+        if std::env::var_os("MAGS_WORKSPACE_SYNC").is_some() && [2,11].contains(&index) {
+            manual_check::run(this,cx,window,&owner,index==11).await?;
         }
         let picture = capture && [1, 2, 5, 7].contains(&index);
         let marker = root

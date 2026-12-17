@@ -1,0 +1,152 @@
+//! Exercise production Sync once controls with a private, in-memory reply source.
+use super::*;
+use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+impl StudioApp {
+    pub(in crate::app) fn manual_fixture_only(&self) -> bool {
+        let Some(lab) = self.editor.lab.as_ref() else {
+            return false;
+        };
+        let Ok(token) = std::env::var("MAGS_WORKSPACE_SYNC") else {
+            return false;
+        };
+        let marker = lab.join(".git/mags-sync-fixture");
+        token.len() == 32
+            && token.bytes().all(|v| v.is_ascii_hexdigit())
+            && self.backend.studio().is_none()
+            && !self.editor.connected
+            && self.workspace_section_key() == "Sync & devices"
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace-sections")
+            && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+            && lab.join(".mags-disposable").is_file()
+            && !lab.join("ProjectSettings").exists()
+            && marker
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 32)
+            && std::fs::read(marker).is_ok_and(|v| v == token.as_bytes())
+    }
+}
+
+pub(super) async fn run(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    window: gpui::AnyWindowHandle,
+    owner: &Arc<AtomicU8>,
+    returning: bool,
+) -> Result<()> {
+    // Require a new paint after navigating back from another section, even if
+    // the same receipt is still current.
+    this.update(cx, |app, cx| {
+        let _ = app.lab_sync_observation();
+        cx.notify();
+    })?;
+    let steps: &[&str] = if returning {
+        &["return"]
+    } else {
+        &[
+            "click",
+            "repeat",
+            "no-ack",
+            "click",
+            "not-started",
+            "click",
+            "conflict",
+            "click",
+            "restricted",
+            "click",
+            "confirmed",
+            "show",
+        ]
+    };
+    for step in steps.iter().copied() {
+        let start = Instant::now();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            ensure!(
+                start.elapsed() < Duration::from_secs(4),
+                "Manual sync fixture lost focus or bounds before {step}"
+            );
+            let observed = cx.update_window(window, |_, w, cx| -> Result<_> {
+                if !w.is_window_active() {
+                    return Ok(false);
+                }
+                let sample = this.update(cx, |app, _| -> Result<_> {
+                    ensure!(
+                        app.manual_fixture_only()
+                            && app.editor.windows.main == Some(window)
+                            && window == w.window_handle()
+                            && Arc::ptr_eq(owner, &app.editor.keys)
+                            && app.editor_unobstructed()
+                            && app.focus.is_focused(w)
+                            && !app.editor.dock.scene_focus
+                            && !app.editor.capture
+                            && app.editor.drag.is_none(),
+                        "Wrong Workspace input context for {step}"
+                    );
+                    Ok(app.lab_sync_observation())
+                })??;
+                let Some((bounds, state)) = sample else {
+                    return Ok(false);
+                };
+                let position = bounds.center();
+                let size = w.viewport_size();
+                ensure!(
+                    position.x > gpui::px(0.)
+                        && position.x < size.width
+                        && position.y > gpui::px(0.)
+                        && position.y < size.height,
+                    "Clipped sync control"
+                );
+                println!(
+                    "MAGS_WORKSPACE_SYNC {}",
+                    json!({"step":step,"observed":state,
+                    "mainFocus":true,"online":false,"source":"simulation"})
+                );
+                match step {
+                    "click" | "repeat" => {
+                        let button = MouseButton::Left;
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position,
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                button,
+                                click_count: 1,
+                                first_mouse: false,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position,
+                                button,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                    }
+                    "show" | "return" => {}
+                    _ => ensure!(
+                        this.update(cx, |app, cx| app.lab_sync_reply(step, cx))?,
+                        "Missing manual attempt at {step}"
+                    ),
+                }
+                Ok(true)
+            })??;
+            if observed {
+                break;
+            }
+        }
+    }
+    Ok(())
+}

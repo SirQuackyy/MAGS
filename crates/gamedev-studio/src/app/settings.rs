@@ -179,6 +179,8 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
 }
 
 pub struct SettingsForm {
+    #[cfg(debug_assertions)]
+    manual_lab: manual_sync::check::Lab,
     workspace_status: workspace_status::SessionUi,
     workspace: Entity<TextInput>,
     workflow_prompt: Entity<TextInput>,
@@ -229,6 +231,8 @@ impl SettingsForm {
             cloud_request: cx.new(|cx| TextInput::new(cx, "Codex request or tool arguments as JSON", true)),
             connections: Default::default(),
             workspace_status: Default::default(),
+            #[cfg(debug_assertions)]
+            manual_lab: Default::default(),
             unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
             parallel: input(cx, "Max agents running at once", cfg.harness.max_parallel_agents.to_string()),
@@ -819,6 +823,10 @@ impl StudioApp {
         let panel = self.nav.sections.panel(if jobs_only { "Cloud jobs" } else { "Project sync" });
         let Some(studio) = self.backend.studio() else {
             if in_workspace {
+                #[cfg(debug_assertions)]
+                if !jobs_only && self.manual_fixture_only() {
+                    return panel.child(self.manual_lab_controls(cx));
+                }
                 return panel.child(self.workspace_offline_services(jobs_only, cx));
             }
             return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Open or create the desktop project, then connect it here. Use the same pairing name on iPhone."));
@@ -953,10 +961,8 @@ impl StudioApp {
                 .child(action("sync-local","Pair local first","pair-local",cx))
                 .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
                 .child(action("sync-start","Reconnect","watch",cx))
-                .child(if view.manual.pending() || sync_scene.is_some_and(|(_,block)|block) {
-                    div().id("sync-once-disabled").text_sm().text_color(rgb(MUTED))
-                        .child(if view.manual.pending() { "Syncing…" } else { "Sync once paused" })
-                } else { action("sync-once","Sync once","sync",cx) })
+                .child(view.manual.control(sync_scene.is_some_and(|(_,block)|block),
+                    ||action("sync-once","Sync once","sync",cx)))
                 .child(action("sync-stop","Disconnect","stop",cx)))
             .children(view.manual.line())
             .when_some(sync_scene, |p,(message,block)|p.child(div().text_xs().text_color(rgb(if block {WARN} else {MUTED})).child(message)))
