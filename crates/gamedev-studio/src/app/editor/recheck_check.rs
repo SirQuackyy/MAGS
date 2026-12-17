@@ -58,6 +58,10 @@ fn save_icon(root: &std::path::Path, lit: bool) -> Result<()> {
     Ok(())
 }
 
+fn archive_review() -> bool {
+    std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("verified-receipt")
+}
+
 async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     let dir = tempfile::Builder::new()
         .prefix("review-")
@@ -70,6 +74,15 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n/.mags-disposable\n",
     )?;
     fs::write(root.join(".mags-disposable"), "")?;
+    if archive_review() {
+        // A new empty owner only. No engine workflow, candidate, API or
+        // verification state is restored from the original compiler project.
+        commit_all(root, "Empty read-only review host")?;
+        let (tx, _rx) = studio_core::events::channel();
+        let studio = Studio::open(root, StudioConfig::default(), tx).await?;
+        let _ = dir.keep();
+        return Ok((studio, String::new()));
+    }
     fs::write(
         root.join(LIMIT),
         "class Limit { public const int Goal = 3; }\n",
@@ -196,6 +209,14 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn receipt_lab_window(&self, lab: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        (self.editor_visible() && !e.connected && !e.capture && e.lab.as_deref() == Some(lab)
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck")
+            && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1"))
+            .then_some(e.windows.main?)
+    }
+
     pub(super) fn check_merge_replay(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.editor.lab.clone() else {
             return;
@@ -274,6 +295,10 @@ async fn replay(
     studio: &Arc<Studio>,
     id: &str,
 ) -> Result<()> {
+    if archive_review() {
+        ensure!(id.is_empty());
+        return crate::app::diff_view::replay_verified_receipt(this, cx, studio).await;
+    }
     let target = checked(studio, id)?;
     let mut base = target.base.clone();
     let sample = receipt::enabled();

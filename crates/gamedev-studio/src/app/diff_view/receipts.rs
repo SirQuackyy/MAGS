@@ -5,13 +5,36 @@ use studio_core::engine::{CheckedMerge, CheckedRun};
 
 #[cfg(debug_assertions)]
 pub(super) mod sample;
+#[cfg(debug_assertions)]
+pub(super) mod archived;
 
-fn rows<'a>(target: &'a CheckedMerge, _review: &'a ReviewUi) -> &'a [CheckedRun] {
-    #[cfg(debug_assertions)]
-    if let Some(sample) = &_review.receipt_sample {
-        return sample.rows(target, _review.generation);
+// Rendering consumes only an immutable view. An archived display cannot
+// construct a CheckedMerge or supply a target to a decision handler.
+#[derive(Clone, Copy)]
+struct Display<'a> {
+    checked_ms: i64,
+    base: &'a str,
+    head: &'a str,
+    checks: &'a [CheckedRun],
+}
+
+impl<'a> Display<'a> {
+    fn current(target: &'a CheckedMerge, _review: &'a ReviewUi) -> Self {
+        let checks = target.checks.as_slice();
+        #[cfg(debug_assertions)]
+        let checks = _review.receipt_sample.as_ref()
+            .map_or(checks, |s| s.rows(target, _review.generation));
+        Self { checked_ms: target.checked_ms, base: &target.base, head: &target.head, checks }
     }
-    &target.checks
+
+    fn for_review(review: &'a ReviewUi) -> Option<Self> {
+        #[cfg(debug_assertions)]
+        if let Some(archive) = &review.archived_receipt {
+            return archive.display(review);
+        }
+        let target = review.target.as_ref()?.as_ref().ok()?;
+        Some(Self::current(target, review))
+    }
 }
 
 fn label(run: &CheckedRun) -> String {
@@ -65,7 +88,7 @@ impl Selection {
     }
 
     fn available(&self, review: &ReviewUi) -> bool {
-        let Some(Ok(target)) = &review.target else {
+        let Some(target) = Display::for_review(review) else {
             return false;
         };
         !review.busy
@@ -76,9 +99,9 @@ impl Selection {
             && self.current(
                 review.generation,
                 target.checked_ms,
-                &target.base,
-                &target.head,
-                rows(target, review),
+                target.base,
+                target.head,
+                target.checks,
             )
     }
 
@@ -107,8 +130,12 @@ pub(super) fn badges(
     review: &ReviewUi,
     cx: &mut Context<StudioApp>,
 ) -> gpui::Div {
+    badge_rows(Display::current(target, review), review, cx)
+}
+
+fn badge_rows(target: Display<'_>, review: &ReviewUi, cx: &mut Context<StudioApp>) -> gpui::Div {
     let mut strip = div().min_w_0().flex().flex_wrap().items_center().gap_1();
-    let runs = rows(target, review);
+    let runs = target.checks;
     if runs.is_empty() {
         return strip.child(
             chip("No compile check", MUTED)
@@ -122,8 +149,8 @@ pub(super) fn badges(
         let selected = Selection {
             generation: review.generation,
             checked_ms: target.checked_ms,
-            base: target.base.clone(),
-            head: target.head.clone(),
+            base: target.base.to_owned(),
+            head: target.head.to_owned(),
             index,
             run: run.clone(),
         };
@@ -131,7 +158,7 @@ pub(super) fn badges(
         let arrow = if active { "▴" } else { "▾" };
         let badge = chip(format!("{}  {arrow}", label(run)), OK)
             .id(("review-receipt", index))
-            .tooltip(crate::app::perf::tip(details(&target.head, run)));
+            .tooltip(crate::app::perf::tip(details(target.head, run)));
         #[cfg(debug_assertions)]
         let badge = sample::mark(review, "rv-receipt", Some(&label(run)), badge);
         strip = strip.child(if selected.available(review) {
@@ -173,11 +200,15 @@ pub(super) fn expanded(
     review: &ReviewUi,
     cx: &mut Context<StudioApp>,
 ) -> Option<gpui::Div> {
+    expanded_rows(Display::current(target, review), review, cx)
+}
+
+fn expanded_rows(target: Display<'_>, review: &ReviewUi, cx: &mut Context<StudioApp>) -> Option<gpui::Div> {
     let chosen = review
         .inspected_run
         .as_ref()
         .filter(|s| s.available(review))?;
-    let run = rows(target, review).get(chosen.index)?;
+    let run = target.checks.get(chosen.index)?;
     let copy = chosen.clone();
     let close = chosen.clone();
     let hide = button("receipt-collapse","Hide",MUTED);
@@ -192,8 +223,8 @@ pub(super) fn expanded(
                 .on_click(cx.listener(move |app,_,_,cx|copy.handle(app,true,cx))))
             .child(hide
                 .on_click(cx.listener(move |app,_,_,cx|close.handle(app,false,cx)))))
-        .child(digest_row(review, "receipt-project","Project",&target.base))
-        .child(digest_row(review, "receipt-head","Candidate",&target.head))
+        .child(digest_row(review, "receipt-project","Project",target.base))
+        .child(digest_row(review, "receipt-head","Candidate",target.head))
         .child(digest_row(review, "receipt-editor","Editor SHA-256",&run.editor_sha256))
         .child(digest_row(review, "receipt-log","Log SHA-256",&run.log_sha256))
         .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row(review, "receipt-results","Test SHA-256",sha))))
