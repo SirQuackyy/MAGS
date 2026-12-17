@@ -98,7 +98,7 @@ def verify_trace(log, before, hold):
     need(groups[0] == groups[1], "Member metadata changed after toggling the first sibling")
     for row in groups[0].values():
         if row["id"] == second:
-            need({k: v for k, v in row.items() if k != "activeSelf"} == steps[0]["selection"],
+            need({k: v for k, v in row.items() if k not in ("activeSelf", "lightEnabled", "lightStamp", "lightKey", "lightIssue")} == steps[0]["selection"],
                  "Group and single-object values disagree")
     return steps, timings
 

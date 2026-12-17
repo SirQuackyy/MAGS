@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Object=UnityEngine.Object;
+
+// Only instantiate the lab's known Light prefab in the runner's own scratch
+// scene. No scene saves, asset modification, Editor launch or mailbox calls.
+public sealed class PreviewGroupLightTests
+{
+    const BindingFlags Static=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
+    const string Prefab="Assets/Lantern.prefab";
+    Type editor, commands;
+    Scene scene;
+    GameObject first, second, third;
+    Object[] prior;
+    Light a,b;
+    Dictionary<string,GameObject> map;
+    byte[] original;
+    static Type Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
+        .Select(assembly=>assembly.GetType("Studio.AgentBridge."+name)).Single(type=>type!=null);
+    JObject State() => (JObject)editor.GetMethod("State",Static).Invoke(null,null);
+    string Id(GameObject go) => (string)editor.GetMethod("Id",Static).Invoke(null,new object[]{go});
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs") ||
+            !File.Exists(Prefab) || EditorApplication.isPlayingOrWillChangePlaymode)
+            Assert.Ignore("Disposable North Pier EditMode only.");
+        scene=SceneManager.GetActiveScene();
+        Assert.IsTrue(scene.IsValid() && scene.isLoaded && string.IsNullOrEmpty(scene.path)
+            && !EditorSceneManager.IsPreviewScene(scene),"Expected the runner's scratch scene");
+        prior=Selection.objects;
+        original=File.ReadAllBytes(Prefab);
+        editor=Find("EditorObjects");
+        commands=Find("EditorSelectionLights");
+        var asset=AssetDatabase.LoadAssetAtPath<GameObject>(Prefab);
+        first=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+        second=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+        third=new GameObject("Pier Lantern");
+        a=first.GetComponent<Light>();
+        b=second.GetComponent<Light>();
+        Assert.IsTrue(a && b && a.enabled && b.enabled && first.name==second.name);
+        Selection.objects=new Object[]{first,second};
+        State();
+        map=new[]{first,second,third}.ToDictionary(Id);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (!first && !second && !third) return;
+        Selection.objects=prior;
+        foreach (var go in new[]{first,second,third})
+        {
+            if (!go) continue;
+            if (go.TryGetComponent<Light>(out var light)) Undo.ClearUndo(light);
+            Object.DestroyImmediate(go);
+        }
+        CollectionAssert.AreEqual(original,File.ReadAllBytes(Prefab));
+    }
+
+    JObject Request(bool enabled=false)
+    {
+        var state=State();
+        var members=state["selectionGroup"]["members"];
+        return new JObject {
+            ["stage"]="review",["revision"]=state["revision"],["treeRevision"]=state["treeRevision"],
+            ["expectedEpoch"]=state["epoch"],["value"]=enabled,
+            ["expected"]=new JArray(members.Select(m=>new JObject {
+                ["id"]=m["id"],["key"]=m["lightKey"],["enabled"]=m["lightEnabled"]
+            }))
+        };
+    }
+
+    JObject Run(JObject request) => (JObject)commands.GetMethod("Run",Static)
+        .Invoke(null,new object[]{request,(Func<JObject>)State,map,(long)State()["treeRevision"]});
+    JObject Review(int changes=2)
+    {
+        var request=Request();
+        var response=Run(request);
+        Assert.AreEqual(changes,(int)response["changed"]);
+        Assert.AreEqual(32,((string)response["token"]).Length);
+        request["token"]=response["token"];
+        request["stage"]="apply";
+        return request;
+    }
+    void Reject(JObject request)
+    {
+        var ex=Assert.Throws<TargetInvocationException>(()=>Run(request));
+        Assert.AreEqual("CliException",ex.InnerException?.GetType().Name,ex.ToString());
+    }
+    static bool Overridden(Light light)
+    {
+        using var obj=new SerializedObject(light);
+        return obj.FindProperty("m_Enabled").prefabOverride;
+    }
+
+    [Test]
+    public void OneUndoRestoresBothPrefabLightsAndTheirInheritedValues()
+    {
+        Assert.IsFalse(Overridden(a) || Overridden(b));
+        var dirty=scene.isDirty;
+        var request=Review();
+        Assert.AreEqual(dirty,scene.isDirty);
+        Assert.IsTrue(a.enabled && b.enabled);
+        var response=Run(request);
+        Assert.AreEqual(2,(int)response["changed"]);
+        Assert.IsTrue((bool)response["applied"] && !a.enabled && !b.enabled && scene.isDirty);
+        Assert.IsTrue(Overridden(a) && Overridden(b));
+        Assert.IsTrue(AssetDatabase.LoadAssetAtPath<GameObject>(Prefab).GetComponent<Light>().enabled);
+        Reject(request);
+        Undo.PerformUndo();
+        Assert.IsTrue(a.enabled && b.enabled);
+        Assert.IsFalse(Overridden(a) || Overridden(b));
+        CollectionAssert.AreEquivalent(new Object[]{first,second},Selection.objects);
+    }
+
+    [Test]
+    public void MixedStatesOnlyAffectTheMemberThatNeedsAChange()
+    {
+        b.enabled=false;
+        PrefabUtility.RecordPrefabInstancePropertyModifications(b);
+        Assert.IsTrue(Overridden(b));
+        var request=Review(1);
+        Assert.AreEqual(1,(int)Run(request)["changed"]);
+        Assert.IsTrue(!a.enabled && !b.enabled);
+        Undo.PerformUndo();
+        Assert.IsTrue(a.enabled && !b.enabled && !Overridden(a) && Overridden(b));
+    }
+
+    [TestCase("cancel")]
+    [TestCase("lost-token")]
+    [TestCase("competing-offer")]
+    [TestCase("competing-selection")]
+    [TestCase("member-order")]
+    [TestCase("replacement")]
+    [TestCase("direction")]
+    [TestCase("field")]
+    [TestCase("protected")]
+    [TestCase("revision")]
+    public void GuardedFailuresNeverEditEitherTwin(string reason)
+    {
+        var request=Review();
+        switch(reason)
+        {
+            case "cancel":
+                request["stage"]="cancel";
+                Assert.IsTrue((bool)Run(request)["cancelled"]);
+                request["stage"]="apply";
+                break;
+            case "lost-token": request.Remove("token"); break;
+            case "competing-offer": Review(); break;
+            case "competing-selection":
+                Selection.objects=new Object[]{first,third};
+                Selection.objects=new Object[]{first,second};
+                break;
+            case "member-order": request["expected"]=new JArray(request["expected"].Reverse()); break;
+            case "replacement": map[Id(second)]=first; break;
+            case "direction": request["value"]=true; break;
+            case "field": b.range+=2; break;
+            case "protected": second.hideFlags=HideFlags.NotEditable; break;
+            case "revision": request["revision"]=0; break;
+        }
+        Reject(request);
+        Assert.IsTrue(a.enabled && b.enabled && !Overridden(a) && !Overridden(b));
+    }
+
+    [Test]
+    public void OnlyEligibleCommonLightsCanBeReviewed()
+    {
+        Reject(Request(true));
+        Selection.objects=new Object[]{first,third};
+        Reject(Request());
+        Assert.IsTrue(a.enabled && b.enabled);
+    }
+}

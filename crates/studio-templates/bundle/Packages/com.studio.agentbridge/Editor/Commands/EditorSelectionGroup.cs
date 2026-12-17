@@ -43,6 +43,7 @@ namespace Studio.AgentBridge
             var members=objects.Cast<GameObject>().Select(go=>{
                 var item=EditorObjects.SelectionState(go);
                 item["activeSelf"]=go.activeSelf;
+                EditorSelectionLights.Describe(go,item);
                 return item;
             }).ToArray();
             string id=EditorObjects.Id(primary);
