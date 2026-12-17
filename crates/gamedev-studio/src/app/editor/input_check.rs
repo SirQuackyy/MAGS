@@ -393,6 +393,15 @@ impl StudioApp {
                     cx.update(|app|app.quit());
                     break;
                 }
+                if frames && step=="ctrl-shift-p" && this.update(cx,|app,_|app.editor.state["paused"]==true).unwrap_or(false) {
+                    frame_review::paused(&this,cx).await;
+                    if !this.update(cx,|app,_|frame_review::owner(app) && app.editor.state["playing"]==true
+                        && app.editor.state["paused"]==true && !app.editor.busy).unwrap_or(false) {
+                        println!("MAGS_INPUT_GUARD changed during Pause");
+                        cx.update(|app|app.quit());
+                        break;
+                    }
+                }
                 if preflight && step!="target-macos" && this.update(cx,|app,_|app.editor.profile_pending()).unwrap_or(true) {continue;}
                 if matches!(step,"capture"|"letterbox") && !this.update(cx,|app,_|{
                     let e=&app.editor;

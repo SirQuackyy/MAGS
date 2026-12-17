@@ -203,18 +203,24 @@ async fn painted(
             // Stop may hand focus back to Unity. That final check is
             // read-only and requires a fresh post-stop paint, never activation.
             if stage != "stopped" {
-                ensure!(cx.update_window(window, |_, w, _| w.is_window_active())?);
+                cx.update_window(window, |_, w, cx| -> Result<()> {
+                    ensure!(w.is_window_active());
+                    // Keep the tooltip out of PID-scoped evidence captures.
+                    w.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: gpui::point(px(4.), px(4.)),
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                    Ok(())
+                })??;
             }
             println!("MAGS_EVENT_FRAME {receipt}");
             println!("MAGS_EVENT_HOLD {stage}");
             cx.background_executor()
-                .timer(Duration::from_millis(
-                    if matches!(stage, "pair" | "stopped") {
-                        1100
-                    } else {
-                        520
-                    },
-                ))
+                .timer(Duration::from_millis(1800))
                 .await;
             return Ok((window, cards));
         }
@@ -313,5 +319,36 @@ pub(in crate::app::editor) async fn run(
         // Preserve the original one-shot sequence through Stop. The verifier
         // fails closed. Never retry a failed pointer press or a Play control.
         println!("MAGS_EVENT_FAILED stopped={stopped}");
+    }
+}
+
+pub(in crate::app::editor) async fn paused(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) {
+    let sample = this
+        .update(cx, |app, _| {
+            let e = &app.editor;
+            if !owner(app)
+                || e.state["playing"] != true
+                || e.state["paused"] != true
+                || e.capture
+                || e.journal.selected != Some(4)
+                || e.journal.entries.len() != 8
+            {
+                return None;
+            }
+            let observed = now();
+            let view = e.game_status(observed);
+            let p = view.frame?;
+            Some(json!({"seq":p.seq, "capture":p.capture,"observed":observed,
+            "age":observed-p.capture,"title":view.title,"detail":view.detail}))
+        })
+        .ok()
+        .flatten();
+    if let Some(receipt) = sample {
+        println!("MAGS_PAUSED_FRAME {receipt}");
+        cx.background_executor()
+            .timer(Duration::from_millis(1800))
+            .await;
+    } else {
+        println!("MAGS_EVENT_FAILED paused");
     }
 }
