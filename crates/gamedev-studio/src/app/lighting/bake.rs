@@ -7,6 +7,10 @@ use gpui::Div;
 use std::sync::Weak;
 use studio_core::{editor_session::EditorSession, engine::Studio};
 
+#[cfg(debug_assertions)]
+mod check;
+#[cfg(debug_assertions)]
+pub(super) use check::Hits;
 mod receipt;
 use receipt::Review;
 #[cfg(test)]
@@ -19,6 +23,20 @@ pub(super) struct Proposal {
     project: Weak<Studio>,
     session: Arc<EditorSession>,
     shown: Arc<Review>,
+}
+
+fn read_only_lab() -> bool {
+    cfg!(debug_assertions) && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-bake")
+}
+
+// The standalone lab needs bounds for the real controls, including disabled
+// confirmation. No hit targets or child elements are added in normal use.
+fn marked(_ui: &LightingUi, _slot: usize, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    #[cfg(debug_assertions)]
+    if read_only_lab() {
+        return button.relative().child(_ui.bake_hits.marker(_slot));
+    }
+    button
 }
 
 impl StudioApp {
@@ -102,6 +120,9 @@ impl StudioApp {
     }
 
     fn confirm_bake(&mut self, owner: &Arc<()>, ticket: &str, cx: &mut Context<Self>) {
+        if read_only_lab() {
+            return;
+        }
         let ui = &self.lighting;
         let Some(p) = ui.bake_proposal.as_ref() else {
             return;
@@ -199,17 +220,29 @@ impl StudioApp {
         let row = || div().flex().flex_wrap().gap_1().items_center();
         let note = |text: String, color| div().text_xs().text_color(rgb(color)).child(text);
         let mut selectors = row();
-        for (m, label) in [
+        #[cfg(debug_assertions)]
+        if read_only_lab() {
+            ui.bake_hits.reset();
+            selectors = selectors.child(chip("Offline fixture · Bake disabled", WARN));
+        }
+        for (slot, (m, label)) in [
             (BakeMode::Realtime, "Realtime"),
             (BakeMode::Mixed, "Mixed"),
             (BakeMode::Baked, "Fully baked"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let owner = ui.owner.clone();
             selectors = selectors.child(
-                button(
-                    SharedString::from(format!("lt-bm-{label}")),
-                    label,
-                    if mode == m { ACCENT } else { MUTED },
+                marked(
+                    ui,
+                    slot,
+                    button(
+                        SharedString::from(format!("lt-bm-{label}")),
+                        label,
+                        if mode == m { ACCENT } else { MUTED },
+                    ),
                 )
                 .when(can, |b| {
                     b.on_click(cx.listener(move |app, _, _, cx| {
@@ -229,17 +262,24 @@ impl StudioApp {
             return panel.child(note("Realtime uses no lightmaps. Change individual lights in Unity or choose a baking mode.".into(),MUTED));
         }
         let mut sizes = row();
-        for (q, label) in [
+        for (slot, (q, label)) in [
             (BakeQuality::Draft, "Draft"),
             (BakeQuality::Medium, "Medium"),
             (BakeQuality::High, "High"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let owner = ui.owner.clone();
             sizes = sizes.child(
-                button(
-                    SharedString::from(format!("lt-bq-{label}")),
-                    label,
-                    if quality == q { ACCENT } else { MUTED },
+                marked(
+                    ui,
+                    slot + 3,
+                    button(
+                        SharedString::from(format!("lt-bq-{label}")),
+                        label,
+                        if quality == q { ACCENT } else { MUTED },
+                    ),
                 )
                 .when(can, |b| {
                     b.on_click(cx.listener(move |app, _, _, cx| {
@@ -335,38 +375,44 @@ impl StudioApp {
                 let ticket = r.ticket.clone();
                 let token = owner.clone();
                 actions = actions.child(
-                    primary("lt-bake-start", "Save setup & bake", WARN).on_click(cx.listener(
-                        move |app, ev, w, cx| {
-                            if w.is_window_active() && ev.click_count() <= 1 {
-                                app.confirm_bake(&token, &ticket, cx)
-                            }
-                        },
-                    )),
+                    marked(ui, 8, primary("lt-bake-start", "Save setup & bake", WARN))
+                        .when(read_only_lab(), |b| b.opacity(0.55).cursor_default())
+                        .when(!read_only_lab(), |b| {
+                            b.on_click(cx.listener(move |app, ev, w, cx| {
+                                if w.is_window_active() && ev.click_count() <= 1 {
+                                    app.confirm_bake(&token, &ticket, cx)
+                                }
+                            }))
+                        }),
                 );
             } else {
                 panel = panel.child(note(r.blocker.clone(), WARN));
             }
             let token = owner.clone();
             let ticket = r.ticket.clone();
-            actions = actions.child(button("lt-bake-cancel", "Dismiss", MUTED).on_click(
-                cx.listener(move |app, _, _, cx| {
-                    if app.bake_idle(&token)
-                        && app
-                            .lighting
-                            .bake_proposal
-                            .as_ref()
-                            .is_some_and(|p| p.shown.ticket == ticket)
-                    {
-                        app.lighting.bake_proposal = None;
-                        cx.notify();
-                    }
-                }),
-            ));
+            actions = actions.child(
+                marked(ui, 7, button("lt-bake-cancel", "Dismiss", MUTED)).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if app.bake_idle(&token)
+                            && app
+                                .lighting
+                                .bake_proposal
+                                .as_ref()
+                                .is_some_and(|p| p.shown.ticket == ticket)
+                        {
+                            app.lighting.bake_proposal = None;
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
         }
         actions = actions.child(
-            button("lt-bake", "Review bake", ACCENT).on_click(cx.listener(move |app, _, _, cx| {
-                app.review_bake(&owner, mode, quality, cx);
-            })),
+            marked(ui, 6, button("lt-bake", "Review bake", ACCENT)).on_click(cx.listener(
+                move |app, _, _, cx| {
+                    app.review_bake(&owner, mode, quality, cx);
+                },
+            )),
         );
         panel.child(actions)
     }

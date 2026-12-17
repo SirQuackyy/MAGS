@@ -17,6 +17,10 @@ mod music_sources;
 use super::playtest::evidence::replay as frame_review;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
+pub(super) fn bake_review() -> bool {
+    std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-bake")
+}
+
 pub(super) fn music_navigation() -> bool {
     std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music-navigation")
 }
@@ -221,6 +225,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("favorite-tools") {
             self.check_tool_favorites(cx);
+            return;
+        }
+        if bake_review() {
+            self.check_bake_panel(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-sun") {

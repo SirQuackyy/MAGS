@@ -61,6 +61,8 @@ pub struct LightingUi {
     pub bake_mode: BakeMode,
     pub bake_quality: BakeQuality,
     pub baking: bool,
+    #[cfg(debug_assertions)]
+    bake_hits: bake::Hits,
     bake_proposal: Option<bake::Proposal>,
     bake_notice: Option<(bool, String)>,
     bake_project: Option<std::sync::Weak<studio_core::engine::Studio>>,
@@ -115,6 +117,8 @@ impl LightingUi {
             bake_mode: BakeMode::Mixed,
             bake_quality: BakeQuality::Draft,
             baking: false,
+            #[cfg(debug_assertions)]
+            bake_hits: Default::default(),
             bake_proposal: None,
             bake_notice: None,
             bake_project: None,
