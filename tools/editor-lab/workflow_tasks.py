@@ -72,7 +72,25 @@ def script(seed):
     return rows
 
 
-def trace(log):
+def retry_script(before, after):
+    def seen(step, state, blocked=False):
+        return "RETRY", dict(step=step, state=state, revision=after if blocked else before,
+                             selected=["light", "qa"], kept=1, blocked=blocked)
+    return [
+        seen("start", "closed"), ("CLICK", "retry-preview"), seen("opened", "review"),
+        ("KEY", "shift-enter"), seen("modifier", "review"),
+        ("KEY", "escape"), seen("keyboard-back", "closed"),
+        ("CLICK", "retry-preview"), seen("reopened", "review"),
+        ("CLICK", "retry-back"), seen("button-back", "closed"),
+        ("CLICK", "retry-preview"), seen("pending", "review"),
+        ("GUARD", "provider-uncertain"), ("CLICK", "retry-confirm"), seen("stopped", "stale", True),
+        ("CLICK", "retry-back"), seen("dismissed", "closed", True),
+        ("CLICK", "retry-preview"), seen("blocked", "unconfirmed", True),
+        ("KEY", "enter"), seen("closed", "closed", True), ("DONE", ""),
+    ]
+
+
+def trace(log, retry=False):
     for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
         need(pattern not in log, "Unexpected command, failed replay or panic")
     events = []
@@ -81,7 +99,7 @@ def trace(log):
             continue
         need(line.startswith("MAGS_FLOW_"), "Ambiguous evidence line")
         tag, _, value = line[10:].partition(" ")
-        events.append((tag, parse(value) if tag in {"SEED", "STATE", "AUDIT"} else value))
+        events.append((tag, parse(value) if tag in {"SEED", "STATE", "AUDIT", "RETRY"} else value))
     need(events and events[0][0] == "SEED", "Missing fixture identity")
     seed = events[0][1]
     need(set(seed) == {"id", "synthetic", "base", "output", "snapshot", "plan"}
@@ -90,6 +108,15 @@ def trace(log):
     need(len(set(hashes)) == 3 and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{40}", x)
                                       and x != "0" * 40 for x in hashes)
          and re.fullmatch("[a-f0-9]{64}", seed["plan"]), "Invalid Git or plan identity")
+    if retry:
+        rows = [v for k, v in events if k == "RETRY"]
+        need(len(rows) == 11 and all(isinstance(v, dict) for v in rows), "Missing recovery observation")
+        pins = [rows[i].get("revision") for i in (0, -1)]
+        need(all(isinstance(x, str) and re.fullmatch("[a-f0-9]{64}", x) and x != "0" * 64 for x in pins)
+             and pins[0] != pins[1], "Missing change of receipt revision")
+        need(exact(events[1:], retry_script(*pins)), "Wrong retry selection, guarded click or provider evidence")
+        return dict(fixture=seed, states=rows, revisions=pins, clicks=[v for k, v in events if k == "CLICK"],
+                    keys=[v for k, v in events if k == "KEY"], execution="blocked before scheduler dispatch")
     need(exact(events[1:], script(seed)), "Wrong key, selected task, graph, receipt or activation")
     return dict(fixture=seed, states=[v for k, v in events if k == "STATE"],
                 clicks=[v for k, v in events if k == "CLICK"],
@@ -183,7 +210,28 @@ def git_proof(root, seed):
     return evidence[out]
 
 
-def database(root, seed, tree, blob):
+def retry_pins(conn):
+    # Independently reconstruct both snapshots from the one final database. Only
+    # the fixture evidence of the provider's unknown outcome is allowed to vary.
+    header = conn.execute("""SELECT id,seq,title,prompt,kind,gate,blueprint,constraints,source,created_ms,
+                             updated_ms FROM ideas WHERE id=?""", (IDEA,)).fetchone()
+    rows, stamps = [], []
+    query = """SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary,retries,
+                      last_turn_id,updated_ms FROM tasks WHERE idea_id=? ORDER BY rowid"""
+    for row in conn.execute(query, (IDEA,)):
+        name, role, title, detail, deps, consumes, status, attempts, thread, summary, retries, turn, stamp = row
+        need(retries == 0 and turn is None and summary is None, "Altered retry, turn or task evidence")
+        rows.append([dict(id=name, role=role, title=title, detail=detail, deps=parse(deps),
+                          consumes_assets=parse(consumes), status=status, attempts=attempts), thread, summary])
+        stamps.append((name, retries, turn, stamp))
+    effects = conn.execute("SELECT key,value FROM meta WHERE key GLOB 'effect-v1:*' ORDER BY key").fetchall()
+    need(effects == [(f"effect-v1:{IDEA}:light:offline", '{"state":"uncertain"}')],
+         "Missing or ambiguous provider evidence")
+    return [sha(compact(["retry-v1", compact(header).decode(), rows, stamps, records]))
+            for records in ([], effects)]
+
+
+def database(root, seed, tree, blob, revisions=None):
     db = checked(root / ".gamedev-studio/studio.db")
     for suffix in ("-wal", "-journal", "-shm"):
         sidecar = db.with_name(db.name + suffix)
@@ -198,9 +246,16 @@ def database(root, seed, tree, blob):
         plan = parse(ideas[0][3])
         need([(n["id"], n["role"], n["deps"]) for n in plan["tasks"]] ==
              [(i, role, deps) for i, role, _, deps, _ in TASKS], "Wrong approved dependency graph")
+        tasks = TASKS
+        if revisions is not None:
+            tasks = [(i, role, status, deps, thread)
+                     for (i, role, _, deps, thread), status in zip(TASKS, ("done", "failed", "cancelled"))]
+            need(exact(revisions, retry_pins(conn)), "Rendered retry review differs from the SQLite snapshot")
+        need(conn.execute("SELECT 1 FROM meta WHERE key GLOB 'mags-*-retry:*' LIMIT 1").fetchone() is None,
+             "A retry was requested")
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
-             [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in TASKS], "Tasks changed or restarted")
+             [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
         need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
              == [(IDEA, "light", "light-thread", "unity-systems", 0),
                  (IDEA, "base", "other-thread", "unity-systems", 0)], "Wrong task thread ownership")
@@ -215,6 +270,8 @@ def database(root, seed, tree, blob):
                        assets={}, result=sha(compact("Ready")), runs=[])
         expected = {f"plan-v1:{IDEA}": bound, f"inputs-v1:{IDEA}:base": first,
                     f"inputs-v1:{IDEA}:light": second, f"output-v1:{IDEA}:base": receipt}
+        if revisions is not None:
+            expected[f"effect-v1:{IDEA}:light:offline"] = dict(state="uncertain")
         need(set(expected) <= set(metadata) and all(exact(parse(metadata[k]), v) for k, v in expected.items()),
              "Input receipt differs from saved parents, commit, plan or role")
         need(not any(k.startswith(("plan-v1:", "inputs-v1:", "output-v1:", "main-merge:", "merge-done:",
@@ -224,7 +281,7 @@ def database(root, seed, tree, blob):
             need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, "Unexpected execution evidence")
 
 
-def run(binary, out, hold_ms):
+def run(binary, out, hold_ms, retry=False):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -234,6 +291,9 @@ def run(binary, out, hold_ms):
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for marker in (b"MAGS_FLOW_DONE", b"MAGS_FLOW_GUARD", b".mags-workflow-test"):
                 need(data.find(marker) >= 0, "Missing debug replay")
+            if retry:
+                need(data.find(b"MAGS_WORKFLOW_RETRY") >= 0 and data.find(b"MAGS_FLOW_RETRY") >= 0,
+                     "Missing retry review driver")
             binary_hash = hashlib.sha256(data).hexdigest()
     out = out.resolve()
     roots, identity = fixture(out)
@@ -245,15 +305,17 @@ def run(binary, out, hold_ms):
                GIT_COMMITTER_EMAIL="fixture@localhost", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(roots[0]),
                MAGS_CHECK_DRAW="1", MAGS_CHECK_INPUT="workflow-tasks", MAGS_DISABLE_STREAM="1",
                MAGS_WORKFLOW_HOLD_MS=str(hold_ms))
+    if retry:
+        env["MAGS_WORKFLOW_RETRY"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text())
+    result = trace(checked(log).read_text(), retry)
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])
-    database(roots[1], result["fixture"], tree, blob)
+    database(roots[1], result["fixture"], tree, blob, result.get("revisions"))
     result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
                   recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
     with (out / "verified.json").open("x") as stream:
@@ -267,5 +329,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--hold-ms", type=int, default=0)
+    parser.add_argument("--retry", action="store_true",
+                        help="Exercise local retry review and disputed receipt refusal without running tasks")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms)
+    run(args.binary, args.out, args.hold_ms, args.retry)
