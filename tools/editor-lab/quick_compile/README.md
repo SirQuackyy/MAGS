@@ -98,3 +98,52 @@ python3 -IB "$S/receipt.py" replay --archive "$P/QuickReceipt" --digest "$DIGEST
 ```
 
 Replay verifies the original producer transcript, receipt and seed digest before starting the desktop under the loopback-only profile. The desktop uses an empty disposable owner and the ordinary range and receipt UI. There is no decision target. It checks the packet before each click, expands the receipt twice, hides it and closes the review, then reopens the same snapshot and rejects the old callback. For a screenshot, watch `input.log` for the first `MAGS_ARCHIVE_REVIEW` with step `rv-receipt-hide`. The expanded panel remains visible for 1.6 seconds. A successful `verified.json` covers the archived compile and displayed identities. It does not establish live project readiness, Apply, Discard, recheck, EditMode or PlayMode results.
+
+### Active desktop pilot with real compiler receipts
+
+The verifier binds evidence to the executable that ran the check. This opt-in
+pilot creates a new project and runs the existing one-task, scripted Codex
+fixture inside the debug desktop. It uses the signed local Editor twice on
+separate Git exports. The original sealed seed remains read-only. Neither a
+saved workflow nor an archive can supply an actionable checkout.
+
+Use a separate build target. Keep the lock file unchanged and check the
+feature on both packages. The entry point requires debug assertions in both
+crates. Ordinary builds omit the pilot.
+
+```bash
+export CARGO_TARGET_DIR="$P/active-target"
+cargo tree --locked --offline -p gamedev-studio --features gamedev-studio/quick-compile-lab -e features -i studio-core
+cargo build --locked --offline -j 1 -p studio-core -p gamedev-studio --features gamedev-studio/quick-compile-lab
+git diff --exit-code -- Cargo.lock
+BIN="$CARGO_TARGET_DIR/debug/gamedev-studio"
+python3 -B -m unittest discover -s "$S" -p 'test_*.py'
+```
+
+Use the sealed `Q`, `SEAL` and short private parent `P` from the first section.
+The pilot can create, compile and decide only a fresh local fixture. Keep its
+window visible. It clicks both receipt badges, reads the displayed digests,
+chooses Keep edit first, then uses one explicitly selected test action.
+The commands are independent. Each one creates its own single-use lab.
+
+```bash
+python3 -IBu "$S/active.py" run --binary "$BIN" --seed "$Q" --seal "$SEAL" --out "$P/Apply" --allow-disposable-decision Apply
+python3 -IBu "$S/active.py" run --binary "$BIN" --seed "$Q" --seal "$SEAL" --out "$P/Discard" --allow-disposable-decision Discard
+```
+
+A missing acknowledgement is an unknown outcome. Do not issue another click
+or resume a partially completed lab. Preserve the original private directory.
+The following commands inspect the existing results without starting Unity,
+starting the app or making a decision.
+
+```bash
+python3 -IBu "$S/active.py" verify --binary "$BIN" --seed "$Q" --seal "$SEAL" --out "$P/Apply" --decision Apply
+python3 -IBu "$S/active.py" verify --binary "$BIN" --seed "$Q" --seal "$SEAL" --out "$P/Discard" --decision Discard
+```
+
+The verifier compares the original, rejected and corrected Git blobs, both
+Editor log digests, the task checkpoint, SQLite decision, final input hashes
+and the Git index. Apply additionally requires the exact ordered parents and
+candidate tree. Discard requires the original project commit and removal of
+the private checkouts and branches. Keep the native logs and SQLite database
+private. Share only the path-free verified reports.
