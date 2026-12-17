@@ -28,6 +28,23 @@ class SunStudy(unittest.TestCase):
         self.h = dict(pid=117,protocol=1,projectPath=str(self.root),unityVersion="6000.5.10f1",
                       isPlaying=False,isUpdating=False,isCompiling=False,busyJobId=None,utcMs=time.time_ns()//1_000_000)
 
+    def test_fingerprint_binds_the_actual_light_and_transform(self):
+        rows = [dict(type="UnityEngine."+name, hidden=False, key=key)
+                for name,key in (("Light","a"),("Transform","b"))]
+        def state(action="status", **fields):
+            if action=="status":
+                return {"revision":7,"selection":{"id":"sun"}}
+            self.assertEqual((action,fields["op"],fields["revision"],fields["id"]),
+                             ("inspect","read",7,"sun"))
+            key=fields.get("key","")
+            return {"inspector":{"components":rows, "signature":key*64,"detail":{"key":key}}}
+        self.assertEqual(lab.fingerprint(state, "sun"), {"UnityEngine.Light":"a"*64,"UnityEngine.Transform":"b"*64})
+        with self.assertRaises(RuntimeError):
+            lab.fingerprint(state, "other")
+        rows[0]["key"]="bad key"
+        with self.assertRaises(RuntimeError):
+            lab.fingerprint(state, "sun")
+
     def test_identity_and_marked_lab_required(self):
         path = self.mb/"heartbeat.json"
         path.write_text(json.dumps(self.h))
