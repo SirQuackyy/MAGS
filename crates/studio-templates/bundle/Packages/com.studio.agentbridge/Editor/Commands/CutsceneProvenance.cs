@@ -128,7 +128,11 @@ namespace Studio.AgentBridge
             if (string.IsNullOrEmpty(scene.path))
             {
                 // Only an exact attached session can verify a scratch scene.
-                identity = Bridge.Epoch + ":" + Convert.ToString(scene.handle, CultureInfo.InvariantCulture);
+#if UNITY_6000_5_OR_NEWER
+                identity = Bridge.Epoch + ":" + scene.handle.GetRawData().ToString(CultureInfo.InvariantCulture);
+#else
+                identity = Bridge.Epoch + ":" + scene.handle.ToString(CultureInfo.InvariantCulture);
+#endif
             }
             else
             {
