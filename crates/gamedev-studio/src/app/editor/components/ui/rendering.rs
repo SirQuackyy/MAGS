@@ -24,6 +24,61 @@ impl Preview<'_> {
                 .bg(rgb(color))
                 .hover(|d| d.border_b_2().border_color(rgb(TEXT)))
                 .tooltip(tip(self.tip(bit)));
+            #[cfg(debug_assertions)]
+            let tile = if _editor.lab.is_some()
+                && _editor.state["renderingFixture"] == true
+                && std::env::var("MAGS_RENDERING_VIEW").as_deref() == Ok("1")
+            {
+                // Require the actual sparse slot, incoming bit and visible color.
+                // An off-by-one name lookup or a malformed second row must fail.
+                let marker = match (row_index, bit, self.bits, self.tip(bit), color) {
+                    (0, 0, 0x80008001, tip, ACCENT)
+                        if tip.starts_with("Rendering layer #0  World · On\n") =>
+                    {
+                        Some("rendering-left")
+                    }
+                    (0, 15, 0x80008001, tip, ACCENT)
+                        if tip.starts_with("Rendering layer #15  Rim · On\n") =>
+                    {
+                        Some("rendering-middle")
+                    }
+                    (0, 31, 0x80008001, tip, WARN)
+                        if tip.starts_with("Rendering layer #31  Unnamed · On\n") =>
+                    {
+                        Some("rendering-right")
+                    }
+                    (0, 1..=14 | 16..=30, 0x80008001, _, _) => None,
+                    _ => Some("rendering-unexpected"),
+                };
+                let targets = _editor.lab_targets.clone();
+                let hovered = targets.clone();
+                tile.on_mouse_move(move |ev, _, _| {
+                    let mut hits = hovered.borrow_mut();
+                    if let Some(bounds) = marker
+                        .and_then(|tag| hits.get(tag).copied())
+                        .filter(|bounds| bounds.center() == ev.position)
+                    {
+                        hits.insert("rendering-hover", bounds);
+                    }
+                })
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, w, _| {
+                            if let Some(tag) = marker {
+                                if w.content_mask().bounds.contains(&bounds.center()) {
+                                    targets.borrow_mut().insert(tag, bounds);
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            } else {
+                tile
+            };
             strip = strip.child(tile);
         }
         stack()
