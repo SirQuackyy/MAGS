@@ -55,8 +55,7 @@ impl Review {
 
     fn verify_refs(&self, repo: &Repository) -> Result<()> {
         ensure!(
-            repo.find_reference(&self.pending)?.target() == Some(self.snapshot.parse()?)
-                && repo.find_reference(&self.recovery)?.target() == Some(self.head.parse()?),
+            retained(repo, &self.pending, self.id, &self.snapshot).as_ref() == Some(&self.recovery),
             "A restore receipt changed. Inspect this worktree in Git."
         );
         Ok(())
@@ -95,12 +94,8 @@ impl Review {
         self.original(&repo)?;
         // Do not overwrite either ref. A second click, a lost acknowledgment
         // and a different restore in this checkout must all stop here.
-        repo.reference(
-            &self.pending,
-            desired.id(),
-            false,
-            "MAGS restore in progress",
-        )?;
+        let marker = repo.blob(self.recovery.as_bytes())?;
+        repo.reference(&self.pending, marker, false, "MAGS restore in progress")?;
         repo.reference(
             &self.recovery,
             self.head.parse()?,
