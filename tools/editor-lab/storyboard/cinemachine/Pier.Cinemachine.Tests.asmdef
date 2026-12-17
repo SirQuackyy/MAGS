@@ -1,0 +1,6 @@
+{
+  "name": "Pier.Cinemachine.Tests",
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "references": ["Unity.Timeline", "Unity.Cinemachine"]
+}
