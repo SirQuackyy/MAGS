@@ -187,6 +187,18 @@ async fn seed(root: &Path) -> (Arc<Studio>, EventRx, CheckpointRow, Arc<Review>)
     assert_eq!(plan.blocked, None);
     assert!(!plan.reverts_thread);
     assert_eq!(plan.reset, ["light", "qa"]);
+    let paired = companion_reports::checkpoints::report(&s).unwrap();
+    assert_eq!(paired["items"][0], json!({
+        "state":"reviewed", "idea":ID, "task":"light", "step":cp.step,
+        "snapshot":cp.commit_oid, "head":later, "parent":main,
+        "files":plan.changes.len(), "reset":2, "thread":false
+    }));
+    {
+        let _guard = s.checkout_lock.lock();
+        let unavailable = companion_reports::checkpoints::report(&s).unwrap();
+        assert_eq!(unavailable["items"][0]["state"], "unavailable");
+        assert!(unavailable["items"][0].get("head").is_none());
+    }
     assert_eq!(plan.head, later);
     assert_eq!(plan.parent, main);
     assert_eq!(plan.branch, format!("studio/{ID}/unity-systems"));
@@ -414,6 +426,9 @@ async fn interrupted() {
     let recovery = verify_files(&s, &cp, &old, true);
     let shown = Arc::new(s.review_rewind(&cp).unwrap());
     assert!(shown.blocked.unwrap().contains("unconfirmed"));
+    let paired = companion_reports::checkpoints::report(&s).unwrap();
+    assert_eq!(paired["items"][0]["state"], "unconfirmed");
+    assert_eq!(paired["items"][0]["head"], shown.head);
     assert!(s.db.meta_get(&shown.history_key()).unwrap().is_none());
     assert_eq!(shown.retained.as_ref(), Some(&recovery));
     assert_ne!(
