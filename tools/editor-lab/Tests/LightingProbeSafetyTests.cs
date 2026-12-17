@@ -89,6 +89,86 @@ public sealed class LightingProbeSafetyTests
         CollectionAssert.AreEqual(new[] { light, root, child }, Nodes());
     }
 
+    GameObject Editable(string name, GameObject parent = null)
+    {
+        var obj = Add(name, parent);
+        obj.hideFlags = HideFlags.None;
+        obj.transform.hideFlags = HideFlags.None;
+        return obj;
+    }
+
+    [TestCase("positions")]
+    [TestCase("size")]
+    [TestCase("transform")]
+    [TestCase("component")]
+    [TestCase("state")]
+    public void SavingCannotAdoptEditedValuesOrReplacedComponents(string change)
+    {
+        var light = Editable(Lights);
+        var group = light.AddComponent<LightProbeGroup>();
+        group.probePositions = new[] { Vector3.zero, Vector3.right };
+        var child = Editable("Reflection Probe 1", Editable(Reflections));
+        var probe = child.AddComponent<ReflectionProbe>();
+        var nodes = Nodes();
+        var verify = (Action<GameObject[]>)commands.GetMethod("CaptureLightingWrite", Internal)
+            .Invoke(null, new object[] { nodes });
+        verify(Nodes());
+        if (change == "positions") group.probePositions = new[] { Vector3.zero, Vector3.left };
+        if (change == "size") probe.size += Vector3.one;
+        if (change == "transform") child.transform.localPosition = Vector3.forward;
+        if (change == "state") child.SetActive(false);
+        if (change == "component")
+        {
+            UnityEngine.Object.DestroyImmediate(probe);
+            child.AddComponent<ReflectionProbe>();
+        }
+        CollectionAssert.AreEqual(nodes, Nodes(), "Same objects and shape across save");
+        var error = Assert.Catch(() => verify(Nodes()));
+        Assert.AreEqual("CliException", error.GetType().Name);
+        StringAssert.Contains("changed during save", error.Message);
+    }
+
+    [TestCase("custom", false)]
+    [TestCase("artist", false)]
+    [TestCase("artist", true)]
+    [TestCase("duplicate", true)]
+    [TestCase("volume", false)]
+    [TestCase("volume", true)]
+    public void ExistingVolumeNamesDoNotPermitReassignmentOrRemoval(string collision, bool enabled)
+    {
+        const string name = "Studio Lighting Volume";
+        var target = Editable(collision == "custom" ? "Artist root" : name);
+        if (collision == "duplicate") Editable(name);
+        if (collision == "volume")
+        {
+            var type = AppDomain.CurrentDomain.GetAssemblies().Select(a =>
+                a.GetType("UnityEngine.Rendering.Volume")).First(t => t != null);
+            target.AddComponent(type);
+        }
+        var spec = new JObject { ["name"] = target.name, ["enabled"] = enabled };
+        var before = preview.GetRootGameObjects();
+        var components = target.GetComponents<Component>();
+        Refused(() => commands.GetMethod("OwnedVolume", Internal).Invoke(null, new object[] { preview, spec }));
+        Refused(() => commands.GetMethod("CheckLightingTargets", Internal).Invoke(null,
+            new object[] { preview, new JObject { ["volume"] = spec } }));
+        CollectionAssert.AreEqual(before, preview.GetRootGameObjects());
+        CollectionAssert.AreEqual(components, target.GetComponents<Component>());
+    }
+
+    [Test]
+    public void AbsentVolumeAllowsFirstApplyAndDisabledNoOp()
+    {
+        var method = commands.GetMethod("OwnedVolume", Internal);
+        foreach (bool enabled in new[] { true, false })
+            Assert.IsNull(method.Invoke(null, new object[] { preview, new JObject { ["enabled"] = enabled } }));
+        Assert.IsEmpty(preview.GetRootGameObjects());
+        // An otherwise valid 256-bit fingerprint alone cannot stand in for
+        // the independent local file issued by a confirmed scene save.
+        string unknown = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+        Refused(() => commands.GetMethod("LightingProof", Internal).Invoke(null,
+            new object[] { "owned-volume-", unknown, false, "unowned" }));
+    }
+
     [TestCase("scene")]
     [TestCase("scope")]
     [TestCase("guid")]

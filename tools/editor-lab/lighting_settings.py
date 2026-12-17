@@ -18,13 +18,26 @@ VOLUME = "Studio Lighting Volume"
 APPLY = "lighting_apply_reviewed"
 RESTORE = "lighting_restore_reviewed"
 UNCHANGED = ("Assets/Lantern.prefab", "Assets/PierRenderer.asset", "Assets/PierPipeline.asset", "Assets/Oak.mat")
-SOURCES = ("Commands/LightingCommands.cs", "Commands/LightingReview.cs")
+SOURCES = ("Commands/LightingCommands.cs", "Commands/LightingReview.cs", "Commands/LightingProbes.cs")
 PLAN = dict(name="Pier Review", save=True, sun=SUN,
             ambient=dict(mode="trilight", sky=[.83, .3, .4, 1], equator=[.5, .2, .1, 1], ground=[.1, .2, .3, 1]),
             fog=dict(enabled=True, mode="linear", color=[.24, .51, .6, 1], start=6.125, end=90.25, density=.0367),
             reflection=dict(intensity=.438125, bounces=3),
             volume=dict(enabled=True, name=VOLUME, profilePath=PROFILE,
                         components=[{"type": "ColorAdjustments", "params": {"contrast": 14.0}}]))
+
+
+def volume_receipts(root, count, previous=frozenset()):
+    directory = checked(root, "Library/AgentBridge")
+    proofs = set()
+    for entry in directory.glob("owned-volume-*"):
+        token = entry.name.removeprefix("owned-volume-")
+        need(re.fullmatch("[0-9a-f]{64}", token) and not entry.is_symlink() and entry.is_file()
+             and entry.stat().st_nlink == 1 and entry.stat().st_size == 64
+             and entry.read_bytes() == token.encode("ascii"), "Invalid Volume ownership receipt")
+        proofs.add(token)
+    need(len(proofs) == count and previous <= proofs, "Missing or replaced Volume ownership receipt")
+    return proofs
 
 
 def verify_apply(staged, result, epoch, profile=PROFILE, intensity=.438125):
@@ -110,6 +123,7 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
          "Use an unmodified lab without a project lighting folder")
     dirs = [checked(root, "Assets"), checked(root, "Library")]
     need(all(p.is_dir() for p in dirs), "Missing isolated lab directories")
+    volume_receipts(root, 0)
     before = digest(checked(root, NORTH))
     protected = {name:digest(checked(root,name)) for name in UNCHANGED}
     out.mkdir(mode=0o700)
@@ -162,6 +176,7 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
          and not os.path.lexists(root/"Assets/_Project"), "Review or stale request changed the scene")
     applied = send(APPLY, ticket=staged["ticket"])
     verify_apply(staged,applied,epoch)
+    proofs = volume_receipts(root, 1)
     saved, profile = digest(checked(root,NORTH)), digest(checked(root,PROFILE))
     applied_state = state("snapshot")
     need(before != saved and not applied_state["dirty"] and
@@ -191,6 +206,7 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
         staged = send("lighting_snapshot",reviewPlan=updated)
         applied = send(APPLY, ticket=staged["ticket"])
         copy_path = verify_repeat(previous, staged, applied, epoch)
+        proofs = volume_receipts(root, 2, proofs)
         time.sleep(.4)
         saved = digest(checked(root, NORTH))
         copy_hash = digest(checked(root, copy_path))
@@ -224,7 +240,8 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
                                     copy_meta == digest(checked(root,copy_path+".meta"))))
          and protected == {name:digest(checked(root,name)) for name in UNCHANGED},
          "Restore overwrote a file or an unrelated asset changed")
-    proof = dict(scene=NORTH, before=before, saved=saved, profile=profile, stagedClean=True,
+    volume_receipts(root, len(proofs), proofs)
+    proof = dict(scene=NORTH, before=before, saved=saved, profile=profile, stagedClean=True, volumeReceipts=len(proofs),
                  firstSaved=original_saved, comparisonCamera=first["camera"], beforeFrame=first["sha256"],
                  afterFrame=second["sha256"], repeatedProfile=copy_hash, originalProfileUnchanged=repeat_profile,
                  staleFrameRefused=True, duplicateFrameRefused=True,

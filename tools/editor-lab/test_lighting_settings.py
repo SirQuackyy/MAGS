@@ -20,6 +20,30 @@ class LightingSettings(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "allow-disposable-save"):
             lab.run(Path("/missing"),123,Path("/missing"))
 
+    def test_volume_ownership_requires_distinct_local_receipts_for_both_profile_revisions(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root/"Library/AgentBridge"
+            folder.mkdir(parents=True)
+            lab.volume_receipts(root, 0)
+            target = folder/("owned-volume-" + "a"*64)
+            target.write_bytes(b"a"*64)
+            first = lab.volume_receipts(root, 1)
+            with self.assertRaisesRegex(RuntimeError,"Missing"):
+                lab.volume_receipts(root, 2, first)
+            other = folder/("owned-volume-" + "b"*64)
+            other.write_bytes(b"b"*64)
+            self.assertEqual(lab.volume_receipts(root, 2, first), {"a"*64,"b"*64})
+            target.write_bytes(b"c"*64)
+            with self.assertRaisesRegex(RuntimeError,"Invalid"):
+                lab.volume_receipts(root, 2, first)
+            target.unlink()
+            with self.assertRaisesRegex(RuntimeError,"Missing"):
+                lab.volume_receipts(root, 1, first)
+            target.symlink_to(root/"missing")
+            with self.assertRaisesRegex(RuntimeError,"Invalid"):
+                lab.volume_receipts(root, 2, first)
+
     def test_verified_apply_is_bound_to_the_actual_assets_settings_and_editor(self):
         def check(**updates):
             lab.verify_apply(self.staged, dict(self.applied,**updates),"editor")

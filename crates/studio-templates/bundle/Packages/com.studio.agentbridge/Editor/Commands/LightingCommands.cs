@@ -189,7 +189,9 @@ namespace Studio.AgentBridge
                 return new JObject { ["scene"] = scene.path, ["restored"] = true, ["previous"] = previous, ["saved"] = savedR, ["assets"] = assets };
             }
 
-            var isolatedProfile = PrepareProfile(scene, args["volume"] as JObject);
+            var volumeSpec = args["volume"] as JObject;
+            var volumeRoot = OwnedVolume(scene, volumeSpec);
+            var isolatedProfile = PrepareProfile(scene, volumeSpec);
             JObject sunResult = null;
             if (args["sun"] is JObject sun) sunResult = ApplySun(scene, sun);
 
@@ -237,14 +239,20 @@ namespace Studio.AgentBridge
                 RenderSettings.reflectionBounces = Math.Max(1, Math.Min(5, JUtil.Int(refl["bounces"], 1)));
             }
 
-            JObject volume = ApplyVolume(scene, args["volume"] as JObject, assets, warnings, isolatedProfile);
+            JObject volume = ApplyVolume(scene, volumeSpec, assets, warnings, isolatedProfile, volumeRoot, out var verifyVolume);
             DynamicGI.UpdateEnvironment();
             // RecordObject normally flushes at end of frame. The Camera's
             // URP post switch is the last edit, after the profile save. Let
             // its diff land before the one scene save or the next update
             // marks the just-saved scene dirty and blocks guarded restore.
             Undo.FlushUndoRecordObjects();
+#if STUDIO_HAS_URP
+            if (verifyVolume != null) verifyVolume(VolumeNodes(scene));
+#endif
             bool saved = SaveScene(scene, args, assets);
+#if STUDIO_HAS_URP
+            if (saved && verifyVolume != null) ConfirmVolume(scene, verifyVolume);
+#endif
             return new JObject
             {
                 ["scene"] = scene.path,
@@ -298,12 +306,15 @@ namespace Studio.AgentBridge
             return new JObject { ["object"] = JsonValue.HierarchyPath(light.transform), ["created"] = created };
         }
 
-        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings, UnityEngine.Object isolatedProfile)
+        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings, UnityEngine.Object isolatedProfile,
+            GameObject expectedRoot, out Action<GameObject[]> verify)
         {
+            verify = null;
             if (spec == null) return null;
 #if STUDIO_HAS_URP
-            string name = (string)spec["name"] ?? "Studio Lighting Volume";
-            GameObject go = FindRoot(scene, name);
+            string name = LightingVolumeName;
+            GameObject go = OwnedVolume(scene, spec);
+            if (!ReferenceEquals(expectedRoot, go)) throw new CliException(VolumeConflict);
             if (!JUtil.Bool(spec["enabled"], true))
             {
                 if (go != null) Undo.DestroyObjectImmediate(go);
@@ -325,6 +336,7 @@ namespace Studio.AgentBridge
             vol.priority = 10f;
             vol.weight = 1f;
             vol.sharedProfile = profile;
+            verify = CaptureLightingWrite(new[] { go });
             Undo.RecordObject(profile, "Studio lighting volume");
             var applied = new JArray();
             if (spec["components"] is JArray comps)
@@ -625,11 +637,13 @@ namespace Studio.AgentBridge
                 Undo.RegisterCreatedObjectUndo(root, "Studio reflection probes");
             }
             if (!ProbeNodes(scene).SequenceEqual(created)) throw new CliException(ProbeConflict);
+            var verify = CliArgs.Bool(args, "save", true) ? CaptureLightingWrite(created.ToArray()) : null;
             bool saved = SaveProbes(scene, args, assets);
             if (saved)
             {
-                if (scene != SceneManager.GetActiveScene() || scene.isDirty || !ProbeNodes(scene).SequenceEqual(created))
+                if (scene != SceneManager.GetActiveScene() || scene.isDirty || verify == null)
                     throw new CliException("Probe ownership after save is unconfirmed. Inspect the scene in Unity.");
+                verify(ProbeNodes(scene));
                 ProbeOwnership(scene, register: true);
             }
             var warnings = new JArray();
