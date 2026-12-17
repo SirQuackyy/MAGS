@@ -147,6 +147,10 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | engine plumbing (startup, config, sessions, reports) | `set_secret_env` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_skill_store` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_tool_env` (engine.rs) | — | n/a | not a user action |
+| Background execution and safe update | `start_drain` (reliability.rs) | — | n/a | Local owner transfer only |
+| Background execution and safe update | `draining` (reliability.rs) | — | n/a | Internal scheduling barrier |
+| Background execution and safe update | `drained` (reliability.rs) | — | n/a | Internal checkpoint confirmation |
+| Background execution and safe update | `abort_drain` (reliability.rs) | — | n/a | Restore the original scheduler after an abandoned transfer |
 | engine plumbing (startup, config, sessions, reports) | `shutdown` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `skill_store` (engine.rs) | — | n/a | not a user action |
 | open PR / GitHub issues | `start_issue` (engine.rs) | — | human-only | GitHub writes with the user's auth |

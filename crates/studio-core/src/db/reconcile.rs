@@ -1,0 +1,328 @@
+//! Legacy recovery is a compare-and-set against the exact card and task rows.
+//! Never migrate a live attempt or silently rebind a sealed delivery.
+use super::*;
+use anyhow::ensure;
+use sha2::{Digest, Sha256};
+
+fn hash(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+#[derive(Debug)]
+pub struct Reconciliation {
+    pub revision: String,
+    pub changed: Vec<String>,
+    pub explanation: String,
+    before: String,
+    after: String,
+    updates: Vec<(String, String, String, String)>,
+}
+impl Db {
+    pub fn propose_reconciliation(&self, id: &str) -> Result<Option<Reconciliation>> {
+        let Some(raw)=self.with(|c|c.query_row("SELECT blueprint FROM ideas WHERE id=?1 AND gate='approved'
+            AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='failed')
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('plan-v1:'||?1,'main-merge:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1,'mags-cancelled:'||?1)
+              OR instr(key,'output-v1:'||?1||':')=1 OR instr(key,'effect-v1:'||?1||':')=1 OR instr(key,'mags-pause:'||?1||'/')=1)",
+            [id],|r|r.get::<_,String>(0)).optional())? else{return Ok(None)};
+        let mut bp: FeatureBlueprint = serde_json::from_str(&raw)?;
+        let old = bp.clone();
+        bp.resolve_staged_reviews()?;
+        if serde_json::to_value(&old)? == serde_json::to_value(&bp)? {
+            return Ok(None);
+        }
+        let dag = bp.to_dag()?;
+        let tasks = self.tasks(id)?;
+        ensure!(tasks.len() == bp.tasks.len(), "Task set differs from approved card");
+        let mut changed = Vec::new();
+        let mut updates = Vec::new();
+        let mut moved = Vec::new();
+        for (original, new) in old.tasks.iter().zip(&bp.tasks) {
+            let (task, _, _) = tasks.iter().find(|(n, _, _)| n.id == new.id).context("Missing task")?;
+            let node = dag.get(&new.id).context("Missing dependency")?;
+            ensure!(original.id == new.id && task.role == new.role, "Task identity changed");
+            if task.status == TaskStatus::Done {
+                ensure!(
+                    serde_json::to_value(original)? == serde_json::to_value(new)?
+                        && task.deps == node.deps
+                        && task.consumes_assets == node.consumes_assets,
+                    "Completed task would change"
+                );
+                continue;
+            }
+            if serde_json::to_value(original)? != serde_json::to_value(new)?
+                || task.deps != node.deps
+                || task.consumes_assets != node.consumes_assets
+            {
+                changed.push(new.id.clone());
+                for a in &new.produces_assets {
+                    if !original.produces_assets.contains(a) {
+                        moved.push(format!("{a} → {}", new.id));
+                    }
+                }
+                updates.push((
+                    new.id.clone(),
+                    new.detail.clone(),
+                    serde_json::to_string(&node.deps)?,
+                    serde_json::to_string(&node.consumes_assets)?,
+                ));
+            }
+        }
+        ensure!(!moved.is_empty(), "No unambiguous submission owner");
+        let after = serde_json::to_string(&bp)?;
+        let revision = hash(&format!("{id}\n{raw}\n{after}"));
+        let explanation = format!(
+            "Review draft files before submission. Move {}. Keep completed work and final QA.",
+            moved.join(", ")
+        );
+        Ok(Some(Reconciliation {
+            revision,
+            changed,
+            explanation,
+            before: raw,
+            after,
+            updates,
+        }))
+    }
+
+    pub fn accept_reconciliation(&self, id: &str, revision: &str) -> Result<()> {
+        let plan = self.propose_reconciliation(id)?.context("No eligible legacy plan")?;
+        ensure!(revision == plan.revision, "Review changed. Refresh the proposal.");
+        let mut c = self.conn.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(tx.execute("UPDATE ideas SET blueprint=?3,updated_ms=?4 WHERE id=?1 AND blueprint=?2 AND gate='approved'
+           AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='failed')
+           AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','cancelled','failed'))
+           AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('plan-v1:'||?1,'main-merge:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1,'mags-cancelled:'||?1)
+             OR instr(key,'output-v1:'||?1||':')=1 OR instr(key,'effect-v1:'||?1||':')=1 OR instr(key,'mags-pause:'||?1||'/')=1)",
+            params![id,plan.before,plan.after,now_ms()])?==1,"Workflow changed or held");
+        for (task, detail, deps, assets) in plan.updates {
+            ensure!(
+                tx.execute(
+                    "UPDATE tasks SET detail=?3,deps=?4,consumes=?5,updated_ms=?6
+                WHERE idea_id=?1 AND task_id=?2 AND status IN ('failed','cancelled')",
+                    params![id, task, detail, deps, assets, now_ms()]
+                )? == 1,
+                "Task changed"
+            );
+        }
+        tx.execute(
+            "INSERT INTO meta VALUES(?1,?2)",
+            params![format!("prior-card-v2:{id}:{revision}"), plan.before],
+        )?;
+        tx.execute(
+            "INSERT INTO decision_v2 VALUES(?1,'plan',?2,'staged-review',?3,?4)",
+            params![id, revision, hash(&plan.after), now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Used by the trusted owner tool. Imported evidence is scoped to the
+    /// current card, and does not itself complete a task or grant a tool.
+    pub fn record_document(
+        &self,
+        id: &str,
+        task: &str,
+        revision: &str,
+        reference: &str,
+        document: &str,
+        evidence: &str,
+    ) -> Result<()> {
+        ensure!(
+            document.len() < 512
+                && !document.chars().any(char::is_control)
+                && document.ends_with(".md")
+                && Path::new(document)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "Invalid record path"
+        );
+        ensure!(
+            reference.len() <= 128
+                && !reference.is_empty()
+                && reference
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                && evidence.len() == 64
+                && evidence.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid decision reference"
+        );
+        let mut c = self.conn.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let raw:String=tx.query_row("SELECT blueprint FROM ideas WHERE id=?1 AND gate='approved' AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status='failed')
+          AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='running')",[id,task],|r|r.get(0))?;
+        ensure!(hash(&raw) == revision, "Card changed. Review scope again.");
+        tx.execute(
+            "INSERT OR IGNORE INTO decision_v2 VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, task, revision, reference, evidence, now_ms()],
+        )?;
+        let actual: String = tx.query_row(
+            "SELECT evidence FROM decision_v2 WHERE idea=? AND task=? AND revision=? AND reference=?",
+            params![id, task, revision, reference],
+            |r| r.get(0),
+        )?;
+        ensure!(actual == evidence, "Existing decision differs");
+        tx.execute(
+            "INSERT OR IGNORE INTO owner_documents_v2 VALUES(?1,?2,?3,?4,?5,'registered-project-owner',NULL)",
+            params![id, task, revision, reference, document],
+        )?;
+        ensure!(
+            tx.query_row(
+                "SELECT document FROM owner_documents_v2 WHERE idea=? AND task=? AND revision=? AND reference=?",
+                params![id, task, revision, reference],
+                |r| r.get::<_, String>(0)
+            )? == document,
+            "Existing document differs"
+        );
+        tx.commit()?;
+        Ok(())
+    }
+    /// Only release the named failed task. Other failed tasks and cancelled
+    /// descendants wait for their own prerequisites and an eligible recovery.
+    pub(crate) fn release_document(&self, root: &Path, id: &str, queue: i64) -> Result<bool> {
+        let pending=self.with(|c|c.query_row("SELECT o.task,o.revision,o.reference,o.document,d.evidence,i.blueprint FROM owner_documents_v2 o
+            JOIN decision_v2 d USING (idea,task,revision,reference) JOIN ideas i ON i.id=o.idea JOIN tasks t ON t.idea_id=i.id AND t.task_id=o.task
+            WHERE i.id=? AND o.consumed IS NULL AND t.status='failed' AND i.gate='approved' ORDER BY d.at_ms LIMIT 1",[id],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).optional())?;
+        let Some((task, revision, reference, doc, sha, card)) = pending else {
+            return Ok(false);
+        };
+        let path = root.join(&doc);
+        if hash(&card) != revision
+            || !path.starts_with(root)
+            || path.canonicalize().ok().as_ref() != Some(&path)
+            || !path.metadata().is_ok_and(|m| m.is_file() && m.len() <= 1_048_576)
+        {
+            return Ok(false);
+        }
+        let text = std::fs::read_to_string(path)?;
+        if hash(&text) != sha || !text.contains(&reference) {
+            return Ok(false);
+        }
+        let mut c = self.conn.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.execute("UPDATE tasks SET status='pending',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status='failed'
+            AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved' AND blueprint=?4)
+            AND EXISTS(SELECT 1 FROM backlog WHERE id=?5 AND idea_id=?1 AND status='failed')
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))
+            AND NOT EXISTS(SELECT 1 FROM json_each(tasks.deps) p WHERE NOT EXISTS(SELECT 1 FROM tasks a WHERE a.idea_id=?1 AND a.task_id=p.value AND a.status='done'))
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1,'mags-cancelled:'||?1,'main-merge:'||?1,'output-v1:'||?1||':'||?2)
+            OR instr(key,'mags-pause:'||?1||'/')=1 OR instr(key,'mags-drain:'||?1||'/')=1 OR instr(key,'effect-v1:'||?1||':'||?2)=1)",
+            params![id,task,now_ms(),card,queue])?!=1{return Ok(false)}
+        if tx.execute("UPDATE owner_documents_v2 SET consumed=?5 WHERE idea=?1 AND task=?2 AND revision=?3 AND reference=?4 AND consumed IS NULL",params![id,task,revision,reference,now_ms()])?!=1{return Ok(false)}
+        tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Verifying owner evidence on the affected task' WHERE id=?",[queue])?;
+        tx.commit()?;
+        Ok(true)
+    }
+    pub fn owner_evidence(&self, id: &str, task: &str) -> Result<Vec<(String, String)>> {
+        let Some(raw) = self.with(|c| {
+            c.query_row("SELECT blueprint FROM ideas WHERE id=?", [id], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+        })?
+        else {
+            return Ok(vec![]);
+        };
+        self.with(|c|{
+            let mut q=c.prepare("SELECT d.reference||' in '||o.document,d.evidence FROM decision_v2 d JOIN owner_documents_v2 o USING(idea,task,revision,reference) WHERE idea=? AND task=? AND revision=? ORDER BY at_ms DESC LIMIT 16")?;
+            let rows=q.query_map(params![id,task,hash(&raw)],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn asset_claim_and_delivery_are_atomic() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        db.with(|c|c.execute_batch("INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms)
+            VALUES('a','one','programmer','one','','[]','[]','running',1),('b','two','programmer','two','','[]','[]','running',1);"))?;
+        let seal = |idea, task, assets: &[(String, String)]| {
+            db.finish_with_assets(
+                idea,
+                task,
+                TaskStatus::Running,
+                "ready",
+                Some("sealed"),
+                "same-base",
+                assets,
+            )
+        };
+        let asset = |path: &str, n: usize| (format!("Assets/{path}.meta"), format!("{n:032x}"));
+        seal("a", "one", &[asset("A", 1)])?;
+        for collision in [asset("A", 2), asset("B", 1), asset("a", 1)] {
+            assert!(seal("b", "two", &[asset("Other", 4), collision]).is_err());
+            assert!(db.meta_get("output-v1:b:two")?.is_none());
+            assert_eq!(
+                db.with(|c| c.query_row("SELECT count(*) FROM unity_identity_v2", [], |r| r.get::<_, i64>(0)))?,
+                1
+            );
+        }
+        seal("b", "two", &[asset("A", 1), asset("B", 2)])?;
+        assert!(seal("a", "one", &[asset("New", 3)]).is_err());
+        assert_eq!(
+            db.with(|c| c.query_row("SELECT count(*) FROM unity_identity_v2", [], |r| r.get::<_, i64>(0)))?,
+            2
+        );
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires a protected, offline copy of the migration fixture"]
+    fn previous_release_card_and_owner_recovery() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let path = dir.join("copy.db");
+        std::fs::copy(std::env::var("MAGS_65_COPY")?, &path)?;
+        let db = Db::open(&path)?;
+        let completed = || {
+            db.with(|c|{
+            let mut q=c.prepare("SELECT idea_id,task_id,attempts,updated_ms,coalesce(summary,'') FROM tasks WHERE status='done' ORDER BY 1,2")?;
+            let all=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(all)
+        })
+        };
+        let protected = completed()?;
+        let find = |tag: &str| {
+            db.with(|c|c.query_row("SELECT i.id,b.id,i.blueprint FROM ideas i JOIN backlog b ON b.idea_id=i.id WHERE i.title LIKE ? AND b.status='failed'",[format!("{tag}%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))))
+        };
+        let (id, _, _) = find("HJB-17")?;
+        let plan = db
+            .propose_reconciliation(&id)?
+            .context("missing staged review migration")?;
+        assert!(plan.changed.iter().any(|s| s == "draw-crew"));
+        assert!(db.accept_reconciliation(&id, "invalid").is_err());
+        db.accept_reconciliation(&id, &plan.revision)?;
+        assert!(db.accept_reconciliation(&id, &plan.revision).is_err());
+        let (id, queue, raw) = find("HJB-27")?;
+        let reference = "HJB-27-RR-10-2026-12-16";
+        let doc = "record.md";
+        let text = std::fs::read_to_string(std::env::var("MAGS_65_DECISION")?)?;
+        assert!(text.contains(reference) && text.contains("SP01") && text.contains("SP03"));
+        let rev = hash(&raw);
+        assert!(rev.starts_with("acab38273be7"));
+        assert!(db
+            .record_document(&id, "rr-10", "stale", reference, doc, &hash(&text))
+            .is_err());
+        db.record_document(&id, "rr-10", &rev, reference, doc, &hash(&text))?;
+        std::fs::write(dir.join(doc), "changed")?;
+        assert!(!db.release_document(&dir, &id, queue)?);
+        std::fs::write(dir.join(doc), text)?;
+        assert!(db.release_document(&dir, &id, queue)?);
+        assert!(!db.release_document(&dir, &id, queue)?);
+        assert_eq!(
+            db.with(|c| c.query_row(
+                "SELECT count(*) FROM tasks WHERE idea_id=? AND status='failed'",
+                [&id],
+                |r| r.get::<_, i64>(0)
+            ))?,
+            3
+        );
+        assert_eq!(protected, completed()?);
+        Ok(())
+    }
+}

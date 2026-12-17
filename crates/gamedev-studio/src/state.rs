@@ -40,6 +40,8 @@ pub struct Lane {
 
 #[derive(Default)]
 pub struct IdeaView {
+    pub phase_v2:String,
+    pub impact_v2:(usize,usize,usize),
     pub cancelled: bool,
     pub planning_failed: bool,
     pub title: String,

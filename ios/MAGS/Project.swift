@@ -869,6 +869,12 @@ struct DesktopActivity: Decodable, Identifiable {
     var removed:[String]? = nil
     var cursor:Int64? = nil
     var pages:[String]? = nil
+    struct HistoryWindow:Decodable { let basePage:Int; let pages:[String]; let cursor:Int64 }
+    var historyV2:HistoryWindow? = nil
+    var pageHashes:[String]? {historyV2?.pages ?? pages}
+    struct Activity:Decodable { let v:Int; let phase:String; let active,affected,releases:Int
+        let downstream,revision,observed,completed,total:Int?
+    }
     struct Transition:Decodable {
         var idea:String? = nil
         let seq,at:Int64
@@ -883,6 +889,7 @@ struct DesktopActivity: Decodable, Identifiable {
         let revision: String?
         let review: String?
         let tasks: [Step]
+        var activity:Activity? = nil
         var mergeState: String? = nil
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
@@ -920,6 +927,8 @@ struct DesktopActivity: Decodable, Identifiable {
         var stateLabel: String {
             if gate=="cancelled" {return "Cancelled"}
             if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
+            if activity?.v==2,gate=="awaiting-approval",activity?.phase=="dependency" { return "Waiting for dependencies" }
+            if activity?.v==2,mergeBlocked,activity?.phase=="architecture" { return "Architecture check blocked" }
             if gate=="planning-failed" { return "Planning failed" }
             if failed { return "Failed" }
             if usageRetryAt != nil && !allDone {return "Waiting for Codex"}
@@ -1293,7 +1302,8 @@ enum CompanionIdentity {
     }()
 }
 
-struct ActivityNotice:Decodable {
+struct ActivityNotice:Codable {
+    var seq:Int64? = nil
     let kind,source:String
     let job:String?
     let created:Int64
@@ -1384,6 +1394,7 @@ struct DesktopDevice: Decodable, Identifiable {
 
     struct Receipt: Decodable, Identifiable {
         let id,op,state:String
+        var verified:Bool? = nil
         var created:Int64? = nil
         var valid:Bool {
             UUID(uuidString:id)?.uuidString.lowercased()==id &&
@@ -1422,13 +1433,14 @@ struct DesktopDevice: Decodable, Identifiable {
             switch state {
             case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
+                if verified == true {return op=="merge" ? "Merged · desktop verified the saved commit." : "\(action) · verified by the desktop."}
                 if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the workflow for the result."}
                 switch op {
                 case "pause-task","pause-workflow":return "Pause accepted. Active workers are saving their progress."
                 case "resume-task","resume-workflow":return "Resumed. Ready tasks will run as capacity allows."
                 case "cancel-workflow":return "Workflow cancelled. Project files are preserved."
                 case "delete-workflow":return "Workflow removed from history."
-                case "merge":return "Desktop merged the reviewed changes locally"
+                case "merge":return "Desktop accepted the merge. Awaiting the verified commit."
                 case "asset-accept": return "Mac imported the asset on the agent’s branch"
                 case "asset-reject": return "Mac rejected the asset"
                 case "asset-send-back": return "Mac received the revision request"
@@ -2041,7 +2053,7 @@ struct ActivityPage:Decodable {
     let through:Int64
     let events:[DesktopActivity.Transition]
     static func verified(_ data:Data, digest:String, feed:String, page:Int, through:Int64) throws -> ActivityPage {
-        guard data.count<=524288,data.digest==digest,page>=0,page<8192 else { throw Issue.invalid }
+        guard data.count<=524288,data.digest==digest,page>=0,page<17_592_186_044_416 else { throw Issue.invalid }
         let value=try JSONDecoder().decode(Self.self,from:data)
         var last=Int64(page)*512
         guard value.feed==feed,value.page==page,value.through==through,through>last,through<=last+512,value.events.count<=512 else {throw Issue.invalid}
@@ -2051,5 +2063,54 @@ struct ActivityPage:Decodable {
             last=event.seq
         }
         return value
+    }
+}
+
+// Account + workspace + installation are part of the storage key. The cursor
+// advances only after an atomic file write. Push is a hint to fetch this log.
+struct DeviceInbox {
+    let url:URL
+    init(_ journal:Journal,_ scope:String,device:String) {
+        let key=Data((journal.file.lastPathComponent+"|"+scope+"|"+device).utf8).digest
+        url=journal.file.deletingLastPathComponent().appendingPathComponent(key+".inbox")
+    }
+    struct Page:Decodable {
+        let items:[ActivityNotice]
+        let more,reset:Bool?
+        let through:Int64?
+    }
+    struct Cache:Codable {
+        var through:Int64=0
+        var items=[ActivityNotice]()
+        mutating func apply(_ page:Page) throws {
+            guard page.items.count<=100 else{throw Issue.invalid}
+            if page.reset==true {self=Cache()}
+            guard let last=page.through else{items=page.items;through=0;return}
+            var previous=through
+            for item in page.items {
+                guard let seq=item.seq,seq>previous,item.created>=0,item.kind.utf8.count<64,
+                      item.source.utf8.count<=128,(item.job?.utf8.count ?? 0)<=128 else{throw Issue.invalid}
+                previous=seq
+            }
+            guard previous==last else {throw Issue.stale}
+            let oldest=Int64(Date().timeIntervalSince1970*1000)-14*86400000
+            items=Array((Array(page.items.reversed())+items.filter{$0.seq != nil && $0.created>=oldest}).prefix(1000))
+            through=last
+        }
+    }
+    func read()->Cache {
+        guard let data=try? Data(contentsOf:url),data.count<2_000_000,
+              let value=try? JSONDecoder().decode(Cache.self,from:data),value.items.count<=1000,
+              value.through>=0 else{return Cache()}
+        return value
+    }
+    func save(_ value:Cache)throws {
+        let data=try JSONEncoder().encode(value)
+        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        #if os(iOS)
+        try data.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try data.write(to:url,options:.atomic)
+        #endif
     }
 }

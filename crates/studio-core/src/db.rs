@@ -4,6 +4,8 @@
 
 mod pause;
 mod resource_wait;
+mod reconcile;
+pub use reconcile::Reconciliation;
 mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
@@ -465,7 +467,7 @@ impl Db {
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
                  ON CONFLICT(idea_id,task_id) DO UPDATE SET role=excluded.role,title=excluded.title,
                    detail=excluded.detail,deps=excluded.deps,consumes=excluded.consumes,status=excluded.status,
-                   attempts=excluded.attempts,updated_ms=excluded.updated_ms",
+                   attempts=excluded.attempts,updated_ms=excluded.updated_ms WHERE tasks.status<>'done'",
                 params![
                     idea,
                     n.id,
@@ -559,9 +561,19 @@ impl Db {
     /// A crash may leave an unreferenced Git pin, but never a published
     /// delivery with an active task or a completed task missing its receipt.
     pub(crate) fn finish_delivery(&self, idea:&str, task:&str, expected:TaskStatus, summary:&str, receipt:Option<&str>)->Result<()> {
+        self.finish_with_assets(idea,task,expected,summary,receipt,"",&[])
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_with_assets(&self, idea:&str, task:&str, expected:TaskStatus, summary:&str, receipt:Option<&str>,base:&str,assets:&[(String,String)])->Result<()> {
         anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
-        let saved=self.with(|c|{
-            let tx=c.unchecked_transaction()?;
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (path,guid) in assets {
+            tx.execute("INSERT OR IGNORE INTO unity_identity_v2 VALUES(?,?,?,?,?)",params![base,path,guid,idea,task])?;
+            let (other,owner,source,prior):(String,String,String,String)=tx.query_row(
+               "SELECT path,idea,task,guid FROM unity_identity_v2 WHERE base=? AND (path=? OR guid=?)",params![base,path,guid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+            anyhow::ensure!(&other==path && &prior==guid,"Unity metadata conflict for {path}. {owner}/{source} reserved {other} with GUID {prior}. Reuse that identity or choose a distinct asset path and GUID.");
+        }
             let count=tx.execute("UPDATE tasks SET status='done',summary=?4,updated_ms=?5
                 WHERE idea_id=?1 AND task_id=?2 AND status=?3
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))",
@@ -572,10 +584,8 @@ impl Db {
                         params![format!("output-v1:{idea}:{task}"),proof])?;
                 }
             }
-            tx.commit()?;
-            Ok(count)
-        })?;
-        anyhow::ensure!(saved==1,"Task changed before the result could be saved");
+        anyhow::ensure!(count==1,"Task changed before the result could be saved");
+        tx.commit()?;
         Ok(())
     }
 

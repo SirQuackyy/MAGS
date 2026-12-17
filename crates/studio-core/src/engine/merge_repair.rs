@@ -429,7 +429,7 @@ impl Studio {
         }
         json!(out)
     }
-    fn reviewed_heads(&self, id: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    pub(super) fn reviewed_heads(&self, id: &str) -> Result<std::collections::BTreeMap<String, String>> {
         let repo = Repository::open(&self.paths.root)?;
         let refs = repo.references_glob(&format!("refs/heads/studio/{id}/*"))?;
         let mut tips = std::collections::BTreeMap::new();

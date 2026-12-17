@@ -629,6 +629,23 @@ impl StudioApp {
         };
         let Some(v) = self.model.ideas.get(id) else { return self.workflows(false, cx) };
         let mut out = div().flex().flex_col().gap_2().child(self.run_row(id, v, workflow::status(v), cx));
+        if v.nodes.iter().any(|n|n.status==TaskStatus::Failed) {
+            if let Some((owner,plan))=self.backend.studio().and_then(|s|s.db.propose_reconciliation(id).ok().flatten().map(|p|(s,p))){
+                let idea=id.to_owned();
+                out=out.child(hint(format!("{} Affected tasks · {}",plan.explanation,plan.changed.join(", "))))
+                   .child(button("accept-handoff-revision","Accept revised handoff",ACCENT).on_click(cx.listener(move|this,_,_,cx|{
+                       if !this.backend.studio().is_some_and(|s|std::sync::Arc::ptr_eq(&s,&owner)){return}
+                       match owner.db.accept_reconciliation(&idea,&plan.revision){
+                           Ok(())=>this.backend.log(studio_core::events::Level::Info,"planning","Revised handoff saved. Retry unfinished work when ready."),
+                           Err(e)=>this.backend.log(studio_core::events::Level::Warn,"planning",format!("Card changed. {e}")),
+                       }
+                       this.refresh_lists();cx.notify();
+                   })));
+            }
+        }
+        if v.impact_v2.0>0 {
+            out=out.child(div().child(format!("{} directly waiting · {} with no other known dependency · {} total downstream",v.impact_v2.0,v.impact_v2.1,v.impact_v2.2)));
+        }
         if v.nodes.iter().any(|n| matches!(n.status,TaskStatus::Failed | TaskStatus::Pending | TaskStatus::Running)) {
             if let Some(tasks) = self.backend.studio().and_then(|s| s.db.tasks(id).ok()) {
                 for (task, _, summary) in tasks.iter().filter(|(n, _, text)| n.status == TaskStatus::Failed ||

@@ -10,7 +10,7 @@ import SwiftUI
             if oldValue?.scope != space?.scope {
                 activatePreferences()
                 suspendDesktops()
-                historyLoad?.cancel(); historyLoad=nil; histories=[:]; delayedHistory=[]
+                historyLoad?.cancel(); historyLoad=nil; histories=[:]; delayedHistory=[]; historyDepth=[:]; verifiedWindows=[:]
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
         }
@@ -23,23 +23,56 @@ import SwiftUI
     private var historyLoad:Task<Void,Never>?
     @Published private(set) var histories=[String:[String:[DesktopActivity.Transition]]]()
     @Published private(set) var delayedHistory=Set<String>()
+    @Published private(set) var historyDepth=[String:Int]()
+    private var verifiedWindows=[String:[String]]()
+    func moreHistory(_ id:String) {
+        guard let current=verifiedReviews,let base=space else{return}
+        historyDepth[id]=min(8192,(historyDepth[id] ?? 2)+4)
+        refreshHistory(current,base,indexGeneration)
+    }
     private func refreshHistory(_ index:ReviewIndex,_ base:Workspace,_ stamp:UUID) {
         historyLoad?.cancel()
-        histories=[:];delayedHistory=[]
-        guard let journal,index.desktop.contains(where:{$0.pages != nil}) else {return}
+        guard let journal else { histories=[:]; verifiedWindows=[:]; return }
+        let feeds=index.desktop.filter{$0.pageHashes != nil}
+        let valid=Set(feeds.map{$0.feed})
+        histories=histories.filter{valid.contains($0.key)}
+        verifiedWindows=verifiedWindows.filter{valid.contains($0.key)}
+        delayedHistory.formIntersection(valid)
+        var pending=[DesktopActivity]()
+        for feed in feeds {
+            let hashes=Array((feed.pageHashes ?? []).suffix(historyDepth[feed.feed] ?? 2))
+            if verifiedWindows[feed.feed]==hashes && histories[feed.feed] != nil {continue}
+            // Do not display a revoked or redacted page under a newer manifest.
+            if let old=verifiedWindows[feed.feed],!hashes.suffix(old.count).elementsEqual(old) {
+                histories[feed.feed]=nil
+            }
+            pending.append(feed)
+        }
         historyLoad=Task { [weak self] in
             guard let self else{return}
-            for desktop in index.desktop where desktop.pages != nil {
-                do {
-                    let api=try await self.client()
-                    let rows=try await api.history(desktop,space:base,journal:journal)
-                    guard !Task.isCancelled,self.indexGeneration==stamp,self.space?.scope==base.scope else{return}
-                    self.histories[desktop.feed]=rows
-                } catch {
-                    guard !Task.isCancelled,self.indexGeneration==stamp else{return}
-                    self.delayedHistory.insert(desktop.feed)
+            await withTaskGroup(of:Void.self) { group in
+                for (n,desktop) in pending.enumerated() {
+                    if n>=4 {_ = await group.next()}
+                    if Task.isCancelled {break}
+                    group.addTask { [weak self] in
+                        await self?.readHistory(desktop,base,journal,stamp)
+                    }
                 }
             }
+        }
+    }
+    private func readHistory(_ desktop:DesktopActivity,_ base:Workspace,_ journal:Journal,_ stamp:UUID) async {
+        let depth=historyDepth[desktop.feed] ?? 2
+        do {
+            let api=try await client()
+            let rows=try await api.history(desktop,space:base,journal:journal,tail:depth)
+            guard !Task.isCancelled,indexGeneration==stamp,space?.scope==base.scope,self.journal?.file==journal.file else{return}
+            histories[desktop.feed]=rows
+            verifiedWindows[desktop.feed]=Array((desktop.pageHashes ?? []).suffix(depth))
+            delayedHistory.remove(desktop.feed)
+        } catch {
+            guard !Task.isCancelled,indexGeneration==stamp,space?.scope==base.scope else{return}
+            delayedHistory.insert(desktop.feed)
         }
     }
     private var indexLoad:Task<ReviewIndex,Error>?
@@ -332,6 +365,9 @@ import SwiftUI
 
     private let login=SignIn()
     private var journal:Journal?
+    func deviceInbox(_ scope:String)->DeviceInbox? {
+        journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
+    }
     var savedResults:SavedResults? { journal.map { SavedResults(journal:$0) } }
     @Published var savedVersion=0
     func clearSaved() {

@@ -45,7 +45,7 @@ impl Studio {
     pub(super) fn can_automate(&self) -> Result<AutopilotConfig> {
         let p = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
         ensure!(
-            p.enabled
+            p.enabled && !self.draining()
                 && !self
                     .shutting_down
                     .load(std::sync::atomic::Ordering::Acquire),
@@ -269,6 +269,7 @@ impl Studio {
         items: &[BacklogItem],
     ) -> Result<Vec<String>> {
         let g = Graph::load(self, items)?;
+        if let Err(e)=g.record_holds(self){self.log(Level::Warn,"planning",format!("Could not update dependency counts: {e}"));}
         if let Err(e)=g.project_links(self).and_then(|links|self.db.plan_links(&links)){
             self.log(Level::Warn,"planning",format!("Cannot persist project dependency index: {e}"));
         }

@@ -119,6 +119,9 @@ impl Studio {
     }
 
     pub(super) fn append_context(&self, idea: &str, node: &TaskNode, upstream: &mut Vec<String>) {
+        for (reference,sha) in self.db.owner_evidence(idea,&node.id).unwrap_or_default(){
+            upstream.push(format!("Owner evidence for this card and task only. Reference {reference}, SHA-256 {sha}. Verify the original document and exact manifest scope. This does not grant payment, tool permissions or waive listening, validation or QA requirements."));
+        }
         if let Ok(Some(hint)) = crate::coordination::artifacts::hints(&self.db, &self.paths.root, idea, &node.deps) {
             upstream.push(hint);
         }

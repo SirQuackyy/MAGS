@@ -30,6 +30,14 @@ pub fn claims(n: &TaskNode) -> BTreeSet<String> {
     });
     let text = format!("{} {}", n.title, n.detail);
     let mut set = BTreeSet::new();
+    static GUID: LazyLock<regex::Regex> = LazyLock::new(||regex::Regex::new(r"(?i)\bguid\s*[:=]\s*([a-f0-9]{32})\b").unwrap());
+    for g in GUID.captures_iter(&text).take(64){set.insert(format!("guid:{}",g[1].to_ascii_lowercase()));}
+    for quoted in text.split(['`','"']).skip(1).step_by(2).take(64) {
+        let path=quoted.trim().replace('\\',"/").to_ascii_lowercase();
+        if path.starts_with("assets/") && path.len()<=512 && !path.contains("..") && !path.contains('\n') {
+            set.insert(path.trim_end_matches(".meta").to_owned());
+        }
+    }
     for m in PATH.find_iter(&text).take(64) {
         let before = text[..m.start()]
             .split(['.', '\n', ';'])

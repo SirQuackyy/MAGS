@@ -149,8 +149,8 @@ impl Backend {
     }
 
     /// Download + verify + stage `update`, swap it in and start the relaunch step. The returned
-    /// receiver yields `true` when the UI should quit now. Refused while agents run unless
-    /// `force` (the user clicked "Install anyway").
+    /// A verified candidate may take over only at a drained checkpoint.
+
     pub fn install_update(self: &Arc<Self>, update: AvailableUpdate, force: bool) -> tokio::sync::oneshot::Receiver<bool> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
@@ -196,23 +196,38 @@ impl Backend {
             up::stage_update(&archive, t, &up::staging_dir(&dir, &u2.tag))
         })
         .await??;
-        // agents may have started while downloading
-        let running = self.agents_running();
-        if running > 0 && !force {
-            bail!("{running} agent turn(s) started while downloading; click Install update again when they finish");
+        // The candidate performs a read-only service handshake. A failed or
+        // incompatible candidate must never displace the existing owner.
+        let mut candidate=payload.join(t.main_entry());
+        if candidate.is_dir(){candidate=candidate.join("Contents/MacOS/gamedev-studio")}
+        for (root,_,_,_) in self.engines.loaded(){
+            let result=tokio::time::timeout(Duration::from_secs(60),studio_proc::tokio_command(&candidate)
+              .arg("--mags-preflight").arg(root).kill_on_drop(true).output()).await??;
+            if !result.status.success(){bail!("Updated desktop failed its standby check. Current sessions are unchanged.")}
         }
+        let _=force;
+        ui().installing=Some("Waiting for workers, planning and validation to checkpoint…".into());
+        let drain=crate::worker::Drain::wait(self).await?;
         ui().installing = Some(format!("Installing {}…", update.version));
         let version = update.version.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let dir = updates_dir()?;
             let stamp = up::now_ms().to_string();
             let applied = up::apply_update(&payload, &layout, t, &stamp)?;
-            let mut st = UpdateState::load(&dir);
-            st.pending_cleanup.extend(applied.moved_aside.iter().cloned());
-            st.save(&dir)?;
-            up::relaunch(&applied).context("the update is installed, but the automatic restart failed — quit and start the studio again")
+            let restart=(|| -> Result<()> {
+                let mut st=UpdateState::load(&dir);
+                st.pending_cleanup.extend(applied.moved_aside.iter().cloned());
+                st.save(&dir)?;
+                up::relaunch(&applied)
+            })();
+            if let Err(error)=restart {
+                up::restore_update(&applied,&layout,&stamp)?;
+                return Err(error.context("Could not launch update. Original installation restored."))
+            }
+            Ok(())
         })
         .await??;
+        drain.commit();
         Ok(version)
     }
 }

@@ -122,6 +122,14 @@ mod tests {
                 .is_err()
         );
         assert!(ProjectLease::try_acquire(other.path()).unwrap().is_some());
+        first.start_drain().unwrap();
+        assert!(!first.drained());
+        assert!(first.start_drain().is_err());
+        assert!(first.db.meta_get("service-drain-v2").unwrap().is_some());
+        // Abandoning a standby must leave the existing active operation intact.
+        first.abort_drain();
+        assert!(!first.draining());
+        assert!(first.db.meta_get("service-drain-v2").unwrap().is_none());
         assert_eq!(
             first.load_dag(&id).unwrap().get("core").unwrap().status,
             TaskStatus::Running

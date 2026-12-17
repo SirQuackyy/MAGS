@@ -89,6 +89,7 @@ pub mod agent_review;
 /// Localization visual QA (screens × locales capture, issues → review items / quick tasks).
 pub mod l10n_qa;
 
+mod reliability;
 mod ownership;
 pub use ownership::ProjectLease;
 
@@ -97,6 +98,7 @@ type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
 
 pub struct Studio {
     _project_lease: ProjectLease,
+    draining: std::sync::atomic::AtomicBool,
     shutting_down: std::sync::atomic::AtomicBool,
     pub paths: ProjectPaths,
     cfg: RwLock<StudioConfig>,
@@ -204,10 +206,12 @@ impl Studio {
         let paths = ProjectPaths::new(&lease.paths.root);
         let root = lease.paths.root.clone();
         let db = Db::open(&paths.db_path())?;
+        db.meta_delete("service-drain-v2")?;
         let parallel = cfg.harness.max_parallel_agents.max(1);
         let (cancel_tx, _) = watch::channel(false);
         let studio = Arc::new(Self {
             _project_lease: lease,
+            draining: Default::default(),
             shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
             paths,
@@ -420,8 +424,14 @@ impl Studio {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     if owner.strong_count()==0{break}
                     let path=root.clone();
+                    let Some(current)=owner.upgrade() else{break};
+                    let pid=current.server.try_lock().ok().and_then(|s|s.as_ref()?.child_pid());
+                    let db=current.db.clone();
+                    drop(current);
                     let Ok((sample,high))=tokio::task::spawn_blocking(move ||{
-                        let high=meter.overloaded(&path);(meter,high)
+                        let t=std::time::Instant::now();
+                        let _=db.with(|c|c.query_row("SELECT 1",[],|_|Ok(())));
+                        let high=meter.overloaded(&path,pid,t.elapsed().as_millis());(meter,high)
                     }).await else{break};
                     meter=sample;
                     let Some(studio)=owner.upgrade() else{break};
@@ -584,7 +594,7 @@ impl Studio {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
                 s.sweep_sessions();
-                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                if !s.draining() && s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
                 }
             }
@@ -627,6 +637,7 @@ impl Studio {
                     _ = s.wake.notified() => {}
                     _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                 }
+                if s.draining(){continue}
                 if let Err(e) = s.clone().autopilot_tick().await {
                     s.log(Level::Warn, "autopilot", format!("{e:#}"));
                 }
@@ -665,6 +676,7 @@ impl Studio {
         opts.env = self.secret_env.lock().clone();
         opts.env.extend(self.capability_env());
         let s = CodexAppServer::spawn(opts).await.context("starting codex app-server (is `codex login` done?)")?;
+        s.journal(self.db.clone());
         // The project's enabled skills (shared store, one copy per machine) and its own
         // .agents/skills are visible to agents in every worktree; then check what Codex sees.
         let caps = crate::capabilities::ProjectCapabilities::load(&self.paths.root).unwrap_or_default();
@@ -1798,7 +1810,7 @@ impl Studio {
         let _execution=self.executing_reservation(&idea);
         let mut warned_deadlock = false;
         loop {
-            if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+            if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             let dag = match self.load_dag(&idea) {
@@ -1857,7 +1869,7 @@ impl Studio {
                         continue;
                     }
                 }
-                if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+                if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
                 warned_deadlock = false;
@@ -2481,6 +2493,7 @@ impl Studio {
     /// Retry integration checks without entering the task scheduler or resetting
     /// attempts. Only allow finished, approved, unmerged workflows.
     pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+        if self.draining(){bail!("Waiting for execution service transfer")}
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total

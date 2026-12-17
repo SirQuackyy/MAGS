@@ -78,17 +78,14 @@ impl Studio {
             .or_else(||candidates.iter().copied().find(|n| n.id == *asset || n.detail.contains(asset)))
             .or_else(|| candidates.last().copied());
         if let Some(task) = producer {
-            if self.pending_reviews(idea, task.role,&self.task_checkout(idea,task)?.0)? > 0 {
-                self.db.set_task_status(idea, &task.id, TaskStatus::AwaitingReview)?;
-            } else {
-                let why = format!("Missing asset {asset} required by {}. Find the existing output and call submit_for_review with assetId={asset}. Do not repeat a paid request.", consumer.id);
-                self.db.set_task_summary(idea, &task.id, &why)?;
-                if self.can_automate().is_ok_and(|p| !p.stop_on_failure) {
-                    self.fail_or_retry(idea, &task.id, &why);
-                } else {
-                    self.fail_task(idea, &task.id, &why);
-                }
+            // Delivery is durable. A later missing importer or manual review
+            // is a hold on the consumer, not a new attempt for the producer.
+            if self.pending_reviews(idea,task.role,&self.task_checkout(idea,task)?.0)? > 0 {
+                return Ok(false)
             }
+            let why=format!("Missing approved asset {asset} from {}. Restore the existing output and submit assetId={asset} for review. The completed task is preserved.",task.id);
+            self.db.set_task_summary(idea,&consumer.id,&why)?;
+            self.fail_task(idea,&consumer.id,&why);
         } else {
             // Re-running a consumer cannot create its own prerequisite. Give a precise
             // diagnostic and terminate this chain rather than busy-waiting indefinitely.
@@ -211,22 +208,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_asset_retries_producer_with_reason_and_terminates_at_limit() {
-        let (_repo, s, id) = workflow().await;
-        s.cfg.write().autopilot.enabled = true;
-        s.cfg.write().autopilot.stop_on_failure = false;
+    async fn missing_asset_holds_consumer_and_never_restarts_completed_producer() {
+        let (_repo,s,id)=workflow().await;
+        s.cfg.write().autopilot.enabled=true;
+        s.cfg.write().autopilot.stop_on_failure=false;
+        let before=s.db.tasks(&id).unwrap()[1].clone();
         assert!(s.recover_wait(&id).await.unwrap());
-        let tasks = s.db.tasks(&id).unwrap();
-        assert_eq!(tasks[1].0.status, TaskStatus::Pending);
-        assert_eq!(tasks[1].0.attempts, 1);
-        assert!(tasks[1].2.as_deref().unwrap().contains("assetId=hook-model"));
-        s.db.set_task_status(&id, "hook", TaskStatus::Done).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), s.clone().execute(id.clone())).await.unwrap();
-        let dag = s.load_dag(&id).unwrap();
-        assert_eq!(dag.get("hook").unwrap().status, TaskStatus::Failed);
-        assert_eq!(dag.get("core").unwrap().status, TaskStatus::Done);
-        assert_eq!(dag.get("qa").unwrap().status, TaskStatus::Cancelled);
-        assert_eq!(s.db.retry_failed_tasks(&id).unwrap(), 3);
+        let tasks=s.db.tasks(&id).unwrap();
+        assert_eq!(tasks[1].0.status,TaskStatus::Done);
+        assert_eq!(tasks[1].0.attempts,before.0.attempts);
+        assert_eq!(tasks[1].2,before.2);
+        assert_eq!(tasks.iter().find(|t|t.0.id=="wire").unwrap().0.status,TaskStatus::Failed);
+        assert_eq!(s.db.retry_failed_tasks(&id).unwrap(),2);
+        assert_eq!(s.load_dag(&id).unwrap().get("hook").unwrap().status,TaskStatus::Done);
         s.shutdown().await;
     }
 
@@ -235,10 +229,9 @@ mod tests {
         let (repo, s, id) = workflow().await;
         let review = s.db.insert_review_item(&id, Some("hook-model"), crate::blueprint::AssetKind::Model,
             Role::Modeling3d, repo.path(), "_Staging/game/hook.glb", &json!({}), true, "", &[], "h").unwrap();
-        assert!(s.recover_wait(&id).await.unwrap());
         assert!(!s.recover_wait(&id).await.unwrap());
         let dag = s.load_dag(&id).unwrap();
-        assert_eq!(dag.get("hook").unwrap().status, TaskStatus::AwaitingReview);
+        assert_eq!(dag.get("hook").unwrap().status, TaskStatus::Done);
         assert_eq!(dag.get("hook").unwrap().attempts, 0);
         s.db.decide_review(review, ReviewStatus::Imported, None, Some("Assets/Hook.glb")).unwrap();
         assert!(s.recover_wait(&id).await.unwrap());

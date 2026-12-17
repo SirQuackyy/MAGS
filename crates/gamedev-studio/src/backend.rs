@@ -343,6 +343,9 @@ impl Backend {
                     break Some(lease);
                 }
                 if !announced {
+                    if !std::env::args_os().any(|s|s=="--mags-worker") {
+                        let _=crate::worker::request_return(&root);
+                    }
                     this.log(Level::Info, "project", format!(
                         "Another MAGS session is running {}. Waiting for it to release the project. Other projects are available.",
                         root.display()

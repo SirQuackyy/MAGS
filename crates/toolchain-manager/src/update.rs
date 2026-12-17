@@ -809,6 +809,23 @@ pub fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> 
 }
 
 /// Swap the staged `payload` into the install location.
+pub fn restore_update(applied:&Applied,layout:&InstallLayout,stamp:&str)->Result<()>{
+    // The allowlist is the set moved aside by this invocation, never user input.
+    for backup in applied.moved_aside.iter().rev(){
+        let name=backup.file_name().and_then(|s|s.to_str()).and_then(|s|s.strip_suffix(&format!(".old-{stamp}"))).context("Unexpected backup")?;
+        let original=backup.with_file_name(name);
+        let live=match layout{InstallLayout::MacBundle(_)=>applied.relaunch.clone(),InstallLayout::Dir(_)=>original.clone()};
+        let rejected=aside_path(&live,&format!("rejected-{stamp}"));
+        anyhow::ensure!(!rejected.exists()&&backup.exists(),"Install rollback needs manual review");
+        std::fs::rename(&live,&rejected)?;
+        if let Err(e)=std::fs::rename(backup,&original){
+            let _=std::fs::rename(&rejected,&live);
+            return Err(e.into())
+        }
+    }
+    Ok(())
+}
+
 pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget, stamp: &str) -> Result<Applied> {
     match layout {
         InstallLayout::Dir(dir) => {
@@ -1334,6 +1351,9 @@ mod tests {
         assert_eq!(std::fs::read(new.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
         assert!(!old.exists(), "the old name is gone");
         assert_eq!(applied.moved_aside, vec![apps.join(format!("{LEGACY_MAC_APP_NAME}.old-7"))]);
+        restore_update(&applied,&InstallLayout::MacBundle(old.clone()),"7").unwrap();
+        assert_eq!(std::fs::read(old.join("Contents/MacOS/gamedev-studio")).unwrap(),b"old");
+        assert!(!new.exists());
     }
 
     #[test]

@@ -229,6 +229,9 @@ impl Studio {
     // on the same branch and only when both histories are preserved.
     // Never call the task scheduler, auto-merge or publish a PR from recovery.
     pub(super) async fn refresh_integrations(self: &Arc<Self>) {
+        if let Err(e)=self.recheck_changed_rules().await {
+            self.log(Level::Warn,"revalidation",format!("{e:#}"));
+        }
         let ids=self.db.with(|c|{
             let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
                 AND EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,'merge-recheck:'||i.id))

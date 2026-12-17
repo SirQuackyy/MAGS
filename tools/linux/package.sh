@@ -11,6 +11,7 @@ NAME=gamedev-studio-linux-x64
 STAGE="$OUT/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
+if [[ -d "$BIN/semantic" ]]; then cp -R "$BIN/semantic" "$STAGE/"; fi
 install -m 0755 "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$STAGE/"
 install -m 0644 "$ROOT/tools/linux/gamedev-studio.desktop" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/docs/SETUP.md" "$STAGE/"
 install -m 0755 "$ROOT/tools/install-linux.sh" "$STAGE/install.sh"

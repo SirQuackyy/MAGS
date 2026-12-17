@@ -7,7 +7,7 @@ use rusqlite::{params, Connection};
 
 pub(crate) fn migrate(c: &Connection) -> Result<()> {
     let current: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='orchestration-v1' AND value='1')",
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='reliability-v2' AND value='1')",
         [],
         |r| r.get(0),
     )?;

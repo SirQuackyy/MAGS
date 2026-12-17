@@ -168,6 +168,33 @@ impl Studio {
             if tasks.iter().any(|(t, _, _)| !t.status.is_terminal()) {
                 continue;
             }
+            if self.check_declared_dependencies(idea).is_ok() && self.ensure_open_workflow(idea).is_ok()
+                && self.db.release_document(&self.paths.root,idea,item.id)?{
+                self.emit(StudioEvent::BacklogChanged);
+                tokio::spawn(self.clone().execute(idea.to_owned()));
+                return Ok(())
+            }
+            if policy.auto_approve_blueprints && policy.auto_resolve_conflicts {
+                if let Ok(Some(proposal))=self.db.propose_reconciliation(idea) {
+                    // Only normalized handoffs with unchanged completed inputs,
+                    // a single failed draft, and untouched downstream consumers.
+                    let failures=tasks.iter().filter(|(t,_,_)|t.status==TaskStatus::Failed).collect::<Vec<_>>();
+                    if failures.len()==1 && proposal.changed.contains(&failures[0].0.id)
+                       && failures[0].2.as_deref().is_some_and(|msg|msg.contains("submit") && msg.contains("review"))
+                       && self.db.review_items(None)?.iter().all(|r|r.idea_id!=idea) {
+                        if self.check_declared_dependencies(idea).is_err() || self.ensure_open_workflow(idea).is_err(){continue}
+                        self.can_automate()?;
+                        self.db.accept_reconciliation(idea,&proposal.revision)?;
+                        self.log(Level::Info,"recovery",format!("{idea} · {}",proposal.explanation));
+                        let failed=[(failures[0].0.id.clone(),failures[0].2.clone().unwrap_or_default())];
+                        if self.db.claim_recovered(idea,&failed,item.id,&proposal.revision)?{
+                            self.emit(StudioEvent::BacklogChanged);
+                            tokio::spawn(self.clone().execute(idea.to_owned()));
+                        }
+                        return Ok(())
+                    }
+                }
+            }
             let mut failed = Vec::new();
             let mut reasons = Vec::new();
             let mut safe = true;

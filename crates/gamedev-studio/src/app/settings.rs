@@ -215,306 +215,9 @@ impl StudioApp {
         self.start_project_session(root,action,argument,false);
     }
 
-    fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool) {
-        let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
-        let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
-        let state = self.settings.connections.clone();
-        if action == "stop" {
-            let mut map = state.lock().unwrap();
-            let view = map.entry(root.to_owned()).or_default();
-            view.disconnected = true;
-            view.retry_at = None;
-            if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
-                self.backend.log(Level::Warn,"sync",format!("Could not save the disconnect preference: {error}"));
-            }
-        }
-        let cfg = self.backend.config();
-        let adapter=studio_core::config::studio_config_dir().and_then(|dir|{
-            if let Some(path)=&cfg.harness.studio_mcp_exe {
-                return trusted_adapter(path,&dir).then(||path.clone());
-            }
-            // Older desktop versions can save the config without the paired adapter field.
-            let mut installed=std::fs::read_dir(&dir).ok()?.flatten().map(|e|e.path()).filter(|p|trusted_adapter(p,&dir));
-            let first=installed.next()?;
-            installed.next().is_none().then_some(first)
-        });
-        let Some(adapter)=adapter else {
-            let msg = "Install the MAGS service adapter and restart the app to connect.";
-            state.lock().unwrap().entry(root.to_owned()).or_default().message = msg.into();
-            self.backend.log(Level::Warn, "sync", msg);
-            return;
-        };
-        #[cfg(target_os = "macos")]
-        if matches!(action,"tool-library"|"repository") {
-            let result = std::env::current_exe().and_then(|exe|
-                std::process::Command::new(exe.with_file_name("mags-workspace"))
-                    .arg(&adapter).arg(root).arg(std::process::id().to_string()).arg(action).spawn());
-            if let Err(e) = result { self.backend.log(Level::Error, "tools", format!("Could not open the tool library. {e}")); }
-            return;
-        }
-        let root = root.to_owned();
-        if watch {
-            let mut map = state.lock().unwrap();
-            let view = map.entry(root.clone()).or_default();
-            if view.watch_open || (automatic && view.disconnected) { return; }
-            view.watch_open = true;
-            view.resume_checked = true;
-            view.disconnected = false;
-            view.retry_at = None;
-        }
-        let b = self.backend.clone();
-        let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
-        state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
-        b.log(Level::Info, "sync", start);
-        self.backend.spawn("sync", async move {
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-            use std::process::Stdio;
-            let mut reported_error = false;
-            let mut needs_user = false;
-            let mut watching = false;
-            let result: anyhow::Result<()> = async {
-                let mut argument = argument;
-                let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
-                let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
-                let mut child = studio_proc::tokio_command(&adapter)
-                    .env("MAGS_ELEVEN_V4", if reviews { "1" } else { "0" })
-                    .env("MAGS_COMPOSER_V2", if reviews { "1" } else { "0" })
-                    .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
-                    .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
-                    .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
-                    .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
-                    .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
-                    .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
-                    // A watch observes this PID and parks unfinished attempts
-                    // before exiting. Other one-shot children die with the UI.
-                    .kill_on_drop(!reviews).spawn()?;
-                if let Some(input) = input {
-                    let mut stdin = child.stdin.take().unwrap();
-                    stdin.write_all(input.as_bytes()).await?;
-                    stdin.shutdown().await?;
-                }
-                let mut review_pipe = child.stdin.take();
-                // Collect public per-project reports off the approval path. A slow
-                // history query must never prevent a live tool decision.
-                let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
-                let mut next_report=std::time::Instant::now();
-                let mut sync_failures = crate::backend::preferences::Values::new();
-                let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-                while let Some(line) = lines.next_line().await? {
-                    if matches!(line.as_str(), "MAGS_LOCKED" | "MAGS_UNPAIRED" | "MAGS_MISMATCH" |
-                        "MAGS_FIRST_PAIR" | "MAGS_SIGNIN_FAILED" | "MAGS_NO_REMOTE" | "MAGS_INVALID_PAIR") {
-                        needs_user = true;
-                        reported_error = true;
-                    }
-                    if line == "MAGS_CONNECTED" {
-                        let mut map = state.lock().unwrap();
-                        let entry = map.entry(root.clone()).or_default();
-                        if entry.disconnected { return Ok(()); }
-                        entry.failures = 0;
-                        watching = true;
-                        if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
-                            b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
-                        }
-                    }
-                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_PREFS ") {
-                        if reviews && watching && raw.len()<4096 {
-                            if let Ok(doc)=serde_json::from_str::<serde_json::Value>(raw) {
-                                let mut map=state.lock().unwrap();
-                                let view=map.entry(root.clone()).or_default();
-                                if doc["fields"].is_object(){view.cloud_settings=Some(doc.clone());}
-                                if doc["reply"].is_string() && view.cloud_edit.as_ref().is_some_and(|e|e["ticket"]==doc["reply"]){
-                                    view.cloud_edit=None;
-                                }
-                                view.cloud_error=doc["error"]==true;
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw) = line.strip_prefix("MAGS_SETTINGS ") {
-                        if reviews && watching && raw.len()<=8192 && b.studio().is_some_and(|s|s.paths.root==root && std::sync::Arc::ptr_eq(&s,&studio)) {
-                            sync_failures=b.receive_settings(raw);
-                        }
-                        continue;
-                    }
-                    if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
-                        // Transient, adapter-initiated exchange. Tool arguments must
-                        // never become a project file, database entry, or log line.
-                        if nonce.len() == 36 && nonce.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-                            if let Some(pipe) = review_pipe.as_mut() {
-                                let mut response = serde_json::json!({"nonce":nonce, "tool":null});
-                                if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
-                                    response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
-                                    response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
-                                    response["settingsFailed"]=serde_json::json!(&sync_failures);
-                                    if report_job.as_ref().is_some_and(|h|h.is_finished()) {
-                                        if let Some(done)=report_job.take(){
-                                            if let Ok(report)=done.await { response["projectReports"]=report; }
-                                        }
-                                    }
-                                    if report_job.is_none()&&std::time::Instant::now()>=next_report {
-                                        let owner=active.clone();
-                                        report_job=Some(tokio::task::spawn_blocking(move||owner.companion_reports()));
-                                        next_report=std::time::Instant::now()+std::time::Duration::from_secs(60);
-                                    }
-                                    let live=active.clone();
-                                    if let Ok((assets,merges,repairs))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges(),live.phone_repairs())).await {
-                                        response["repairs"]=repairs;
-                                        response["merges"]=merges;
-                                        response["assets"]=assets;
-                                    }
-                                    if let Some(pending) = active.pending_tool() {
-                                        response["tool"] = match pending.companion_view() {
-                                            Some((id, body)) => serde_json::json!({"id":id, "body":body}),
-                                            None => serde_json::json!({"local":true}),
-                                        };
-                                    }
-                                }
-                                let mut bytes = serde_json::to_vec(&response)?;
-                                bytes.push(b'\n');
-                                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
-                                    review_pipe = None;
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_FILM "){
-                        if watching && raw.len()<=1024 {
-                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)){
-                                let _=crate::backend::film::cloud_receipt(&active,&v);
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
-                        if watching && raw.len()<=32768 {
-                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
-                                let field=|k:&str|v[k].as_str().unwrap_or("").to_owned();
-                                b.film(active,field("idea"),field("id"),field("mode"),field("previous"),v["options"].clone(),false);
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RUN ") {
-                        if raw.len() <= 52000 {
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
-                                let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-                                let id = field("id");
-                                let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-');
-                                if let Some(active) = b.studio().filter(|s| valid && s.paths.root == root && std::sync::Arc::ptr_eq(s,&studio)) {
-                                    b.spawn("phone workflow",active.companion_request(id,field("op"),field("prompt"),field("idea"),field("revision")));
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RETRY ") {
-                        let fields: Vec<_> = raw.split(' ').collect();
-                        if let [id, idea, rev] = fields.as_slice() {
-                            let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-')
-                                && !idea.is_empty() && idea.len()<=128 && idea.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
-                                && rev.len()==64 && rev.bytes().all(|c| c.is_ascii_hexdigit());
-                            if let Some(studio)=b.studio().filter(|s| valid && s.paths.root==root) {
-                                b.spawn("retry",studio.retry_failed_request((*idea).to_owned(),Some(((*id).to_owned(),(*rev).to_owned()))));
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
-                        let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
-                        if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
-                            state.lock().unwrap().entry(root.clone()).or_default().tools=tools.into_iter().map(str::to_owned).collect();
-                        }
-                        continue;
-                    }
-                    if let Some((level, text)) = session_message(&line) {
-                        if matches!(line.as_str(), "MAGS_STORAGE_UNAVAILABLE" | "MAGS_SIGNIN_FAILED") { reported_error = true; }
-                        let reports = if line.starts_with("MAGS_HEAD ") {
-                            let path=root.clone();
-                            Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
-                        } else {None};
-                        let mut map = state.lock().unwrap();
-                        let view = map.entry(root.clone()).or_default();
-                        if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
-                        if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
-                        if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
-                        if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
-                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_limited=false;}
-                        if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
-                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
-                        if line=="MAGS_LINKED_PAUSED" {view.linked_paused=true;}
-                        if line=="MAGS_LINKED_CURRENT" {view.linked_paused=false;}
-                        if line.starts_with("MAGS_QUEUED ") {
-                            view.receipt = text.clone();
-                            view.message = "Follow the job from either device.".into();
-                        } else if line.starts_with("MAGS_PHONE") {
-                            view.phone = text.clone();
-                            if line != "MAGS_PHONE_OK" {
-                                drop(map);
-                                b.log(Level::Info, "sync", "Phone check ready. See Project sync for the code.");
-                                continue;
-                            }
-                        } else if line.starts_with("MAGS_HEAD ") {
-                            view.head = text.clone();
-                            if let Some(reports)=reports {
-                                view.flow_error=reports.is_err();
-                                view.cloud_flows=reports.unwrap_or_default();
-                            }
-
-                            view.message = "Project checked".into();
-                        } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
-                        else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
-                        else { view.message = text.clone(); }
-                        drop(map);
-                        b.log(level, "sync", text);
-                    }
-                }
-                anyhow::ensure!(child.wait().await?.success(), "Check pairing, browser sign-in, network and adapter version.");
-                let mut map = state.lock().unwrap();
-                let view = map.entry(root.clone()).or_default();
-                if action=="stop" || watching {view.connected=false;}
-                if action == "stop" || (watching && !view.message.starts_with("Conflicting")) {
-                    view.message = "Disconnected".into();
-                    view.jobs.clear();
-                }
-                Ok(())
-            }.await;
-            if result.is_err() {
-                let mut map = state.lock().unwrap();
-                let entry = map.entry(root.clone()).or_default();
-                if action=="watch" || action=="stop" || watching {entry.connected=false;}
-                if !reported_error { match action {
-                    "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
-                    "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
-                    "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
-                    _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
-                }}
-            }
-            // Retry interrupted startup too, including a short-lived lock from
-            // the previous process. Never repeat pairing or submit an action.
-            if watch {
-                let mut map = state.lock().unwrap();
-                let entry = map.entry(root.clone()).or_default();
-                entry.watch_open = false;
-                entry.connected = false;
-                entry.linked_paused = false;
-                entry.activity_delayed = false;
-                entry.sync_limited = false;
-                entry.activity_limited = false;
-                entry.head.clear();
-                entry.jobs.clear();
-                if entry.disconnected {
-                    entry.message = "Disconnected".into();
-                } else if !needs_user && (watching || action=="watch") && !entry.message.starts_with("Conflicting")
-                    && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()!=Some("yes")) {
-                    entry.retry_later(std::time::SystemTime::now());
-                }
-            }
-            b.log(Level::Info, "sync", "Session request finished.");
-            result
-        });
+    fn start_project_session(&self, root:&std::path::Path,action:&'static str,argument:Option<std::ffi::OsString>,automatic:bool){
+        SessionHost{backend:self.backend.clone(),connections:self.settings.connections.clone()}.start_project_session(root,action,argument,automatic)
     }
-
     pub(super) fn sync_label(&self) -> String {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();
@@ -946,4 +649,320 @@ impl StudioApp {
         let Some(s)=self.backend.studio() else{return Default::default()};
         self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).map(|v|(v.connected,v.cloud_flows.clone()))).unwrap_or_default()
     }
+}
+
+/// Headless and desktop sessions use one parser, trust policy and command path.
+pub(crate) struct SessionHost {
+    backend:std::sync::Arc<crate::backend::Backend>,
+    connections:Connections,
+}
+impl SessionHost {
+    pub(crate) fn new(backend:std::sync::Arc<crate::backend::Backend>)->Self{Self{backend,connections:Default::default()}}
+    pub(crate) fn tick(&self,root:&std::path::Path){
+        let Some(s)=self.backend.studio() else{return};
+        if !std::fs::symlink_metadata(root.join(".mags-workspace.json")).is_ok_and(|m|m.is_file()&&m.len()<=4096)
+          || !s.db.meta_get("mags-sync-paused").is_ok_and(|v|v.as_deref()!=Some("yes")) {return}
+        if !self.connections.lock().unwrap().entry(root.to_owned()).or_default().claim_resume(std::time::SystemTime::now()){return}
+        self.start_project_session(root,"watch",None,true)
+    }
+    fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool) {
+        let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
+        let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
+        let state = self.connections.clone();
+        if action == "stop" {
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.to_owned()).or_default();
+            view.disconnected = true;
+            view.retry_at = None;
+            if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
+                self.backend.log(Level::Warn,"sync",format!("Could not save the disconnect preference: {error}"));
+            }
+        }
+        let cfg = self.backend.config();
+        let adapter=studio_core::config::studio_config_dir().and_then(|dir|{
+            if let Some(path)=&cfg.harness.studio_mcp_exe {
+                return trusted_adapter(path,&dir).then(||path.clone());
+            }
+            // Older desktop versions can save the config without the paired adapter field.
+            let mut installed=std::fs::read_dir(&dir).ok()?.flatten().map(|e|e.path()).filter(|p|trusted_adapter(p,&dir));
+            let first=installed.next()?;
+            installed.next().is_none().then_some(first)
+        });
+        let Some(adapter)=adapter else {
+            let msg = "Install the MAGS service adapter and restart the app to connect.";
+            state.lock().unwrap().entry(root.to_owned()).or_default().message = msg.into();
+            self.backend.log(Level::Warn, "sync", msg);
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if matches!(action,"tool-library"|"repository") {
+            let result = std::env::current_exe().and_then(|exe|
+                std::process::Command::new(exe.with_file_name("mags-workspace"))
+                    .arg(&adapter).arg(root).arg(std::process::id().to_string()).arg(action).spawn());
+            if let Err(e) = result { self.backend.log(Level::Error, "tools", format!("Could not open the tool library. {e}")); }
+            return;
+        }
+        let root = root.to_owned();
+        if watch {
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.clone()).or_default();
+            if view.watch_open || (automatic && view.disconnected) { return; }
+            view.watch_open = true;
+            view.resume_checked = true;
+            view.disconnected = false;
+            view.retry_at = None;
+        }
+        let b = self.backend.clone();
+        let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
+        state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
+        b.log(Level::Info, "sync", start);
+        self.backend.spawn("sync", async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            use std::process::Stdio;
+            let mut reported_error = false;
+            let mut needs_user = false;
+            let mut watching = false;
+            let result: anyhow::Result<()> = async {
+                let mut argument = argument;
+                let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
+                let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
+                let mut child = studio_proc::tokio_command(&adapter)
+                    .env("MAGS_ELEVEN_V4", if reviews { "1" } else { "0" })
+                    .env("MAGS_COMPOSER_V2", if reviews { "1" } else { "0" })
+                    .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
+                    .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
+                    .env("MAGS_HANDOFF_V1", if reviews { "1" } else { "0" })
+                    .env("MAGS_DESKTOP_REVIEW_V2", if reviews { "1" } else { "0" })
+                    .env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1").env("MAGS_RESUME_PAIRING",if automatic { "1" } else { "0" }).args(["--mags-session", action]).arg(&root).arg(std::process::id().to_string()).args(argument)
+                    .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
+                    // A watch observes this PID and parks unfinished attempts
+                    // before exiting. Other one-shot children die with the UI.
+                    .kill_on_drop(!reviews).spawn()?;
+                if let Some(input) = input {
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(input.as_bytes()).await?;
+                    stdin.shutdown().await?;
+                }
+                let mut review_pipe = child.stdin.take();
+                // Collect public per-project reports off the approval path. A slow
+                // history query must never prevent a live tool decision.
+                let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
+                let mut next_report=std::time::Instant::now();
+                let mut sync_failures = crate::backend::preferences::Values::new();
+                let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+                while let Some(line) = lines.next_line().await? {
+                    if matches!(line.as_str(), "MAGS_LOCKED" | "MAGS_UNPAIRED" | "MAGS_MISMATCH" |
+                        "MAGS_FIRST_PAIR" | "MAGS_SIGNIN_FAILED" | "MAGS_NO_REMOTE" | "MAGS_INVALID_PAIR") {
+                        needs_user = true;
+                        reported_error = true;
+                    }
+                    if line == "MAGS_CONNECTED" {
+                        let mut map = state.lock().unwrap();
+                        let entry = map.entry(root.clone()).or_default();
+                        if entry.disconnected { return Ok(()); }
+                        entry.failures = 0;
+                        watching = true;
+                        if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
+                            b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
+                        }
+                    }
+                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_PREFS ") {
+                        if reviews && watching && raw.len()<4096 {
+                            if let Ok(doc)=serde_json::from_str::<serde_json::Value>(raw) {
+                                let mut map=state.lock().unwrap();
+                                let view=map.entry(root.clone()).or_default();
+                                if doc["fields"].is_object(){view.cloud_settings=Some(doc.clone());}
+                                if doc["reply"].is_string() && view.cloud_edit.as_ref().is_some_and(|e|e["ticket"]==doc["reply"]){
+                                    view.cloud_edit=None;
+                                }
+                                view.cloud_error=doc["error"]==true;
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_SETTINGS ") {
+                        if reviews && watching && raw.len()<=8192 && b.studio().is_some_and(|s|s.paths.root==root && std::sync::Arc::ptr_eq(&s,&studio)) {
+                            sync_failures=b.receive_settings(raw);
+                        }
+                        continue;
+                    }
+                    if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
+                        // Transient, adapter-initiated exchange. Tool arguments must
+                        // never become a project file, database entry, or log line.
+                        if nonce.len() == 36 && nonce.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+                            if let Some(pipe) = review_pipe.as_mut() {
+                                let mut response = serde_json::json!({"nonce":nonce, "tool":null});
+                                if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
+                                    response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
+                                    response["settingsFailed"]=serde_json::json!(&sync_failures);
+                                    if report_job.as_ref().is_some_and(|h|h.is_finished()) {
+                                        if let Some(done)=report_job.take(){
+                                            if let Ok(report)=done.await { response["projectReports"]=report; }
+                                        }
+                                    }
+                                    if report_job.is_none()&&std::time::Instant::now()>=next_report {
+                                        let owner=active.clone();
+                                        report_job=Some(tokio::task::spawn_blocking(move||owner.companion_reports()));
+                                        next_report=std::time::Instant::now()+std::time::Duration::from_secs(60);
+                                    }
+                                    let live=active.clone();
+                                    if let Ok((assets,merges,repairs))=tokio::task::spawn_blocking(move||(studio_core::phone_assets::pending(&live.paths.root,&live.db),live.phone_merges(),live.phone_repairs())).await {
+                                        response["repairs"]=repairs;
+                                        response["merges"]=merges;
+                                        response["assets"]=assets;
+                                    }
+                                    if let Some(pending) = active.pending_tool() {
+                                        response["tool"] = match pending.companion_view() {
+                                            Some((id, body)) => serde_json::json!({"id":id, "body":body}),
+                                            None => serde_json::json!({"local":true}),
+                                        };
+                                    }
+                                }
+                                let mut bytes = serde_json::to_vec(&response)?;
+                                bytes.push(b'\n');
+                                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pipe.write_all(&bytes)).await, Ok(Ok(()))) {
+                                    review_pipe = None;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw)=line.strip_prefix("MAGS_CLOUD_FILM "){
+                        if watching && raw.len()<=1024 {
+                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)){
+                                let _=crate::backend::film::cloud_receipt(&active,&v);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
+                        if watching && raw.len()<=32768 {
+                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
+                                let field=|k:&str|v[k].as_str().unwrap_or("").to_owned();
+                                b.film(active,field("idea"),field("id"),field("mode"),field("previous"),v["options"].clone(),false);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RUN ") {
+                        if raw.len() <= 52000 {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                                let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+                                let id = field("id");
+                                let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-');
+                                if let Some(active) = b.studio().filter(|s| valid && s.paths.root == root && std::sync::Arc::ptr_eq(s,&studio)) {
+                                    b.spawn("phone workflow",active.companion_request(id,field("op"),field("prompt"),field("idea"),field("revision")));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_DESKTOP_RETRY ") {
+                        let fields: Vec<_> = raw.split(' ').collect();
+                        if let [id, idea, rev] = fields.as_slice() {
+                            let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-')
+                                && !idea.is_empty() && idea.len()<=128 && idea.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
+                                && rev.len()==64 && rev.bytes().all(|c| c.is_ascii_hexdigit());
+                            if let Some(studio)=b.studio().filter(|s| valid && s.paths.root==root) {
+                                b.spawn("retry",studio.retry_failed_request((*idea).to_owned(),Some(((*id).to_owned(),(*rev).to_owned()))));
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
+                        let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
+                        if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
+                            state.lock().unwrap().entry(root.clone()).or_default().tools=tools.into_iter().map(str::to_owned).collect();
+                        }
+                        continue;
+                    }
+                    if let Some((level, text)) = session_message(&line) {
+                        if matches!(line.as_str(), "MAGS_STORAGE_UNAVAILABLE" | "MAGS_SIGNIN_FAILED") { reported_error = true; }
+                        let reports = if line.starts_with("MAGS_HEAD ") {
+                            let path=root.clone();
+                            Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
+                        } else {None};
+                        let mut map = state.lock().unwrap();
+                        let view = map.entry(root.clone()).or_default();
+                        if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
+                        if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
+                        if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
+                        if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
+                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_limited=false;}
+                        if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
+                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
+                        if line=="MAGS_LINKED_PAUSED" {view.linked_paused=true;}
+                        if line=="MAGS_LINKED_CURRENT" {view.linked_paused=false;}
+                        if line.starts_with("MAGS_QUEUED ") {
+                            view.receipt = text.clone();
+                            view.message = "Follow the job from either device.".into();
+                        } else if line.starts_with("MAGS_PHONE") {
+                            view.phone = text.clone();
+                            if line != "MAGS_PHONE_OK" {
+                                drop(map);
+                                b.log(Level::Info, "sync", "Phone check ready. See Project sync for the code.");
+                                continue;
+                            }
+                        } else if line.starts_with("MAGS_HEAD ") {
+                            view.head = text.clone();
+                            if let Some(reports)=reports {
+                                view.flow_error=reports.is_err();
+                                view.cloud_flows=reports.unwrap_or_default();
+                            }
+
+                            view.message = "Project checked".into();
+                        } else if line.starts_with("MAGS_JOBS ") { view.jobs = text.clone(); }
+                        else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
+                        else { view.message = text.clone(); }
+                        drop(map);
+                        b.log(level, "sync", text);
+                    }
+                }
+                anyhow::ensure!(child.wait().await?.success(), "Check pairing, browser sign-in, network and adapter version.");
+                let mut map = state.lock().unwrap();
+                let view = map.entry(root.clone()).or_default();
+                if action=="stop" || watching {view.connected=false;}
+                if action == "stop" || (watching && !view.message.starts_with("Conflicting")) {
+                    view.message = "Disconnected".into();
+                    view.jobs.clear();
+                }
+                Ok(())
+            }.await;
+            if result.is_err() {
+                let mut map = state.lock().unwrap();
+                let entry = map.entry(root.clone()).or_default();
+                if action=="watch" || action=="stop" || watching {entry.connected=false;}
+                if !reported_error { match action {
+                    "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
+                    "submit" => entry.message = "Check the project connection, enabled cloud tools and job feed before retrying.".into(),
+                    "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
+                    _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
+                }}
+            }
+            // Retry interrupted startup too, including a short-lived lock from
+            // the previous process. Never repeat pairing or submit an action.
+            if watch {
+                let mut map = state.lock().unwrap();
+                let entry = map.entry(root.clone()).or_default();
+                entry.watch_open = false;
+                entry.connected = false;
+                entry.linked_paused = false;
+                entry.activity_delayed = false;
+                entry.sync_limited = false;
+                entry.activity_limited = false;
+                entry.head.clear();
+                entry.jobs.clear();
+                if entry.disconnected {
+                    entry.message = "Disconnected".into();
+                } else if !needs_user && (watching || action=="watch") && !entry.message.starts_with("Conflicting")
+                    && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()!=Some("yes")) {
+                    entry.retry_later(std::time::SystemTime::now());
+                }
+            }
+            b.log(Level::Info, "sync", "Session request finished.");
+            result
+        });
+    }
+
 }

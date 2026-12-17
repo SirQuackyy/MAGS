@@ -33,6 +33,10 @@ pub(super) fn status(v: &IdeaView) -> Status {
         (History, "Merged")
     } else if v.gate == Some(GateState::Rejected) {
         (History, "Rejected")
+    } else if v.phase_v2=="architecture" && v.nodes.iter().all(|n|n.status==TaskStatus::Done) && !matches!(v.merge,Some((_,true))) {
+        (Attention,"Architecture check blocked")
+    } else if v.gate==Some(GateState::AwaitingApproval) && v.phase_v2=="dependency" {
+        (Attention,"Waiting for dependencies")
     } else if v.gate == Some(GateState::AwaitingApproval) {
         (Attention, "Approve plan")
     } else if any(TaskStatus::AwaitingReview) {
