@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 #[cfg(debug_assertions)]
 mod offline;
+mod drag;
+pub(super) use drag::AssetDrag;
 
 pub(super) fn supported(p: &Path) -> bool {
     matches!(
@@ -491,6 +493,9 @@ impl StudioApp {
     }
 
     pub(in crate::app::editor) fn start_asset_move(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_asset_move(None, w, cx);
+    }
+    fn open_asset_move(&mut self, target: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         if !e.project_move_available() || e.project.form.is_some() {
             return;
@@ -516,7 +521,8 @@ impl StudioApp {
         }
         let field = cx.new(|cx| {
             let mut f = TextInput::new(cx, "Folder/Name.ext", false);
-            f.text = wire(source.strip_prefix("Assets").unwrap_or(&source));
+            let proposed = target.as_deref().unwrap_or(&source);
+            f.text = wire(proposed.strip_prefix("Assets").unwrap_or(proposed));
             if let Some(stem)=source.file_stem().and_then(|v|v.to_str()) {
                 f.select_file_stem(stem);
             }

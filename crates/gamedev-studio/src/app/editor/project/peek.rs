@@ -163,7 +163,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
 
 pub(super) struct Peek {
     pub(super) path: PathBuf,
-    request: Arc<()>,
+    pub(super) request: Arc<()>,
     preview: Option<Preview>,
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
