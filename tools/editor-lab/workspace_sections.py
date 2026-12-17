@@ -87,8 +87,9 @@ class CheckpointPeer:
                  "Local response changed")
 
 
-def run(binary, out, capture=None, sync=False, contradictions=False, details=False, impact=False):
-    need(sum((details, contradictions, impact)) <= 1, "Choose a single offline sync peer")
+def run(binary, out, capture=None, sync=False, contradictions=False, details=False, impact=False, impact_bytes=False):
+    need(sum((details, contradictions, impact, impact_bytes)) <= 1, "Choose a single offline sync peer")
+    impact = impact or impact_bytes
     sync = sync or contradictions or details or impact
     binary = binary.resolve(strict=True)
     out = out.resolve()
@@ -127,9 +128,11 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
     (root / "Assets/Storyboard.txt").write_text("staged separately\n")
     git("add", "Assets/Storyboard.txt")
 
-    move = ScopeMove(root, git, env["MAGS_WORKSPACE_SYNC"]) if impact else None
+    move = ScopeMove(root, git, env["MAGS_WORKSPACE_SYNC"], content=impact_bytes) if impact else None
     if impact:
         env["MAGS_SYNC_IMPACT"] = "1"
+        if impact_bytes:
+            env["MAGS_SYNC_IMPACT_BYTES"] = "1"
 
     def state():
         return (git("rev-parse", "HEAD"), git("ls-files", "-s"), git("diff", "--binary"),
@@ -205,7 +208,8 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
             print("PASS offline Sync once. Two requests, two ignored repeats, two visible warnings, watch retained")
         elif move:
             move.verify()
-            print("PASS local review, cancel, stale same-commit branch refusal and return. No adapter started")
+            kind = "same-status content" if impact_bytes else "same-commit branch"
+            print(f"PASS local review, cancel, stale {kind} refusal and return. No adapter started")
         elif details:
             verify_details(manual)
             print("PASS offline Sync once. One manual acknowledgement, independent watch, inspected twice, no repeat")
@@ -332,5 +336,7 @@ if __name__ == "__main__":
                         help="Inspect one simulated confirmation while the independent watch advances")
     parser.add_argument("--sync-impact", action="store_true",
                         help="Review local edits, cancel, and refuse a same-commit branch change before sync")
+    parser.add_argument("--sync-impact-bytes", action="store_true",
+                        help="Refuse a same-length edit after review while branch, HEAD, Git status and index stay fixed")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details, args.sync_impact)
+    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details, args.sync_impact, args.sync_impact_bytes)

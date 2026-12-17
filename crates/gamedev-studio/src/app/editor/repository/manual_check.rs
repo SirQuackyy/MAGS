@@ -44,6 +44,8 @@ pub(super) async fn run(
     let peer = std::env::var("MAGS_SYNC_PEER").as_deref() == Ok("1");
     let details = std::env::var("MAGS_SYNC_DETAILS").as_deref() == Ok("1");
     let impact = std::env::var("MAGS_SYNC_IMPACT").as_deref() == Ok("1");
+    let changed_bytes = std::env::var("MAGS_SYNC_IMPACT_BYTES").as_deref() == Ok("1");
+    ensure!(!changed_bytes || impact, "Missing manual impact fixture");
     ensure!((peer as u8) + (details as u8) + (impact as u8) <= 1, "Ambiguous manual sync fixture");
     if (peer || details) && !returning {
         ensure!(
@@ -91,7 +93,7 @@ pub(super) async fn run(
     };
     for step in steps.iter().copied() {
         // Only this offline transition waits on a PID-scoped capture (8 s)
-        // followed by the helper's same-commit ref check. Keep the usual
+        // followed by the helper's same-commit ref or same-status bytes check. Keep the usual
         // four-second bound for all other steps and non-capture runs.
         let waiting_for_preview = impact && step == "confirm"
             && std::env::var("MAGS_WORKSPACE_CAPTURE").as_deref() == Ok("1");
@@ -127,15 +129,30 @@ pub(super) async fn run(
                     {
                         return Ok(None);
                     }
-                    // The helper owns both same-commit branch changes. Do not
-                    // press Confirm until the real secondary ref is active.
-                    if impact && matches!(step,"confirm"|"restored") {
-                        let wanted = if step=="confirm" {b"ref: refs/heads/art/other\n".as_slice()}
-                            else {b"ref: refs/heads/art/harbour\n".as_slice()};
+                    // The outside peer owns all fixture changes. A content
+                    // test keeps the exact branch through all eight steps.
+                    if impact && (changed_bytes || matches!(step, "confirm" | "restored")) {
+                        let branch = if !changed_bytes && step == "confirm" {
+                            b"ref: refs/heads/art/other\n".as_slice()
+                        } else {
+                            b"ref: refs/heads/art/harbour\n".as_slice()
+                        };
                         if !app.manual_fixture_git().is_some_and(|git| {
-                            let file=git.join("HEAD");
-                            file.symlink_metadata().is_ok_and(|m| m.is_file() && m.len()==wanted.len() as u64)
-                                && std::fs::read(file).is_ok_and(|v|v==wanted)
+                            let same = |path: &std::path::Path, wanted: &[u8]| {
+                                path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == wanted.len() as u64)
+                                    && std::fs::read(path).is_ok_and(|v| v == wanted)
+                            };
+                            if !same(&git.join("HEAD"), branch) { return false; }
+                            if !changed_bytes { return true; }
+                            let Some(root) = git.parent() else { return false; };
+                            let assets = root.join("Assets");
+                            let expected = if matches!(step, "confirm" | "blocked") {
+                                b"morning\n"
+                            } else {
+                                b"evening\n"
+                            };
+                            assets.symlink_metadata().is_ok_and(|m| m.is_dir())
+                                && same(&assets.join("Lighting.txt"), expected)
                         }) { return Ok(None); }
                     }
                     Ok(app.lab_sync_observation())
@@ -152,11 +169,12 @@ pub(super) async fn run(
                         && position.y < size.height,
                     "Clipped sync control"
                 );
-                println!(
-                    "MAGS_WORKSPACE_SYNC {}",
-                    json!({"step":step,"observed":state,
-                    "mainFocus":true,"online":false,"source":"simulation"})
-                );
+                let mut trace = json!({"step":step,"observed":state,
+                    "mainFocus":true,"online":false,"source":"simulation"});
+                if changed_bytes {
+                    trace["drift"] = "working-bytes".into();
+                }
+                println!("MAGS_WORKSPACE_SYNC {trace}");
                 if peer || impact {
                     use std::io::Write;
                     std::io::stdout().flush()?;

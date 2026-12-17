@@ -31,6 +31,33 @@ class ImpactTest(unittest.TestCase):
                 verify_sample(i, 2 if i < 7 else 11, row, oid)
 
     def test_private_branch_move_and_return_preserves_index_and_working_tree(self):
+        self.exercise()
+
+    @unittest.skipUnless(os.name == "posix", "Pinned file descriptor probe")
+    def test_private_same_length_edit_and_return_keeps_the_branch_and_index(self):
+        self.exercise(content=True)
+
+    @unittest.skipUnless(os.name == "posix", "Pinned file descriptor probe")
+    def test_replaced_and_externally_changed_bytes_cannot_be_restored_over(self):
+        for drift in ("replaced", "external", "hardlink", "index"):
+            with self.subTest(drift=drift):
+                self.exercise(content=True, drift=drift)
+
+    def test_branch_and_byte_evidence_are_not_interchangeable(self):
+        for i in (0, 3, 4, 5, 6, 7):
+            oid = "a"*40
+            row = observation(i, oid)
+            before = 11 if i == 7 else 2
+            with self.assertRaises(ValueError):
+                verify_sample(i, before, row, oid, content=True)
+            row["drift"] = "working-bytes"
+            with self.assertRaises(ValueError):
+                verify_sample(i, before, row, oid)
+            row["observed"]["attempts"] = 1
+            with self.assertRaises(ValueError):
+                verify_sample(i, before, row, oid, content=True)
+
+    def exercise(self, content=False, drift=None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             env = dict(PATH=os.environ["PATH"], HOME=temp, GIT_CONFIG_NOSYSTEM="1",
@@ -56,14 +83,36 @@ class ImpactTest(unittest.TestCase):
             b.write_text("staged separately\n")
             git("add", "Assets/Storyboard.txt")
             saved = [(p, p.read_bytes()) for p in [a, b, root/".git/index", root/".git/HEAD"]]
-            move = ScopeMove(root, git, ticket)
+            move = ScopeMove(root, git, ticket, content=content)
             with self.assertRaises(ValueError):
                 move.verify()
             self.assertEqual(git("status", "--porcelain").splitlines(),
                              [b" M Assets/Lighting.txt", b"A  Assets/Storyboard.txt"])
             for i, step in enumerate(SEQUENCE):
-                move.observe(11 if step=="return" else 2, observation(i, move.sha))
-                self.assertEqual(git("symbolic-ref", "HEAD").decode().strip(), TWIN if i in (3,4) else ORIGINAL)
+                row = observation(i, move.sha)
+                if content:
+                    row["drift"] = "working-bytes"
+                if drift and i == 5:
+                    if drift == "replaced":
+                        a.rename(root/".git/kept")
+                        a.write_bytes(b"morning\n")
+                    elif drift == "external":
+                        a.write_bytes(b"outside\n")
+                    elif drift == "hardlink":
+                        os.link(a, root/".git/linked")
+                    elif drift == "index":
+                        b.write_text("another stage\n")
+                        git("add", "Assets/Storyboard.txt")
+                    with self.assertRaises(ValueError):
+                        move.observe(2, row)
+                    self.assertEqual(a.read_bytes(), b"outside\n" if drift == "external" else b"morning\n")
+                    return
+                move.observe(11 if step=="return" else 2, row)
+                expected = TWIN if not content and i in (3, 4) else ORIGINAL
+                self.assertEqual(git("symbolic-ref", "HEAD").decode().strip(), expected)
+                if content:
+                    self.assertEqual(a.read_bytes(), b"morning\n" if i in (3, 4) else b"evening\n")
+                    self.assertEqual((root/".git/index").read_bytes(), saved[2][1])
             move.verify()
             for path, unchanged in saved:
                 self.assertEqual(path.read_bytes(), unchanged)
