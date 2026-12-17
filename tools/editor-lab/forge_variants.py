@@ -383,8 +383,9 @@ def run(args):
         cue, compare, other, back = rows[2:]
         need([r["step"] for r in rows] == ["audio", "open", "cue", "compare", "compare", "finish"],
              "Unexpected audio cue steps")
-        need(cue["cue"] == 0 and cue["take"] == compare["take"] == back["take"] == "Original"
-             and other["take"] != "Original" and other["sha"] != back["sha"], "Wrong audio versions")
+        need(cue["cue"] == 0 and cue["take"] == compare["take"] == back["take"] == "Soft"
+             and other["take"] == "Original" and other["sha"] != back["sha"]
+             and cue["sha"] == back["sha"], "Wrong audio versions")
         expected = cue["view"][1] * 0.4
         for row in (compare, other, back):
             expected = min(expected, row["view"][1])
