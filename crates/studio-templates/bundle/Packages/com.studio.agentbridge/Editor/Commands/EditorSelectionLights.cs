@@ -23,7 +23,17 @@ namespace Studio.AgentBridge
             internal double expires;
             internal Light[] lights;
             internal string[] signatures;
-            internal bool value,armed;
+            internal bool value;
+            internal int quietUpdates;
+            internal void Tick()
+            {
+                // A replacement can be registered while Unity is still
+                // visiting the previous callback list. Never credit it with
+                // an earlier offer's update.
+                if (pending!=this) return;
+                Observe();
+                if (pending==this && quietUpdates<2) quietUpdates++;
+            }
             internal JObject group;
             internal long revision,tree;
             internal string epoch;
@@ -37,20 +47,20 @@ namespace Studio.AgentBridge
         static void Invalidate(string reason)
         {
             if (pending==null) return;
+            EditorApplication.update-=pending.Tick;
             pending=null;
             closed=reason;
         }
         static EditorSelectionLights()
         {
             Selection.selectionChanged+=()=>Invalidate(SelectionChanged);
-            EditorApplication.update+=Observe;
             Undo.undoRedoPerformed+=()=>Invalidate("Undo or Redo changed the scene. Review the Lights again.");
             EditorApplication.hierarchyChanged+=()=>Invalidate("The hierarchy changed. Review the Lights again.");
         }
 
-        // Unity can defer selectionChanged until the Inspector refresh. An
-        // offer must survive that boundary before it can be confirmed. Also
-        // invalidate synchronously on every selection observed by the bridge.
+        // The background Editor may process commands without ever refreshing
+        // its Inspector. Require two distinct Editor updates with this exact
+        // selection. Status reads also invalidate, but cannot advance a review.
         internal static void Observe()
         {
             var offer=pending;
@@ -62,7 +72,7 @@ namespace Studio.AgentBridge
                 Invalidate(SelectionChanged);
         }
 
-        static bool Ready(string token) => pending!=null && pending.token==token && pending.armed;
+        static bool Ready(string token) => pending!=null && pending.token==token && pending.quietUpdates==2;
 
         static string Issue(GameObject go,Light light)
         {
@@ -167,18 +177,13 @@ namespace Studio.AgentBridge
             string stage=CliArgs.RequireStr(args,"stage");
             if (stage=="review")
             {
-                pending=null;
+                Invalidate(null);
                 closed=null;
                 var next=Capture(args,state(),map,snapshotRevision);
                 next.token=Guid.NewGuid().ToString("N");
                 next.expires=EditorApplication.timeSinceStartup+60;
                 pending=next;
-                EditorApplication.delayCall+=()=>
-                {
-                    if (pending!=next) return;
-                    Observe();
-                    if (pending==next) next.armed=true;
-                };
+                EditorApplication.update+=next.Tick;
                 return new JObject {["token"]=next.token, ["value"]=next.value,
                     ["changed"]=next.lights.Count(l=>l.enabled!=next.value)};
             }
@@ -187,10 +192,10 @@ namespace Studio.AgentBridge
             if (args["token"]?.Type!=JTokenType.String || (string)args["token"]!=shown.token)
                 throw new CliException("The Light review token changed. Review the Lights again.");
             bool ready=Ready(shown.token);
-            pending=null;
+            Invalidate(null);
             if (stage=="cancel") return new JObject {["cancelled"]=true};
             if (stage!="apply") throw new CliException(Stale);
-            if (!ready) throw new CliException("Unity has not refreshed the Light review. Review again after the Inspector updates.");
+            if (!ready) throw new CliException("Unity has not confirmed a stable Light selection yet. Review the Lights again.");
             void Verify()
             {
                 var now=Capture(args,state(),map,snapshotRevision);

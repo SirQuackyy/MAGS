@@ -101,51 +101,59 @@ public sealed class PreviewGroupLightTests
         request["stage"]="apply";
         return request;
     }
-    // An EditMode runner yield is not an Inspector refresh. Especially when
-    // the Editor is in the background, many runner ticks can precede a single
-    // delayCall. Observe the actual event used by the production guard.
-    // Never arm a pending offer, create a replacement, or replay a command.
+    bool Ready(JObject request) => (bool)commands.GetMethod("Ready",Static)
+        .Invoke(null,new object[]{(string)request["token"]});
+
+    // A runner yield or a read-only status request is not an Editor update.
+    // Our listener is registered after the offer and observes the real guard
+    // before, between and after its two independent main-thread callbacks.
     IEnumerable Refresh(string phase,JObject request=null)
     {
-        int selection=0,hierarchy=0,undo=0,refreshes=0;
+        int selection=0,hierarchy=0,undo=0,updates=0;
+        bool early=false,settled=false;
         void Selected() => selection++;
         void Changed() => hierarchy++;
         void Undone() => undo++;
-        void Refreshed() => refreshes++;
+        void Updated()
+        {
+            updates++;
+            if (request!=null && updates==1) early=Ready(request);
+            if (request!=null && updates==2) settled=Ready(request);
+        }
+        if (request!=null) Assert.IsFalse(Ready(request),"An offer was armed in the review callback");
         Selection.selectionChanged+=Selected;
         EditorApplication.hierarchyChanged+=Changed;
         Undo.undoRedoPerformed+=Undone;
+        EditorApplication.update+=Updated;
         double start=EditorApplication.timeSinceStartup;
         string Diagnostic() =>
-            $"{phase}: refreshes={refreshes}, selection events={selection}, hierarchy events={hierarchy}, "+
+            $"{phase}: updates={updates}, selection events={selection}, hierarchy events={hierarchy}, "+
             $"Undo events={undo}, selected={Selection.count}, active twin={Selection.activeObject==first || Selection.activeObject==second}, "+
             $"pending={commands.GetField("pending",Static).GetValue(null)!=null}, "+
             $"elapsed={EditorApplication.timeSinceStartup-start:F3}s";
         try
         {
-            // Drain setup's own native notifications, then observe one quiet
-            // refresh. During review the production callback precedes ours
-            // on the same delayCall list. Any invalidation remains a failure.
             int events;
             do
             {
                 events=selection+hierarchy+undo;
-                int before=refreshes;
-                EditorApplication.delayCall+=Refreshed;
-                while (refreshes==before)
+                int before=updates;
+                while (updates==before)
                 {
                     if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
                     yield return null;
                 }
                 if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
-            } while (request==null && (refreshes<2 || selection+hierarchy+undo!=events));
+            } while (updates<2 || (request==null && selection+hierarchy+undo!=events));
             if (request!=null)
-                Assert.IsTrue((bool)commands.GetMethod("Ready",Static)
-                    .Invoke(null,new object[]{(string)request["token"]}),Diagnostic());
+            {
+                Assert.IsFalse(early,"Armed after only one update. "+Diagnostic());
+                Assert.IsTrue(settled && Ready(request),Diagnostic());
+            }
         }
         finally
         {
-            EditorApplication.delayCall-=Refreshed;
+            EditorApplication.update-=Updated;
             Selection.selectionChanged-=Selected;
             EditorApplication.hierarchyChanged-=Changed;
             Undo.undoRedoPerformed-=Undone;
@@ -221,6 +229,16 @@ public sealed class PreviewGroupLightTests
         Selection.objects=new Object[]{first,second};
         Reject(armed);
         Assert.IsTrue(a.enabled && b.enabled);
+    }
+
+    [Test]
+    public void PollingTheSameSelectionCannotAdvanceAPendingReview()
+    {
+        var request=Review();
+        for (int i=0;i<4;i++) State();
+        Assert.IsFalse(Ready(request));
+        Reject(request);
+        Assert.IsTrue(a.enabled && b.enabled && !Overridden(a) && !Overridden(b));
     }
 
     [Test]

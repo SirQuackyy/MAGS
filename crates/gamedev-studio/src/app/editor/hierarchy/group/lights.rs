@@ -126,7 +126,8 @@ fn refusal(error: &str) -> &'static str {
         "This Light review expired. Review the Lights again." => "expired",
         "This Light review is no longer active." => "inactive",
         "The Light review token changed. Review the Lights again." => "ticket",
-        "Unity has not refreshed the Light review. Review again after the Inspector updates." => {
+        "Unity has not refreshed the Light review. Review again after the Inspector updates."
+        | "Unity has not confirmed a stable Light selection yet. Review the Lights again." => {
             "refresh-pending"
         }
         "The Light selection or scene revision changed. Review the Lights again." => {
