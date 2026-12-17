@@ -1740,3 +1740,5 @@ The same signed candidate passed the separate native linked glTF fixture. The pr
 - The earlier material replays opened the seven outputs but stopped on different fixture assertions. CZ supplied a saved Scene without asking the editor to show it. DA completed Refresh and opened the catalog, whose Camera and Tool preview entries contradicted the old empty-catalog assertion. DB checks the actual saved Camera entry and the retired curated label. See pass100/material-review-cz/input.log and pass100/material-review-da/input.log.
 
 This is local preview and navigation evidence. Per-tool execution and connected Unity import remain open. Checklist coverage stays at 121 of 175.
+
+The same signed artifact passed the general Review regression for audio transport and retained cue, GLB orbit and zoom, both waveforms, included files and the exact Git import receipt. The separate linked model replay measured Proposed, Current and Proposed at 1.85, 0.925 and 1.85 metres with unchanged inputs and return to Scene. See pass100/review-media-db.log and pass100/linked-model-db/verified.json.
