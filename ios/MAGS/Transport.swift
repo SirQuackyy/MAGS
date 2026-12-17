@@ -9,6 +9,22 @@ final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     static let session = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
 }
 
+// Suppress repeated requests across the foreground monitors during a verified
+// account-wide outage. Keep probing occasionally so a plan upgrade recovers.
+private actor DailyLimit {
+    static let shared=DailyLimit()
+    private var until=[String:Date]()
+    func check(_ origin:String) throws {
+        let now=Date()
+        if let end=until[origin],end>now,end.timeIntervalSince(now)<=60 { throw Issue.dailyLimit }
+        until.removeValue(forKey:origin)
+    }
+    func record(_ origin:String) {
+        let now=Date()
+        let reset=Date(timeIntervalSince1970:(floor(now.timeIntervalSince1970/86400)+1)*86400)
+        until[origin]=min(reset,now.addingTimeInterval(60))
+    }
+}
 struct Transport {
     private struct CommandConflict: Decodable { let error: String }
     let profile:Profile
@@ -28,8 +44,16 @@ struct Transport {
         // A late success from a suspended upload must not start the next
         // request (especially a checkpoint or command) in a cancelled task.
         try Task.checkCancellation()
+        try await DailyLimit.shared.check(profile.api)
+        try Task.checkCancellation()
         let (data,response)=try await send(req)
         guard let res=response as? HTTPURLResponse, res.url==url else { throw Issue.invalid }
+        if res.statusCode==429, url.host?.hasSuffix(".workers.dev")==true,
+           res.mimeType=="text/html",data.count<=65536,
+           let page=String(data:data,encoding:.utf8),page.range(of:#"\bError\s*(?:<[^>]+>\s*){0,4}1027\b"#,options:[.regularExpression,.caseInsensitive]) != nil {
+            await DailyLimit.shared.record(profile.api)
+            throw Issue.dailyLimit
+        }
         if res.statusCode==409 {
             // The Worker replays an exact command receipt before validating
             // revisions. Only its explicit stale-job rejection can be parked.

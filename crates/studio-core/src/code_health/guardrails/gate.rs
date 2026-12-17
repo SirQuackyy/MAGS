@@ -207,6 +207,18 @@ mod tests {
     const HUD: &str = "namespace Game { public class Hud {} }";
     const CALLER: &str = "namespace Game { public class Player { Hud hud; } }";
 
+    #[test]
+    fn replay_supplied_architecture_revisions() {
+        let Some(root) = std::env::var_os("MAGS_ARCH_REPLAY_ROOT") else { return };
+        let root = Path::new(&root);
+        let base = std::env::var("MAGS_ARCH_REPLAY_BASE").unwrap();
+        let candidate = std::env::var("MAGS_ARCH_REPLAY_CANDIDATE").unwrap();
+        let cfg = ArchitectureConfig::load(root).unwrap().expect("missing layer configuration");
+        let result = check_refs(&cfg, root, &base, &candidate).unwrap();
+        println!("{}", result.summary());
+        assert!(result.checked_files > 0 && result.blocking.is_empty(), "{}", result.summary());
+    }
+
     fn fixture() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();

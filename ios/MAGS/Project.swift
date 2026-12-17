@@ -15,7 +15,7 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case desktopProfile, noCheckpoint, invalid, conflict, staleDecision, lost, account, server(Int), oversized, stale, busy, full, notesFull, disabledPreview
+    case desktopProfile, noCheckpoint, invalid, conflict, staleDecision, lost, account, server(Int), dailyLimit, oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
         case .desktopProfile: return "This is a desktop profile. Import a phone profile or a shared profile with a mobile client ID."
@@ -25,6 +25,11 @@ enum Issue: LocalizedError {
         case .staleDecision: return "This decision is out of date. Open the latest result before deciding again."
         case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
         case .account: return "Sign in again to continue syncing."
+        case .dailyLimit:
+            let now=Date()
+            let reset=Date(timeIntervalSince1970:(floor(now.timeIntervalSince1970/86400)+1)*86400)
+            return "Cloud sync reached its daily request limit. It resets at \(reset.formatted(date:.omitted,time:.shortened)). Local work continues. Retrying automatically."
+        case .server(429): return "Cloud requests are temporarily limited. Saved changes are safe. Try again shortly."
         case .server(let code): return "Service returned HTTP \(code)."
         case .oversized: return "This file is too large to open on this device."
         case .stale: return "This review changed. Open the latest result."

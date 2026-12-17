@@ -253,6 +253,7 @@ struct TypeFact {
     lines: usize,
     class_like: bool,
     singleton: bool,
+    private_scope: bool,
 }
 
 #[derive(Debug, Default)]
@@ -320,7 +321,7 @@ fn collect_facts(src: &str) -> FileFacts {
     let root = tree.root_node();
     let mut seen_refs: HashSet<String> = HashSet::new();
     // namespace + type declarations (with the namespace they are in)
-    fn decls(n: Node<'_>, src: &str, ns: &str, f: &mut FileFacts) {
+    fn decls(n: Node<'_>, src: &str, ns: &str, mut private_scope: bool, f: &mut FileFacts) {
         let mut ns = ns.to_owned();
         match n.kind() {
             "namespace_declaration" | "file_scoped_namespace_declaration" => {
@@ -335,7 +336,14 @@ fn collect_facts(src: &str) -> FileFacts {
                     let nm = text(name, src).to_owned();
                     let class_like = matches!(n.kind(), "class_declaration" | "struct_declaration" | "record_declaration");
                     let singleton = n.kind() == "class_declaration" && singleton_of(n, &nm, src);
-                    f.types.push(TypeFact { name: nm, namespace: ns.clone(), line: line(n), lines: n.end_position().row - n.start_position().row + 1, class_like, singleton });
+                    // A nested private helper cannot be a type dependency of another
+                    // layer. Its descendants share the restriction. Keep the declarations
+                    // for local checks and statistics, and retain private protected types.
+                    let modifiers: Vec<_> = children(n).into_iter()
+                        .filter(|c| c.kind() == "modifier").map(|c| text(c, src)).collect();
+                    private_scope |= modifiers.contains(&"file")
+                        || (modifiers.contains(&"private") && !modifiers.contains(&"protected"));
+                    f.types.push(TypeFact { private_scope, name: nm, namespace: ns.clone(), line: line(n), lines: n.end_position().row - n.start_position().row + 1, class_like, singleton });
                 }
             }
             "method_declaration" | "local_function_statement" => {
@@ -349,10 +357,10 @@ fn collect_facts(src: &str) -> FileFacts {
             _ => {}
         }
         for c in children(n) {
-            decls(c, src, &ns, f);
+            decls(c, src, &ns, private_scope, f);
         }
     }
-    decls(root, src, "", &mut f);
+    decls(root, src, "", false, &mut f);
     for d in descendants(root) {
         match d.kind() {
             "using_directive" => {
@@ -466,6 +474,7 @@ impl Model {
             for t in &facts.types {
                 let Some(l) = layer_of(cfg, &f.path, &asm, &t.namespace) else { continue };
                 *m.layer_types.entry(l.name.clone()).or_insert(0) += 1;
+                if t.private_scope { continue; }
                 match m.types.get(&t.name) {
                     Some((other, _)) if other != &l.name => {
                         ambiguous.insert(t.name.clone());
@@ -761,6 +770,29 @@ pub(crate) mod tests {
         let mut by_ns = c.clone();
         by_ns.layers[0].namespaces = vec!["Game.Core".into()];
         assert_eq!(layer_of(&by_ns, "Assets/Elsewhere/X.cs", "A", "Game.Core.Save").map(|l| l.name.as_str()), Some("Core"));
+    }
+
+    #[test]
+    fn private_nested_types_do_not_create_global_layer_dependencies() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = preset("clean-layers").unwrap();
+        let root = d.path();
+        write(root, "Assets/_Project/Scripts/UI/Probe.cs", r#"
+            class Probe {
+                private sealed class Window { public class Sample {} }
+                public class Visible {}
+                private protected class DerivedOnly {}
+            }"#);
+        write(root, "Assets/_Project/Scripts/Gameplay/Args.cs", r#"
+            class Args {
+                public int? Window { get; private set; }
+                void Apply() { if (!Window.HasValue) return; int w = Window.Value; }
+                void Run() { Sample.Check(); Visible.Check(); DerivedOnly.Check(); }
+            }"#);
+        let r = analyze(root, &cfg, &CheckOptions::default()).unwrap();
+        let blocked = |symbol: &str| r.violations.iter().any(|v| v.rule == "layer-dependency" && v.symbol == symbol);
+        assert!(!blocked("Window") && !blocked("Sample"));
+        assert!(blocked("Visible") && blocked("DerivedOnly"));
     }
 
     #[test]
