@@ -133,6 +133,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | open PR / GitHub issues | `list_issues` (engine.rs) | — | human-only | GitHub writes with the user's auth |
 | engine plumbing (startup, config, sessions, reports) | `main_merge_commit` (engine.rs) | — | n/a | not a user action |
 | Inspect checked target and integration commits | `checked_merge_target` (checked_merge.rs) | — | human-only | Bind the displayed diff to an active workflow and a queue result. |
+| Inspect Quick Edit compile history | `checked_merge_review` (verification.rs) | — | human-only | Read the checked target and any matching failed compile receipt. Prior failures cannot authorize a merge or replace the current check. |
 | Apply the reviewed candidate | `merge_reviewed_target` (engine.rs) | — | human-only | Revalidate approval and both revisions before calling local Git. |
 | discard / undo merge / merge into project / rewind / save point | `merge_to_main` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | engine plumbing (startup, config, sessions, reports) | `open` (engine.rs) | — | n/a | not a user action |
