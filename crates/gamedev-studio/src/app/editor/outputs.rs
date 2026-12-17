@@ -2018,10 +2018,10 @@ impl StudioApp {
                         .on_click(cx.listener(|s,_,_,cx|s.compare_media(true,cx))))
                     .child(tool("media-proposed","Proposed",!b.media_current)
                         .on_click(cx.listener(|s,_,_,cx|s.compare_media(false,cx))))
-                    .when(w>390.,|d|d.child(label(if model { "Drag to orbit  ·  Scroll to zoom" } else { "Switching stops playback" })));
+                    .when(w>390.,|d|d.child(label(if model { "3D controls  ·  Drag to orbit  ·  Scroll to zoom" } else { "Switching stops playback" })));
             } else {
             controls = controls.child(label(if model {
-                "Geometry preview   ·   Drag to orbit   ·   Scroll to zoom"
+                "3D controls   ·   Drag to orbit   ·   Scroll to zoom"
             } else if entry.is_some_and(|it| it.category() == "Audio") {
                 "Waveform   ·   Preview at a comfortable volume"
             } else {

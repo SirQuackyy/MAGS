@@ -138,7 +138,12 @@ impl Panel {
                 .child(title)
                 .into_any_element();
         }
-        let control = button(name, title, if target == original { ACCENT } else { MUTED });
+        let active = if name == "flagged" {
+            original.flagged
+        } else {
+            target.set == original.set
+        };
+        let control = button(name, title, if active { ACCENT } else { MUTED });
         #[cfg(debug_assertions)]
         let control = control.relative().children(self.measure(name));
         control
