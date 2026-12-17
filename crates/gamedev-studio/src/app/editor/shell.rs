@@ -1173,7 +1173,7 @@ impl StudioApp {
             let aligned_image = e.align_paint.clone();
             let view = align::PaintedView::from_scene(e, frame);
             #[cfg(debug_assertions)]
-            let comparison = (lab && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep"))
+            let comparison = (lab && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("sweep" | "flight")))
                 .then(|| (e.lab_pixels.clone(), frame.image.clone()));
             let fps = paint_rate
                 .borrow()
