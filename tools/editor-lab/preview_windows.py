@@ -33,13 +33,14 @@ def expected(phase):
     def probes(i, actions):
         return [("PROBE", (i, action)) for action in actions]
 
+    ready = [("FOREGROUND", phase)]
     if phase == "open":
-        return (state("initial") + layout_keys("scene") + [("RESIZE", 0)] + state("scene")
+        return (ready + state("initial") + layout_keys("scene") + [("RESIZE", 0)] + state("scene")
                 + probes(0, ["zoom", "down", "pan", "up"]) + state("magnified") + probes(0, ["fit"]) + probes(0, STEPS)
                 + state("scene-keys") + layout_keys("game") + [("RESIZE", 1)] + state("pair") + probes(1, STEPS)
                 + state("game-keys") + layout_keys("save") + state("saved"))
     need(phase == "restart", "Wrong phase")
-    return (state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["escape"])
+    return (ready + state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["escape"])
             + state("both-closed") + layout_keys("restore") + state("restored") + probes(0, ["escape"])
             + state("scene-closed") + probes(1, ["escape"]) + state("finished"))
 
@@ -84,6 +85,13 @@ def verify(raw, phase, saved=None):
             need(body == value, "Wrong layout key or text")
             continue
         row = json.loads(body)
+        if kind == "FOREGROUND":
+            owners = ("main",) if phase == "open" else ("main", "scene", "game")
+            need(type(row) is dict and set(row) == {"phase", "window", "waitMs"}
+                 and row["phase"] == phase and row["window"] in owners
+                 and type(row["waitMs"]) is int and 0 <= row["waitMs"] <= 3000,
+                 "Invalid initial foreground owner or expired wait")
+            continue
         if kind == "RESIZE":
             need(type(row) is dict and row.get("window") == DISPLAYS[value] + "Preview"
                  and geometry(row.get("from"), 2) and row["from"] == [850, 530]
@@ -174,7 +182,7 @@ def run(args):
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(v) >= 0 for v in (b"MAGS_VIEWS_DONE", b"MAGS_VIEWS_PROBE", b"MAGS_VIEWS_STATE",
-             b".mags-preview-windows", b"MAGS_VIEWS_PHASE", b"MAGS_VIEWS_RESIZE")), "Use the instrumented development binary")
+             b".mags-preview-windows", b"MAGS_VIEWS_PHASE", b"MAGS_VIEWS_RESIZE", b"MAGS_VIEWS_FOREGROUND")), "Use the instrumented development binary")
     need(not os.path.lexists(args.output), "Choose a fresh, private output directory")
     out = args.output.resolve()
     root = prepare(out, args.still)

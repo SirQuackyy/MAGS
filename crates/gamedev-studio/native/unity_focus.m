@@ -134,3 +134,31 @@ int mags_unity_is_active(int pid) {
         }
     }
 }
+
+// Read-only process-local focus latch for the opt-in detached preview replay.
+// GPUI mainWindow can stay set while another application owns the keyboard.
+// A macOS activation loss, including one between samples, ends this run.
+// One replay per disposable process, and no observer in normal use.
+int mags_preview_replay_foreground(void) {
+    if (!NSThread.isMainThread || !NSApp) return -1;
+    static id observer;
+    static BOOL lost = NO;
+    static BOOL seen = NO;
+    if (!observer) {
+        observer = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSApplicationWillResignActiveNotification
+                       object:NSApp
+                        queue:nil
+                   usingBlock:^(NSNotification *note) {
+                       (void)note;
+                       lost = YES;
+                   }];
+    }
+    if (!observer || lost) return -1;
+    if (!NSApp.isActive) {
+        if (seen) lost = YES;
+        return lost ? -1 : 0;
+    }
+    seen = YES;
+    return NSApp.keyWindow ? 1 : 2;
+}

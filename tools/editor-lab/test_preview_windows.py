@@ -18,7 +18,10 @@ def sample(phase):
               dict(title="Game · offline", detail="Connect Unity to see Game", image=False,
                    platform="MAGS · Game preview")]
     for kind, value in views.expected(phase):
-        if kind == "INPUT":
+        if kind == "FOREGROUND":
+            body = json.dumps(dict(phase=phase, window="main" if phase == "open" else "game",
+                                   waitMs=0 if phase == "open" else 225))
+        elif kind == "INPUT":
             body = value
         elif kind == "RESIZE":
             body = json.dumps({"window": ["ScenePreview", "GamePreview"][value],
@@ -62,6 +65,28 @@ class MonitorReceipts(unittest.TestCase):
         self.assertIn(old, raw)
         with self.assertRaises(ValueError):
             views.verify(raw.replace(old, new, 1), "restart" if restart else "open", self.saved if restart else None)
+
+    def test_one_foreground_gate_per_launch_before_any_inputs(self):
+        for restart in (False, True):
+            raw = self.again if restart else self.open
+            first, second = raw.splitlines()[:2]
+            self.assertTrue(first.startswith("MAGS_VIEWS_FOREGROUND "))
+            self.reject(first, "", restart)
+            self.reject(first, first + "\n" + first, restart)
+            self.reject(first + "\n" + second, second + "\n" + first, restart)
+            self.reject("MAGS_VIEWS_DONE", "MAGS_VIEWS_ABORT external foreground\nMAGS_VIEWS_DONE", restart)
+        self.reject('"window": "main"', '"window": "scene"')
+        self.reject('"phase": "restart"', '"phase": "open"', True)
+        self.reject('"window": "game"', '"window": "external"', True)
+        for value in ("true", "-1", "3001", "0.5", "null"):
+            self.reject('"waitMs": 225', '"waitMs": ' + value, True)
+
+    def test_startup_grace_is_bounded_and_never_rearmed(self):
+        within_deadline = self.again.replace('"waitMs": 225', '"waitMs": 3000')
+        views.verify(within_deadline, "restart", self.saved)
+        first = self.again.splitlines()[0]
+        self.reject("MAGS_VIEWS_PROBE ", first + "\nMAGS_VIEWS_PROBE ", True)
+        self.reject("MAGS_VIEWS_PROBE ", "MAGS_VIEWS_ABORT application lost foreground\nMAGS_VIEWS_PROBE ", True)
 
     def test_each_window_resizes_only_once_before_save(self):
         lines = [s for s in self.open.splitlines() if s.startswith("MAGS_VIEWS_RESIZE ")]
