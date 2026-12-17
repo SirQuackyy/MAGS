@@ -399,19 +399,19 @@ public sealed class TimelineOwnershipTests
             }
             else
             {
-                var otherScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                try
-                {
-                    var other = new GameObject("External");
-                    SceneManager.MoveGameObjectToScene(other, otherScene);
-                    AddDirector(other, timeline);
-                    Assert.IsTrue(EditorSceneManager.SaveScene(otherScene, consumer));
-                }
-                finally
-                {
-                    Assert.IsTrue(SceneManager.SetActiveScene(scene));
-                    Assert.IsTrue(EditorSceneManager.CloseScene(otherScene, true));
-                }
+                // The runner can already own an untitled scene. Unity refuses
+                // another additive NewScene in that state. A saved copy retains
+                // the actual generated director without binding the runner to it.
+                Assert.IsTrue(scene == SceneManager.GetActiveScene() && string.IsNullOrEmpty(scene.path));
+                Assert.AreEqual(folder, AssetDatabase.GUIDToAssetPath(owner));
+                Assert.IsFalse(File.Exists(consumer) || File.Exists(consumer + ".meta"));
+                Assert.AreSame(timeline, root.GetComponent<PlayableDirector>().playableAsset);
+                bool wasDirty = scene.isDirty;
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, consumer, saveAsCopy: true));
+                Assert.IsTrue(scene == SceneManager.GetActiveScene() && string.IsNullOrEmpty(scene.path));
+                Assert.AreEqual(wasDirty, scene.isDirty);
+                AssetDatabase.ImportAsset(consumer, ImportAssetOptions.ForceSynchronousImport);
+                Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<SceneAsset>(consumer));
                 var closed = SceneManager.GetSceneByPath(consumer);
                 Assert.IsTrue(!closed.IsValid() || !closed.isLoaded);
             }
