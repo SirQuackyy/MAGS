@@ -26,7 +26,7 @@ use std::time::Duration;
 mod digest;
 pub use digest::plan_digest;
 mod dispatch;
-pub use dispatch::ReviewedCutscene;
+pub use dispatch::{CameraValues, ReviewedCutscene};
 mod inspection;
 pub use inspection::{AnimatorInspection, AnimatorTriggerOption};
 mod keyframes;

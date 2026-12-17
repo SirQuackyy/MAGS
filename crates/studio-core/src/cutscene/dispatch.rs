@@ -10,6 +10,9 @@ use std::{
     sync::Arc,
 };
 
+mod camera_values;
+pub use camera_values::CameraValues;
+
 const STALE: &str = "The saved cutscene changed. Refresh and review it before continuing.";
 
 pub struct ReviewedCutscene {
