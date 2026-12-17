@@ -925,7 +925,9 @@ namespace Studio.AgentBridge
     /// <summary>Edit Mode scrub of a built cutscene; puts every touched object back afterwards.</summary>
     internal static class CutscenePreview
     {
+#if STUDIO_HAS_CINEMACHINE3
         static int s_frame = 1000000;
+#endif
 
         sealed class Snapshot
         {
