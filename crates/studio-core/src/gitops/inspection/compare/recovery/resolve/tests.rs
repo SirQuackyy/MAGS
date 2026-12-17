@@ -672,3 +672,44 @@ fn archive_v1_side_resolution_does_not_invent_a_fourth_version() {
     assert_eq!(versions.len(), 3);
     assert!(versions.iter().all(|item| item.preview.is_ok()));
 }
+
+#[test]
+fn interrupted_side_cannot_claim_a_missing_or_substituted_git_blob_even_if_index_and_backup_match()
+{
+    for phase in [Phase::Prepared, Phase::Installed] {
+        for ours in [true, false] {
+            let (dir, repo, plan) = ready(ours);
+            let root = dir.path();
+            assert_eq!(plan.stage_until(root, |p| p == phase), Err(Pending));
+            let git = repo.path();
+            let index = fs::read(git.join("index")).unwrap();
+            let note = fs::read(git.join(PENDING)).unwrap();
+            let expected = if phase == Phase::Installed {
+                Interrupted::Installed
+            } else {
+                Interrupted::Prepared
+            };
+            assert_eq!(interrupted(root), Some(expected.clone()));
+            let object = |id: &str| git.join("objects").join(&id[..2]).join(&id[2..]);
+            let live = object(plan.blob());
+            let retained = git.join("retained-reviewed-version");
+            fs::rename(&live, &retained).unwrap();
+            assert_eq!(interrupted(root), Some(Interrupted::Unknown));
+            // A different valid loose blob of the same length at the selected
+            // filename cannot stand in for the reviewed bytes.
+            let substituted = repo.blob(b"OTHER").unwrap();
+            fs::copy(object(&substituted.to_string()), &live).unwrap();
+            assert_eq!(interrupted(root), Some(Interrupted::Unknown));
+            assert_eq!(plan.stage(root), Err(Pending));
+            assert_eq!(fs::read(git.join("index")).unwrap(), index);
+            assert_eq!(fs::read(git.join(PENDING)).unwrap(), note);
+            assert_eq!(
+                fs::read(root.join(plan.path())).unwrap(),
+                plan.text().as_bytes()
+            );
+            assert_eq!(super::super::history::scan(root).unwrap().entries.len(), 1);
+            fs::rename(retained, live).unwrap();
+            assert_eq!(interrupted(root), Some(expected));
+        }
+    }
+}

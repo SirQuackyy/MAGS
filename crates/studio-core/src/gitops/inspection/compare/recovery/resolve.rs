@@ -674,16 +674,21 @@ fn observe(root: &Path) -> Option<Interrupted> {
         return None;
     }
     let folder = git.join(&j.folder);
-    if sha256_hex(&working(&root, &j.path).ok()?) != j.work {
+    let reviewed = working(&root, &j.path).ok()?;
+    if sha256_hex(&reviewed) != j.work
+        || verify_backup(&folder, &j, &raw)?.is_some_and(|merged| merged != reviewed)
+    {
         return None;
     }
-    if let Some(merged) = verify_backup(&folder, &j, &raw)? {
-        let id = Oid::from_str(&j.blob).ok()?;
-        if repo.odb().ok()?.read_header(id).ok()? != (merged.len(), git2::ObjectType::Blob)
-            || repo.find_blob(id).ok()?.content() != merged
-        {
-            return None;
-        }
+    // A surviving index can still name a missing or damaged loose object.
+    // Prove both side choices as well as reviewed manual results against the
+    // live object database before acknowledging either publication state.
+    let id = Oid::from_str(&j.blob).ok()?;
+    if repo.odb().ok()?.read_header(id).ok()? != (reviewed.len(), git2::ObjectType::Blob)
+        || Oid::hash_object_ext(git2::ObjectType::Blob, &reviewed, id.object_format()).ok()? != id
+        || repo.find_blob(id).ok()?.content() != reviewed
+    {
+        return None;
     }
     if read_file(&git.join(PENDING), 8192, true).ok()? != raw
         || sha256_hex(&working(&root, &j.path).ok()?) != j.work
