@@ -7,11 +7,13 @@ import unittest
 import flight
 
 
-def exercise(fault=None):
-    lines, rows = [], []
+def exercise(fault=None, long=False):
+    lines, rows = (["MAGS_FLIGHT_DURATION 4"] if long else []), []
     start = 1_800_000_000_000
     tick, angle, x, z, ack = 0, 0., 0., 0., 0
     for stage, mask, ms in flight.STAGES:
+        if long and (stage not in flight.RELEASE or fault == "extended-release"):
+            ms *= 4
         lines.append(f"MAGS_FLIGHT_BEGIN {stage} {start} {mask}")
         active = stage not in flight.RELEASE
         for offset in range(25, ms + 1, 25):
@@ -22,6 +24,8 @@ def exercise(fault=None):
                 ack = at-12
                 lines.append(f"MAGS_MOTION Look 4 {ack}")
                 turning = not (stage == "diagonal" and fault == "stalled" and offset > 800)
+                if stage == "diagonal" and fault == "middle-gap" and 2500 <= offset <= 3500:
+                    turning = False
                 if turning:
                     angle += .01
                 dx = bool(mask & 8) - bool(mask & 2)
@@ -51,8 +55,35 @@ def exercise(fault=None):
 
 
 class Correlation(unittest.TestCase):
+    def test_duration_marker_scales_only_seven_motion_phases_and_preserves_coverage(self):
+        text, stream = exercise(long=True)
+        result = flight.correlate(text, stream, history=True)
+        self.assertEqual(result["durationMultiplier"], 4)
+        self.assertEqual(result["activeHoldMs"], 36000)
+        self.assertEqual([s["heldMs"] for s in result["stages"][-4:]], [900, 600, 650, 650])
+        for row in result["stages"][:7]:
+            self.assertEqual(len(row["coverageBins"]), 12)
+            self.assertGreaterEqual(min(row["coverageBins"]), 2)
+        with self.assertRaises(RuntimeError):
+            flight.parse(exercise("extended-release", long=True)[0])
+        with self.assertRaises(RuntimeError):
+            flight.correlate(*exercise("middle-gap", long=True))
+
+    def test_missing_false_repeated_late_and_noncanonical_duration_markers_are_rejected(self):
+        text, _ = exercise(long=True)
+        marker = "MAGS_FLIGHT_DURATION 4"
+        short, _ = exercise()
+        body = text.split("\n", 1)[1]
+        first, rest = body.split("\n", 1)
+        for bad in (body, marker+"\n"+short, marker+"\n"+text, first+"\n"+marker+"\n"+rest,
+                    text+"\n"+marker, text.replace(marker, marker+" extra"), text.replace(marker, " "+marker),
+                    text.replace(marker, "MAGS_FLIGHT_DURATION 1"), text.replace(marker, marker[:-1]+"04")):
+            with self.assertRaises(RuntimeError):
+                flight.parse(bad)
+
     def test_all_keys_and_release_phases_are_measured_in_the_camera_frame(self):
         summary = flight.correlate(*exercise())
+        self.assertEqual((summary["durationMultiplier"], summary["activeHoldMs"]), (1, 9000))
         stages = {s["name"]: s for s in summary["stages"]}
         self.assertEqual(len(stages), 11)
         self.assertGreater(stages["forward"]["forward"], 0)

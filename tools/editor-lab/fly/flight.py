@@ -30,7 +30,13 @@ def parse(text):
     phases, sent, streams = [], set(), set()
     current = previous = None
     done = False
+    multiplier = 1
     for line in text.splitlines():
+        if line.lstrip().startswith("MAGS_FLIGHT_DURATION"):
+            need(line == "MAGS_FLIGHT_DURATION 4" and multiplier == 1 and not phases and current is None,
+                 "Expected a single exact duration marker before the first phase")
+            multiplier = 4
+            continue
         if line.startswith(("MAGS_FLIGHT_ABORT", "MAGS_INPUT_TIMEOUT", "MAGS_RECEIPT")):
             raise RuntimeError("Aborted replay or unexpected scene command")
         if line.startswith("MAGS_MOTION "):
@@ -50,12 +56,14 @@ def parse(text):
             continue
         need(len(phases) < len(STAGES), "Unexpected phase")
         stage, mask, ms = STAGES[len(phases)]
+        factor = multiplier if stage not in RELEASE else 1
+        ms *= factor
         need(fields[1] == stage, f"{stage}: incorrect phase order")
         t = int(fields[2])
         if kind == "MAGS_FLIGHT_BEGIN":
             need(current is None and len(fields) == 4 and int(fields[3]) == mask and
                  (not phases or 0 <= t - phases[-1]["end"] <= 500), f"{stage}: invalid start or key mask")
-            current = dict(name=stage, begin=t, mask=mask, frames=[])
+            current = dict(name=stage, begin=t, mask=mask, frames=[], factor=factor)
         elif kind == "MAGS_FLIGHT_FRAME":
             need(current is not None and len(fields) == 7, f"{stage}: orphaned frame")
             seq, capture, ack, axes = map(int, fields[3:])
@@ -71,6 +79,10 @@ def parse(text):
             frames = current["frames"]
             need(len(frames) >= 3 and len({f[1] for f in frames}) >= 3 and 0 <= t - frames[-1][0] <= 400,
                  f"{stage}: missing GPUI frame progression")
+            if factor == 4:
+                stamps = [current["begin"], *(f[0] for f in frames), t]
+                need(max(b-a for a, b in zip(stamps, stamps[1:])) <= 400,
+                     f"{stage}: incomplete sustained GPUI trace")
             current["end"] = t
             phases.append(current)
             current = None
@@ -100,7 +112,9 @@ def phase_stats(phase, rows, sent):
     right, forward = direction[mask] if moving else (0, 0)
     distance = right_sum = forward_sum = degrees = 0.
     moved = rotated = both = 0
-    thirds = [0, 0, 0]
+    # Keep the same temporal coverage in the 4x replay. Three bins alone
+    # would permit long gaps in the middle of a 7.2-second diagonal hold.
+    bins = [0] * (3 * phase["factor"])
     for old, row in zip(settled, settled[1:]):
         need(0 <= row["utcMs"] - old["utcMs"] <= 200, f"{stage}: camera observation gap")
         delta = math.dist(row["p"], old["p"])
@@ -127,11 +141,13 @@ def phase_stats(phase, rows, sent):
             if travel:
                 both += 1
             if travel or stage == "opposed":
-                thirds[min(2, (row["utcMs"]-begin)*3 // (end-begin))] += 1
+                bins[min(len(bins)-1, (row["utcMs"]-begin)*len(bins) // (end-begin))] += 1
+    width = phase["factor"]
+    thirds = [sum(bins[i:i+width]) for i in range(0, len(bins), width)]
     acks = {f[3] for f in frames}
     if moving:
         need(len(acks) >= 2 and all(a in sent for a in acks), f"{stage}: GPUI camera acknowledgements stalled")
-        need(degrees > 1 and min(thirds) >= 2, f"{stage}: look was not sustained across the full hold")
+        need(degrees > 1 and min(bins) >= 2, f"{stage}: look was not sustained across the full hold")
         if right or forward:
             need(both >= 6 and both >= .55*moved and distance > .05, f"{stage}: translation and look were not sustained together")
     else:
@@ -140,6 +156,7 @@ def phase_stats(phase, rows, sent):
     return dict(name=stage, heldMs=phase["end"]-phase["begin"], settledMs=end-begin,
                 samples=len(settled), frameObservations=len(frames), acknowledgements=len(acks),
                 moved=moved, turned=rotated, simultaneousUpdates=both, thirds=thirds,
+                coverageBins=bins,
                 forward=round(forward_sum, 5), right=round(right_sum, 5),
                 distance=round(distance, 5), degrees=round(degrees, 3))
 
@@ -237,6 +254,8 @@ def correlate(text, stream, history=False, diagnostic=False):
     joined = join_frames(text, phases, rows) if history else None
     stats = [phase_stats(p, rows, sent) for p in phases]
     return dict(transitionAllowanceMs=SETTLE_MS, endMarginMs=END_MARGIN_MS, stages=stats, joinedFrames=joined,
+                durationMultiplier=phases[0]["factor"],
+                activeHoldMs=sum(s["heldMs"] for s in stats if s["name"] not in RELEASE),
                 simultaneousUpdates=sum(s["simultaneousUpdates"] for s in stats),
                 scope="Hidden camera pose changes during GPUI holds, not displayed FPS")
 
