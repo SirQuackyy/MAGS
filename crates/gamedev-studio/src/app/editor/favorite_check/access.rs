@@ -29,7 +29,11 @@ pub(in crate::app::editor) fn target(
                     || s.editor.windows.main != Some(w.window_handle())
                     || s.editor.connected
                     || s.editor.lab.is_none()
-                    || s.editor.tool_detail != Some((Tab::Abilities, TOOL))
+                    || if name == "access-back" {
+                        s.tab != Tab::Toolchain || s.editor.tool_detail.is_some()
+                    } else {
+                        s.editor.tool_detail != Some((Tab::Abilities, TOOL))
+                    }
                     || mask.size.height < px(40.)
                     || bounds.size.height < px(6.)
                     || bounds.size.width < px(8.)
@@ -112,7 +116,14 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
     })??;
     let mut owner = None;
     let mut viewport = None;
-    for (i, &(step, id)) in STEPS.iter().enumerate() {
+    let mut steps = STEPS.to_vec();
+    if std::env::var("MAGS_ACCESS_SETTINGS").as_deref() == Ok("1") {
+        steps.splice(
+            6..6,
+            [("settings", "access-settings"), ("return", "access-back")],
+        );
+    }
+    for (i, &(step, id)) in steps.iter().enumerate() {
         let began = Instant::now();
         let mut tries = 0;
         loop {
@@ -146,6 +157,11 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                 ensure!(
                     if i < 3 {
                         s.tab == Tab::Lighting && e.tool_detail.is_none()
+                    } else if step == "return" {
+                        s.tab == Tab::Toolchain
+                            && e.tool_detail.is_none()
+                            && s.nav.page_key.as_deref() == Some("content-toolchain-")
+                            && s.nav.sections.anchor("Installed tools").is_some()
                     } else {
                         s.tab == Tab::Abilities && e.tool_detail == Some((Tab::Abilities, TOOL))
                     },
@@ -163,7 +179,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                     e.tool_form
                         .as_ref()
                         .ok_or_else(|| anyhow::anyhow!("missing form"))?
-                        .access_receipt(&mut owner, s, cx)?
+                        .access_receipt(&mut owner, s, step == "return", cx)?
                 } else {
                     ensure!(e.tool_form.is_none(), "unexpected form");
                     Value::Null
@@ -196,6 +212,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                 let size = w.viewport_size();
                 if !id.is_empty() && hit.is_none() {
                     if let Some(mask) = viewport.filter(|_| tries >= 2 && tries <= 28) {
+                        ensure!(step != "return", "missing settings return control");
                         let position = mask.center();
                         ensure!(
                             position.x > px(0.)
@@ -208,6 +225,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                             step,
                             "example"
                                 | "inspect"
+                                | "settings"
                                 | "deny"
                                 | "choose-save"
                                 | "restore"

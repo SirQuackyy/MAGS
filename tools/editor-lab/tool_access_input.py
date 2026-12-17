@@ -40,14 +40,18 @@ STEPS = [
 ]
 
 
-def verify(text):
+def verify(text, settings=False):
     need(len(text) <= 2_000_000 and "panicked at" not in text, "Oversized log or panic")
     lines = [line for line in text.splitlines() if "MAGS_" in line]
-    need(len(lines) == len(STEPS) + 2 and lines[11] == CAPTURE and lines[-1] == DONE,
+    shift = 2 if settings else 0
+    need(len(lines) == len(STEPS) + shift + 2 and lines[11 + shift] == CAPTURE and lines[-1] == DONE,
          "Expected one ordered hold and completion without other commands")
     rows = []
-    for i, (step, control, role) in enumerate(STEPS):
-        line = lines[i + (i > 10)]
+    steps = list(enumerate(STEPS))
+    if settings:
+        steps[6:6] = [(6, ("settings", "access-settings", IDEA)), (6, ("return", "access-back", IDEA))]
+    for n, (i, (step, control, role)) in enumerate(steps):
+        line = lines[n + (i > 10)]
         need(line.startswith("MAGS_ACCESS "), "Unexpected execution or missing observation")
         row = json.loads(line[len("MAGS_ACCESS "):], object_pairs_hook=unique)
         need(isinstance(row, dict), "Malformed Access receipt")
@@ -56,6 +60,8 @@ def verify(text):
         expected = dict(step=step, control=control, hit=hit, click=bool(control and step != "blocked"),
                         tab="Lighting" if i < 3 else "Abilities", palette=i in (1, 2),
                         detail=None if i < 3 else TOOL, still=True, draftIntact=True, form=None)
+        if step == "return":
+            expected.update(tab="Toolchain", detail=None)
         if i >= 4:
             save = 10 <= i <= 13
             form = dict(action="save" if save else "template", access=None, preview=None)
@@ -78,7 +84,7 @@ def verify(text):
     return rows
 
 
-def binary_pin(binary):
+def binary_pin(binary, settings=False):
     need(binary.is_file() and os.access(binary, os.X_OK), "Expected a development executable")
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         need(data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
@@ -86,16 +92,21 @@ def binary_pin(binary):
         for key in (CAPTURE, DONE, "MAGS_ACCESS_ABORT", "MAGS_ACCESS_HOLD_MS", "access-toggle",
                     ".mags-access-lab", "access-template", "access-save", RESTRICTED):
             need(data.find(key.encode()) >= 0, "Missing opt-in Access harness or policy evidence")
+        if settings:
+            for key in ("MAGS_ACCESS_SETTINGS", "access-settings", "access-back", "content-toolchain-"):
+                need(data.find(key.encode()) >= 0, "Missing access settings visit")
         return hashlib.sha256(data).hexdigest()
 
 
-def prepare(out, capture, hold):
+def prepare(out, capture, hold, settings=False):
     # Reuse the strict private HOME, empty Assets tree and isolated Git config.
     # No other replay marker or phase is present when the process starts.
     lab, env = prepare_offline(out, capture, hold)
     (lab / ".mags-sound-lab").rename(lab / ".mags-access-lab")
     env["MAGS_PIN_PHASE"] = "access"
     env["MAGS_ACCESS_HOLD_MS"] = env.pop("MAGS_SOUND_HOLD_MS")
+    if settings:
+        env["MAGS_ACCESS_SETTINGS"] = "1"
     return lab, env
 
 
@@ -116,9 +127,10 @@ def unchanged(lab, baseline, capture):
 def run(args, observe=None):
     need(sys.platform == "darwin", "Use a macOS development build")
     binary = args.binary.resolve(strict=True)
-    pin = binary_pin(binary)
+    settings = getattr(args, "settings", False)
+    pin = binary_pin(binary, settings)
     out, capture = args.out.absolute(), args.capture.absolute()
-    lab, env = prepare(out, capture, args.hold_ms)
+    lab, env = prepare(out, capture, args.hold_ms, settings)
     baseline = snapshot(lab)
     log = out / "input.log"
     seen = False
@@ -140,12 +152,12 @@ def run(args, observe=None):
             if app.poll() is None:
                 app.terminate()
                 app.wait(timeout=8)
-    rows = verify(file(log, 2_000_000).decode())
-    need(binary_pin(binary) == pin, "Development executable changed")
+    rows = verify(file(log, 2_000_000).decode(), settings)
+    need(binary_pin(binary, settings) == pin, "Development executable changed")
     unchanged(lab, baseline, capture)
     proof = dict(scope="Offline GPUI. Sample combat preview and role preflight only.",
                  binarySha256=pin, observations=rows, projectUnchanged=True,
-                 dispatched=False, draftIntact=True, sessionRoleChanged=False)
+                 dispatched=False, draftIntact=True, sessionRoleChanged=False, returnedFromInstalledTools=settings)
     with (out / "verified.json").open("x") as stream:
         json.dump(proof, stream, indent=2)
         stream.write("\n")
@@ -158,4 +170,5 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--hold-ms", type=int, default=4000)
+    parser.add_argument("--settings", action="store_true", help="Visit Installed tools and return to the same form")
     run(parser.parse_args())

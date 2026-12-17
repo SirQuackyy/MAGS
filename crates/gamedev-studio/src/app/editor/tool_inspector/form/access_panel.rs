@@ -209,13 +209,22 @@ impl Form {
         &self,
         owner: &mut Option<Weak<()>>,
         app: &StudioApp,
+        visiting: bool,
         cx: &Context<StudioApp>,
     ) -> Result<Value> {
         let id = owner.get_or_insert_with(|| Arc::downgrade(&self.key));
+        let active = if visiting {
+            self.access_visit.as_ref().is_some_and(|v| {
+                v.help == access::Help::Runtime
+                    && v.matches(self.access_role, &self.key, &app.editor.dock.visit_token)
+                    && self.scope.same_project(app)
+                    && id.ptr_eq(&Arc::downgrade(&self.key))
+            })
+        } else {
+            Self::current(app, id).is_some() && self.access_visit.is_none()
+        };
         ensure!(
-            Self::current(app, id).is_some()
-                && self.scope.tool == "ability_design"
-                && self.sound.is_none(),
+            active && self.scope.tool == "ability_design" && self.sound.is_none(),
             "form owner changed"
         );
         let args = match self.payload(cx).as_deref() {
@@ -223,8 +232,8 @@ impl Form {
             Ok(r#"{"action":"save"}"#) => json!({"action":"save"}),
             _ => anyhow::bail!("unexpected or composing form"),
         };
-        let spec =
-            schema(app.tab, self.scope.tool).ok_or_else(|| anyhow::anyhow!("missing schema"))?;
+        let spec = schema(self.scope.tab, self.scope.tool)
+            .ok_or_else(|| anyhow::anyhow!("missing schema"))?;
         let access = self.access_role.map(|role| {
             let report = inspect(spec.id, spec.roles, role, &args, facts(app));
             json!({"role":role.dir(), "grant":report.grant, "status":report.status.label(),

@@ -42,9 +42,9 @@ def rows():
     return states
 
 
-def trace(observations):
+def trace(observations, shifted=False):
     lines = ["MAGS_ACCESS " + json.dumps(row) for row in observations]
-    lines.insert(11, "MAGS_ACCESS_VISIBLE")
+    lines.insert(13 if shifted else 11, "MAGS_ACCESS_VISIBLE")
     return "\n".join(lines + ["MAGS_ACCESS_DONE", ""])
 
 
@@ -56,6 +56,22 @@ class AccessInputTest(unittest.TestCase):
         source = Path(__file__).resolve().parents[2] / "crates/gamedev-studio/src/app/editor/favorite_check/access.rs"
         steps = re.findall(r'^    \("([^"]+)", "([^"]*)"\),$', source.read_text(), re.M)
         self.assertEqual(steps, [(r["step"], r["control"]) for r in records])
+
+    def test_settings_require_two_more_hits_and_the_same_level_twenty_preview(self):
+        state = rows()
+        state[6:6] = [dict(state[6], step="settings", control="access-settings"),
+                      dict(state[6], step="return", control="access-back", tab="Toolchain", detail=None)]
+        self.assertEqual(sum(r["click"] for r in replay.verify(trace(state, True), True)), 14)
+        with self.assertRaises(ValueError):
+            replay.verify(trace(state, True))
+        with self.assertRaises(ValueError):
+            replay.verify(trace(rows()), True)
+        for index, key, value in [(6, "hit", None), (7, "detail", "ability_design"), (7, "tab", "Setup"),
+                                  (7, "form", state[4]["form"]), (8, "draftIntact", False)]:
+            altered = state.copy()
+            altered[index] = dict(state[index], **{key: value})
+            with self.assertRaises(ValueError):
+                replay.verify(trace(altered, True), True)
 
     def test_no_dispatch_duplicate_stage_or_missing_capture(self):
         log = trace(rows())
@@ -99,6 +115,9 @@ class AccessInputTest(unittest.TestCase):
             self.assertEqual(env["MAGS_PIN_PHASE"], "access")
             self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "")
             self.assertNotIn("MAGS_SOUND_HOLD_MS", env)
+            self.assertNotIn("MAGS_ACCESS_SETTINGS", env)
+            _, variant = replay.prepare(base / "settings-lab", png, 800, settings=True)
+            self.assertEqual(variant["MAGS_ACCESS_SETTINGS"], "1")
             with self.assertRaises(ValueError):
                 replay.prepare(out, png, 800)
             before = replay.snapshot(lab)
