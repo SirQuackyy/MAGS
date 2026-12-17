@@ -846,7 +846,7 @@ mod tests {
         let side = path.with_extension("json.bak");
         let empty = Shelf::load(&path).unwrap();
         let mut next = empty.clone();
-        next.rows.push(Snapshot::new("Studio".into(), Layouts::default()));
+        next.rows.push(Snapshot::new("Lighting study".into(), Layouts::default()));
         empty.commit(&path, &next).unwrap();
         let opened = Shelf::load(&path).unwrap();
         let primary = fs::read(&path).unwrap();
