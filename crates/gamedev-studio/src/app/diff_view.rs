@@ -104,7 +104,16 @@ impl ReviewUi {
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
-            "head":diff.map(|d| &d.head),
+            "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
+            "destination":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t|
+                serde_json::json!({"branch": t.branch,"base":t.base,"head":t.head,"checked":t.checked_ms})),
+            // A bounded label only. Real merge errors may contain local paths or plugin diagnostics.
+            "failure":self.target.as_ref().and_then(|t| t.as_ref().err()).map(|reason| {
+                if reason.contains("target or integration revision is unchecked") { "moved" }
+                else if reason.contains("conflicts:") && reason.contains("project-base") { "conflict" }
+                else if reason.contains("Save changes in the candidate checkout") { "dirty" }
+                else { "other" }
+            }),
             "files":diff.map(|d|d.files.iter().map(|f|&f.path).collect::<Vec<_>>()),
         })
     }
@@ -1141,6 +1150,11 @@ impl StudioApp {
                             }
                             Err(e) => {
                                 if let Some(review) = this.diff_review.as_mut() {
+                                    // A moved branch invalidates a once-green review. Offer the
+                                    // same explicit check as Refresh, without reissuing Merge.
+                                    review.retryable = review.range.is_none()
+                                        && studio.can_recheck_finished_merge(&idea).is_ok()
+                                        && studio.checked_merge_target(&idea).is_err();
                                     review.target = Some(Err(e.to_string()));
                                 }
                             }

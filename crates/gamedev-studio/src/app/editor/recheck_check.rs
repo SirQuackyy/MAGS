@@ -14,6 +14,8 @@ use studio_core::{
     worktree::{commit_all, git},
 };
 
+mod recovery;
+
 const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
 const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
 
@@ -271,7 +273,8 @@ async fn replay(
     studio: &Arc<Studio>,
     id: &str,
 ) -> Result<()> {
-    let base = checked(studio, id)?.base;
+    let mut base = checked(studio, id)?.base;
+    let recovery = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("branch-recovery");
     let quick = studio.is_quick_edit(id);
     let discard = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("discard");
     this.update(cx, |app, cx| -> Result<()> {
@@ -306,7 +309,16 @@ async fn replay(
     let mut concurrent_change = false;
     let mut rechecks = 0;
     let axes = scene_review() && std::env::var("MAGS_REVIEW_AXES").as_deref() == Ok("1");
-    let steps: &[&str] = if model_review() {
+    let steps: &[&str] = if recovery {
+        &[
+            "rv-merge",
+            "rv-recheck",
+            "rv-recheck",
+            "rv-recheck",
+            "rv-merge",
+            "finish",
+        ]
+    } else if model_review() {
         &[
             "rv-model-prev",
             "rv-model-next",
@@ -408,7 +420,9 @@ async fn replay(
                     }
                     if let Some(hit) = hits.remove(step) {
                         if trace["busy"] == false && trace["id"] == id {
-                            if !trace["confirm"].is_null() || trace["discard"] == true {
+                            if (recovery && step == "rv-recheck")
+                                || !trace["confirm"].is_null() || trace["discard"] == true
+                            {
                                 ensure!(!hits.contains_key("rv-merge"));
                             }
                             hits.clear();
@@ -440,8 +454,11 @@ async fn replay(
             ensure!(trace["raw"] == first_toggle, "Unexpected raw view at {step}");
             ensure!(trace["wide"] == first_resize, "Unexpected review width at {step}");
         }
-        if (axes && step == "rv-axis-before") || (model_review() && step == "rv-model-before") {
-            // Allow a capture of the painted overlay in this disposable replay.
+        if (axes && step == "rv-axis-before")
+            || (model_review() && step == "rv-model-before")
+            || (recovery && i == 2)
+        {
+            // Allow a capture of the overlay or conflict in this disposable replay.
             cx.background_executor()
                 .timer(Duration::from_millis(1400))
                 .await;
@@ -471,7 +488,9 @@ async fn replay(
         }
         ensure!(git(&studio.paths.root, &["rev-parse", "HEAD"])?.trim() == base);
         ensure!(trace["quick"] == quick);
-        if step == "rv-reload" && image_review() {
+        if recovery {
+            recovery::before_click(i, studio, id, &trace, &mut base, &mut candidate)?;
+        } else if step == "rv-reload" && image_review() {
             save_icon(&wt, false)?;
         } else if step == "rv-discard-yes" && !concurrent_change {
             concurrent_change = true;
