@@ -42,9 +42,17 @@ def expected():
 
 
 class LayerPeer(Peer):
+    marker_name = ".mags-layer-fixture"
+    expected = staticmethod(expected)
+    after = AFTER
+
+    def reviewed_set(self, ref):
+        return dict(**ref, op="set", path="m_CullingMask", kind="LayerMask",
+                    value=AFTER, previousMask=BEFORE, layerTable=names(2), signature="2" * 64)
+
     def __init__(self, out):
         super().__init__(out)
-        self.marker = self.root / ".mags-layer-fixture"
+        self.marker = self.root / self.marker_name
         with self.marker.open("x") as file:
             file.write(self.nonce)
         self.handshake = False
@@ -52,7 +60,7 @@ class LayerPeer(Peer):
     def isolated(self):
         super().isolated()
         need(self.marker.resolve(strict=True) == self.marker and self.marker.read_text() == self.nonce,
-             "Layer lab challenge changed")
+             "Bit-mask lab challenge changed")
 
     def state(self, expanded=False, snapshot=False):
         state = super().state(snapshot=snapshot)
@@ -91,22 +99,21 @@ class LayerPeer(Peer):
         rows = events(log)
         if same(args, dict(action="status", editorEpoch=EPOCH, componentOverview=True)):
             if self.revision == 1 and rows and rows[-1].get("step") == "race":
-                need(self.reads == [1] and same(rows, expected()[:10]), "No visible open layer draft")
+                need(self.reads == [1] and same(rows, self.expected()[:10]), "No visible open mask draft")
                 self.revision = 2
             return self.state()
         ref = dict(action="inspect", id=SOURCE, key=KEY, page=0, propertyPage=0,
                    revision=self.revision, editorEpoch=EPOCH)
         if same(args, dict(**ref, op="read")):
             need(self.revision in (1, 2) and self.reads == list(range(1, self.revision))
-                 and same(rows, expected()[:2 if self.revision == 1 else 13]),
+                 and same(rows, self.expected()[:2 if self.revision == 1 else 13]),
                  "Repeated read or wrong foreground selection")
             self.reads.append(self.revision)
             return self.state(expanded=True)
-        need(self.revision == 2 and self.reads == [1, 2] and not self.sets and same(rows, expected()[:16])
-             and same(args, dict(**ref, op="set", path="m_CullingMask", kind="LayerMask",
-                                 value=AFTER, previousMask=BEFORE, layerTable=names(2), signature="2" * 64)),
-             "Unreviewed write, stale layer map, wrong high bit or missing identity")
-        self.sets.append(AFTER)
+        need(self.revision == 2 and self.reads == [1, 2] and not self.sets and same(rows, self.expected()[:16])
+             and same(args, self.reviewed_set(ref)),
+             "Unreviewed write, stale bit map, wrong high bit or missing identity")
+        self.sets.append(self.after)
         self.revision = 3
         return dict(self.state(expanded=True), componentEdited=True)
 
@@ -114,12 +121,12 @@ class LayerPeer(Peer):
 def verify(peer, log):
     peer.isolated()
     rows = events(log)
-    need(peer.handshake and peer.snapshots == 1 and peer.reads == [1, 2] and peer.sets == [AFTER] and
-         peer.revision == 3 and same(rows, expected()), "Missing, repeated or incorrect layer edit proof")
+    need(peer.handshake and peer.snapshots == 1 and peer.reads == [1, 2] and peer.sets == [peer.after] and
+         peer.revision == 3 and same(rows, peer.expected()), "Missing, repeated or incorrect mask edit proof")
     markers = [line for line in log.splitlines() if line.startswith(("MAGS_ENUM", "MAGS_RECEIPT "))]
     need(len(markers) == 21 and markers[-1] == "MAGS_ENUM_DONE" and
          all(re.fullmatch(r'MAGS_RECEIPT "inspect" ok=true ms=\d+', markers[i]) for i in (2, 14, 18)),
-         "Missing or reordered layer receipts")
+         "Missing or reordered mask receipts")
     return rows
 
 
