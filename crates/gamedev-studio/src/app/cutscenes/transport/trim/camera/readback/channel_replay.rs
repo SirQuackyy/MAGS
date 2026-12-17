@@ -7,10 +7,15 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 enum Input {
     Click(usize),
+    Plot(f32, f32),
     Compare,
     Obsolete,
     Mismatch,
     Observe,
+}
+
+fn graph() -> bool {
+    std::env::var("MAGS_CAMERA_GRAPH").as_deref() == Ok("1")
 }
 
 fn filter_keys() -> bool {
@@ -64,6 +69,12 @@ fn observe(
     let shot = plan.shots.first()?;
     let doc = ui.revision.as_ref()?;
     if !scene
+        || (graph()
+            && (!filter_keys()
+                || !root
+                    .join(".mags-camera-graph")
+                    .symlink_metadata()
+                    .is_ok_and(|s| s.is_file() && s.len() == 0)))
         || app.palette_open
         || ui.busy.is_some()
         || t.mix.open
@@ -118,6 +129,28 @@ fn observe(
     }
     let point = match input {
         Input::Click(slot) => t.targets.get(slot)?.get()?.center(),
+        Input::Plot(seconds, y) => {
+            let b = c?.ruler.get()?;
+            let width = f32::from(b.size.width);
+            if !graph() || width < 140. || b.size.height != px(128.) {
+                return None;
+            }
+            // Fixed 2.4 s fixture. Independent of the product's projection
+            // and hit-test helpers, including the three axis ranges.
+            let p = point(
+                b.origin.x + px(6. + seconds / 2.4 * (width - 12.)),
+                b.origin.y + px(y),
+            );
+            let mask = app.nav.sections.scroll.bounds();
+            if p.x <= mask.origin.x + px(2.)
+                || p.x >= mask.origin.x + mask.size.width - px(2.)
+                || p.y <= mask.top() + px(2.)
+                || p.y >= mask.bottom() - px(2.)
+            {
+                return None;
+            }
+            p
+        }
         _ => point(px(0.), px(0.)),
     };
     let reply = match input {
@@ -145,7 +178,7 @@ fn observe(
         }
         _ => None,
     };
-    let state = serde_json::json!({
+    let mut state = serde_json::json!({
         "before":step, "scene":scene, "shot":shot.id, "plan":shot.camera.keys,
         "draft":c.map(|c|&c.frame.keys), "replaced":previous.is_some_and(|old|!t.current_camera(old)),
         "notice":t.notice, "reply":reply.as_ref().map(|(_,s)|&s.keys),
@@ -156,6 +189,13 @@ fn observe(
             "sample":r.frame.sample(0.6)
         }))
     });
+    if let Input::Plot(..) = input {
+        let b = c?.ruler.get()?;
+        state["plot"] = serde_json::json!({
+            "width": f32::from(b.size.width), "height": f32::from(b.size.height),
+            "x": f32::from(point.x - b.origin.x), "y": f32::from(point.y - b.origin.y)
+        });
+    }
     // The normal key panel reuses several slot numbers. A new panel must
     // actually paint before an input can target any of those coordinates.
     if matches!(input, Input::Compare | Input::Click(2)) {
@@ -175,12 +215,20 @@ fn observe(
 // The last control can be below the dock's clip edge, especially after a
 // warning. Only scroll before dispatch. Never retry a click or assume that an
 // earlier paint's coordinates are still on screen.
-async fn reveal(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, slot: usize) -> Option<()> {
+fn target(t: &Transport, input: Input) -> Option<&Cell<Option<Bounds<Pixels>>>> {
+    match input {
+        Input::Click(slot) => Some(t.targets.get(slot)?.as_ref()),
+        Input::Plot(..) => Some(t.draft.as_ref()?.camera()?.ruler.as_ref()),
+        _ => None,
+    }
+}
+
+async fn reveal(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, input: Input) -> Option<()> {
     for attempt in 0..12 {
         this.update(cx, |app, cx| {
             app.trim_lab_window()?;
             app.story_lab_window(".mags-camera-channels")?;
-            app.cutscene_ui.transport.targets.get(slot)?.set(None);
+            target(&app.cutscene_ui.transport, input)?.set(None);
             cx.notify();
             Some(())
         })
@@ -191,7 +239,7 @@ async fn reveal(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, slot: usize) ->
         let (hit, scroll) = this
             .update(cx, |app, _| {
                 (
-                    app.cutscene_ui.transport.targets[slot].get(),
+                    target(&app.cutscene_ui.transport, input).and_then(Cell::get),
                     app.nav.sections.scroll.clone(),
                 )
             })
@@ -239,7 +287,30 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
         .unwrap_or(3)
         .clamp(1, 15);
     let mut previous = None;
-    let steps: &[(&str, Input)] = if filter_keys() {
+    let steps: &[(&str, Input)] = if graph() {
+        &[
+            ("open", Click(8)),
+            ("seed", Compare),
+            ("omit-curve", Click(13)),
+            ("omit-time", Click(12)),
+            ("unity-end", Plot(2.4, 99.)),
+            ("script-middle", Plot(1.2, 63.)),
+            ("only-middle", Click(16)),
+            ("obsolete-key", Obsolete),
+            ("skipped-end", Plot(2.4, 99.)),
+            ("unity-middle", Plot(1.5, 85.)),
+            ("miss", Plot(0.6, 74.)),
+            ("script-first", Plot(0., 49.)),
+            ("draft-middle", Plot(1.2, 85.)),
+            ("graph-preview", Observe),
+            ("next", Plot(0., 27.)),
+            ("mismatch", Mismatch),
+            ("blocked", Plot(2.4, 99.)),
+            ("back", Click(2)),
+            ("discard", Click(20)),
+            ("finish", Observe),
+        ]
+    } else if filter_keys() {
         &[
             ("open", Click(8)),
             ("seed", Compare),
@@ -295,8 +366,8 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 _ => 630,
             }))
             .await;
-        if let Click(slot) = input {
-            if reveal(&this, cx, slot).await.is_none() {
+        if matches!(input, Click(_) | Plot(..)) {
+            if reveal(&this, cx, input).await.is_none() {
                 eprintln!("MAGS_CAMERA_CHANNELS_ABORT {step} clipped");
                 return;
             }
@@ -311,7 +382,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 return None;
             }
             match input {
-                Click(_) => super::super::super::check::click(o.point, w, cx),
+                Click(_) | Plot(..) => super::super::super::check::click(o.point, w, cx),
                 Observe => {}
                 Obsolete => {
                     let old = previous.as_ref()?;

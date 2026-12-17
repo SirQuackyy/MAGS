@@ -151,3 +151,76 @@ fn mixed_retimes_must_not_cross_an_omitted_neighbor_or_erase_the_old_preview() {
     assert_eq!(r.frame.keys[2].t, 2.5);
     assert_eq!(r.frame.cursor, 2.5);
 }
+
+#[test]
+fn graph_hits_script_unity_and_mixed_points_in_shot_space_without_importing() {
+    let (mut c, mut source) = session();
+    source.keys[0].offset[0] = 12.;
+    source.keys[1].offset[0] = 31.;
+    source.keys[1].t = 1.5;
+    source.keys[2].offset[1] = -20.;
+    c.compare(source.clone()).unwrap();
+    c.choose_channels(Some(3)).unwrap(); // draft uses 1.000123, Unity uses 1.5
+    c.choose_channels(Some(1)).unwrap(); // hide the Y-only change
+    let plan = c.review.as_ref().unwrap().projected.clone();
+    assert_eq!(plan[2].t, 1.4); // includes blend, plot does not
+                                // 300 usable pixels across 3 s. X ranges from 1 to 31 over 22 px.
+    for (x, y) in [(106.0123, 46.8), (156., 27.), (106.0123, 27.)] {
+        assert_eq!(c.review_hit(x, y, 312.), Some(1));
+    }
+    let old = c.revision.clone();
+    c.review_command(Act::CameraInspect(1));
+    assert!(!Arc::ptr_eq(&old, &c.revision));
+    let r = c.review.as_ref().unwrap();
+    assert_eq!((r.at, r.frame.selected, r.frame.cursor), (1, 1, 1.000123));
+    assert_eq!(r.projected, plan);
+    let current = c.revision.clone();
+    for unreachable in [2, 3, usize::MAX] {
+        c.review_command(Act::CameraInspect(unreachable));
+        assert!(Arc::ptr_eq(&current, &c.revision));
+    }
+    for (x, y, width) in [
+        (106., 10., 312.), // ruler is not a seek control in review
+        (256., 27., 312.),
+        (206., 74., 312.), // filtered
+        (306., 27., 312.), // unchanged
+        (106., 27., 12.),
+        (106., 27., f32::NAN),
+        (f32::NAN, 27., 312.),
+        (106., 128., 312.),
+    ] {
+        assert_eq!(c.review_hit(x, y, width), None);
+    }
+    c.choose_keys(KeyPick::Toggle).unwrap();
+    // Skipping the maximum value retains its scale and its Unity hit target.
+    assert_eq!(c.review_hit(156., 27., 312.), Some(1));
+    assert_eq!(c.review_hit(106.0123, 46.8, 312.), Some(1));
+    assert_eq!(c.review_hit(106.0123, 27., 312.), None);
+    assert_eq!(c.review.as_ref().unwrap().frame.keys[1], c.frame.keys[1]);
+    let mut stale = source.clone();
+    stale.keys[1].offset[0] = 30.;
+    assert!(c.accept(&stale).is_err());
+    c.review_command(Act::Command(Command::Cancel));
+    assert_eq!(c.review_hit(156., 27., 312.), None);
+    assert_eq!(c.frame.keys, c.initial.keys);
+    assert!(c.undo.is_empty() && c.redo.is_empty());
+}
+
+#[test]
+fn overlapping_saved_and_original_key_markers_cycle_without_retiming() {
+    let (mut c, mut source) = session();
+    source.keys[1].t = 2.;
+    source.keys[1].offset[0] = 7.;
+    source.keys[2].t = 2.5;
+    c.compare(source.clone()).unwrap();
+    for i in [2, 1, 2] {
+        // Script #3 and Unity #2 coincide at (2 s, X = 7).
+        let hit = c.review_hit(206., 34.333, 312.).unwrap();
+        assert_eq!(hit, i);
+        c.review_command(Act::CameraInspect(hit));
+        let r = c.review.as_ref().unwrap();
+        assert_eq!((r.frame.selected, r.frame.cursor), (i, source.keys[i].t));
+        assert_eq!(r.frame.keys, source.keys);
+    }
+    assert!(c.undo.is_empty() && c.redo.is_empty());
+}

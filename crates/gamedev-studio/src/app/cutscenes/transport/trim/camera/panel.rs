@@ -1,4 +1,5 @@
 //! One ruler and three aligned, independently scaled position channels.
+mod compare;
 use super::*;
 use crate::app::perf::tip;
 use gpui::PathBuilder;
@@ -65,10 +66,11 @@ pub(super) fn ruler_ticks(duration: f64, width: f32) -> impl Iterator<Item = (f6
 
 // Paint and hit testing must share each channel's independent value range.
 // Distinct times can project onto the same horizontal pixel on a long shot.
-fn channel_y(frame: &Frame, axis: usize) -> impl Fn(f64) -> f32 {
+fn channel_y(frame: &Frame, axis: usize, changes: &[compare::Change]) -> impl Fn(f64) -> f32 {
     let (lo, hi) = frame
         .keys
         .iter()
+        .chain(changes.iter().flat_map(|m| [&m.script, &m.unity]))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), key| {
             (lo.min(key.offset[axis]), hi.max(key.offset[axis]))
         });
@@ -90,7 +92,7 @@ pub(super) fn hit(frame: &Frame, duration: f64, x: f32, y: f32, width: f32) -> O
     let t = f64::from(((x - INSET) / scale).clamp(0., 1.)) * duration;
     if y >= RULER {
         let axis = ((y - RULER) / ROW) as usize;
-        let at_y = channel_y(frame, axis);
+        let at_y = channel_y(frame, axis, &[]);
         let nearest = frame
             .keys
             .iter()
@@ -212,6 +214,9 @@ impl Transport {
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(&c.frame);
         let enabled = !draft.stale && c.exact.is_none() && review.is_none();
+        let has_points = review.is_some_and(|r| r.graph_keys().next().is_some());
+        let inspect =
+            has_points && !draft.stale && self.notice.as_deref() != Some(readback::CHANGED);
         let imported = f.imported.is_some();
         let control = |slot: usize, text: String, color, action: Act, active: bool| {
             let revision = c.revision.clone();
@@ -517,7 +522,9 @@ impl Transport {
         if enabled && !c.cues.is_empty() {
             playhead = playhead.child(c.cue_strip(self, cx));
         } else {
-            playhead = playhead.child(if partial {
+            playhead = playhead.child(if inspect {
+                "·  Click a change    □ Script   + Unity   ■ Draft"
+            } else if partial {
                 "·  Previewing included changes"
             } else if review.is_some() {
                 "·  Previewing saved Unity keys"
@@ -577,7 +584,7 @@ impl Transport {
                         .gap_2()
                         .items_center()
                         .child(axis_labels)
-                        .child(c.plot(f, enabled, cx)),
+                        .child(c.plot(f, enabled, inspect, cx)),
                 )
                 .child(curve_hint)
                 .child(controls),
@@ -617,9 +624,16 @@ impl Session {
         Some(regular)
     }
 
-    fn plot(&self, frame: &Frame, enabled: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
+    fn plot(
+        &self,
+        frame: &Frame,
+        enabled: bool,
+        inspect: bool,
+        cx: &mut Context<StudioApp>,
+    ) -> impl IntoElement {
         let duration = self.duration;
         let bounds = self.ruler.clone();
+        let changes = self.graph_changes();
         let frame = frame.clone();
         let cues = self.cues.clone();
         let selected_cue = self.current_cue();
@@ -659,7 +673,7 @@ impl Session {
                         }
                         for (axis, (_, color)) in AXES.into_iter().enumerate() {
                             let top = RULER + ROW * axis as f32;
-                            let y = channel_y(&frame, axis);
+                            let y = channel_y(&frame, axis, &changes);
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
                             let mut path = PathBuilder::stroke(px(1.5));
                             path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
@@ -678,9 +692,29 @@ impl Session {
                             if let Ok(path) = path.build() {
                                 w.paint_path(path, rgb(color));
                             }
+                            // Rings mark script points and crosses mark saved Unity
+                            // points. Never infer a Unity tangent between samples.
+                            for m in &changes {
+                                let sx = x(m.script.t);
+                                let sy = y(m.script.offset[axis]);
+                                for side in [-5., 4.] {
+                                    w.paint_quad(rect(sx + side, sy - 5., 1., 10., MUTED));
+                                    w.paint_quad(rect(sx - 5., sy + side, 10., 1., MUTED));
+                                }
+                                let ux = x(m.unity.t);
+                                let uy = y(m.unity.offset[axis]);
+                                w.paint_quad(rect(ux - 5.5, uy - 0.75, 11., 1.5, LILAC));
+                                w.paint_quad(rect(ux - 0.75, uy - 5.5, 1.5, 11., LILAC));
+                            }
                             for (i, k) in frame.keys.iter().enumerate() {
                                 let hot = i == frame.selected;
-                                let r = if hot { 4. } else { 2.5 };
+                                let r = if hot && changes.is_empty() {
+                                    4.
+                                } else if hot {
+                                    3.25
+                                } else {
+                                    2.5
+                                };
                                 w.paint_quad(rect(
                                     x(k.t) - r,
                                     y(k.offset[axis]) - r,
@@ -688,6 +722,19 @@ impl Session {
                                     r * 2.,
                                     if hot { TEXT } else { color },
                                 ));
+                                if changes
+                                    .binary_search_by_key(&i, |m| m.index)
+                                    .is_ok_and(|pos| changes[pos].skipped)
+                                {
+                                    let radius = r - 1.25;
+                                    w.paint_quad(rect(
+                                        x(k.t) - radius,
+                                        y(k.offset[axis]) - radius,
+                                        radius * 2.,
+                                        radius * 2.,
+                                        0x121925,
+                                    ));
+                                }
                             }
                         }
                         if enabled {
@@ -707,7 +754,7 @@ impl Session {
                 .absolute()
                 .size_full(),
             )
-            .when(enabled, |d| {
+            .when(enabled || inspect, |d| {
                 d.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
@@ -719,11 +766,17 @@ impl Session {
                             return;
                         };
                         let Some(b) = c.ruler.get() else { return };
-                        let Some(action) = c.ruler_action(
-                            (ev.position.x - b.origin.x).into(),
-                            (ev.position.y - b.origin.y).into(),
-                            b.size.width.into(),
-                        ) else {
+                        let x = (ev.position.x - b.origin.x).into();
+                        let y = (ev.position.y - b.origin.y).into();
+                        let width = b.size.width.into();
+                        if inspect {
+                            if let Some(index) = c.review_hit(x, y, width) {
+                                cx.stop_propagation();
+                                s.timeline_read_click(&revision, Act::CameraInspect(index), w, cx);
+                            }
+                            return;
+                        }
+                        let Some(action) = c.ruler_action(x, y, width) else {
                             return;
                         };
                         w.focus(&s.focus, cx);
