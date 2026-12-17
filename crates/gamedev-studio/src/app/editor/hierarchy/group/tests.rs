@@ -176,3 +176,34 @@ fn mixed_values_are_per_axis_and_missing_lights_never_look_equal() {
     s["selectionGroup"]["members"][1]["light"] = Value::Null;
     assert_eq!(number(members(&s), "light", None), "Mixed");
 }
+
+#[test]
+fn scene_qualifier_cannot_promote_a_matched_ancestor_into_a_child_hit() {
+    let mut t = Hierarchy::default();
+    let objects = [
+        ("Pier", "pier", 0),
+        ("Pier Lantern", "first", 1),
+        ("Cap", "cap", 2),
+        ("Frame", "frame", 2),
+        ("Post", "post", 1),
+        ("Pier Lantern", "second", 1),
+        ("Cap", "cap-two", 2),
+    ];
+    let rows = objects.into_iter().map(|(name,id,depth)|
+        json!({"name":name,"id":id,"depth":depth,"scene":"Assets/North Pier.unity"})
+    ).collect::<Vec<_>>();
+    t.rebuild(&rows, false);
+    for query in ["Pier Lantern", "Lantern PIER", "North Lantern"] {
+        let visible = t.visible(query);
+        assert_eq!(visible, vec![1, 5]);
+        let mut s = state();
+        s["selection"]["id"] = json!("second");
+        let request = Ticket::new(&s, query, &visible)
+            .request(&s, &t, "first", false, true)
+            .unwrap();
+        assert_eq!(request["ids"], json!(["second", "first"]));
+    }
+    assert_eq!(t.visible("North Pier"), (0..7).collect::<Vec<_>>());
+    assert_eq!(t.visible("Pier Lantern Cap"), vec![2, 6]);
+    assert_eq!(t.visible("North Lantern Frame"), vec![3]);
+}

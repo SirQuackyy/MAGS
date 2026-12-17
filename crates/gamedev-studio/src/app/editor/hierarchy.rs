@@ -23,6 +23,7 @@ struct Node {
 
 struct Scene {
     path: String,
+    search: String,
     count: usize,
     ambiguous: bool,
 }
@@ -99,6 +100,7 @@ impl Hierarchy {
                 ancestors.clear();
                 self.scenes.push(Scene {
                     path: scene.into(),
+                    search: scene.to_lowercase(),
                     count: 0,
                     ambiguous: false,
                 });
@@ -138,7 +140,7 @@ impl Hierarchy {
                 parent,
                 depth: ancestors.len(),
                 search: path.to_lowercase(),
-                direct: format!("{label} {scene}").to_lowercase(),
+                direct: label.to_lowercase(),
                 path,
                 label,
                 group,
@@ -175,10 +177,14 @@ impl Hierarchy {
         let mut list = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
             if !words.is_empty() {
-                if words
-                    .iter()
-                    .all(|word| node.search.contains(word) || node.direct.contains(word))
-                    && words.iter().any(|word| node.direct.contains(word))
+                // A scene qualifier does not make an ancestor match a direct
+                // object hit. In North Pier, "Pier Lantern" must not include
+                // every Cap and Frame under the lanterns. A scene-only query
+                // still lists all of that scene's rows.
+                let scene = &self.scenes[node.group].search;
+                if words.iter().all(|word| scene.contains(word))
+                    || (words.iter().any(|word| node.direct.contains(word))
+                        && words.iter().all(|word| node.search.contains(word) || scene.contains(word)))
                 {
                     list.push(i)
                 }
