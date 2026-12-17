@@ -9,6 +9,7 @@ mod follow;
 mod handles;
 pub(super) mod foreground;
 mod fly_guards;
+mod game_chords;
 pub(super) mod snap_guards;
 #[cfg(target_os = "macos")]
 mod open_editor;
@@ -366,6 +367,11 @@ impl StudioApp {
             }
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
             let frames=play && frame_review::enabled();
+            let chords=play && std::env::var_os("MAGS_GAME_CHORDS").is_some();
+            if chords && (!frames || std::env::var_os("MAGS_GAME_CHORDS") != std::env::var_os("MAGS_PLAYTEST_FRAMES")) {
+                println!("MAGS_INPUT_GUARD Game chord owner");
+                cx.update(|app|app.quit());return;
+            }
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
@@ -579,6 +585,12 @@ impl StudioApp {
                 }
                 let prompt=this.update(cx, |app,_| if lower {app.editor.search.field.clone().unwrap_or_else(||app.prompt.clone())} else if routes {app.palette_input.clone()} else if hierarchy {app.editor.tree.search.clone().unwrap_or_else(||app.prompt.clone())} else {app.prompt.clone()}).unwrap();
                 let handle=cx.update(|app|app.windows()[0]);
+                if chords && step == "down" && !cx.update_window(handle,|_,w,cx| {
+                    game_chords::check(&this,w,cx)
+                }).unwrap_or(false) {
+                    println!("MAGS_INPUT_GUARD Game chord capture changed");
+                    cx.update(|app|app.quit());break
+                }
                 cx.update_window(handle,|_,w,cx|{
                     if native_menu {
                         println!("MAGS_ACTIVE {step} {}",w.is_window_active());
