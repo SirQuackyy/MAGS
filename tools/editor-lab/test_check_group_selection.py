@@ -61,6 +61,31 @@ class GroupReplayTests(unittest.TestCase):
         self.assertEqual(len(steps), 7)
         verify_reads(before, steps, compare, after)
 
+    def test_opt_in_paint_requires_exact_light_keys_and_stored_values(self):
+        before, compare, after, log = fixture()
+        with self.assertRaises(ValueError):
+            verify_trace(log, before, 1800, True)
+        color = [1, .6, .2, 1]
+        for i, m in enumerate(compare["selectionGroup"]["members"]):
+            key = "light-" + str(i)
+            m.update(lightKey=key, lightStamp="snapshot",
+                     lightInfo=dict(key=key, type="Point", version=1, range=10, rgba=color))
+        def update(line):
+            if not line.startswith("MAGS_GROUP_STATE "):
+                return line
+            state = json.loads(line.split(" ", 1)[1])
+            if state["group"]:
+                state["group"] = compare["selectionGroup"]
+                state["lightComparison"] = dict(kind="Point", range="10", color=color, painted=True)
+            return "MAGS_GROUP_STATE " + json.dumps(state)
+        log = "\n".join(map(update, log.splitlines()))
+        steps, _ = verify_trace(log, before, 1800, True)
+        verify_reads(before, steps, compare, after)
+        for old, new in [('"painted": true', '"painted": false'), ('"range": 10', '"range": 2'),
+                         ('"key": "light-1"', '"key": "light-0"'), ('0.6, 0.2', '0.6001, 0.2')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_trace(log.replace(old, new), before, 1800, True)
+
     def test_any_missing_duplicated_or_mutating_event_is_rejected(self):
         before, _, _, log = fixture()
         items = log.splitlines()

@@ -226,6 +226,46 @@ public sealed class PreviewGroupLightTests
     }
 
     [Test]
+    public void SameNameLightDetailsStayOnTheirComponentsAndInvalidateAnEarlierReview()
+    {
+        JToken Read(JObject state,Light light)
+        {
+            var row=state["selectionGroup"]["members"].Single(m=>(string)m["id"]==Id(light.gameObject));
+            var info=row["lightInfo"];
+            Assert.AreEqual(1,(int)info["version"]);
+            Assert.AreEqual((string)row["lightKey"],(string)info["key"]);
+            Assert.AreEqual(light.type.ToString(),(string)info["type"]);
+            Assert.AreEqual(light.range,(float)info["range"]);
+            var c=light.color;
+            CollectionAssert.AreEqual(new[]{c.r,c.g,c.b,c.a},info["rgba"].Values<float>().ToArray());
+            return info;
+        }
+        var before=State();
+        var left=Read(before,a);
+        var right=Read(before,b);
+        Assert.AreNotEqual((string)left["key"],(string)right["key"]);
+        Assert.AreEqual(beforeReview,scene.isDirty);
+        Undo.IncrementCurrentGroup();
+        Undo.RecordObject(b,"Fixture mixed Light values");
+        b.color=new Color(.25f,.75f,.125f,1f);
+        b.range+=2.5f;
+        PrefabUtility.RecordPrefabInstancePropertyModifications(b);
+        Undo.FlushUndoRecordObjects();
+        Undo.IncrementCurrentGroup();
+        var mixed=State();
+        Assert.Greater((long)mixed["revision"],(long)before["revision"]);
+        Assert.IsTrue(JToken.DeepEquals(left,Read(mixed,a)));
+        Assert.IsFalse(JToken.DeepEquals(right,Read(mixed,b)));
+        Reject(armed);
+        Assert.IsTrue(a.enabled && b.enabled);
+        Undo.PerformUndo();
+        var restored=State();
+        Assert.IsTrue(JToken.DeepEquals(left,Read(restored,a)));
+        Assert.IsTrue(JToken.DeepEquals(right,Read(restored,b)));
+        CollectionAssert.AreEquivalent(new Object[]{first,second},Selection.objects);
+    }
+
+    [Test]
     public void OneUndoRestoresBothPrefabLightsAndTheirInheritedValues()
     {
         Assert.IsFalse(Overridden(a) || Overridden(b));

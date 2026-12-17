@@ -43,7 +43,29 @@ def check_member(row, expected, parent, sign):
          "Wrong saved twin or changed transform, light, hierarchy or prefab")
 
 
-def verify_trace(log, before, hold):
+def light_comparison(step, required):
+    """Require a real comparison paint for the new opt-in proof. Keep legacy traces readable."""
+    info = step.get("lightComparison")
+    members = step["group"]["members"]
+    if not required and info is None and all("lightInfo" not in m for m in members):
+        return False
+    need(isinstance(info, dict) and info.get("kind") == "Point" and info.get("range") == "10"
+         and (step["step"] != "range" or info.get("painted") is True),
+         "Point Light comparison was missing, stale or not painted")
+    keys = set()
+    for row in members:
+        value, key = row.get("lightInfo"), row.get("lightKey")
+        need(isinstance(key, str) and key and key not in keys and row.get("lightStamp")
+             and isinstance(value, dict) and value.get("version") == 1 and value.get("key") == key
+             and value.get("type") == "Point" and near(value.get("range"), 10)
+             and isinstance(value.get("rgba"), list) and len(value["rgba"]) == 4
+             and all(near(a, b) for a, b in zip(value["rgba"], [1, .6, .2, 1]))
+             and info.get("color") == value["rgba"], "Light member, range or color changed")
+        keys.add(key)
+    return True
+
+
+def verify_trace(log, before, hold, require_light_comparison=False):
     first, second, parent = twins(before)
     steps, events, timings = [], [], []
     for line in log.splitlines():
@@ -90,16 +112,17 @@ def verify_trace(log, before, hold):
                  "Range included hidden descendants or different objects")
             check_member(rows[first], first, parent, 1)
             check_member(rows[second], second, parent, -1)
+            light_comparison(s, require_light_comparison)
             groups.append(rows)
         else:
             need(s["group"] is None and s["summary"] is False and s["light"] is None
-                 and s["position"] is None, "Stale selection comparison")
+                 and s["position"] is None and s.get("lightComparison") is None, "Stale selection comparison")
             check_member(s["selection"], second, parent, -1)
             need(s["selection"] == steps[0]["selection"], "Single-object state changed")
     need(groups[0] == groups[1], "Member metadata changed after toggling the first sibling")
     for row in groups[0].values():
         if row["id"] == second:
-            need({k: v for k, v in row.items() if k not in ("activeSelf", "lightEnabled", "lightStamp", "lightKey", "lightIssue")} == steps[0]["selection"],
+            need({k: v for k, v in row.items() if k not in ("activeSelf", "lightEnabled", "lightStamp", "lightKey", "lightIssue", "lightInfo")} == steps[0]["selection"],
                  "Group and single-object values disagree")
     return steps, timings
 
@@ -205,7 +228,7 @@ def run(args, light_edit=None):
         trace = (out / "input.log").read_text()
         if light_edit is not None:
             trace, extra = light_edit.check(root, trace, before, args.hold_ms)
-        steps, times = verify_trace(trace, before, args.hold_ms)
+        steps, times = verify_trace(trace, before, args.hold_ms, getattr(args, "require_light_comparison", False))
         verify_reads(before, steps, compare, after)
     finally:
         final = fingerprint(root)
@@ -214,6 +237,8 @@ def run(args, light_edit=None):
     result = dict(verified="live local", clicks=5, nativeStates=len(steps), receiptsMs=times,
                   filteredRange=True, toggles=["Ctrl", "Cmd"], exactTwin=2, mixed=["X", "Z"],
                   independentStatus=True, edits=0, saved=False, dirty=False, sourceUnchanged=True)
+    if steps[3].get("lightComparison") is not None:
+        result["lightComparison"] = steps[3]["lightComparison"]
     result.update(extra)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
@@ -226,4 +251,6 @@ if __name__ == "__main__":
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--hold-ms", type=int, default=1800, help="Allow an independent group status read")
+    parser.add_argument("--require-light-comparison", action="store_true",
+                        help="Require the stored RGBA, Point type and range on both exact prefab instances")
     run(parser.parse_args())

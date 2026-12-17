@@ -3,6 +3,7 @@
 use super::*;
 use gpui::InteractiveElement;
 
+mod light_values;
 mod lights;
 pub(super) use lights::Review;
 #[cfg(debug_assertions)]
@@ -293,14 +294,24 @@ impl StudioApp {
             }
             body = body.child(line);
         }
-        if rows.iter().any(|r| r["light"].is_number()) {
-            body = body
-                .child(
+        let comparison = light_values::read(rows);
+        let count = rows.iter().filter(|r| r["light"].is_number()).count();
+        if count > 0 {
+            if count < rows.len() {
+                body = body.child(label(format!("Light on {count} of {} objects", rows.len())));
+            } else {
+                body = body.child(
                     row()
-                        .child(label("Light intensity"))
+                        .child(label("Stored intensity"))
                         .child(number(rows, "light", None)),
-                )
-                .child(lights::panel(e, cx));
+                );
+                if let Some(values) = &comparison {
+                    body = body.child(values.panel(e));
+                } else if rows.iter().all(|m| m["lightIssue"].is_null()) {
+                    body = body.child(label("Refresh or update AgentBridge to compare Light details."));
+                }
+            }
+            body = body.child(lights::panel(e, cx));
         }
         for (field, name, yes, no) in [
             ("activeSelf", "Active", "Yes", "No"),
@@ -334,6 +345,11 @@ impl StudioApp {
                 && !id.is_empty()
                 && e.tree_revision == e.state["treeRevision"]
                 && e.tree.index(&id).is_some();
+            let sample = comparison.as_ref().map(|v| &v.samples[i]);
+            let hint = match sample {
+                Some(value) => format!("{}  ·  {}", label_text, value.help()),
+                None => label_text.clone(),
+            };
             let item = row()
                 .id(("group-member", i))
                 .map(|button| measured_member(e, &id, true, button))
@@ -341,9 +357,13 @@ impl StudioApp {
                 .px_1()
                 .rounded_sm()
                 .bg(rgb(0x202831))
-                .tooltip(crate::app::perf::tip(label_text.clone()))
+                .tooltip(crate::app::perf::tip(hint))
                 .child(if primary(state) == id { "◆" } else { "◇" })
-                .child(div().min_w_0().truncate().child(label_text))
+                .child(div().flex_1().min_w_0().truncate().child(label_text))
+                .when_some(sample, |d, value| d.child(value.badge()))
+                .when(count > 0 && count < rows.len(), |d| {
+                    d.child(label(if m["light"].is_number() { "Light" } else { "No Light" }))
+                })
                 .when(enabled, |d| {
                     d.cursor_pointer()
                         .hover(|d| d.bg(rgb(0x354d74)))
