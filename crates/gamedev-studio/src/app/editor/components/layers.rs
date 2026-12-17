@@ -1,7 +1,9 @@
 //! Project layer masks are signed int32 on Unity's wire. Keep every bit,
 //! including unnamed slots. A visible name is never an identity or a write.
 use super::*;
+mod collision;
 mod picker;
+pub(super) use collision::matches as matching_pair;
 pub(super) use picker::picker;
 
 pub(super) const KIND: &str = "LayerMask";
@@ -28,7 +30,7 @@ fn table(row: &Value) -> Option<&[Value]> {
 
 pub(super) fn current(row: &Value) -> Option<i32> {
     let path = row["path"].as_str()?;
-    if row["layerMaskEdit"].as_u64() != Some(1)
+    if !matches!(row["layerMaskEdit"].as_u64(), Some(1 | 2))
         || row["kind"] != "summary"
         || row["value"] != KIND
         || row["editable"] != false
@@ -46,6 +48,11 @@ pub(super) fn current(row: &Value) -> Option<i32> {
         return None;
     };
     let mask = signed(value)?;
+    match row["layerMaskEdit"].as_u64()? {
+        1 if row.get("physicsOverride").is_none() => (),
+        2 if collision::read(row, mask).is_some() => (),
+        _ => return None,
+    }
     let names = table(row)?;
     if !matches!(mask, 0 | -1) {
         // The old-peer preview and the new edit table must describe the same
@@ -125,10 +132,12 @@ pub(super) fn draft(key: &str, row: &Value) -> Option<Value> {
     if key.is_empty() {
         return None;
     }
-    Some(
-        json!({"key":key,"op":"edit","kind":KIND,"label":row["label"],"path":row["path"],
-        "value":input(mask),"previousMask":mask,"layerTable":row["layerTable"]}),
-    )
+    let mut d = json!({"key":key,"op":"edit","kind":KIND,"label":row["label"],"path":row["path"],
+        "value":input(mask),"previousMask":mask,"layerTable":row["layerTable"]});
+    if let Some(review) = row.get("physicsOverride") {
+        d["physicsOverride"] = review.clone();
+    }
+    Some(d)
 }
 
 pub(super) fn valid_set(row: &Value, q: &Value) -> bool {
@@ -136,6 +145,9 @@ pub(super) fn valid_set(row: &Value, q: &Value) -> bool {
         q["kind"] == KIND
             && q["path"] == row["path"]
             && q["layerTable"] == row["layerTable"]
+            && q.get("physicsOverride") == row.get("physicsOverride")
+            && (row.get("physicsOverride").is_none()
+                || (q["op"] == "set" && q.as_object().is_some_and(|o| o.len() == 8)))
             && signed(&q["previousMask"]) == Some(before)
             && signed(&q["value"]).is_some_and(|after| after != before)
     })
@@ -158,6 +170,8 @@ pub(super) fn finish(panel: &Value, command: &Value, text: &str) -> Result<Value
     let row = rows.next().ok_or_else(stale)?;
     let original = draft(key, row).ok_or_else(stale)?;
     if rows.next().is_some()
+        || !matching_pair(panel, row)
+        || command.get("physicsOverride") != original.get("physicsOverride")
         || ["op", "kind", "value", "previousMask", "layerTable"]
             .iter()
             .any(|k| command[*k] != original[*k])
@@ -169,10 +183,12 @@ pub(super) fn finish(panel: &Value, command: &Value, text: &str) -> Result<Value
         command["previousMask"] != value,
         "Choose a different layer mask or cancel."
     );
-    Ok(
-        json!({"op":"set","kind":KIND,"key":key,"path":row["path"],"value":value,
-        "previousMask":row["displayValues"][0],"layerTable":row["layerTable"]}),
-    )
+    let mut result = json!({"op":"set","kind":KIND,"key":key,"path":row["path"],"value":value,
+        "previousMask":row["displayValues"][0],"layerTable":row["layerTable"]});
+    if let Some(review) = row.get("physicsOverride") {
+        result["physicsOverride"] = review.clone();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -253,21 +269,17 @@ mod tests {
         let mut malformed = set.clone();
         malformed["value"] = json!(true);
         assert!(!valid_set(&row, &malformed));
-        assert!(
-            finish(
-                &json!({"detail":{"key":"camera","properties":[row,row]}}),
-                &modal,
-                "None"
-            )
-            .is_err()
-        );
-        assert!(
-            finish(
-                &json!({"detail":{"key":"camera","nested":{},"properties":[row]}}),
-                &modal,
-                "None"
-            )
-            .is_err()
-        );
+        assert!(finish(
+            &json!({"detail":{"key":"camera","properties":[row,row]}}),
+            &modal,
+            "None"
+        )
+        .is_err());
+        assert!(finish(
+            &json!({"detail":{"key":"camera","nested":{},"properties":[row]}}),
+            &modal,
+            "None"
+        )
+        .is_err());
     }
 }

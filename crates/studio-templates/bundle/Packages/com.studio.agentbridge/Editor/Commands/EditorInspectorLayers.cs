@@ -100,12 +100,58 @@ namespace Studio.AgentBridge
             throw new CliException("Rendering layers or unnamed bits changed. Refresh the component.");
         }
 
+        const string IncludePath="m_IncludeLayers", ExcludePath="m_ExcludeLayers";
+        const string PriorityPath="m_LayerOverridePriority";
+
+        static bool PhysicsField(SerializedObject so,string path) =>
+            so.targetObject is BoxCollider && (path==IncludePath || path==ExcludePath);
+
+        // These fields are visible together on the supported BoxCollider.
+        // The two masks can be equal. Both the side and the sibling values
+        // therefore belong to the review, even if the requested value is 0.
+        static JObject PhysicsPair(SerializedObject so,string path)
+        {
+            if (!PhysicsField(so,path) || so.isEditingMultipleObjects ||
+                !EditorInspector.Visible(so,IncludePath) || !EditorInspector.Visible(so,ExcludePath) ||
+                !EditorInspector.Visible(so,PriorityPath)) return null;
+            using var include=so.FindProperty(IncludePath);
+            using var exclude=so.FindProperty(ExcludePath);
+            using var priority=so.FindProperty(PriorityPath);
+            bool Mask(SerializedProperty p) => p!=null && p.depth==0 && p.editable &&
+                !p.hasMultipleDifferentValues && p.propertyType==SerializedPropertyType.LayerMask;
+            if (!Mask(include) || !Mask(exclude) || priority==null || priority.depth!=0 ||
+                priority.propertyType!=SerializedPropertyType.Integer ||
+                priority.numericType!=SerializedPropertyNumericType.Int32 || priority.hasMultipleDifferentValues)
+                return null;
+            return new JObject { ["version"]=1, ["path"]=path, ["include"]=include.intValue,
+                ["exclude"]=exclude.intValue, ["priority"]=priority.intValue };
+        }
+
+        internal static void CheckPhysics(SerializedObject so,JObject args,bool applied)
+        {
+            string path=(string)args["path"];
+            if (!PhysicsField(so,path))
+            {
+                if (args["physicsOverride"]!=null)
+                    throw new CliException("The field is not a Box Collider layer override.");
+                return;
+            }
+            var current=PhysicsPair(so,path);
+            if (current==null || !(args["physicsOverride"] is JObject reviewed))
+                throw new CliException("Refresh to review both collider layer masks and priority.");
+            var expected=(JObject)reviewed.DeepClone();
+            if (applied) expected[path==IncludePath ? "include" : "exclude"]=args["value"].DeepClone();
+            if (!JToken.DeepEquals(current,expected))
+                throw new CliException("Collider layers or priority changed. Refresh the collider.");
+        }
+
         static bool Supported(SerializedProperty p)
         {
             if (p.propertyType!=SerializedPropertyType.LayerMask || p.depth!=0 ||
                 !p.editable || p.hasMultipleDifferentValues || p.serializedObject.isEditingMultipleObjects)
                 return false;
             var owner=p.serializedObject.targetObject;
+            if (PhysicsField(p.serializedObject,p.propertyPath)) return true;
             if (owner is Camera || owner is Light) return p.propertyPath=="m_CullingMask";
             if (!(owner is MonoBehaviour)) return false;
             var field=EditorInspectorEdit.ScriptField(p);
@@ -135,7 +181,15 @@ namespace Studio.AgentBridge
             if (!Supported(p)) return;
             var names=Table();
             if (names==null) return;
-            row["layerMaskEdit"]=1;
+            if (PhysicsField(p.serializedObject,p.propertyPath))
+            {
+                var pair=PhysicsPair(p.serializedObject,p.propertyPath);
+                if (pair==null) return;
+                // A previous desktop knows only v1 and must stay read-only.
+                row["layerMaskEdit"]=2;
+                row["physicsOverride"]=pair;
+            }
+            else row["layerMaskEdit"]=1;
             row["layerTable"]=names;
         }
 
@@ -152,6 +206,7 @@ namespace Studio.AgentBridge
                 args["propertyPage"]?.Type!=JTokenType.Integer || p.intValue!=previous)
                 throw new CliException("Layer mask changed. Refresh the component.");
             CheckTable(args);
+            CheckPhysics(p.serializedObject,args,false);
             p.intValue=value;
             if (p.intValue!=value) throw new CliException("Unity could not preserve all layer bits.");
         }

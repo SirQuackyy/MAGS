@@ -355,9 +355,10 @@ impl Components {
                             } else if q["kind"] == layers::KIND
                                 || q.get("layerTable").is_some()
                                 || q.get("previousMask").is_some()
+                                || q.get("physicsOverride").is_some()
                                 || (v["kind"] == "summary" && v["value"] == layers::KIND)
                             {
-                                layers::valid_set(v, &q)
+                                layers::valid_set(v, &q) && layers::matching_pair(&self.data,v)
                                     && self.data["page"].is_u64()
                                     && detail["page"].is_u64()
                             } else if v["kind"] == "enum" {

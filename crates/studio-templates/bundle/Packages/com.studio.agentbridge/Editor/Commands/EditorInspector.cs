@@ -415,7 +415,8 @@ namespace Studio.AgentBridge
             (bool?)row["editable"] == true ? (string)row["kind"] :
                 (int?)row["renderingMaskEdit"] == 1 ? "RenderingLayerMask" :
                 row["flagEdit"] != null ? "ScriptFlags" :
-                (int?)row["layerMaskEdit"] == 1 ? "LayerMask" :
+                ((int?)row["layerMaskEdit"] == 1 ||
+                    ((int?)row["layerMaskEdit"] == 2 && row["physicsOverride"] is JObject)) ? "LayerMask" :
                 (string)row["coordinateEdit"] ?? (string)row["numberEdit"];
         internal static JToken EditValue(JObject row) =>
             row["renderingMaskPreview"]?["mask"] ?? row["flagEdit"]?["bits"] ?? row["displayValues"] ?? row["value"];

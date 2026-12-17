@@ -585,6 +585,8 @@ namespace Studio.AgentBridge
             if (!rendering && (args["renderingReview"]!=null || (string)args["kind"]=="RenderingLayerMask"))
                 throw new CliException("This field has no rendering layer mask. Refresh the component.");
             bool mask=kind=="LayerMask";
+            if (!mask && args["physicsOverride"]!=null)
+                throw new CliException("The field is not a physics mask. Refresh the component.");
             bool flags=kind=="ScriptFlags";
             if (!flags && (args["flagEdit"]!=null || (string)args["kind"]=="ScriptFlags"))
                 throw new CliException("The field is not a supported script flag set. Refresh Inspector.");
@@ -632,6 +634,7 @@ namespace Studio.AgentBridge
                 if (mask) EditorInspectorLayers.CheckTable(args);
                 if (rendering) EditorInspectorLayers.ReviewedRendering(info,args);
                 using var current=new SerializedObject(c);
+                if (mask) EditorInspectorLayers.CheckPhysics(current,args,true);
                 using var check=current.FindProperty(path);
                 if (check==null || !SameValue(expected,EditorInspector.EditValue(EditorInspector.Property(check))))
                     throw new CliException("Unity changed the requested value. Check the field constraints.");
@@ -645,7 +648,15 @@ namespace Studio.AgentBridge
             },Readback,()=>
             {
                 guard();
-                if (mask) EditorInspectorLayers.CheckTable(args);
+                if (mask)
+                {
+                    EditorInspectorLayers.CheckTable(args);
+                    if (args["physicsOverride"]!=null)
+                    {
+                        using var live=new SerializedObject(c);
+                        EditorInspectorLayers.CheckPhysics(live,args,false);
+                    }
+                }
                 if (rendering) EditorInspectorLayers.ReviewedRendering(info,args);
                 if (flags && ReviewedFlags(info,args)!=(int)expected)
                     throw new CliException("Flag review changed. Reopen this field.");

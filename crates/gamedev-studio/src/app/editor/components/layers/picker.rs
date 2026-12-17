@@ -33,6 +33,7 @@ pub(in crate::app::editor::components) fn picker(
     } else {
         return None;
     };
+    let pair = collision::read(command, before as i32);
     let mut controls = shell::row().child(div().flex_1().min_w_0().truncate().text_xs().child(
         staged.map_or_else(
             || {
@@ -85,6 +86,7 @@ pub(in crate::app::editor::components) fn picker(
         let on = staged.map(|mask| mask & (1u32 << bit) != 0);
         let field = draft.input.clone();
         let was_on = before & (1u32 << bit) != 0;
+        let on_other = pair.filter(|p| p.other() & (1u32 << bit) != 0);
         let entry = shell::row()
             .id(("component-layer-option", bit))
             .flex_none()
@@ -109,6 +111,13 @@ pub(in crate::app::editor::components) fn picker(
             }))
             .child(shell::label(format!("#{bit}")).w(px(32.)))
             .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+            .when_some(on_other, |d, p| {
+                let overlap = on == Some(true);
+                d.child(
+                    shell::label(if overlap { "Both" } else { p.side(false) })
+                        .text_color(rgb(if overlap { WARN } else { MUTED })),
+                )
+            })
             .when(on.is_some_and(|now| now != was_on), |d| {
                 d.child(shell::label(if was_on { "Remove" } else { "Add" }).text_color(rgb(ACCENT)))
             });
@@ -150,6 +159,30 @@ pub(in crate::app::editor::components) fn picker(
             .flex()
             .flex_col()
             .gap_1()
+            .when_some(pair, |panel, p| {
+                let other = p.other();
+                let overlap = staged.map(|bits| p.overlap(bits)).unwrap_or(0);
+                panel
+                    .child(shell::label(format!(
+                        "Physics · {} · Priority {}",
+                        p.side(true),
+                        p.priority
+                    )))
+                    .child(
+                        shell::label(format!("{} unchanged · 0x{other:08X}", p.side(false)))
+                            .text_xs(),
+                    )
+                    .when(overlap != 0, |d| {
+                        d.child(
+                            shell::label(format!(
+                                "Both masks · {} overlapping · 0x{overlap:08X}",
+                                overlap.count_ones()
+                            ))
+                            .text_color(rgb(WARN))
+                            .text_xs(),
+                        )
+                    })
+            })
             .child(controls)
             .when(keep != 0, |panel| {
                 panel.child(

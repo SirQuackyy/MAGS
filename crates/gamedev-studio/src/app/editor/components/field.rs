@@ -572,6 +572,8 @@ impl StudioApp {
                 Some("color") => "R, G, B, A floats · #RRGGBB · #RRGGBBAA",
                 Some(render_mask::KIND) => "Rendering layers · Only named slots change",
                 Some(flags::KIND) => "Toggle named flags or enter bit numbers · Enter applies",
+                Some(layers::KIND) if draft.command.get("physicsOverride").is_some() =>
+                    "Changes only this override. Physics settings still apply.",
                 Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
                 Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
                 _ => "Enter applies the edit · Esc cancels",
