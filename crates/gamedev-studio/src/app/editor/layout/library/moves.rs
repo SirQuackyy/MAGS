@@ -1,6 +1,7 @@
 //! Window-scoped navigation inside Manage layouts. Each entry describes its
 //! destination, so a stale event can never toggle a panel a second time.
 use super::*;
+mod assets;
 use gpui::FocusHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,6 +13,7 @@ pub(super) enum Move {
     KeepTab(Tab, bool),
     TabPosition(Tab, usize),
     Stack(bool),
+    WideAssets(bool),
     DockAll,
     Undo,
 }
@@ -58,6 +60,9 @@ impl Move {
                     .enumerate()
                     .filter_map(|(i, other)| (other != tab).then_some(Self::TabPosition(tab, i))),
             );
+        }
+        if layouts.can_span_assets(tab) {
+            moves.push(Self::WideAssets(!layouts.wide_assets));
         }
         for group in [Group::ScenePreview, Group::GamePreview] {
             moves.push(Self::Window(
@@ -140,6 +145,8 @@ impl Move {
             ),
             Self::Stack(true) => ("Hierarchy + Tools", "Show both · 580 px or taller"),
             Self::Stack(false) => ("Hierarchy + Tools", "Use tabs"),
+            Self::WideAssets(true) => ("Project and Console", "Full width below all panels"),
+            Self::WideAssets(false) => ("Project and Console", "Below Scene only"),
             Self::DockAll => ("Dock all windows", "Main window"),
             Self::Undo => ("Undo layout change", "Previous arrangement"),
         }
@@ -163,6 +170,11 @@ impl Move {
                 next.tools[i].leading = matches!(self, Self::LeadingTool(_));
             }
             Self::Stack(on) => next.stacked[i] = on,
+            Self::WideAssets(on) => {
+                if prefs.can_span_assets(Tab::Home) {
+                    next.wide_assets = on;
+                }
+            }
             Self::DockAll => {
                 next.windows[i] = Default::default();
                 next.previews[i] = Default::default();
@@ -301,7 +313,10 @@ impl Menu {
         let swapped = after.swapped[slot];
         let mut panels = vec![];
         let mut center = tile("Scene", false);
-        if hidden[Group::Assets as usize].is_none() {
+        let wide = after.active == Mode::Studio
+            && after.wide_assets
+            && hidden[Group::Assets as usize].is_none();
+        if hidden[Group::Assets as usize].is_none() && !wide {
             center = div()
                 .flex_1()
                 .flex()
@@ -310,7 +325,10 @@ impl Menu {
                 .child(center)
                 .child(tile(
                     "Project",
-                    matches!(target, Move::Window(Group::Assets, false)),
+                    matches!(
+                        target,
+                        Move::Window(Group::Assets, false) | Move::WideAssets(false)
+                    ),
                 ));
         }
         if hidden[0].is_none() {
@@ -333,7 +351,20 @@ impl Menu {
         if swapped {
             panels.reverse();
         }
-        diagram = diagram.children(panels);
+        diagram = if wide {
+            diagram.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(shell::row().flex_1().items_stretch().children(panels))
+                    .child(tile("Project and Console", true)),
+            )
+        } else {
+            diagram.children(panels)
+        };
         let floating = hidden
             .iter()
             .chain(after.previews[slot].iter())

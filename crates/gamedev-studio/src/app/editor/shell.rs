@@ -363,7 +363,7 @@ impl StudioApp {
             && rail > 0.
             && self.editor.both_available(self.tab, height);
         let stacked = if main {
-            self.editor.rail_setup(both_available, w, &pane_focus, cx)
+            self.editor.rail_setup(both_available, self.tab, w, &pane_focus, cx)
         } else {
             None
         };
@@ -1572,6 +1572,7 @@ impl StudioApp {
                 cx,
             )
         };
+        let span = e.asset_row_height(self.tab, height);
         let lower = col()
             .child(
                 strip()
@@ -1639,6 +1640,9 @@ impl StudioApp {
                         #[cfg(debug_assertions)]
                         let disabled = playtest::qa::replay::measure("qa-disabled", disabled, cx);
                         d.child(disabled)
+                    })
+                    .when(main && (span.is_some() || scene_width >= 540.), |d| {
+                        d.children(e.asset_span_control(self.tab, cx))
                     })
                     .child(control(
                         cx,
@@ -1928,8 +1932,8 @@ impl StudioApp {
                 }))
                 .flex_none()
                 .child(inspection)
-                .child(agent.h(px((height * 0.34).max(150.))).flex_none());
-            let center = col()
+                .child(agent.h(px((e.rail_height(self.tab, height) * 0.34).max(150.))).flex_none());
+            let mut center = col()
                 .flex_1()
                 .children(bar)
                 .when(self.tab == Tab::Home, |d| {
@@ -1938,18 +1942,18 @@ impl StudioApp {
                             .child(views)
                             .child(row().h(px(23.)).px_2().child(label(single)))
                     })
-                    .when(!solo_view && !e.detached(Group::Assets), |d| {
-                        d.child(divider(cx, 1)).child(
-                            lower
-                                .h(px(if solo_bottom {
-                                    (height - 93.).max(60.)
-                                } else {
-                                    height * e.bottom
-                                }))
-                                .flex_none(),
-                        )
-                    })
                 });
+            let mut spanning = None;
+            if self.tab == Tab::Home && !solo_view && !e.detached(Group::Assets) {
+                let lower = lower.h(px(span.unwrap_or_else(|| {
+                    if solo_bottom { (height - 93.).max(60.) } else { height * e.bottom }
+                }))).flex_none();
+                if span.is_some() {
+                    spanning = Some(lower);
+                } else {
+                    center = center.child(divider(cx, 1)).child(lower);
+                }
+            }
             #[cfg(debug_assertions)]
             let (left, right) = e.measure_layout_rails(left, right);
             let mut panes = Vec::with_capacity(5);
@@ -1963,7 +1967,12 @@ impl StudioApp {
                 panes.push(right.into_any_element());
             }
             if e.layouts.reversed(self.tab) { panes.reverse(); }
-            row().flex_1().min_h_0().gap_0().items_stretch().children(panes)
+            let upper = row().flex_1().min_h_0().gap_0().items_stretch().children(panes);
+            if let Some(lower) = spanning {
+                col().flex_1().child(upper).child(divider(cx, 1)).child(lower)
+            } else {
+                upper
+            }
         };
         let status = row()
             .h(px(25.))

@@ -39,6 +39,10 @@ pub(super) struct Layouts {
     swapped: [bool; 3],
     #[serde(default)]
     stacked: [bool; 3],
+    // The full-width lower row belongs only to the Studio preset. Omitted on
+    // legacy layouts and reset without changing other presets.
+    #[serde(default, rename = "wideAssets", skip_serializing_if = "is_centered")]
+    wide_assets: bool,
     #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
     // Keep the original three-pane payload readable on older desktops.
@@ -47,6 +51,9 @@ pub(super) struct Layouts {
 }
 
 pub(super) type PreviewPlaces = [Option<floating::Placement>; 2];
+fn is_centered(wide: &bool) -> bool {
+    !*wide
+}
 fn no_previews(places: &[PreviewPlaces; 3]) -> bool {
     places.iter().all(empty_previews)
 }
@@ -80,6 +87,7 @@ impl Default for Layouts {
             tools: Default::default(),
             swapped: [false; 3],
             stacked: [false; 3],
+            wide_assets: false,
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -220,6 +228,9 @@ impl Editor {
             self.layouts.tools[mode as usize] = Default::default();
             self.layouts.swapped[mode as usize] = false;
             self.layouts.stacked[mode as usize] = false;
+            if mode == Mode::Studio {
+                self.layouts.wide_assets = false;
+            }
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.install_layout(mode);

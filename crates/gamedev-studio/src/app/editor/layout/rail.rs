@@ -79,11 +79,12 @@ impl Editor {
     pub(in crate::app::editor) fn rail_setup(
         &mut self,
         available: bool,
+        tab: Tab,
         w: &mut Window,
         owner: &FocusHandle,
         cx: &mut Context<StudioApp>,
     ) -> Option<f32> {
-        let height = stack_height(w.viewport_size().height.into());
+        let height = stack_height(self.rail_height(tab, w.viewport_size().height.into()));
         let stacked = available && self.layouts.stacked[self.mode as usize] && height.is_some();
         let rail = &mut self.library.rail;
         if stacked {
@@ -200,7 +201,7 @@ impl Editor {
             && !self.maximized
             && tab != Tab::Review
             && (tab == Tab::Home || !self.dock.expanded)
-            && stack_height(height).is_some()
+            && stack_height(self.rail_height(tab, height)).is_some()
     }
 
     pub(in crate::app::editor) fn rail_measure(&self, _name: &'static str, panel: Div) -> Div {

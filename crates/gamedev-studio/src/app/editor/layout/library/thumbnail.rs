@@ -32,27 +32,51 @@ impl Snapshot {
         let split = |fraction: f32| (WIDTH * fraction).round();
         match self.mode {
             Mode::Studio => {
+                let wide = self.wide_assets && lower;
+                let rail_height = if wide { top } else { HEIGHT };
                 let left = if hierarchy { split(ratio.left) } else { 0. };
                 let right = if inspector { split(ratio.right) } else { 0. };
                 if hierarchy {
                     let x = if self.swapped { WIDTH - left } else { 0. };
-                    let tools = if self.stacked { 10. } else { 0. };
-                    boxes.push(Tile(HIERARCHY, x, 0., left, HEIGHT - 7. - tools));
+                    let workspace = (rail_height * 0.21).round();
+                    let tools = if self.stacked {
+                        (rail_height * 0.295).round()
+                    } else {
+                        0.
+                    };
+                    boxes.push(Tile(
+                        HIERARCHY,
+                        x,
+                        0.,
+                        left,
+                        rail_height - workspace - tools,
+                    ));
                     if self.stacked {
-                        boxes.push(Tile(TOOLS, x, HEIGHT - 7. - tools, left, tools));
+                        boxes.push(Tile(TOOLS, x, rail_height - workspace - tools, left, tools));
                     }
-                    boxes.push(Tile(LOWER, x, HEIGHT - 7., left, 7.));
+                    boxes.push(Tile(LOWER, x, rail_height - workspace, left, workspace));
                 }
                 if inspector {
                     let x = if self.swapped { 0. } else { WIDTH - right };
-                    boxes.push(Tile(INSPECTOR, x, 0., right, 22.));
-                    boxes.push(Tile(LOWER, x, 22., right, HEIGHT - 22.));
+                    let inspector_height = (rail_height * 0.65).round();
+                    boxes.push(Tile(INSPECTOR, x, 0., right, inspector_height));
+                    boxes.push(Tile(
+                        LOWER,
+                        x,
+                        inspector_height,
+                        right,
+                        rail_height - inspector_height,
+                    ));
                 }
                 let x = if self.swapped { right } else { left };
                 let center = WIDTH - left - right;
                 boxes.push(Tile(SCENE, x, 0., center, if lower { top } else { HEIGHT }));
                 if lower {
-                    boxes.push(Tile(LOWER, x, top, center, bottom));
+                    boxes.push(if wide {
+                        Tile(LOWER, 0., top, WIDTH, bottom)
+                    } else {
+                        Tile(LOWER, x, top, center, bottom)
+                    });
                 }
             }
             Mode::Playtest => {
@@ -167,6 +191,9 @@ impl Snapshot {
             .flatten()
             .count();
         let mut text = format!("{:?} · {layout} · {orientation}", self.mode);
+        if self.wide_assets && self.docked(Group::Assets) {
+            text.push_str(" · Full-width Project and Console");
+        }
         if floating > 0 {
             text.push_str(&format!(" · {floating} floating"));
         }
@@ -179,6 +206,9 @@ impl Snapshot {
             lines.push("Review opens full width when Scene is unavailable.".into());
         } else if self.mode == Mode::Studio && self.stacked && self.docked(Group::Hierarchy) {
             lines.push("Hierarchy and Tools use tabs below 580 px tall.".into());
+        }
+        if self.wide_assets && !self.docked(Group::Assets) {
+            lines.push("Project and Console return below all panels when docked.".into());
         }
         if !self.tool.tabs.is_empty() {
             lines.push(format!(
@@ -214,7 +244,7 @@ mod tests {
     #[test]
     fn each_diagram_is_a_partition_and_floating_tiles_are_omitted() {
         for active in [Mode::Studio, Mode::Playtest, Mode::Review] {
-            for mask in 0..64 {
+            for mask in 0..128 {
                 let mut snap = Snapshot::new(
                     "Level design".into(),
                     Layouts {
@@ -225,6 +255,10 @@ mod tests {
                 snap.swapped = mask & 8 != 0;
                 snap.stacked = mask & 16 != 0;
                 snap.tool.below = mask & 32 != 0;
+                snap.wide_assets = active == Mode::Studio && mask & 64 != 0;
+                if snap.wide_assets {
+                    snap.ratios.bottom = 0.55;
+                }
                 for (i, pane) in snap.windows.iter_mut().enumerate() {
                     *pane = (mask & (1 << i) != 0).then(floating::Placement::centered);
                 }
@@ -242,6 +276,14 @@ mod tests {
                 }
                 assert_eq!(area, WIDTH * HEIGHT);
                 if active == Mode::Studio {
+                    if snap.wide_assets && snap.docked(Group::Assets) {
+                        let shelf = boxes.iter().find(|t| t.0 == LOWER && t.3 == WIDTH).unwrap();
+                        assert_eq!(shelf.1, 0.);
+                        assert_eq!(shelf.2 + shelf.4, HEIGHT);
+                        assert!(boxes
+                            .iter()
+                            .all(|tile| tile == shelf || tile.2 + tile.4 <= shelf.2));
+                    }
                     let tree = boxes.iter().find(|rect| rect.0 == HIERARCHY);
                     assert_eq!(tree.is_some(), snap.docked(Group::Hierarchy));
                     if let Some(rect) = tree {

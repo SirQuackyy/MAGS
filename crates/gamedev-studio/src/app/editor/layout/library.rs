@@ -25,6 +25,8 @@ struct Snapshot {
     swapped: bool,
     #[serde(default)]
     stacked: bool,
+    #[serde(default, rename = "wideAssets", skip_serializing_if = "is_centered")]
+    wide_assets: bool,
     windows: [Option<floating::Placement>; 3],
     #[serde(default, skip_serializing_if = "empty_previews")]
     previews: PreviewPlaces,
@@ -39,6 +41,7 @@ impl Snapshot {
             tool: prefs.tools[i],
             swapped: prefs.swapped[i],
             stacked: prefs.stacked[i],
+            wide_assets: prefs.active == Mode::Studio && prefs.wide_assets,
             windows: prefs.windows[i],
             previews: prefs.previews[i],
         }
@@ -49,6 +52,9 @@ impl Snapshot {
         prefs.tools[i] = self.tool;
         prefs.swapped[i] = self.swapped;
         prefs.stacked[i] = self.stacked;
+        if self.mode == Mode::Studio {
+            prefs.wide_assets = self.wide_assets;
+        }
         prefs.windows[i] = self.windows;
         prefs.previews[i] = self.previews;
         prefs.active = self.mode;
@@ -100,7 +106,7 @@ impl Shelf {
                 "A layout with that name already exists"
             );
             ensure!(
-                r.ratios.valid() && r.tool.valid(),
+                r.ratios.valid() && r.tool.valid() && (!r.wide_assets || r.mode == Mode::Studio),
                 "Layout proportions out of range"
             );
         }
