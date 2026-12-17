@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 #[path = "workflow_registration.rs"]
 mod registration;
+#[path = "phone_intake_bridge.rs"]
+mod phone;
 
 const PULSE: Duration = Duration::from_secs(60);
 const GRANT: Duration = Duration::from_secs(15);
@@ -290,16 +292,29 @@ pub(super) struct Admission {
     confirmed: Option<(Uuid, Received)>,
     registration_retry: bool,
     registration_cache: registration::Cache,
+    phone_poll: Option<phone::Poll>,
+    phone_polled_at: Option<Instant>,
 }
 impl Admission {
     pub(super) fn confirmed_durable(&self) -> bool {
         self.confirmed.is_some() && self.proof.as_ref().is_some_and(|p| p.durable)
+    }
+    pub(super) fn phone_poll(&mut self) -> Option<phone::Poll> {
+        let now = Instant::now();
+        if self.phone_polled_at.is_some_and(|previous| now.duration_since(previous) < Duration::from_secs(8)) {
+            return None;
+        }
+        let callback = self.phone_poll.clone()?;
+        self.phone_polled_at = Some(now);
+        Some(callback)
     }
     pub(super) fn needs_drain_recovery(&self) -> bool {
         self.proof.as_ref().is_some_and(|p| p.draining) && !self.confirmed_durable()
     }
     fn revoke(&mut self, studio: &Studio) {
         self.registration_retry = false;
+        self.phone_poll = None;
+        self.phone_polled_at = None;
         if self.confirmed.take().is_some() {
             studio.set_dispatch_authorizer(None);
         }
@@ -548,6 +563,12 @@ impl Admission {
             } else {
                 studio.set_dispatch_authorizer(Some(callback));
             }
+        }
+        if self.phone_poll.is_none() && proof.durable && proof.starts && !proof.draining && proof.registration.is_some() {
+            let live = live.clone();
+            self.phone_poll = Some(phone::poller(studio, expected, owner.clone(), proof.clone(), move |started| {
+                live(started, None)
+            }));
         }
         // Installation failure must not strand independent private v2 jobs.
         // Retry only the local callback installation on the next good pulse.

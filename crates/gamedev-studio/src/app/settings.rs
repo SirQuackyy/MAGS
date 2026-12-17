@@ -1227,7 +1227,7 @@ impl SessionHost {
                     .env("MAGS_DESKTOP_REVIEW_V2","1").env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1")
                     // Advertise support so late enrollment needs no process
                     // restart. Only the service inspection can opt in.
-                    .env("MAGS_TASK_ADMIT_V1","1")
+                    .env("MAGS_TASK_ADMIT_V1","1").env("MAGS_PHONE_INTAKE_V1","1")
                     .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
                 let mut watching=false;
                 let mut review_pipe=child.stdin.take();
@@ -1253,8 +1253,10 @@ impl SessionHost {
                         // Never call back into the scheduler while holding the
                         // adapter map. A receipt uses the same live checks.
                         let flush=view.admission.confirmed_durable();
+                        let phone = if line.starts_with("MAGS_TASK_OWNER {") {view.admission.phone_poll()} else {None};
                         drop(map);
                         if flush {studio.flush_dispatch_settlements();}
+                        if let Some(poll) = phone { b.spawn("phone workflow", poll()); }
                         continue;
                     }
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){

@@ -314,7 +314,8 @@ pub(super) fn build_post(path: &str, auth: String, body: Value)
 fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
     let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
-        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2")));
+        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "claim-phone-planning-v1")));
+    let phone_poll = body.as_ref().is_some_and(|v| v["op"] == "poll-phone-start-v1");
     let inspect = body.as_ref().is_some_and(|v| v["op"] == "inspect");
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
         Some(v) => {
@@ -337,6 +338,13 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
         let limit = recovery::comparison::MAX_BYTES;
         r.body_mut().as_reader().take(limit as u64).read_to_string(&mut raw)?;
         ensure!(raw.len() < limit, "Oversize comparison");
+        return Ok(raw);
+    }
+    if phone_poll {
+        use std::io::Read;
+        let mut raw = String::new();
+        r.body_mut().as_reader().take(65_537).read_to_string(&mut raw)?;
+        ensure!(raw.len() <= 65_536, "Oversize phone delivery");
         return Ok(raw);
     }
     if task {
