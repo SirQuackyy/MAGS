@@ -154,7 +154,9 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
 | Workflow and task holds | `set_paused` (engine/pause.rs) | — | human-only | Persist or release a manual hold for the selected scope. |
 | Cancel or remove workflow | `end_workflow` (engine/pause.rs) | — | human-only | Stop a workflow and fence subsequent task starts. |
-| discard / undo merge / merge into project / rewind / save point | `rewind` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Review local checkpoint | `review_rewind` (rewind_review.rs) | — | human-only | Inspect the exact registered task checkout, affected files, parent, saved tree and dependent tasks without running an agent. |
+| Restore reviewed checkpoint | `rewind_reviewed` (rewind_review.rs) | — | human-only | Revalidate the review, retain the prior task commit and protect untracked and ignored work. An unconfirmed restore blocks replay. |
+| Restore local checkpoint | `rewind` (rewind_review.rs) | — | human-only | Compatibility entry point with the same worktree, task and pending-operation checks. |
 | engine plumbing (startup, config, sessions, reports) | `running_count` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `save_point` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | discard / undo merge / merge into project / rewind / save point | `save_point_and_approve` (engine.rs) | — | human-only | destructive or commits on the user's branch |
