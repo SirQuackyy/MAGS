@@ -153,8 +153,9 @@ def preflight(root, app):
     return marker
 
 
-def launch(app, out, env, helper):
-    captured = False
+def launch(app, out, env, helper, captures=None, extra_prefixes=()):
+    targets = captures or {"MAGS_TOGGLE_CAPTURE before": "before"}
+    attempted, captured = set(), set()
     with (out / "input.log").open("x") as log, subprocess.Popen(
             [app], cwd=out, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, errors="replace") as child:
@@ -162,12 +163,14 @@ def launch(app, out, env, helper):
         timer.start()
         try:
             for line in child.stdout:
-                if not line.startswith(PREFIXES):
+                if not line.startswith(PREFIXES + extra_prefixes):
                     continue
                 log.write(line.replace(env["MAGS_EDITOR_LAB"], "<Lab>").replace(str(out), "<out>"))
                 log.flush()
-                if helper and line.strip() == "MAGS_TOGGLE_CAPTURE before" and not captured:
-                    dst = out / "before.png"
+                label = targets.get(line.strip())
+                if helper and label and label not in attempted:
+                    attempted.add(label)
+                    dst = out / (label + ".png")
                     try:
                         need(not dst.exists() and not dst.is_symlink(), "Unexpected output file")
                         subprocess.run([helper, str(child.pid), dst], env={k: env[k] for k in ("PATH", "LANG", "HOME")},
@@ -176,15 +179,16 @@ def launch(app, out, env, helper):
                         need(dst.is_file() and not dst.is_symlink(), "Missing capture")
                         with dst.open("rb") as image:
                             head = image.read(24)
-                        captured = (head.startswith(b"\x89PNG\r\n\x1a\n") and head[12:16] == b"IHDR"
-                                    and min(struct.unpack(">II", head[16:24])) > 100)
+                        if (head.startswith(b"\x89PNG\r\n\x1a\n") and head[12:16] == b"IHDR"
+                                and min(struct.unpack(">II", head[16:24])) > 100):
+                            captured.add(label)
                     except (OSError, ValueError, subprocess.SubprocessError, struct.error):
                         # Never interrupt the native Undo path for a missed frame.
-                        captured = False
+                        pass
             need(child.wait() == 0, "Desktop failed")
         finally:
             timer.cancel()
-    return captured
+    return captured == set(targets.values())
 
 
 def run(args):
