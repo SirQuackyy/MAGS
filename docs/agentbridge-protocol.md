@@ -846,6 +846,18 @@ For `editor_objects` action `rename`, capture `id`, `scene`, `original`, `expect
 
 The Unity main thread records one Undo group and any prefab instance modifications, marks the scene dirty and returns updated state. Saving is separate. The command does not rename project files. Those require a GUID-bound asset move review.
 
+### Reviewed group properties
+
+When `editGroupBoolean=1`, the attached desktop can review `isTrigger` on one matching Box, Sphere or Capsule Collider per selected object or `useGravity` on matching Rigidbodies. Send `action=editGroupBoolean`, `stage=review`, the Editor epoch and object and tree revisions, the selected IDs in snapshot order, the exact component `type`, `field` and proposed Boolean `value`.
+
+The reply contains a short-lived token and the reviewed object, component, slot and current value rows. `stage=apply` echoes the review scope, token and exact rows. `stage=cancel` consumes the token. Selection, component signature and source changes invalidate a review. The Unity main thread revalidates the targets before writing, records one Editor Undo group and returns the updated Editor state. The command is available only to the attached desktop in Edit Mode.
+
+### Material thumbnail diagnostics
+
+A verified `editor_objects` thumbnail for an imported material can include optional `shaderStatus` version 1. The status records the asset revision, shader name, active render pipeline, graphics API, current shader support and cached compiler observations. It shows up to six diagnostics, with errors listed first and only the source filename and line for each. A material can return this status while the thumbnail is pending.
+
+The desktop shows diagnostics only for the matching attached Editor epoch and asset revision. Opening a material preview reads the current compiler report. Use the explicit `shader_check` tool when a reimport or updated check is needed. A preview cannot establish that every variant and platform compiled.
+
 ### Project asset organization
 
 The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.

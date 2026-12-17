@@ -39,20 +39,23 @@ pub(super) fn measured<E: gpui::IntoElement>(
     d
 }
 
+fn marked(app: &StudioApp) -> Option<&PathBuf> {
+    app.editor.lab.as_ref().filter(|p| {
+        app.backend.studio().is_none()
+            && p.join(".mags-disposable").is_file()
+            && p.join(".mags-local-material-status").is_file()
+            && p.join(ASSET).is_file()
+            && !p.join(".git").exists()
+    })
+}
+
 fn fixture(app: &StudioApp) -> bool {
-    app.backend.studio().is_none()
-        && app.editor.lab.as_ref().is_some_and(|p| {
-            p.join(".mags-disposable").is_file()
-                && p.join(".mags-local-material-status").is_file()
-                && p.join(ASSET).is_file()
-                && !p.join(".git").exists()
-                && app.editor.link.as_ref().is_some_and(|link| link.root == *p)
-        })
+    marked(app).is_some_and(|p| app.editor.link.as_ref().is_some_and(|link| link.root == *p))
 }
 
 impl StudioApp {
     pub(in crate::app::editor) fn check_shader_status(&mut self, cx: &mut Context<Self>) {
-        if !enabled() || !fixture(self) {
+        if !enabled() || marked(self).is_none() {
             return;
         }
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -87,6 +90,8 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             {
                 return None;
             }
+            s.tab = Tab::Home;
+            e.lower = Panel::Project;
             e.inspect_asset(PathBuf::from(ASSET), cx);
             e.windows.main
         })? {
