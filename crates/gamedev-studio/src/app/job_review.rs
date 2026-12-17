@@ -1,7 +1,7 @@
 //! One-shot manual submission review. No prompts, argument names or values
 //! enter this UI state. The existing journal still owns duplicate detection.
 use super::*;
-use crate::app::{cloud_records::valid_job, workspace::sections::Section, Tab};
+use crate::app::{Tab, cloud_records::valid_job, workspace::sections::Section};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
@@ -167,11 +167,14 @@ impl Review {
     }
 }
 
+fn review_route(tab: Tab, section: Section) -> bool {
+    matches!(tab, Tab::Settings | Tab::Setup) || (tab == Tab::Workspace && section == Section::Jobs)
+}
+
 impl StudioApp {
     fn manual_job_surface(&self, owner: &Arc<Studio>) -> bool {
         self.editor_visible()
-            && (self.tab == Tab::Settings
-                || (self.tab == Tab::Workspace && self.workspace_ui.section == Section::Jobs))
+            && review_route(self.tab, self.workspace_ui.section)
             && self.output_root().as_ref() == Some(&owner.paths.root)
             && retry_session(owner, self.backend.studio()).is_some()
     }
@@ -471,6 +474,24 @@ mod tests {
         let facts = Facts::from_view(&view, true);
         assert_eq!(facts.route(), "Unknown");
         assert_eq!(facts.checkpoint(), "Unknown");
+    }
+
+    #[test]
+    fn job_review_is_reachable_on_every_surface_that_paints_the_form() {
+        for section in [
+            Section::Repository,
+            Section::Sync,
+            Section::Projects,
+            Section::Jobs,
+        ] {
+            assert!(review_route(Tab::Setup, section));
+            assert!(review_route(Tab::Settings, section));
+            assert_eq!(
+                review_route(Tab::Workspace, section),
+                section == Section::Jobs
+            );
+            assert!(!review_route(Tab::Home, section));
+        }
     }
 
     #[test]
