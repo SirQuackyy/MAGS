@@ -91,8 +91,8 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Cameras: preview | `camera_rig_preview` (camera_rig.rs) | `camera_rig_preview` | covered |  |
 | Cameras tab | `camera_sets` (camera_rig.rs) | `camera_rig` | covered |  |
 | Cutscenes: Animator picker | `cutscene_animator` (inspection.rs) | — | n/a | Read-only parameter and transition suggestions for the desktop picker. No dedicated MCP lookup. |
-| Cutscenes: build | `cutscene_build` (cutscene.rs) | `cutscene_build` | covered |  |
-| Cutscenes: contact sheet | `cutscene_preview` (cutscene.rs) | `cutscene_preview` | covered |  |
+| Cutscenes: build | `cutscene_build`, `cutscene_build_reviewed` (cutscene.rs) | `cutscene_build` | covered | Both recheck the current script and worktree before publishing to the attached Editor. |
+| Cutscenes: contact sheet | `cutscene_preview`, `cutscene_preview_reviewed` (cutscene.rs) | `cutscene_preview` | covered | The camera frames must match the saved Timeline, script and requested samples. |
 | Cutscenes tab | `cutscenes` (cutscene.rs) | `cutscene_script` | covered |  |
 | Difficulty: apply | `difficulty_apply` (difficulty.rs) | `difficulty_profile` | covered |  |
 | Dubbing | `dub_translations` (dubbing.rs) | `voice_dub` | covered |  |
