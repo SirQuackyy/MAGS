@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 61 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 59 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -377,10 +377,12 @@ Architecture checks use separate Git snapshots, including the named integration 
 - [x] Use Compare, Before, After and Changed pixels in final review. Change the working PNG, refresh and confirm the same 48 × 72 region. Verify both merge parents, the complete candidate tree, the image at the current branch tip and the separate decision record.
 - [x] Load model buffers and textures from the same Git revision as their model. Verify SHA-256 and size before previewing local Git LFS bytes. Test wrong bytes, links, missing objects, oversized reads, later edits and temporary file cleanup.
 - [x] Compare a saved single-axis rotation on one of two identically named prefab instances. Inspect the raw diff, restore the dock, verify the exact tree and parents, then open the merged scene in a second Unity project and verify both instances.
-- [ ] Exercise compound rotations, ambiguous changes and additional media through native input. Verify the resulting commit and the imported outcome.
-- [ ] Test conflicts, failed checks, branch movement and recovery through desktop input. Keep publication separate.
+- [x] Exercise compound rotations, ambiguous changes and additional media through native input. Verify the resulting commit and the imported outcome.
+- [x] Test conflicts, failed checks, branch movement and recovery through desktop input. Keep publication separate.
 - [x] Apply a one-task Unity Systems fixture through the checked diff. Separately cancel Discard, refuse a dirty worktree, preserve its file, refresh and confirm removal without moving the project.
 - [ ] Run the actual Quick Edit task through compilation, failure and recovery. Bind the compile receipt to the visible candidate and exercise both decisions without a planning gate.
+
+Two identically named lanterns kept distinct object and component identities through native review, local merges and a fresh Unity import. The embedded texture and second UV set were present in the imported model. The Console reported one legacy Input Manager warning. See pass100/s-import/verified.json and the 17 December ledger.
 
 **Acceptance**  Tests match candidate SHA. Failed checks shown. Merge in disposable branch, then revert. Quick path skips plan.
 
@@ -388,7 +390,7 @@ The first compound rotation on the saved lantern received a late Unity hierarchy
 
 A fresh local merge then showed the exact non-collider lantern moving from (0°, 25°, 0°) to (20°, 25°, 0°). The summary presents a local axis and angle for a complete compound rotation. The raw values remain available. A second Editor imported the merged scene and verified both same-named instances. Additional media and ambiguous cases remain open.
 
-**Evidence**  pass100/rotation-q/preview.png · pass100/rotation-q.log · pass100/rotation-q/input.log · pass100/compound2-imported/verified.json · pass100/compound2-review.log · pass100/compound-source/recovered.json · combined64/studio69c/four.log · combined64/studio69c/scene.log · impact54/core62c.log · scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
+**Evidence**  pass100/branch-w/verified.json · pass100/s-import/verified.json · pass100/twins-t/verified.json · pass100/texture-t/verified.json · pass100/rotation-q/preview.png · pass100/rotation-q.log · pass100/rotation-q/input.log · pass100/compound2-imported/verified.json · pass100/compound2-review.log · pass100/compound-source/recovered.json · combined64/studio69c/four.log · combined64/studio69c/scene.log · impact54/core62c.log · scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
 
 ### M14 · Tool discovery and direct use
 
