@@ -5,6 +5,8 @@ use gpui::{Div, KeyDownEvent, Stateful};
 use std::sync::Weak;
 use studio_core::{dag::TaskNode, engine::Studio};
 mod order;
+#[cfg(debug_assertions)]
+mod replay;
 pub(super) use order::priority;
 use order::{status, Rows};
 
@@ -27,7 +29,7 @@ struct Check {
 }
 
 #[derive(Default)]
-pub(in crate::app) struct Inspector(Option<Inspection>);
+pub(in crate::app) struct Inspector(Option<Inspection>, std::cell::OnceCell<FocusHandle>);
 
 #[derive(Clone)]
 enum Action {
@@ -211,6 +213,8 @@ impl View {
         action: Action,
         cx: &mut Context<StudioApp>,
     ) -> Stateful<Div> {
+        #[cfg(debug_assertions)]
+        let button = replay::mark_action(&action, button, cx);
         let owner = self.clone();
         let key_owner = owner.clone();
         let key_action = action.clone();
@@ -245,6 +249,12 @@ impl View {
         id: String,
         cx: &mut Context<StudioApp>,
     ) -> Stateful<Div> {
+        #[cfg(debug_assertions)]
+        let button = if id == "base" {
+            replay::mark("graph-base", button, cx)
+        } else {
+            button
+        };
         self.bind(button, Action::Select(id), cx)
     }
 
@@ -300,12 +310,24 @@ impl View {
             || format!("Browse {} tasks", self.rows.order.len()),
             |i| format!("Task {} of {}  ·  Close", i + 1, self.rows.order.len()),
         );
+        let cursor = s
+            .nav
+            .workflow_inspector
+            .1
+            .get_or_init(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let browse = self
+            .bind(button("workflow-cursor", label, ACCENT), Action::Cursor, cx)
+            .track_focus(&cursor)
+            .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
+                w.focus(&cursor, cx)
+            });
         let controls = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(self.bind(button("workflow-cursor", label, ACCENT), Action::Cursor, cx))
+            .child(browse)
             .child(hint(
                 "↑ ↓  tasks    ←  input    →  next consumer    Enter  open or close",
             ));

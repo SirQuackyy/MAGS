@@ -62,6 +62,14 @@ impl TimelineUi {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn at_workflow_task(&self, idea: &str, task: &str, thread: &str) -> bool {
+        self.open && self.idea == idea && self.thread.as_deref() == Some(thread)
+            && self.requested_task.as_ref().is_some_and(|(t,id)| t==task && id==thread)
+            && bookmark::task_thread(&self.threads, idea, task, thread, Some(thread)).is_some()
+            && self.fork_turn.is_none()
+    }
+
     fn close_fork(&mut self, cx: &mut Context<StudioApp>) {
         if let (Some(thread), Some(turn)) = (&self.thread, self.fork_turn.take()) {
             let text = self.fork_input.update(cx, |t, _| t.take());
