@@ -175,9 +175,13 @@ pub(super) async fn run(
                         comparison.as_ref() == Some(review) && c.confirmed(review.clone()).is_ok(),
                         "Unbound prefab review at {step}"
                     );
-                    let (Some(on), Some(off), Some(ok)) =
-                        (hits.get(ON), hits.get(OFF), hits.get("component-confirm"))
-                    else {
+                    let (Some(before), Some(after), Some(on), Some(off), Some(ok)) = (
+                        hits.get("confirm-override-before"),
+                        hits.get("confirm-override-after"),
+                        hits.get(ON),
+                        hits.get(OFF),
+                        hits.get("component-confirm"),
+                    ) else {
                         c.scroll.scroll_to_bottom();
                         cx.notify();
                         return Ok(None);
@@ -188,11 +192,17 @@ pub(super) async fn run(
                         return Ok(None);
                     }
                     ensure!(
-                        [on, off].iter().all(|r| {
+                        [before, after].iter().all(|r| {
                             r.size.width >= px(90.)
-                                && r.size.height >= px(9.)
+                                && r.size.height >= px(24.)
                                 && bounds.contains(&r.center())
-                        })
+                        }) && before.bottom() <= after.top()
+                            && after.bottom() <= on.top()
+                            && [on, off].iter().all(|r| {
+                                r.size.width >= px(90.)
+                                    && r.size.height >= px(9.)
+                                    && bounds.contains(&r.center())
+                            })
                             && on.center().y < off.center().y
                             && off.center().y < ok.center().y,
                         "Clipped or unordered change labels at {step}"
@@ -219,6 +229,8 @@ pub(super) async fn run(
                     }
                     ensure!(
                         !hits.contains_key("component-confirm")
+                            && !hits.contains_key("confirm-override-before")
+                            && !hits.contains_key("confirm-override-after")
                             && !hits.contains_key(ON)
                             && !hits.contains_key(OFF),
                         "Retained confirmation controls at {step}"

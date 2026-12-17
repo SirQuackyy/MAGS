@@ -140,6 +140,28 @@ fn explained_line(tag: &'static str, ty: &str, help: &str) -> Stateful<Div> {
         .child(div().flex_none().whitespace_nowrap().child(ty.to_owned()))
 }
 
+// A layer mask is reviewed as a signed value and a list of named slots.
+// Keep both readable at narrow dock widths. The full wire descriptions stay
+// unchanged for the tooltip, the review comparison and the Unity request.
+fn mask_description(source: &str, value: &str) -> String {
+    match value.split_once(" · ") {
+        Some((bits, slots)) => format!("{source}  ·  {bits}\n{slots}"),
+        None => format!("{source}  ·  {value}"),
+    }
+}
+
+fn mask_line(tag: &'static str, display: String, full: &str) -> Stateful<Div> {
+    div()
+        .id(tag)
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .whitespace_normal()
+        .text_color(rgb(MUTED))
+        .tooltip(tip(type_hint(full)))
+        .child(display)
+}
+
 pub(super) fn exact_path(e: &Editor) -> Option<String> {
     let selection = &e.state["selection"];
     let id = text(selection, "id");
@@ -1004,6 +1026,25 @@ impl Cards<'_> {
         out
     }
 
+    fn comparison_value(
+        &self,
+        action: &Value,
+        tag: &'static str,
+        source: &str,
+        value: &str,
+    ) -> Stateful<Div> {
+        let full = format!("{source}  ·  {value}");
+        if action["layerReview"].is_object() {
+            self.measured(
+                tag,
+                action,
+                mask_line(tag, mask_description(source, value), &full),
+            )
+        } else {
+            type_line(tag, &full)
+        }
+    }
+
     fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Stateful<Div> {
         let remove = action["op"] == "remove";
         let revert = action["op"] == "revert";
@@ -1093,18 +1134,18 @@ impl Cards<'_> {
                             )
                             .text_color(rgb(TEXT)),
                         )
-                        .child(type_line(
+                        .child(self.comparison_value(
+                            action,
                             "confirm-override-before",
-                            &format!("Instance  ·  {}", text(action, "before")),
+                            "Instance",
+                            text(action, "before"),
                         ))
                         .child(
-                            type_line(
+                            self.comparison_value(
+                                action,
                                 "confirm-override-after",
-                                &format!(
-                                    "{}  ·  {}",
-                                    text(action, "source"),
-                                    text(action, "after")
-                                ),
+                                text(action, "source"),
+                                text(action, "after"),
                             )
                             .text_color(rgb(ACCENT)),
                         )
@@ -1112,18 +1153,24 @@ impl Cards<'_> {
                             layers::change_lines(&action["layerReview"]),
                             |d, [on, off]| {
                                 d.when_some(on, |d, line| {
-                                    d.child(self.measured(
-                                        "confirm-layers-on",
-                                        action,
-                                        type_line("confirm-layers-on", &line).text_color(rgb(TEXT)),
-                                    ))
+                                    d.child(
+                                        self.measured(
+                                            "confirm-layers-on",
+                                            action,
+                                            mask_line("confirm-layers-on", line.clone(), &line)
+                                                .text_color(rgb(TEXT)),
+                                        ),
+                                    )
                                 })
                                 .when_some(off, |d, line| {
-                                    d.child(self.measured(
-                                        "confirm-layers-off",
-                                        action,
-                                        type_line("confirm-layers-off", &line).text_color(rgb(WARN)),
-                                    ))
+                                    d.child(
+                                        self.measured(
+                                            "confirm-layers-off",
+                                            action,
+                                            mask_line("confirm-layers-off", line.clone(), &line)
+                                                .text_color(rgb(WARN)),
+                                        ),
+                                    )
                                 })
                             },
                         )
@@ -1290,6 +1337,31 @@ impl Cards<'_> {
 #[cfg(test)]
 mod confirmation_tests {
     use super::*;
+
+    #[test]
+    fn full_mask_disclosure_keeps_every_slot_and_unnamed_bit_below_its_own_header() {
+        for (name, mask, entries) in [
+            ("Instance", "0x80000001", "0 Default, 31 Unnamed"),
+            ("Signal.prefab", "0x00000021", "0 Default, 5 Overlay"),
+            ("Dock · 朝.prefab", "0x00000000", "Nothing"),
+            ("Dock", "0xFFFFFFFF", "Everything"),
+            (
+                "プレハブ",
+                "0x00000020",
+                "5 砂浜 · LongNameWithoutBreaksInTheMiddleOfTheSlotLabel",
+            ),
+        ] {
+            let original = format!("{mask} · {entries}");
+            let shown = mask_description(name, &original);
+            assert_eq!(shown, format!("{name}  ·  {mask}\n{entries}"));
+            let restored = shown
+                .strip_prefix(&format!("{name}  ·  "))
+                .unwrap()
+                .replacen('\n', " · ", 1);
+            assert_eq!(restored, original);
+        }
+        assert_eq!(mask_description("Source", "mask"), "Source  ·  mask");
+    }
 
     #[test]
     fn add_review_separates_the_type_and_assembly_without_repeating_wire_metadata() {
