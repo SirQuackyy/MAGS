@@ -359,7 +359,7 @@ impl Cards<'_> {
                     .py_1()
                     .text_color(rgb(if missing { WARN } else { MUTED }))
                     .child(match (&ramp, &preview) {
-                        (Some(gradient), _) => gradient.paint(index),
+                        (Some(gradient), _) => gradient.paint(index, &self.app.editor),
                         (_, Some(display)) => display.paint(),
                         _ => div().whitespace_nowrap().child(caption),
                     });

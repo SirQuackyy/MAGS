@@ -108,7 +108,7 @@ impl Preview<'_> {
         text
     }
 
-    pub(super) fn paint(&self, row_index: usize) -> Div {
+    pub(super) fn paint(&self, row_index: usize, _editor: &Editor) -> Div {
         let mut strip = row()
             .gap_0()
             .h(px(18.))
@@ -129,15 +129,50 @@ impl Preview<'_> {
                 "t {t}   ·   R {r}   G {g}   B {b}   A {a}\n{} · {}. Approximate display clipped to 0–1. Copy for all keys.",
                 self.mode, self.space
             );
-            strip = strip.child(
-                div()
-                    .id(("gradient-sample", row_index * SAMPLES + n))
-                    .flex_1()
-                    .min_w_0()
-                    .tooltip(tip(help))
-                    .child(color(n % 2 == 0))
-                    .child(color(n % 2 != 0)),
-            );
+            let tile = div()
+                .id(("gradient-sample", row_index * SAMPLES + n))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .tooltip(tip(help))
+                .child(color(n % 2 == 0))
+                .child(color(n % 2 != 0));
+            #[cfg(debug_assertions)]
+            let tile = if _editor.lab.is_some()
+                && _editor.state["gradientFixture"] == true
+                && std::env::var("MAGS_GRADIENT_VIEW").as_deref() == Ok("1")
+            {
+                // Capture real paint and values, including a sentinel for any
+                // swatch accidentally painted on the malformed second row.
+                let marker = match (row_index, n, [r, g, b, a]) {
+                    (0, 0, [1.5, 0., 0., 0.25]) => Some("gradient-left"),
+                    (0, 8, [0.75, 0., 0.5, 0.625]) => Some("gradient-middle"),
+                    (0, 16, [0., 0., 1., 1.]) => Some("gradient-right"),
+                    (0, 1..=7 | 9..=15, _) => None,
+                    _ => Some("gradient-unexpected"),
+                };
+                let targets = _editor.lab_targets.clone();
+                tile.relative().child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, w, _| {
+                            if let Some(tag) = marker {
+                                if w.content_mask().bounds.contains(&bounds.center()) {
+                                    targets.borrow_mut().insert(tag, bounds);
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            } else {
+                tile
+            };
+            strip = strip.child(tile);
         }
         let mode = match self.mode {
             "PerceptualBlend" => "Perceptual",

@@ -3,6 +3,7 @@
 use super::*;
 use std::io::Write;
 mod attached;
+mod gradient;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -166,6 +167,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_GRADIENT_VIEW").is_some() {
+        return gradient::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     if std::env::var_os("MAGS_ATTACHED_FILTERS").is_some() {
         return attached::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
