@@ -341,7 +341,12 @@ mod tests {
         std::fs::create_dir_all(&scripts).unwrap();
         std::fs::write(scripts.join("one.toml"), TAKE).unwrap();
         let ctx = role_fixture(root);
+        let mut denied = role_fixture(root);
+        Arc::get_mut(&mut denied).unwrap().role = Role::IdeationGeneralist;
         for tool in ["cutscene_build", "cutscene_preview"] {
+            let blocked = crate::tools::call(denied.clone(), tool, json!({"name":"one"})).await;
+            assert_eq!(blocked["isError"], true);
+            assert!(blocked["content"][0]["text"].as_str().unwrap().contains("not available"));
             let args = json!({"name":"one"});
             let err = run(ctx.clone(), tool, args.clone()).await.unwrap_err();
             assert!(err.to_string().contains("Open this worktree in Unity"));
@@ -359,7 +364,12 @@ mod tests {
         use std::{fs, time::Duration};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let ctx = role_fixture(&root);
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let mut ctx = role_fixture(&root);
+        let idea = "idea-0002-test";
+        Arc::get_mut(&mut ctx).unwrap().project = project.clone();
+        Arc::get_mut(&mut ctx).unwrap().idea = Some(idea.into());
         let scripts = root.join(cutscene::SCRIPTS_DIR);
         fs::create_dir_all(&scripts).unwrap();
         fs::write(scripts.join("one.toml"), TAKE).unwrap();
@@ -370,11 +380,22 @@ mod tests {
         }
         let plan = cutscene::plan(&cutscene::parse(TAKE).unwrap(), "one").unwrap();
         let hash = cutscene::plan_digest(&plan).unwrap();
-        for tool in ["cutscene_build", "cutscene_preview"] {
+        let scene = "Assets/Scenes/Alternate.unity";
+        let mut sheets = Vec::new();
+        for (tool, save, problem) in [
+            ("cutscene_build", true, "save-failed"),
+            ("cutscene_build", true, "wrong-scene"),
+            ("cutscene_build", true, "wrong-id"),
+            ("cutscene_build", false, ""),
+            ("cutscene_build", true, ""),
+            ("cutscene_preview", false, "wrong-scene"),
+            ("cutscene_preview", false, ""),
+            ("cutscene_preview", false, ""),
+        ] {
             let args = if tool == "cutscene_build" {
-                json!({"name":"one", "scenePath":"Assets/Alternate.unity", "save":false})
+                json!({"name":"one", "scenePath":scene, "save":save})
             } else {
-                json!({"name":"one", "scenePath":"Assets/Alternate.unity", "width":64,"height":36})
+                json!({"name":"one", "scenePath":scene, "width":64,"height":36})
             };
             let hb = json!({"projectPath":root,"utcMs":studio_core::db::now_ms(),"pid":77,
                 "protocol":1,"cutsceneProvenance":1});
@@ -392,10 +413,16 @@ mod tests {
                 assert_eq!(wire["role"], "animation-rigging");
                 assert_eq!(wire["command"], format!("{tool}_verified"));
                 assert_eq!(wire["args"]["planSha256"], hash);
-                assert_eq!(wire["args"]["scenePath"], "Assets/Alternate.unity");
-                let mut result = json!({"planSha256":hash,"planVerified":true});
+                assert_eq!(wire["args"]["scenePath"], scene);
+                let mut result = json!({"planSha256":hash,"planVerified":true,
+                    "timeline":plan.timeline_path,"root":plan.root_name,"scene":scene});
+                if problem == "wrong-scene" {
+                    result["scene"] = json!("Assets/Scenes/Unrelated.unity");
+                }
                 if tool == "cutscene_build" {
-                    assert_eq!(wire["args"]["save"], false);
+                    result["saved"] = json!(save && problem != "save-failed");
+                    result["assets"] = json!([plan.timeline_path]);
+                    assert_eq!(wire["args"]["save"], save);
                     assert_eq!(wire["args"]["plan"]["name"], "Shared");
                 } else {
                     assert_eq!(wire["args"]["timelinePath"], plan.timeline_path);
@@ -403,20 +430,44 @@ mod tests {
                     let frame = mb.join("shots").join(format!("{id}_00.png"));
                     image::RgbaImage::new(64, 36).save(&frame).unwrap();
                     result["frames"] = json!([{"t":1.0,"shot":"intro","path":frame}]);
+                    result["width"] = json!(64);
+                    result["height"] = json!(36);
                 }
-                let response = json!({"id":id,"protocol":1,"ok":true,"result":result});
+                let reply_id = if problem == "wrong-id" { "different-id" } else { id };
+                let response = json!({"id":reply_id,"protocol":1,"ok":true,"result":result,
+                    "error":null,"logs":[],"durationMs":1});
                 fs::remove_file(request.path()).unwrap();
                 fs::write(mb.join("outbox").join(request.file_name()), response.to_string()).unwrap();
             };
-            let (reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-                tokio::join!(run(ctx.clone(), tool, args), editor)
+            let before = studio_core::forge::bridge_paths(&ctx.db, idea, ctx.role);
+            let (envelope, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(crate::tools::call(ctx.clone(), tool, args), editor)
             }).await.unwrap();
-            let reply = reply.unwrap();
+            let paths = studio_core::forge::bridge_paths(&ctx.db, idea, ctx.role);
+            assert_eq!(envelope["isError"], !problem.is_empty(), "{tool}: {problem} {envelope}");
+            if !problem.is_empty() {
+                assert_eq!(paths, before);
+                assert!(!ctx.previews_dir("cutscenes").exists());
+                continue;
+            }
+            let reply = &envelope["structuredContent"];
             assert_eq!(reply["planSha256"], hash);
+            assert_eq!(reply["scene"], scene);
+            assert!(paths.contains(&plan.asset_dir));
+            assert!(!paths.iter().any(|path| path == "Assets/Scenes"));
             if tool == "cutscene_preview" {
-                assert!(Path::new(reply["sheet"].as_str().unwrap()).is_file());
+                let path = PathBuf::from(reply["sheet"].as_str().unwrap());
+                assert!(path.starts_with(ctx.previews_dir("cutscenes")) && path.is_file());
+                assert_eq!(paths, before);
+                sheets.push(path);
+            } else {
+                assert_eq!(paths.iter().any(|path| path == scene), save);
             }
         }
+        assert_eq!(sheets.len(), 2);
+        assert_ne!(sheets[0], sheets[1]);
+        assert!(sheets.iter().all(|p| p.is_file()));
+        assert!(!project.join("Library/AgentBridge").exists());
     }
 
     #[test]

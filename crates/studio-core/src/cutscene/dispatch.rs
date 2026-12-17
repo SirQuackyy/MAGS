@@ -39,6 +39,29 @@ fn local_file(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
+// Scene and generated output paths come from both script and tool inputs.
+// Reject linked destinations, including a dangling link in a not-yet-created
+// output tree. Unity interprets these as AssetDatabase paths in this project.
+fn check_destination(root: &Path, rel: &str) -> Result<()> {
+    ensure!(
+        rel.starts_with("Assets/")
+            && !rel.contains('\\')
+            && rel.split('/').all(|part| !matches!(part, "" | "." | "..")),
+        "Choose a Timeline destination under Assets."
+    );
+    let (_, normalized) = crate::guard::resolve_in_root(root, rel)?;
+    let mut path = root.to_owned();
+    ensure!(
+        normalized == rel
+            && rel.split('/').all(|part| {
+                path.push(part);
+                !path.is_symlink()
+            }),
+        "Choose an unlinked Timeline destination inside this project."
+    );
+    Ok(())
+}
+
 impl ReviewedCutscene {
     /// Bind a desktop action to the document shown, including source comments,
     /// file extension and fallback name. Never plan from a refreshed index.
@@ -78,6 +101,11 @@ impl ReviewedCutscene {
     ) -> Result<()> {
         owner()?;
         ensure!(root.canonicalize()? == self.root, STALE);
+        check_destination(&self.root, &self.plan.timeline_path)?;
+        check_destination(&self.root, &self.plan.signals_dir)?;
+        if let Some(scene) = self.plan.scene.as_deref() {
+            check_destination(&self.root, scene)?;
+        }
         // A different script can claim the same generated Timeline even if
         // the caller used a unique file stem. Check aliases, never select one.
         let entries = list(&self.root);
@@ -130,7 +158,12 @@ impl ReviewedCutscene {
         }
         bridge
             .call_live_checked(command, args, &opts, || {
-                self.check_dispatch(&bridge.project, || Ok(()))
+                self.check_dispatch(&bridge.project, || {
+                    if let Some(path) = scene {
+                        check_destination(&self.root, path)?;
+                    }
+                    Ok(())
+                })
             })
             .await?
             .into_result()
@@ -288,6 +321,48 @@ triggers = [{target="Pier/Beacon", trigger="LightUp", at=0.625}]
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(reviewed.check_dispatch(dir.path(), || Ok(())).is_err());
         assert!(ReviewedCutscene::named(dir.path(), "lantern").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scene_and_generated_destinations_cannot_be_redirected_after_review() {
+        use std::os::unix::fs::symlink;
+        let (dir, reviewed) = sample();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let assets = root.join("Assets");
+        fs::create_dir_all(&assets).unwrap();
+        for target in [assets.join("Beacon.unity"), assets.join("_Project")] {
+            symlink(outside.path().join("not-created"), &target).unwrap();
+            assert!(reviewed.check_dispatch(root, || Ok(())).is_err());
+            fs::remove_file(&target).unwrap();
+        }
+        symlink(outside.path(), assets.join("Scenes")).unwrap();
+        let bridge = UnityBridge::new(root, None);
+        let mb = bridge.mailbox();
+        fs::create_dir_all(&mb).unwrap();
+        let hb = json!({"protocol":1,"pid":7,"projectPath":root,"cutsceneProvenance":1,"utcMs":crate::db::now_ms()});
+        fs::write(mb.join("heartbeat.json"), hb.to_string()).unwrap();
+        let opts = CallOptions {
+            timeout: std::time::Duration::from_millis(100),
+            ..Default::default()
+        };
+        let scene = Some("Assets/Scenes/External.unity");
+        for result in [
+            reviewed
+                .build_attached(&bridge, opts.clone(), scene, true)
+                .await,
+            reviewed
+                .preview_attached(&bridge, opts, scene, 0, 64, 36)
+                .await,
+        ] {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("outside the project root"));
+        }
+        assert_eq!(fs::read_dir(mb.join("inbox")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]

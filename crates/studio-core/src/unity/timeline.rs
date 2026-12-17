@@ -69,7 +69,66 @@ pub(super) fn verify_reply(
     ensure!(reply.error.is_none() && reply.result["error"].is_null()
         && reply.result["planVerified"]==true && reply.result["planSha256"]==args["planSha256"],
         "Unity did not verify this Timeline revision. Inspect the result in Unity before issuing another request.");
-    if command == "cutscene_preview_verified" {
+    // The reviewed plan digest alone does not cover an explicit scene
+    // override or attest that Unity actually saved the requested output.
+    let build = command == "cutscene_build_verified";
+    let result = &reply.result;
+    let plan = &args["plan"];
+    let timeline = if build {
+        &plan["timelinePath"]
+    } else {
+        &args["timelinePath"]
+    };
+    let root = if build {
+        &plan["rootName"]
+    } else {
+        &args["root"]
+    };
+    let expected_scene = args["scenePath"]
+        .as_str()
+        .or_else(|| plan["scene"].as_str());
+    let save = build && args["save"].as_bool().unwrap_or(true);
+    ensure!(
+        timeline.as_str().is_some_and(|s| !s.is_empty()) && result["timeline"] == *timeline
+            && root.as_str().is_some_and(|s| !s.is_empty()) && result["root"] == *root,
+        "Unity returned a different Timeline or director. Inspect the result in Unity before retrying."
+    );
+    let scene = result["scene"]
+        .as_str()
+        .context("Missing Timeline scene identity.")?;
+    ensure!(
+        expected_scene.is_none_or(|expected| expected == scene)
+            && ((!save && scene.is_empty())
+                || (scene.starts_with("Assets/")
+                    && scene.ends_with(".unity")
+                    && !scene.contains('\\')
+                    && scene
+                        .split('/')
+                        .all(|part| !matches!(part, "" | "." | ".."))
+                    && crate::guard::resolve_in_root(project, scene)
+                        .is_ok_and(|(_, rel)| rel == scene))),
+        "Unity returned an unexpected Timeline scene. Inspect the scene in Unity before retrying."
+    );
+    if build {
+        ensure!(!save || result["saved"] == true,
+            "Timeline built, but Unity did not confirm saving the scene. Inspect the open scene before retrying.");
+        ensure!(save || result["saved"] != true,
+            "Unity saved the scene despite a request to leave it open unsaved. Inspect the scene before retrying.");
+        // The role merge gate consumes these paths. The bridge can only emit
+        // the reviewed playable and its immediate SignalAsset children.
+        let assets = result["assets"]
+            .as_array()
+            .context("Missing Timeline output list.")?;
+        let signals = plan["signalsDir"]
+            .as_str()
+            .context("Missing reviewed signal directory.")?;
+        ensure!(assets.first() == Some(timeline)
+            && assets.iter().skip(1).all(|value| value.as_str().is_some_and(|path|
+                path.rsplit_once('/').is_some_and(|(dir, file)| dir == signals
+                    && !file.contains('\\') && file.len() > ".signal".len() && file.ends_with(".signal"))
+                && crate::guard::resolve_in_root(project,path).is_ok_and(|(_, rel)| rel == path))),
+            "Unity reported unrelated Timeline outputs. Inspect the generated assets before retrying.");
+    } else {
         verify_frames(project, args, reply)?;
     }
     Ok(())
@@ -96,6 +155,10 @@ fn verify_frames(project: &Path, args: &Value, reply: &BridgeResponse) -> Result
         .as_u64()
         .filter(|n| (36..=1080).contains(n))
         .context("Invalid Timeline frame height.")?;
+    ensure!(
+        reply.result["width"] == width && reply.result["height"] == height,
+        "Unity returned a different Timeline preview size."
+    );
     let shots = project.canonicalize()?.join("Library/AgentBridge/shots");
     for (i, (sample, frame)) in times.iter().zip(frames).enumerate() {
         let shot = sample["shot"]
@@ -157,16 +220,56 @@ mod tests {
 
     #[test]
     fn guarded_wire_commands_bind_the_plan_and_require_the_matching_receipt() {
-        let plan = json!({"shots":[{"id":"lamp"}]});
+        let plan = json!({"shots":[{"id":"lamp"}], "rootName":"Cutscene_Lamp",
+            "timelinePath":"Assets/Lamp.playable", "signalsDir":"Assets/Signals", "scene":"Assets/Pier.unity"});
         let digest = CutscenePlan::wire_digest(plan.clone()).unwrap();
         let mut args = json!({"plan":plan,"planSha256":digest});
         let build = command("cutscene_build", &args).unwrap();
         assert_eq!(build, "cutscene_build_verified");
         let mut resp: BridgeResponse = serde_json::from_value(
-            json!({"id":"a","ok":true,"result":{"planSha256":digest,"planVerified":true}}),
+            json!({"id":"a","ok":true,"result":{"planSha256":digest,"planVerified":true,
+                "timeline":"Assets/Lamp.playable", "root":"Cutscene_Lamp", "scene":"Assets/Pier.unity",
+                "assets":["Assets/Lamp.playable","Assets/Signals/LightUp.signal"], "saved":true}}),
         )
         .unwrap();
         verify_reply(Path::new("."), build, &args, &resp).unwrap();
+        for (key, value) in [
+            ("root", json!("Cutscene_Wrong")),
+            ("timeline", json!("Assets/Wrong.playable")),
+            ("scene", json!("Assets/Other.unity")),
+            ("scene", Value::Null),
+            ("saved", json!(false)),
+            ("saved", Value::Null),
+            (
+                "assets",
+                json!(["Assets/Lamp.playable", "Assets/Other/LightUp.signal"]),
+            ),
+            (
+                "assets",
+                json!(["Assets/Lamp.playable", "Assets/Signals/../LightUp.signal"]),
+            ),
+            (
+                "assets",
+                json!(["Assets/Lamp.playable", "Assets/Signals/Other.unity"]),
+            ),
+            ("assets", json!([])),
+        ] {
+            let mut wrong = resp.clone();
+            wrong.result[key] = value;
+            assert!(
+                verify_reply(Path::new("."), build, &args, &wrong).is_err(),
+                "{key}"
+            );
+        }
+        let mut overridden = args.clone();
+        overridden["scenePath"] = json!("Assets/Other.unity");
+        overridden["save"] = json!(false);
+        assert!(verify_reply(Path::new("."), build, &overridden, &resp).is_err());
+        let mut unsaved = resp.clone();
+        unsaved.result["scene"] = json!("Assets/Other.unity");
+        assert!(verify_reply(Path::new("."), build, &overridden, &unsaved).is_err());
+        unsaved.result["saved"] = json!(false);
+        verify_reply(Path::new("."), build, &overridden, &unsaved).unwrap();
         resp.result["planVerified"] = json!(false);
         assert!(verify_reply(Path::new("."), build, &args, &resp).is_err());
         resp.result["planVerified"] = json!(true);
@@ -204,14 +307,28 @@ mod tests {
             times.push(json!({"shot":shot,"t":time}));
             frames.push(json!({"shot":shot,"t":time,"path":image}));
         }
-        let args = json!({"planSha256":digest,"times":times,"width":64,"height":36});
+        let args = json!({"planSha256":digest,"times":times,"width":64,"height":36,
+            "root":"Cutscene_Lamp","timelinePath":"Assets/Lamp.playable","scenePath":"Assets/Pier.unity"});
         let good: BridgeResponse = serde_json::from_value(json!({
-            "id":"test","ok":true,"result":{"planVerified":true,"planSha256":digest,"frames":frames}
+            "id":"test","ok":true,"result":{"planVerified":true,"planSha256":digest,"frames":frames,
+            "root":"Cutscene_Lamp","timeline":"Assets/Lamp.playable","scene":"Assets/Pier.unity","width":64,"height":36}
         }))
         .unwrap();
         let check =
             |reply: &BridgeResponse| verify_reply(&root, "cutscene_preview_verified", &args, reply);
         check(&good).unwrap();
+        for (key, value) in [
+            ("root", json!("Cutscene_Drift")),
+            ("scene", json!("Assets/Other.unity")),
+            ("timeline", json!("Assets/Other.playable")),
+            ("timeline", Value::Null),
+            ("width", json!(128)),
+            ("height", Value::Null),
+        ] {
+            let mut wrong = good.clone();
+            wrong.result[key] = value;
+            assert!(check(&wrong).is_err(), "{key}");
+        }
         for (key, value) in [
             ("shot", json!("wrong")),
             ("t", json!(0.126)),
