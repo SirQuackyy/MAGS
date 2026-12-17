@@ -44,7 +44,7 @@ fn player() -> (Editor, [async_channel::Sender<Picture>; 2]) {
         }),
         ..Default::default()
     };
-    e.journal.connected();
+    e.journal.connected(0);
     (e, [game_source, scene_source])
 }
 
@@ -98,7 +98,7 @@ fn recorded_pair_uses_event_time_packets_even_after_reconnect_and_selection_chan
         ..Default::default()
     };
     let j = &mut reconnect.journal;
-    j.connected();
+    j.connected(0);
     assert!(j.finish_job(id, &token, images));
     let old = &j.entries[1].3;
     assert_eq!(old.session, 1);
@@ -191,4 +191,77 @@ fn finished_thumbnails_retire_on_eviction_and_new_play() {
     e.record_play(Event::Sent);
     assert_eq!(e.journal.frames.retired.len(), 128);
     assert_eq!(e.journal.entries.len(), 1);
+}
+
+#[test]
+fn capture_loss_and_reload_preserve_recorded_pixels_without_filling_missing_slots() {
+    let (mut e, tx) = player();
+    e.observe_play_origin(900);
+    let mut pair = Frames::observe(&e, 2400, true);
+    assert_eq!(pair.label(&e), "Recorded");
+    let originals = pair.take();
+    pair.finish(originals.clone());
+    e.journal.push(Event::Input(1, true), pair);
+    e.journal.selected = Some(1);
+    e.journal.enlarged = Some(0);
+    let owner = e.journal.identity.clone();
+    drop(tx);
+    assert_eq!(e.journal.entries[0].3.label(&e), "Recorded · Game lost");
+    e.record_play(Event::Input(1, false));
+    assert!(e.journal.entries[0]
+        .3
+        .slots
+        .iter()
+        .all(|slot| slot.stamp.is_none()));
+    e.received(Reply::Lost("Offline".into()));
+    assert_eq!(e.journal.entries[1].3.label(&e), "Recorded · Unity offline");
+    let (mut reloaded, _active) = player();
+    reloaded.record_play(Event::Capture(true));
+    assert!(!reloaded.journal.owns_event(&owner, 1));
+    reloaded.journal = std::mem::take(&mut e.journal);
+    reloaded.journal.connected(3000);
+    assert!(reloaded.journal.owns_event(&owner, 1));
+    let old = &reloaded.journal.entries[1].3;
+    assert_eq!(old.label(&reloaded), "Recorded · prior connection");
+    for (slot, original) in old.slots.iter().zip(&originals) {
+        assert!(
+            matches!(&slot.image, Image::Ready(image) if Arc::ptr_eq(image, original.as_ref().unwrap()))
+        );
+    }
+    reloaded.journal.advance(true);
+    assert_eq!(reloaded.journal.enlarged, None);
+    assert_eq!(reloaded.journal.selected, Some(2));
+    assert!(reloaded.journal.entries[0]
+        .3
+        .slots
+        .iter()
+        .all(|slot| slot.stamp.is_none()));
+    // Even with the same stream and packet numbers, both old packets predate attachment.
+    assert!(!Frames::observe(&reloaded, 3100, true).queued());
+    reloaded.game = Some(picture(595, 3101));
+    reloaded.picture = Some(picture(633, 3102));
+    assert!(Frames::observe(&reloaded, 3110, true).queued());
+    assert!(!reloaded.journal.entries[0].3.queued());
+}
+
+#[test]
+fn transient_scene_change_retires_both_old_packets_before_the_next_event() {
+    let (mut e, _tx) = player();
+    e.state["activeScene"] = json!("Assets/A.unity");
+    e.observe_play_origin(900);
+    let old = Frames::observe(&e, 2400, true);
+    assert!(old.queued());
+    e.state["activeScene"] = json!("Assets/B.unity");
+    e.observe_play_origin(2500);
+    e.state["activeScene"] = json!("Assets/A.unity");
+    e.observe_play_origin(2600);
+    assert_eq!(old.label(&e), "Recorded · earlier view");
+    assert!(!Frames::observe(&e, 2700, true).queued());
+    e.picture = Some(picture(634, 2701));
+    let pair = Frames::observe(&e, 2702, true);
+    assert!(matches!(
+        pair.slots[0].image,
+        Image::Missing("Earlier view")
+    ));
+    assert!(matches!(pair.slots[1].image, Image::Queued(_)));
 }

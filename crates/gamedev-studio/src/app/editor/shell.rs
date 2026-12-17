@@ -1532,7 +1532,11 @@ impl StudioApp {
             },
         );
         let bottom = if show_log {
-            e.journal.panel(cx)
+            if e.journal.belongs_to(e.lab.as_deref(), self.backend.studio().as_ref()) {
+                e.journal.panel(e, cx)
+            } else {
+                col().child(label("Waiting for this project’s Playtest events"))
+            }
         } else {
             e.lower_page(
                 floating == Some(Group::Assets)

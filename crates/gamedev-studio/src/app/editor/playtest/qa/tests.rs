@@ -217,3 +217,23 @@ fn playtest_qa_a_visit_to_another_scene_cannot_be_attributed_to_the_original_one
     assert!(e.journal.qa.playing.is_none());
     assert!(e.journal.qa.stopped.is_none());
 }
+
+#[test]
+fn visiting_another_scene_between_inputs_invalidates_candidate_even_on_return() {
+    for playing in [true, false] {
+        let mut editor = stopped();
+        if playing {
+            editor.journal.qa.playing = editor.journal.qa.stopped.take();
+            editor.state["playing"] = json!(true);
+        }
+        editor.state["activeScene"] = json!("Assets/Other.unity");
+        editor.check_play_origin();
+        editor.state["activeScene"] = json!("Assets/Test.unity");
+        editor.check_play_origin();
+        assert!(editor.journal.qa.stopped.is_none());
+        assert!(editor.journal.qa.playing.is_none());
+        editor.qa_request();
+        receipt(&mut editor, pin());
+        assert_eq!(editor.journal.counterpart(6), None);
+    }
+}
