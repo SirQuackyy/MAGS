@@ -1,3 +1,4 @@
+pub(super) mod snap;
 use super::tool_dock::ContextTab;
 use super::*;
 use crate::app::nav;
@@ -333,6 +334,7 @@ impl StudioApp {
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if main {
+            if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
             if reviewing
                 || page.is_some()
                 || !w.is_window_active()
@@ -1026,7 +1028,7 @@ impl StudioApp {
                 }
         };
         let modes = e.state.get("handleModes").is_some() && (1..=3).contains(&e.tool);
-        let two_rows = modes && scene_width < 440.;
+        let two_rows = modes && scene_width < 525.;
         let mode_buttons = modes.then(|| {
             row()
                 .flex_none()
@@ -1042,6 +1044,7 @@ impl StudioApp {
                     "handle-global",
                     Command::HandleGlobal,
                 ))
+                .child(snap::control(e, self.backend.studio().as_ref(), cx))
         });
         let mut tools = strip();
         for (i, (id, icon)) in [
@@ -1072,12 +1075,7 @@ impl StudioApp {
             "Rect · Unity",
             "Transform",
         ][e.tool];
-        let snap = match e.tool {
-            2 => format!("{}°", e.state["rotationSnap"].as_f64().unwrap_or(15.)),
-            1 => format!("{} m", e.state["moveSnap"][0].as_f64().unwrap_or(0.5)),
-            3 => format!("{}×", e.state["scaleSnap"].as_f64().unwrap_or(0.5)),
-            _ => String::new(),
-        };
+        let snap = snap::hint(e, scene_width >= if two_rows { 395. } else { 825. });
         let hint = if !modes {
             if snap.is_empty() {
                 "Local".into()
@@ -1101,14 +1099,14 @@ impl StudioApp {
                     strip()
                         .child(buttons)
                         .child(div().flex_1())
-                        .child(label(hint.clone())),
+                        .child(label(hint.clone()).min_w_0().truncate()),
                 );
             } else {
                 tools = tools.child(buttons);
             }
         }
         tools = tools
-            .when(!modes || two_rows || scene_width >= 575., |d| {
+            .when(!modes || two_rows || scene_width >= 650., |d| {
                 d.child(label(tool_name).min_w_0().truncate())
             })
             .child(div().flex_1())
@@ -1142,8 +1140,8 @@ impl StudioApp {
                     ))
                 },
             )
-            .when(scene_width >= if modes { 570. } else { 425. }, |d| {
-                d.child(label(hint))
+            .when(scene_width >= if modes { 615. } else { 425. }, |d| {
+                d.child(label(hint).min_w_0().truncate())
             });
         if e.connected && !e.modern {
             tools = strip().child(label(
@@ -1806,7 +1804,7 @@ impl StudioApp {
                     .flex_1()
                     .child(
                         camera
-                            .h(px((geometry.scene_width * 0.5625 + 85.)
+                            .h(px((geometry.scene_width * 0.5625 + if two_rows { 116. } else { 85. })
                                 .min((height - 255.).max(190.))))
                             .flex_none(),
                     )
@@ -1978,25 +1976,7 @@ impl StudioApp {
                                 f64::from(f32::from(ev.position.x) - d.origin)
                                     * if rotate { 0.5 } else { 0.02 }
                             };
-                        if ev.modifiers.control || ev.modifiers.platform {
-                            let increment = match d.field {
-                                "rotation" => &e.state["rotationSnap"],
-                                "scale" => &e.state["scaleSnap"],
-                                _ => &e.state["moveSnap"][d.axis],
-                            };
-                            let snap = increment
-                                .as_f64()
-                                .filter(|s| s.is_finite() && *s > 0.)
-                                .unwrap_or(if rotate { 15. } else { 0.5 });
-                            // A handle's scalar is displacement along its captured basis,
-                            // not an absolute local component. Avoid a jump on Ctrl-down.
-                            let origin = if d.handle.is_some() && e.state.get("handleModes").is_some() {
-                                d.initial
-                            } else {
-                                0.
-                            };
-                            d.value = origin + ((d.value - origin) / snap).round() * snap;
-                        }
+                        snap::apply(d, &e.state, ev.modifiers.control || ev.modifiers.platform);
                         e.preview_transform();
                         // A fresh stream already schedules one paint per new image.
                         // Pointer events can arrive hundreds of times a second.

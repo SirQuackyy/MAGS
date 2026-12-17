@@ -82,6 +82,7 @@ pub(super) struct Dock {
     pub tree: bool,
     pub scene_focus: bool,
     pub expanded: bool,
+    pub(super) snap: Option<shell::snap::Pin>,
 }
 impl Dock {
     pub(super) fn visit(&mut self, tab: Tab) {

@@ -36,6 +36,7 @@ pub(super) struct Grip {
     // Project a mouse displacement onto the initial axis or ring tangent.
     slope: XY,
     depth: f32,
+    pub(super) increment: Option<f64>,
 }
 
 impl Grip {
@@ -47,6 +48,7 @@ impl Grip {
             start: [200., 200.],
             slope: [0.01, 0.],
             depth: 0.,
+            increment: None,
         }
     }
 
@@ -62,6 +64,7 @@ pub(super) struct Gizmo {
     axes: SelectionAxes,
     tool: usize,
     active: Option<usize>,
+    increments: Option<[f64; 3]>,
 }
 impl StudioApp {
     // Modifier-only events follow the focused window's dispatch path. The
@@ -155,6 +158,7 @@ impl Editor {
             axes,
             tool,
             active: self.drag.as_ref().map(|d| d.axis),
+            increments: self.snap_steps(tool),
         })
     }
 
@@ -169,6 +173,7 @@ impl Editor {
             || self.busy
             || self.tool != tool
             || handle.axis >= 3
+            || handle.increment != self.snap_steps(tool).map(|steps| steps[handle.axis])
             || !self
                 .picture
                 .as_ref()
@@ -304,6 +309,7 @@ impl Gizmo {
                         start: p,
                         slope,
                         depth,
+                        increment: self.increments.map(|steps| steps[axis]),
                     });
                 }
             }
@@ -361,6 +367,7 @@ mod tests {
         Gizmo {
             tool,
             active: None,
+            increments: None,
             axes: SelectionAxes {
                 outline: None,
                 revision: 11,
