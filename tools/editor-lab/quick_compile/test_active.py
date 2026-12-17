@@ -48,6 +48,23 @@ class ActiveCase(unittest.TestCase):
         lines = [key+" "+(value if isinstance(value,str) else json.dumps(value)) for key,value in self.events]
         return active.checks(lines,self.run,self.ticket)
 
+    def test_failed_producer_never_reaches_decision_checks(self):
+        failed = "MAGS_CHECK_FAILED active Quick Edit producer"
+        with self.assertRaisesRegex(ValueError, "Producer stopped at unknown, unclassified"):
+            active.check_producer([failed])
+        stages = ["MAGS_QUICK_STAGE " + name for name in active.STAGES]
+        with self.assertRaisesRegex(ValueError, "Producer stopped at gates, changed-import"):
+            active.check_producer(stages[:5] + ["MAGS_QUICK_STOP changed-import", failed])
+        for noise in [["MAGS_QUICK_STOP escaped-private-value"], [stages[0], stages[0]],
+                      stages[::-1], stages[:-1], ["MAGS_QUICK_STAGE /private/value"]]:
+            with self.assertRaises(ValueError) as caught:
+                active.check_producer(noise)
+            self.assertNotIn("private", str(caught.exception))
+        active.check_producer(stages)
+        self.events.insert(0, ("MAGS_QUICK_STOP", "new-import"))
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_both_distinct_decisions(self):
         for discard in (True,False):
             self.trace(discard)

@@ -29,7 +29,28 @@ def hex_id(value, size=64):
     return isinstance(value, str) and len(value) == size and re.fullmatch("[0-9a-f]+", value)
 
 
+STAGES = ("produce", "correction", "roslyn", "integration", "gates", "target", "proof",
+          "history", "compiler-log", "ownership", "revalidate", "ready")
+STOPS = frozenset(("new-import changed-import unstable-log missing-log editor-exit compiler-diagnostic "
+                   "missing-assembly compiler-identity scripted-prompt verification revisions publish "
+                   "candidate-refused roslyn-output roslyn-input timeout local-io other").split())
+
+
+def check_producer(lines):
+    """Report an allowlisted stop rather than a later missing-spent file error."""
+    stages = tuple(x.removeprefix("MAGS_QUICK_STAGE ") for x in lines if x.startswith("MAGS_QUICK_STAGE"))
+    stops = [x.removeprefix("MAGS_QUICK_STOP ") for x in lines if x.startswith("MAGS_QUICK_STOP")]
+    require(stages == STAGES[:len(stages)] and len(stops) <= 1 and all(s in STOPS for s in stops),
+            "Invalid Quick Edit producer diagnostics")
+    if stops or "MAGS_CHECK_FAILED active Quick Edit producer" in lines:
+        stage = stages[-1] if stages else "unknown"
+        code = stops[0] if stops else "unclassified"
+        raise ValueError(f"Producer stopped at {stage}, {code}")
+    require(not stages or stages == STAGES, "Incomplete Quick Edit producer diagnostics")
+
+
 def checks(lines, run, ticket):
+    check_producer(lines)
     require(not any(x in line for line in lines for x in (
         "MAGS_CHECK_FAILED", "panicked at", "MAGS_QUICK_COMPILE", "MAGS_QUICK_ARCHIVE",
         "MAGS_ARCHIVE_", "MAGS_SAMPLE_", "MAGS_CHECK_REVIEW")), "Mixed or failed evidence")
@@ -179,10 +200,13 @@ def verify_folder(out, q, seal, desktop, decision):
     run = json.loads(raw)
     require(hex_id(run["nonce"]) and exact(run,dict(format="mags-active-quick-v1",nonce=run["nonce"],
             desktop=desktop,seal=seal,decision=decision)) and local_file(out/"issued",64) == ticket.encode()
-            and all(local_file(library/("QuickActive."+name),64)==ticket.encode()
-                    for name in ["claimed","spent"]), "Unbound or unspent fixture ticket")
+            and local_file(library/"QuickActive.claimed",64)==ticket.encode(), "Unbound fixture ticket")
     data = local_file(out/"input.log",16 << 20)
-    shown,result = checks(data.decode("utf-8","replace").splitlines(),run,ticket)
+    lines = data.decode("utf-8","replace").splitlines()
+    check_producer(lines)
+    spent = library/"QuickActive.spent"
+    require(os.path.lexists(spent) and local_file(spent,64)==ticket.encode(), "Unspent or changed fixture ticket")
+    shown,result = checks(lines,run,ticket)
     root, = lab.glob("active-*")
     require(root.resolve(strict=True) == root and root.is_dir()
             and read(root/"ProjectSettings/MagsQuickCompile.test")==seed.TAG, "Unexpected fixture project")
