@@ -1707,3 +1707,10 @@ The audit preserves open acceptance for individual tool runs and their result na
 - M06 and M23 · The same signed macOS candidate passed cross-panel tab drag, stale release, cold restart and named restore. Both shells painted 280 cases total. The locked offline desktop suite passed 1,041 tests. The link emitted the existing unwind-table warning. See pass100/dock-cross-cq.log, pass100/dock-cross-cq/result.json, pass100/paint-cq.log, impact54/studio100cq-release-tests.log and impact54/studio100cq-release-app.log.
 
 Checklist coverage remains 121 of 175. The dock check covers the implemented pane groups. The audio replays used offline fixture data and no output device.
+
+## 2026-12-17 · Project selection to compatible tool input
+
+- M14 · Source `6548e21223beac2687c3dc8eea9006d532e874f1` adds an explicit **Use selected Project file** action to 16 eligible path fields across 10 tools. The action requires an empty field, an unchanged local file selection, the active project and tool form, and a compatible suffix. It places text in the focused field using its normal Undo history. Existing schema validation and execution gates still apply.
+- M14 and M23 · Signed native macOS input opened Shader Check next to the saved Scene and chose the selected shader. Ctrl+Z cleared the inserted path and Ctrl+Shift+Z restored it. The fixture shader, Scene capture and untouched Codex draft matched. The 1,042 locked offline desktop tests passed. A separate Python harness run passed 44 tests. See pass100/project-file-cr/verified.json and preview.png-small.png, pass100/foreground-cr/signed-test/payload.json and impact54/studio100cr-exact-test.log.
+
+A live shader command, all other compatible forms and input selection on the other supported platforms remain independent checks. Checklist coverage remains 121 of 175.
