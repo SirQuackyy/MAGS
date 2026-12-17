@@ -3,9 +3,13 @@
 use super::*;
 use shell::{col, label, row};
 use std::collections::VecDeque;
+mod evidence;
+use evidence::Frames;
+
+const HISTORY: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
-enum Event {
+pub(super) enum Event {
     Sent,
     Reply(&'static str, bool, u128),
     Capture(bool),
@@ -62,7 +66,9 @@ impl Event {
 #[derive(Default)]
 pub(super) struct Journal {
     start: Option<Instant>,
-    entries: VecDeque<(u64, Duration, Event)>,
+    entries: VecDeque<(u64, Duration, Event, Frames)>,
+    frames: evidence::Work,
+    enlarged: Option<usize>,
     next: u64,
     selected: Option<u64>,
     pub(super) browsing: bool,
@@ -79,48 +85,40 @@ impl Journal {
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
-    fn push(&mut self, event: Event) {
-        if self.entries.len() == 64 {
-            if self.entries.back().map(|r| r.0) == self.selected {
-                self.selected = None;
+    fn push(&mut self, event: Event, frames: Frames) {
+        if event == Event::Sent {
+            for (_, _, _, old) in self.entries.drain(..) {
+                self.frames.retire(old);
             }
-            self.entries.pop_back();
+            self.selected = None;
+            self.enlarged = None;
+            self.start = Some(Instant::now());
+        }
+        if self.entries.len() == HISTORY {
+            if let Some((id, _, _, old)) = self.entries.pop_back() {
+                self.frames.retire(old);
+                if self.selected == Some(id) {
+                    self.selected = None;
+                    self.enlarged = None;
+                }
+            }
         }
         let elapsed = self.start.get_or_insert_with(Instant::now).elapsed();
         self.next += 1;
-        self.entries.push_front((self.next, elapsed, event));
-    }
-
-    pub(super) fn start(&mut self) {
-        self.entries.clear();
-        self.selected = None;
-        self.start = Some(Instant::now());
-        self.push(Event::Sent);
-    }
-
-    pub(super) fn receipt(&mut self, action: &'static str, ok: bool, ms: u128) {
-        self.push(Event::Reply(action, ok, ms));
-    }
-
-    pub(super) fn capture(&mut self, on: bool) {
-        self.push(Event::Capture(on));
-    }
-
-    pub(super) fn input(&mut self, bit: u8, down: bool) {
-        self.push(Event::Input(bit, down));
+        self.entries.push_front((self.next, elapsed, event, frames));
     }
 
     // Draw only retained observations. A selection never contains a command,
     // and remains tied to its original ID as newer replies arrive.
     fn markers(&self) -> Vec<(u64, f32)> {
-        let Some((_, first, _)) = self.entries.back() else {
+        let Some((_, first, _, _)) = self.entries.back() else {
             return vec![];
         };
         let last = self.entries.front().unwrap().1;
         let span = (last - *first).as_secs_f64();
         self.entries
             .iter()
-            .map(|(id, t, _)| {
+            .map(|(id, t, _, _)| {
                 let fraction = if span > 0. {
                     ((*t - *first).as_secs_f64() / span) as f32
                 } else {
@@ -201,7 +199,7 @@ impl Journal {
         let mut selected = None;
         // Paint unconfirmed replies last so overlapping input cannot hide them.
         let mut warnings = Vec::new();
-        for ((id, _, event), (_, x)) in self.entries.iter().zip(&marks) {
+        for ((id, _, event, _), (_, x)) in self.entries.iter().zip(&marks) {
             let (color, height) = match event {
                 Event::Reply(_, false, _) => {
                     alerts += 1;
@@ -289,7 +287,7 @@ impl Journal {
 
     pub(super) fn panel(&self, cx: &mut Context<StudioApp>) -> gpui::Div {
         let mut list = col().id("playtest-log").overflow_y_scroll().flex_1().p_1();
-        for (id, elapsed, event) in &self.entries {
+        for (id, elapsed, event, _) in &self.entries {
             let key = *id;
             let selected = self.selected == Some(key);
             let (source, action, detail) = event.description();
@@ -313,7 +311,9 @@ impl Journal {
                     .child(label(stamp).w(px(82.)))
                     .child(div().w(px(52.)).text_color(rgb(color)).child(source))
                     .child(div().flex_1().min_w_0().truncate().child(action))
-                    .child(label(detail).truncate())
+                    .when(self.selected.is_none(), |d| {
+                        d.child(label(detail).truncate())
+                    })
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.inspect_play_event(key, true, w, cx);
                     })),
@@ -325,11 +325,9 @@ impl Journal {
                 "Enter Play to see Unity replies and local Game controls here.",
             ));
         }
-        let info = self
-            .entries
-            .iter()
-            .find(|e| Some(e.0) == self.selected)
-            .map(|(_, elapsed, event)| {
+        let selected = self.entries.iter().find(|e| Some(e.0) == self.selected);
+        let info = selected
+            .map(|(_, elapsed, event, _)| {
                 let (source, action, detail) = event.description();
                 let hint = match event {
                     Event::Reply(_, false, _) => "Check Unity before retrying",
@@ -350,7 +348,16 @@ impl Journal {
                 .flex_none()
                 .child(label(info).truncate()),
         );
-        panel.child(list)
+        panel.child(
+            row()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(list)
+                .when_some(selected, |d, (id, _, _, frames)| {
+                    d.child(frames.panel(*id, self.enlarged, cx))
+                }),
+        )
     }
 }
 
@@ -368,6 +375,7 @@ impl StudioApp {
             return;
         }
         j.selected = (!(toggle && j.selected == Some(id))).then_some(id);
+        j.enlarged = None;
         self.editor.panel = Panel::Game;
         w.focus(&self.pane_focus(w), cx);
         cx.notify();
@@ -380,16 +388,16 @@ mod tests {
     #[test]
     fn bounded_events_keep_selection_stable_until_eviction() {
         let mut j = Journal::default();
-        j.start();
+        j.push(Event::Sent, Frames::default());
         j.selected = Some(1);
         for _ in 0..63 {
-            j.input(1, true);
+            j.push(Event::Input(1, true), Frames::default());
         }
         assert_eq!(j.selected, Some(1));
-        j.capture(false);
+        j.push(Event::Capture(false), Frames::default());
         assert_eq!(j.entries.len(), 64);
         assert!(j.selected.is_none());
-        j.start();
+        j.push(Event::Sent, Frames::default());
         assert_eq!(j.entries.len(), 1);
         assert!(j.entries[0].0 > 64);
     }
@@ -397,9 +405,9 @@ mod tests {
     fn ruler_handles_collisions_and_keeps_selection_after_a_new_receipt() {
         let mut j = Journal::default();
         assert_eq!(Journal::closest(&j.markers(), 0.), None);
-        j.start();
-        j.input(1, true);
-        j.receipt("pause", false, 123);
+        j.push(Event::Sent, Frames::default());
+        j.push(Event::Input(1, true), Frames::default());
+        j.push(Event::Reply("pause", false, 123), Frames::default());
         for entry in &mut j.entries {
             entry.1 = Duration::from_secs(7);
         }
@@ -418,19 +426,19 @@ mod tests {
         j.advance(true);
         j.advance(true);
         assert_eq!(j.selected, Some(3));
-        j.receipt("exit", true, 10);
+        j.push(Event::Reply("exit", true, 10), Frames::default());
         assert_eq!(j.selected, Some(3));
         assert_eq!(j.entries.len(), 4);
-        j.start();
+        j.push(Event::Sent, Frames::default());
         assert!(j.selected.is_none());
     }
     #[test]
     fn receipt_and_input_sources_are_distinct() {
         let mut j = Journal::default();
-        j.start();
-        j.receipt("enter", true, 201);
-        j.input(2, false);
-        j.receipt("exit", false, 5);
+        j.push(Event::Sent, Frames::default());
+        j.push(Event::Reply("enter", true, 201), Frames::default());
+        j.push(Event::Input(2, false), Frames::default());
+        j.push(Event::Reply("exit", false, 5), Frames::default());
         let labels = j
             .entries
             .iter()

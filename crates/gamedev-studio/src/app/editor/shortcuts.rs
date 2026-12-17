@@ -428,7 +428,7 @@ impl Editor {
         if !self.capture || repeat || self.keys.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
             return false;
         }
-        self.journal.input(bit, true);
+        self.record_play(playtest::Event::Input(bit, true));
         true
     }
 }
@@ -471,7 +471,7 @@ impl StudioApp {
         }
         if let Some(bit) = movement(&ev.keystroke.key) {
             if self.editor.keys.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-                self.editor.journal.input(bit, false);
+                self.editor.record_play(playtest::Event::Input(bit, false));
                 cx.notify();
             }
             cx.stop_propagation();

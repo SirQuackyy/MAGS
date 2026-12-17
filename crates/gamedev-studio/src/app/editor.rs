@@ -737,14 +737,14 @@ pub enum Panel {
 
 impl Editor {
     fn release(&mut self) {
-        if self.capture {
-            self.journal.capture(false);
-        }
-        self.capture = false;
+        let captured = std::mem::take(&mut self.capture);
         self.keys.store(
             if self.mode == Mode::Playtest { 64 } else { 0 },
             Ordering::Release,
         );
+        if captured {
+            self.record_play(playtest::Event::Capture(false));
+        }
     }
     fn game_ready(&self) -> bool {
         self.game_ready_at(now())
@@ -840,7 +840,7 @@ impl Editor {
             ));
             if link.send.try_send((op, Instant::now())).is_ok() {
                 if entering {
-                    self.journal.start();
+                    self.record_play(playtest::Event::Sent);
                 }
                 // Keep the bounded precision lease through release and the
                 // first acknowledgement frames, including keyboard Undo.
@@ -1000,6 +1000,7 @@ impl Editor {
         let was_paused = self.state["paused"] == true;
         match update {
             Reply::Connected(peer) => {
+                self.journal.connected();
                 self.version = peer.version.clone();
                 self.peer = Some(peer);
                 self.message = "Loading hierarchy…".into();
@@ -1122,7 +1123,7 @@ impl Editor {
                 self.busy = false;
                 let ms = start.elapsed().as_millis();
                 if let Operation::Play(action) = &op {
-                    self.journal.receipt(action, result.is_ok(), ms);
+                    self.record_play(playtest::Event::Reply(action, result.is_ok(), ms));
                 }
                 if self.lab.is_some() {
                     println!(
@@ -1568,9 +1569,11 @@ impl StudioApp {
                 cx.drop_image(p.image, None);
             }
             e.keys.store(0, Ordering::Release);
+            e.journal.drop_frames(cx);
             *e = next;
             cx.notify();
         }
+        e.journal.frame_tick(cx);
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
             e.project.suspend(cx);
         } else if visible {

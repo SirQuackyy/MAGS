@@ -1480,7 +1480,7 @@ impl StudioApp {
                                         && !s.editor.capture
                                     {
                                         w.focus(&s.pane_focus(w), cx);
-                                        s.editor.journal.capture(true);
+                                        s.editor.record_play(playtest::Event::Capture(true));
                                         s.editor.capture = true;
                                         s.editor.keys.store(192, Ordering::Release);
                                         s.editor.panel = Panel::Game;
