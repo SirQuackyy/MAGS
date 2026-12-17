@@ -78,7 +78,8 @@ namespace Studio.AgentBridge
         Camera camera;
         GameObject selected;
         Scene scene;
-        Matrix4x4 view, projection, sourceMatrix;
+        Matrix4x4 view, projection, culling, sourceMatrix;
+        float near, far;
         Transform sourceParent;
         int mask, width, height;
         long revision, stamp;
@@ -123,14 +124,22 @@ namespace Studio.AgentBridge
 
         static bool Finite(Vector3 p) => float.IsFinite(p.x) && float.IsFinite(p.y) && float.IsFinite(p.z);
 
+        static bool SupportedLens(Camera cam)
+        {
+            if (cam.stereoEnabled || !cam.rect.Equals(new Rect(0, 0, 1, 1)) ||
+                !float.IsFinite(cam.nearClipPlane) || !float.IsFinite(cam.farClipPlane) ||
+                cam.nearClipPlane >= cam.farClipPlane) return false;
+            foreach (float distance in cam.layerCullDistances) if (distance != 0) return false;
+            return true;
+        }
+
         string Read(Camera cam, GameObject root, long revision, long stamp, int width, int height)
         {
             if (!cam || !root || revision <= 0 || stamp <= 0 || width < 1 || height < 1 ||
                 width > 4096 || height > 4096 || !root.activeInHierarchy ||
                 EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 root.scene != cam.gameObject.scene || !root.scene.IsValid() || !root.scene.isLoaded) return "scope";
-            if (cam.stereoEnabled || cam.rect != new Rect(0, 0, 1, 1)) return "unsupported";
-            foreach (float distance in cam.layerCullDistances) if (distance != 0) return "unsupported";
+            if (!SupportedLens(cam)) return "unsupported";
             scene = root.scene;
             bool preview = EditorSceneManager.IsPreviewScene(scene);
             // The first proof deliberately refuses additive stages. Do not
@@ -147,6 +156,9 @@ namespace Studio.AgentBridge
             mask = cam.cullingMask;
             view = cam.worldToCameraMatrix;
             projection = cam.projectionMatrix;
+            culling = cam.cullingMatrix;
+            near = cam.nearClipPlane;
+            far = cam.farClipPlane;
             sourceMatrix = root.transform.localToWorldMatrix;
             sourceParent = root.transform.parent;
             var queue = new List<GameObject>(ObjectLimit + 1);
@@ -201,14 +213,32 @@ namespace Studio.AgentBridge
             return "";
         }
 
-        internal bool SameCamera(Camera cam) => cam && cam==camera && cam.cullingMask==mask &&
-            view.Equals(cam.worldToCameraMatrix) && projection.Equals(cam.projectionMatrix);
+        // A temporarily changed lens can produce a different image even if
+        // its settings have been restored by the time the request arrives.
+        // Once observed, a mismatch retires this proof until a fresh begin.
+        public bool ObserveCamera(Camera cam)
+        {
+            if (Thread.CurrentThread.ManagedThreadId != editorThread || Issue != "") return false;
+            if (cam && cam == camera && cam.cullingMask == mask && SupportedLens(cam) &&
+                near == cam.nearClipPlane && far == cam.farClipPlane &&
+                view.Equals(cam.worldToCameraMatrix) && projection.Equals(cam.projectionMatrix) &&
+                culling.Equals(cam.cullingMatrix)) return true;
+            Issue = "stale";
+            return false;
+        }
+
+        Hit Invalidate(string reason)
+        {
+            Issue = reason;
+            return new Hit(reason);
+        }
 
         bool Matches(PreviewMeshSnap fresh)
         {
             if (!camera || !selected || camera != fresh.camera || selected != fresh.selected ||
                 scene != fresh.scene || revision != fresh.revision || stamp != fresh.stamp ||
-                !view.Equals(fresh.view) || !projection.Equals(fresh.projection) ||
+                !view.Equals(fresh.view) || !projection.Equals(fresh.projection) || !culling.Equals(fresh.culling) ||
+                near != fresh.near || far != fresh.far ||
                 mask != fresh.mask || !ReferenceEquals(sourceParent, fresh.sourceParent) || !sourceMatrix.Equals(fresh.sourceMatrix) ||
                 parts.Count != fresh.parts.Count) return false;
             for (int i = 0; i < parts.Count; i++) if (!parts[i].Matches(fresh.parts[i])) return false;
@@ -322,11 +352,11 @@ namespace Studio.AgentBridge
             if (Thread.CurrentThread.ManagedThreadId != editorThread) return new Hit("thread");
             if (Issue != "") return new Hit(Issue);
             if (!camera || !selected || camera != this.camera || selected != this.selected ||
-                revision != this.revision || projection != stamp) return new Hit("stale");
+                revision != this.revision || projection != stamp) return Invalidate("stale");
             if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) return new Hit("outside");
             var fresh = Capture(camera, selected, revision, projection, width, height);
-            if (fresh.Issue != "") return new Hit(fresh.Issue);
-            if (!Matches(fresh)) return new Hit("stale");
+            if (fresh.Issue != "") return Invalidate(fresh.Issue);
+            if (!Matches(fresh)) return Invalidate("stale");
             int remaining = IntersectionLimit;
             switch (kind)
             {

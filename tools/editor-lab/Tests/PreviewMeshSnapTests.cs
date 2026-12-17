@@ -260,6 +260,59 @@ public sealed class PreviewMeshSnapTests
             changed=="projection" ? 10 : 9,changed=="selection" ? source.gameObject : root),"stale");
     }
 
+    [TestCase("culling")]
+    [TestCase("clip")]
+    [TestCase("viewport")]
+    [TestCase("layer")]
+    public void ATransientVisibilityChangeRetiresTheEntireProof(string setting)
+    {
+        var uv=UV(target.transform.position);
+        var captured=Capture();
+        var observe=type.GetMethod("ObserveCamera");
+        bool Current() => (bool)observe.Invoke(captured,new object[]{camera});
+        Assert.IsTrue(Current());
+        var near=camera.nearClipPlane;
+        var projection=camera.projectionMatrix;
+        var culling=camera.cullingMatrix;
+        switch (setting)
+        {
+            case "culling": camera.cullingMatrix=Matrix4x4.Translate(Vector3.right)*culling; break;
+            case "clip":
+                camera.nearClipPlane=near+.5f;
+                camera.projectionMatrix=projection;
+                camera.cullingMatrix=culling;
+                break;
+            case "viewport": camera.rect=new Rect(0,0,.75f,1); break;
+            case "layer":
+                var distances=new float[32];
+                distances[0]=1;
+                camera.layerCullDistances=distances;
+                break;
+        }
+        Assert.IsFalse(Current());
+        camera.rect=new Rect(0,0,1,1);
+        camera.nearClipPlane=near;
+        camera.layerCullDistances=new float[32];
+        camera.projectionMatrix=projection;
+        camera.cullingMatrix=culling;
+        Assert.IsFalse(Current());
+        Rejected(Probe(captured,"Surface",uv),"stale");
+        Confirmed(Probe(Capture(),"Surface",uv),target,target.transform.position);
+    }
+
+    [Test]
+    public void ARevertedGeometryChangeCannotReviveAnInvalidatedSnapshot()
+    {
+        var captured=Capture();
+        var initial=target.transform.position;
+        var uv=UV(initial);
+        target.transform.position=initial+Vector3.right*.1f;
+        Rejected(Probe(captured,"Surface",uv),"stale");
+        target.transform.position=initial;
+        Rejected(Probe(captured,"Surface",uv),"stale");
+        Confirmed(Probe(Capture(),"Surface",uv),target,initial);
+    }
+
     [Test]
     public void WorkerQueryFailsBeforeAnyUnityAccess()
     {

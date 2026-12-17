@@ -23,7 +23,18 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
         internal static PreviewHandleEdit PendingHandle { get; private set; }
         static ViewportCommand.SnapProbe snapProbe;
-        internal static bool SnapCameraCurrent(Camera camera) => snapProbe==null || snapProbe.SameCamera(camera);
+        internal static bool SnapCameraCurrent(Camera camera)
+        {
+            if (snapProbe==null) return true;
+            // A disconnected consumer might never request status or cancel.
+            // Drop its mesh on the next Scene frame after the lease expires.
+            if (!target || EditorApplication.timeSinceStartup>=expires)
+            {
+                ClearGesture();
+                return true;
+            }
+            return snapProbe.ObserveCamera(camera);
+        }
 #endif
 
         static EditorObjects()

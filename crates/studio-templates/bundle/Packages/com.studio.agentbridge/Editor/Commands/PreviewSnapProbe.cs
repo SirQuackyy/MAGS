@@ -101,7 +101,7 @@ namespace Studio.AgentBridge
             readonly PreviewSnapTicket ticket;
             readonly PreviewMeshSnap mesh;
             public long AfterSequence { get; }
-            public bool SameCamera(Camera camera) => mesh.SameCamera(camera);
+            public bool ObserveCamera(Camera camera) => mesh.ObserveCamera(camera);
 
             SnapProbe(ViewportCommand view,PreviewHandleEdit handle,PreviewSnapTicket ticket,PreviewMeshSnap mesh)
             {
