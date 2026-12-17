@@ -127,8 +127,18 @@ async fn expect(
         );
         wait(cx, 100).await;
         let read = lab.this.update(cx, |s, cx| -> Result<_> {
-            ensure!(owns(s, f) && s.offline_lab_window(lab.hub) == Some(lab.window));
+            ensure!(owns(s, f), "Studio or draft owner changed at {step}");
+            ensure!(
+                s.offline_lab_window(lab.hub) == Some(lab.window),
+                "Offline journal root or window changed at {step}"
+            );
             cx.notify();
+            // A paint against the previous project link cannot prove this
+            // visit. Keep waiting within the original six-second deadline.
+            if !s.journal_lab_bound(lab.hub) {
+                s.editor.lab_targets.borrow_mut().clear();
+                return Ok(None);
+            }
             s.inspect_journal_lab(&f.owner, first, pending)
         })??;
         let Some(read) = read else {

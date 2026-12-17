@@ -1590,6 +1590,12 @@ impl StudioApp {
             e.project.clear(cx);
             e.project.close_preview(cx);
             let mut next = Editor::new();
+            #[cfg(debug_assertions)]
+            let lab_ready = input_check::journal_root::restore(
+                &mut next.lab, e.lab.as_deref(),
+                studio.as_ref().filter(|s| self.workspace_ui.owns_draft(s))
+                    .map(|s| s.paths.root.as_path()),
+            );
             if !owner_changed && e.link
                 .as_ref()
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
@@ -1626,6 +1632,11 @@ impl StudioApp {
             e.journal.drop_frames(cx);
             *e = next;
             cx.notify();
+            #[cfg(debug_assertions)]
+            if !lab_ready {
+                // Retire the prior link but never start a worker from an unverified path.
+                return;
+            }
         }
         e.journal.frame_tick(cx);
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
