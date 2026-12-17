@@ -238,7 +238,7 @@ impl Cards<'_> {
         let filtering = found.is_object();
         let find = |caption: String, cx: &mut Context<StudioApp>| {
             self.control(
-                "property-find",
+                "field-find-open",
                 0,
                 caption,
                 "Find a visible field by label or serialized path",
