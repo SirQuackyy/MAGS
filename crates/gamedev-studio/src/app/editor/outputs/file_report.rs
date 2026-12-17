@@ -242,7 +242,7 @@ impl Browser {
                 || self
                     .loaded
                     .as_ref()
-                    .is_some_and(|d| d.photo.is_none() && d.text.is_none()))
+                    .is_some_and(|d| d.photo.is_none() && d.text.is_none() && d.json_report.is_none()))
     }
 
     pub(super) fn file_report(

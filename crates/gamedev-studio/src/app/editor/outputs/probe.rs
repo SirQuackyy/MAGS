@@ -391,6 +391,7 @@ mod tests {
             times: vec![],
             included: vec![],
             text: None,
+            json_report: None,
             caption: None,
         });
         b

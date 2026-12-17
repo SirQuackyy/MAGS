@@ -270,6 +270,7 @@ struct Loaded {
     times: Vec<f64>,
     included: Vec<studio_core::review::IncludedFile>,
     text: Option<String>,
+    json_report: Option<result_report::Document>,
     caption: Option<String>,
 }
 fn inspect(item: &Item) -> Result<Loaded> {
@@ -381,6 +382,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         times: Vec::new(),
         included,
         text: None,
+        json_report: None,
         caption: None,
     };
     #[cfg(target_os = "macos")]
@@ -474,6 +476,11 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
             Err(_) => {
                 result.caption = Some("Image could not be decoded within preview limits.".into())
             }
+        }
+    } else if item.extension() == "json" {
+        match result_report::Document::local(&input, bytes) {
+            Ok(report) => result.json_report = Some(report),
+            Err(reason) => result.text = Some(format!("Read-only JSON report unavailable\n{reason}")),
         }
     } else if item.category() == "Text" {
         let text = String::from_utf8_lossy(&input);
@@ -2148,6 +2155,32 @@ impl StudioApp {
                         .w(px(if model { viewer.read(cx).model_review_width(w, h) } else { (w - 26.).max(340.) }))
                         .child(viewer.clone()),
                 )
+                .into_any_element()
+        } else if let Some(report) = b.loaded.as_ref().and_then(|l| l.json_report.as_ref()) {
+            div()
+                .id("output-fields-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_2()
+                .bg(rgb(LINE))
+                .child(report.view(|app, request, cx| {
+                    let root = app.output_root();
+                    if app.tab != Tab::Review || !app.editor_visible() || !app.editor_unobstructed() {
+                        return;
+                    }
+                    let panel = &mut app.editor.outputs;
+                    if root.is_none() || panel.root != root || panel.scan || panel.loading
+                        || panel.confirm || panel.pending.is_some() || panel.chosen.is_none() {
+                        return;
+                    }
+                    // The document is owned by the decoded, exact SHA snapshot.
+                    // Reloading even the same filename expires every old click.
+                    if panel.loaded.as_mut().and_then(|l|l.json_report.as_mut())
+                        .is_some_and(|report| report.apply(request)) {
+                        cx.notify();
+                    }
+                }, cx))
                 .into_any_element()
         } else if let Some(text) = b.loaded.as_ref().and_then(|l| l.text.as_ref()) {
             div()

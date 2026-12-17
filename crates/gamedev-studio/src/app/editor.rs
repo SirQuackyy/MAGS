@@ -42,6 +42,7 @@ mod playtest;
 mod profile;
 mod project;
 mod repository;
+pub(in crate::app) mod result_report;
 pub(in crate::app) mod routes;
 mod scene_dispatch;
 mod shell;

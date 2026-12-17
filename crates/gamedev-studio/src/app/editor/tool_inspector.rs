@@ -1,6 +1,6 @@
 //! Display the installed role schemas and direct output handoffs. Looking up
 //! a tool must never call it, change an account, or elevate a grant.
-mod contracts;
+pub(super) mod contracts;
 pub(super) mod form;
 use super::shell::{col, label, row};
 use super::*;

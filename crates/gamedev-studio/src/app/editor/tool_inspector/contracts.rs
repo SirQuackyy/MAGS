@@ -63,6 +63,11 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 
+/// Results share the form parser's duplicate-key and non-finite checks.
+pub(crate) fn unique_value(text: &str) -> Option<Value> {
+    serde_json::from_str::<Unique>(text).ok().map(|v| v.0)
+}
+
 pub(super) fn kind(spec: &Value) -> &str {
     spec["type"].as_str().unwrap_or("JSON")
 }

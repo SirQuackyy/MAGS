@@ -1,6 +1,6 @@
 //! Agent run timeline on the feature / Quick Edit card: every thread of the idea, its turns
 //! and items (prompts, messages, reasoning summaries, commands, file changes with patches, MCP
-//! tool calls with args/results, approvals, token usage, errors) with timestamps and
+//! tool calls with private inputs and read-only results, approvals, token usage, errors) with timestamps and
 //! durations; a scrub bar, per-kind filters, "Open turn diff" (visual diff review of one turn's
 //! snapshot) and "Fork from here".
 
@@ -19,6 +19,7 @@ const WINDOW: usize = 60;
 const BUCKETS: usize = 120;
 
 mod bookmark;
+mod saved_result;
 pub(super) use bookmark::Bookmark;
 use bookmark::ForkDrafts;
 
@@ -29,9 +30,11 @@ pub struct TimelineUi {
     threads: Vec<ThreadInfo>,
     events: Arc<Vec<TimelineEvent>>,
     loaded: Option<Instant>,
+    recorded_by: std::sync::Weak<studio_core::engine::Studio>,
     hidden: HashSet<EventKind>,
     /// Selected event id.
     sel: Option<i64>,
+    saved_result: Option<saved_result::Recorded>,
     fork_input: Entity<TextInput>,
     fork_turn: Option<String>,
     drafts: ForkDrafts,
@@ -51,8 +54,10 @@ impl TimelineUi {
             threads: vec![],
             events: Arc::new(vec![]),
             loaded: None,
+            recorded_by: std::sync::Weak::new(),
             hidden,
             sel: None,
+            saved_result: None,
             fork_input: cx.new(|cx| TextInput::new(cx, "What should the fork do differently from here?", true)),
             fork_turn: None,
             drafts: Default::default(),
@@ -199,7 +204,8 @@ impl StudioApp {
     fn timeline_reload(&mut self, idea: &str, force: bool, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s)) else { return };
         let t = &mut self.timeline_ui;
-        let stale = t.loaded.is_none_or(|l| l.elapsed() > Duration::from_millis(1500));
+        let same_owner = t.recorded_by.ptr_eq(&Arc::downgrade(&s));
+        let stale = !same_owner || t.loaded.is_none_or(|l| l.elapsed() > Duration::from_millis(1500));
         if t.idea != idea {
             t.close_fork(cx);
             t.idea = idea.to_owned();
@@ -223,7 +229,14 @@ impl StudioApp {
             t.sel = None;
             t.thread = next;
         }
-        t.events = Arc::new(t.thread.as_deref().map(|th| s.timeline_events(th).unwrap_or_default()).unwrap_or_default());
+        let next = t.thread.as_deref().map(|th| s.timeline_events(th).unwrap_or_default()).unwrap_or_default();
+        if let Some(report) = &t.saved_result {
+            if !same_owner || !report.retained(&t.events, &next) {
+                t.saved_result = None;
+            }
+        }
+        t.recorded_by = Arc::downgrade(&s);
+        t.events = Arc::new(next);
         t.loaded = Some(Instant::now());
     }
 
@@ -403,6 +416,7 @@ impl StudioApp {
 
     fn timeline_detail(&mut self, e: &TimelineEvent, threads: &[ThreadInfo], events: &[TimelineEvent], cx: &mut Context<Self>) -> gpui::Div {
         let th = threads.iter().find(|t| t.thread_id == e.thread_id).cloned();
+        let result = (e.kind == EventKind::ToolCall).then(|| self.saved_tool_result(e, th.as_ref(), cx));
         let turn_no = e.turn_id.as_deref().and_then(|t| studio_core::timeline::turn_number(events, t));
         let turn_done = e.turn_id.as_deref().is_some_and(|t| events.iter().any(|x| x.turn_id.as_deref() == Some(t) && x.is_turn_end()));
         let can_fork = turn_done && th.as_ref().is_some_and(|t| t.role.needs_worktree());
@@ -436,7 +450,8 @@ impl StudioApp {
             .child(div().flex().items_center().gap_1().child(chip(e.kind.icon(), kind_color(e.kind))).child(div().text_sm().text_color(rgb(TEXT)).child(e.title.clone())))
             .child(div().text_xs().text_color(rgb(MUTED)).child(meta))
             .when_some(e.status.clone(), |d, s| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("status: {s}"))))
-            .when(!e.body.is_empty(), |d| d.child(body_view(e)))
+            .children(result)
+            .when(e.kind != EventKind::ToolCall && !e.body.is_empty(), |d| d.child(body_view(e)))
             .when(e.truncated, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(if e.body.is_empty() {
                     "Output not stored — this thread's timeline reached its size cap."

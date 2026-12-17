@@ -22,6 +22,34 @@ fn fixture(name: &str, bytes: &[u8]) -> (tempfile::TempDir, Item) {
 }
 
 #[test]
+fn json_snapshots_use_the_bounded_report_and_never_fall_through_to_raw_text() {
+    let (_tmp, item) = fixture("Assets/report.JSON", b"{}");
+    for (bytes, valid) in [
+        (br#"{"items":[1,2,3]}"#.as_slice(), true),
+        (br#"{"arguments":"private","items":1,"items":2}"#, false),
+        (br#"{"arguments":"private""#, false),
+        (&vec![b' '; 65537], false),
+    ] {
+        let path = item.file().unwrap();
+        fs::write(&path, bytes).unwrap();
+        let Selection::Loaded(data) = inspect_selection(&item, || true).unwrap() else {
+            panic!()
+        };
+        assert_eq!(data.json_report.is_some(), valid);
+        assert_eq!(data.text.is_none(), valid);
+        if let Some(text) = &data.text {
+            assert!(text.starts_with("Read-only JSON report unavailable"));
+            assert!(!text.contains("private"));
+        }
+        assert_eq!(verify(&item, &path, data.bytes, &data.sha, || true).unwrap(), path);
+        let mut b = Browser::default();
+        b.loaded = Some(data);
+        assert!(!b.show_file_report());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn a_proprietary_file_has_an_exact_digest_and_same_size_replacements_block_handoff() {
     let (_tmp, item) = fixture("Assets/Market.BLEND", b"BLENDER-v300");
     let Selection::Loaded(data) = inspect_selection(&item, || true).unwrap() else {

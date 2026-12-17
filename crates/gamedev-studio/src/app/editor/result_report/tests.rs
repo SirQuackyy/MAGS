@@ -1,0 +1,226 @@
+use super::*;
+use serde_json::json;
+use studio_core::{
+    timeline::{describe_item, EventKind, TimelineEvent},
+    Role,
+};
+
+fn local(data: Value) -> Document {
+    let encoded = data.to_string();
+    Document::local(encoded.as_bytes(), encoded.len() as u64).unwrap()
+}
+
+fn act(doc: &mut Document, a: Action) -> bool {
+    doc.apply(&doc.request(a))
+}
+
+#[test]
+fn minified_and_nested_results_allow_reaching_the_final_partial_page_and_return() {
+    let entries: Vec<_> = (0..43).map(|i| json!({"score":i,"active":i==42})).collect();
+    let mut doc = local(json!({"entries":entries}));
+    assert!(doc.tree.to_string().len() > 500);
+    assert!(act(&mut doc, Action::Open(0)));
+    assert_eq!(doc.pages(), 8);
+    let before = doc.request(Action::Next);
+    assert!(doc.apply(&before));
+    assert!(!doc.apply(&before));
+    assert!(!act(&mut doc, Action::Open(42)));
+    assert!(act(&mut doc, Action::Last));
+    assert!(!act(&mut doc, Action::Next));
+    assert!(act(&mut doc, Action::Open(42)));
+    let (value, path) = doc.current();
+    assert_eq!(value["score"], 42);
+    assert_eq!(path, "Root › entries › [42]");
+    assert!(act(&mut doc, Action::Json));
+    assert!(doc.json.as_ref().unwrap().concat().contains("\"score\":42"));
+    assert!(act(&mut doc, Action::Json));
+    assert!(act(&mut doc, Action::Up));
+    assert_eq!(doc.page, 7);
+    assert!(act(&mut doc, Action::Json));
+    assert_eq!(doc.page, 0);
+    assert!(act(&mut doc, Action::Next));
+    assert!(act(&mut doc, Action::Json));
+    assert_eq!(doc.page, 7);
+    assert!(act(&mut doc, Action::Prev));
+    assert!(act(&mut doc, Action::First));
+    assert!(!act(&mut doc, Action::Prev));
+    assert!(act(&mut doc, Action::Root));
+    assert!(!act(&mut doc, Action::Up));
+}
+
+#[test]
+fn exact_characters_and_snapshot_identity_survive_page_boundaries() {
+    let text = "lantern 💡 歩 ".repeat(120);
+    let mut old = local(json!([text]));
+    let stale = old.request(Action::Open(0));
+    let mut fresh = local(json!([text]));
+    assert!(!fresh.apply(&stale));
+    assert!(old.apply(&stale));
+    assert!(old.pages() > 1);
+    assert!(old
+        .json
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|s| s.chars().count() <= CHARS));
+    assert_eq!(old.json.as_ref().unwrap().concat(), json!(text).to_string());
+    assert!(act(&mut old, Action::Last));
+    assert!(act(&mut old, Action::Up));
+    assert_eq!(old.page, 0);
+    assert!(!act(&mut old, Action::Open(1)));
+}
+
+#[test]
+fn invalid_truncated_ambiguous_or_oversized_sources_never_become_results() {
+    for data in [
+        br#"{"a":1,"a":2}"#.as_slice(),
+        b"{",
+        b"null",
+        b"[]true",
+        &[0xff],
+        b"{} {}",
+    ] {
+        assert!(Document::local(data, data.len() as u64).is_err());
+    }
+    assert!(Document::local(b"{}", 3).is_err());
+    let huge = json!(["x".repeat(BYTES)]).to_string();
+    assert!(Document::local(huge.as_bytes(), huge.len() as u64).is_err());
+    let many = json!({"a":vec![1;MAX_NODES-2],"secret":2}).to_string();
+    assert!(Document::local(many.as_bytes(), many.len() as u64).is_err());
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(MAX_DEPTH + 1),
+        "]".repeat(MAX_DEPTH + 1)
+    );
+    assert!(Document::history(&deep).is_err());
+}
+
+#[test]
+fn protected_subtrees_free_text_and_arbitrary_locations_are_not_expanded_or_revealed() {
+    let source = json!({"message":"private account notes","arguments":{"count":789},"sourceUrl":"https://invalid.local/?token=VALUE",
+        "secretCode":21,"name":"Lantern","status":"warning","count":4,"access_token":"hidden-token","files":[{"path":"/Users/hidden/work.png"}],
+        "headers":{"Authorization":"do-not-show"},"passphrase":"an example password","comments":"Bearer ANYTHING","input":"NEVER SHOW ME"});
+    let file = local(source.clone());
+    assert_eq!(file.tree["name"], "Lantern");
+    let doc = Document::history(&source.to_string()).unwrap();
+    assert_eq!(doc.tree["status"], "warning");
+    assert_eq!(doc.tree["count"], 4);
+    assert_eq!(doc.tree["name"], HIDDEN);
+    assert!(doc.hidden > 5);
+    for d in [&doc, &file] {
+        let preview = d.json_pages().concat();
+        for private in [
+            "789",
+            "https://",
+            "hidden-token",
+            "/Users/",
+            "do-not-show",
+            "Bearer",
+            "ANYTHING",
+            "NEVER SHOW ME",
+            "secretCode",
+            "passphrase",
+        ] {
+            assert!(!preview.contains(private));
+        }
+    }
+    assert!(!doc.json_pages().concat().contains("private account notes"));
+}
+
+#[test]
+fn all_191_installed_tools_are_checked_against_all_roles_and_the_actual_timeline_envelope() {
+    let mut total = 0;
+    let mut granted = 0;
+    for tool in studio_core::capability_catalog::tools() {
+        let (kind, title, body, status, _) = describe_item(&json!({
+            "type":"mcpToolCall", "server":"gamedev-studio", "tool":tool, "status":"completed",
+            "arguments":{"prompt":"input stays private\n\nresult:\n{}"},
+            "result":{"content":[{"type":"text","text":"{\"ok\":true,\"count\":27}"}]}
+        }));
+        assert_eq!(kind, EventKind::ToolCall);
+        for role in studio_core::roles::ALL_ROLES {
+            total += 1;
+            let result = recorded_result(
+                &title,
+                &body,
+                false,
+                status.as_deref() == Some("completed"),
+                role,
+            );
+            assert_eq!(result.is_ok(), role.may_call(tool));
+            if let Ok(result) = result {
+                granted += 1;
+                assert!(!result.contains("input stays private"));
+                assert_eq!(Document::history(result).unwrap().tree["count"], 27);
+            }
+        }
+    }
+    assert_eq!((total, granted), (1528, 444));
+}
+
+#[test]
+fn ambiguous_incomplete_and_foreign_events_cannot_present_a_result() {
+    let title = "⚙ gamedev-studio.unity_scene_graph";
+    let body = "arguments:\n{}\n\nresult:\n{\"count\":1}\n";
+    let role = Role::UnitySystems;
+    assert!(recorded_result(title, body, false, true, role).is_ok());
+    for invalid in [
+        "arguments:\n{}\n\nerror: result:\n{}\n\nresult:\n{}",
+        "arguments:\n{}\n\nresult:\n{}\n\nresult:\n{}",
+        "arguments:\n{\"count\":1234}",
+        "arguments:\nnull\n\nresult:\n{}",
+        "arguments:\n{\"id\":0,\"id\":1}\n\nresult:\n{}",
+    ] {
+        assert!(recorded_result(title, invalid, false, true, role).is_err());
+    }
+    for gate in [
+        ("⚙ custom.unity_scene_graph", false, true),
+        ("⚙ gamedev-studio.unknown", false, true),
+        (title, true, true),
+        (title, false, false),
+    ] {
+        assert!(recorded_result(gate.0, body, gate.1, gate.2, role).is_err());
+    }
+}
+
+#[test]
+fn changing_the_saved_result_item_or_thread_drops_the_old_cursor() {
+    let event = TimelineEvent {
+        id: 11,
+        thread_id: "t".into(),
+        turn_id: Some("u".into()),
+        item_id: Some("x".into()),
+        ts_ms: 10,
+        kind: EventKind::ToolCall,
+        title: "studio".into(),
+        body: "result A".into(),
+        status: Some("completed".into()),
+        duration_ms: None,
+        tokens: None,
+        truncated: false,
+    };
+    let original = std::slice::from_ref(&event);
+    assert!(retained(original, original, 11, "t"));
+    assert!(!retained(original, &[], 11, "t"));
+    assert!(!retained(original, original, 11, "alternate"));
+    for next in [
+        TimelineEvent {
+            body: "result B".into(),
+            ..event.clone()
+        },
+        TimelineEvent {
+            item_id: Some("other".into()),
+            ..event.clone()
+        },
+        TimelineEvent {
+            thread_id: "t2".into(),
+            ..event.clone()
+        },
+        TimelineEvent {
+            truncated: true,
+            ..event.clone()
+        },
+    ] {
+        assert!(!retained(original, &[next], 11, "t"));
+    }
+}
