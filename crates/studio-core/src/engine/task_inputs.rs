@@ -250,17 +250,20 @@ impl Studio {
             "producer needs recovery"
         );
         self.ensure_open_workflow(&e.producer)?;
-        qa_hold::require_clear(&self.db.tasks(&e.producer)?)?;
         ensure!(
             !self.db.manually_paused(&e.producer, None)?,
             "producer paused"
         );
         if let Some(t) = &e.task {
+            qa_hold::require_clear(&self.db.tasks(&e.producer)?)?;
             return self.task_input(&e.producer, t);
         }
-        let oid = self
-            .main_merge_commit(&e.producer)
-            .context("awaiting verified project merge")?;
+        let Some(oid) = self.main_merge_commit(&e.producer) else {
+            qa_hold::require_clear(&self.db.tasks(&e.producer)?)?;
+            anyhow::bail!("awaiting verified project merge");
+        };
+        // Applied merges keep the original QA summary as history. Its hold
+        // was handled at integration time. Check the applied commit below.
         let repo = Repository::open(&self.paths.root)?;
         let head = repo.head()?.peel_to_commit()?.id();
         let pin: Oid = oid.parse()?;
@@ -822,6 +825,29 @@ mod tests {
         assert!(s.input_wait(&id, "core").is_some());
         Ok(())
     }
+    #[tokio::test]
+    async fn applied_merge_satisfies_dependency_after_a_historical_qa_hold() -> Result<()> {
+        let (_dir, s) = fixture().await;
+        let (queue, id) = add(&s, "Producer", &sample())?;
+        s.db.set_task_status(&id, "qa", TaskStatus::Done)?;
+        s.db.set_task_summary(&id, "qa", "QA result: failed")?;
+        let edge = Edge { queue, producer: id.clone(), task: None, signal: false };
+
+        assert!(s.resolve_edge(&edge).unwrap_err().to_string().contains("QA held"));
+        let repo = Repository::open(&s.paths.root)?;
+        let head = repo.head()?.peel_to_commit()?.id().to_string();
+        let key = format!("main-merge:{id}");
+        s.db.meta_set(&key, &json!({"commit": "1111111111111111111111111111111111111111"}).to_string())?;
+        assert!(s.resolve_edge(&edge).is_err());
+        s.db.meta_set(&key, &json!({"commit": head}).to_string())?;
+        assert_eq!(s.resolve_edge(&edge)?, head);
+        let task_edge = Edge { task: Some("core".into()), ..edge.clone() };
+        assert!(s.resolve_edge(&task_edge).unwrap_err().to_string().contains("QA held"));
+        s.db.meta_set(&format!("main-merge-undone:{id}"), "1")?;
+        assert!(s.resolve_edge(&edge).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn discovery_parks_once_preserves_attempts_and_rejects_cycles() -> Result<()> {
         let (_d, s) = fixture().await;
