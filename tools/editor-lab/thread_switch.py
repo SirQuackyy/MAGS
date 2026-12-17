@@ -74,30 +74,60 @@ PROJECT_STEPS = [
 ]
 
 
-def verify(log, projects=False):
+def slot(step, visible, active, lane):
+    return dict(step=step, visible=visible, active=active, lane=lane,
+                background=visible != active, **{"global": 1, "foreignIdeas": 0})
+
+
+SLOT_EVENTS = [
+    slot("initial", "Beta", "Beta", "B"),
+    slot("before-alpha", "Beta", "Alpha", "B"),
+    slot("alpha", "Alpha", "Alpha", "A+"),
+    observation("alpha-active", draft="First unsent", sequence=2),
+    slot("before-beta", "Alpha", "Beta", "A+"),
+    slot("beta", "Beta", "Beta", "B+"),
+    observation("beta-active", draft="Second unsent"),
+]
+
+
+def verify(log, projects=False, events=False):
+    need(not (projects and events), "Use separate fixtures for project controls and engine events")
+    for marker in ("MAGS_SLOT", "MAGS_THREAD"):
+        need(all(line.startswith(marker) for line in log.splitlines() if marker in line), "Ambiguous replay marker")
     for denied in ("MAGS_RECEIPT", "MAGS_THREAD_BLOCKED", "MAGS_THREAD_FAILED",
                    "panicked at", "First unsent", "Second unsent", "Other thread",
                    "query draft", "note draft", "Late result"):
         need(denied not in log, "Dispatch, failure or draft exposed in log")
     records = []
     for line in log.splitlines():
+        if "MAGS_SLOT" in line:
+            need(events and line.startswith("MAGS_SLOT "), "Unexpected project inbox check")
+            item = json.loads(line.split(" ", 1)[1], object_pairs_hook=unique)
+            need(isinstance(item, dict) and "visible" in item, "Unexpected inbox observation")
+            records.append(item)
+            continue
         if "MAGS_THREAD" not in line:
             continue
         if line.startswith("MAGS_THREAD "):
-            records.append(json.loads(line.split(" ", 1)[1], object_pairs_hook=unique))
+            item = json.loads(line.split(" ", 1)[1], object_pairs_hook=unique)
+            need(isinstance(item, dict) and "project" in item, "Unexpected thread observation")
+            records.append(item)
         else:
             records.append(line)
-    need(exact(records, EXPECTED), "Wrong observation, missing handoff or repeated input")
+    expected = EXPECTED[:-1] + SLOT_EVENTS + EXPECTED[-1:] if events else EXPECTED
+    need(exact(records, expected), "Wrong observation, missing handoff or repeated input")
     steps = [line for line in log.splitlines() if "MAGS_PROJECTS" in line]
     need(steps == (["MAGS_PROJECTS " + step for step in PROJECT_STEPS] if projects else []),
          "Wrong, missing or repeated project activity")
     if projects:
         need(log.index("beta-original") < log.index(steps[0]) < log.index(steps[-1]) < log.index("MAGS_THREAD_DONE"),
              "Project controls used outside the verified session")
-    return dict(observations=[r for r in records if isinstance(r, dict)],
+    return dict(observations=[r for r in records if isinstance(r, dict) and "project" in r],
+                engineHandoffs=[r for r in records if isinstance(r, dict) and "visible" in r],
                 clicks=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_CLICK ")],
                 keys=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_KEY ")],
-                projectSwitch="app-level Studio binding", stream="synthetic local fixture",
+                projectSwitch=("Engines.activate + delayed app binding" if events else "app-level Studio binding"),
+                stream="synthetic local fixture",
                 dispatches=0, projectReplay=steps)
 
 
@@ -201,7 +231,8 @@ def verify_disk(roots, baseline):
     return observed
 
 
-def run(binary, out, hold_ms, projects=False):
+def run(binary, out, hold_ms, projects=False, events=False):
+    need(not (projects and events), "Use separate marked fixtures")
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and hold 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing executable")
@@ -211,6 +242,9 @@ def run(binary, out, hold_ms, projects=False):
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for marker in (b"MAGS_THREAD_BLOCKED", b"MAGS_THREAD_DONE", b".mags-thread-fixture"):
                 need(data.find(marker) >= 0, "Missing opt-in driver")
+            if events:
+                need(data.find(b"MAGS_THREAD_EVENTS") >= 0 and data.find(b"MAGS_SLOT") >= 0,
+                     "Missing desktop event replay")
             binary_hash = hashlib.sha256(data).hexdigest()
     out = out.resolve()
     roots, baseline = fixture(out)
@@ -222,11 +256,13 @@ def run(binary, out, hold_ms, projects=False):
                MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_THREAD_HOLD_MS=str(hold_ms))
     if projects:
         env["MAGS_PROJECTS_CHECK"] = "1"
+    if events:
+        env["MAGS_THREAD_EVENTS"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=70)
-    result = verify(file(log).read_text(), projects)
+    result = verify(file(log).read_text(), projects, events)
     result.update(projects=verify_disk(roots, baseline), binarySha256=binary_hash,
                   logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
     with (out / "verified.json").open("x") as stream:
@@ -240,6 +276,9 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--hold-ms", type=int, default=0)
-    parser.add_argument("--projects", action="store_true")
+    extension = parser.add_mutually_exclusive_group()
+    extension.add_argument("--projects", action="store_true")
+    extension.add_argument("--events", action="store_true",
+                           help="Delay project publication while two real engine channels forward synthetic events")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.projects)
+    run(args.binary, args.out, args.hold_ms, args.projects, args.events)
