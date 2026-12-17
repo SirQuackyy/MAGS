@@ -49,7 +49,7 @@ public static class MagsCameraFixture
     {
         public string ticket = null, rootHash = null, script = null, request = null, document = null;
         public string[] hashes = null;
-        public bool cue = false, curve = false, motion = false;
+        public bool cue = false, curve = false, motion = false, motionParts = false;
     }
 
     [Serializable]
@@ -105,6 +105,7 @@ public static class MagsCameraFixture
     static void CheckInputs(Intent intent)
     {
         Need(!(intent.cue && intent.curve || intent.motion && (intent.cue || intent.curve)), "ambiguous replay mode");
+        Need(!intent.motionParts || intent.motion, "partial timing requires the animation fixture");
         string requestHash = intent.cue ? CueRequest : intent.curve ? CurveRequest : intent.motion ? MotionRequest : Request;
         Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
             Hash(Script) == intent.script && Hash(Record + "/request.json") == requestHash &&
@@ -347,8 +348,11 @@ public static class MagsCameraFixture
             Need(actor && actor.enabled && director.GetGenericBinding(actionTrack) == actor &&
                 source && !EditorUtility.IsDirty(source) && source.length == 1 &&
                 ((AnimationPlayableAsset)action.asset).clip == source && action.clipIn == 0 && action.timeScale == 1 &&
-                Math.Abs(action.start - .4) < 1e-9 && Math.Abs(action.duration - (second ? .825 : .6)) < 1e-9,
+                Math.Abs(action.start - (intent.motionParts && second ? .625 : .4)) < 1e-9 &&
+                Math.Abs(action.duration - (second ? .825 : .6)) < 1e-9,
                 "unexpected motion, binding or timing");
+            // A stale first review must fail even when its selected start hasn't changed.
+            if (intent.motionParts && !second) action.start = .625;
             action.duration = second ? .75 : .825;
             EditorUtility.SetDirty(actionTrack);
             motionMillis = (int)Math.Round(action.duration * 1000);

@@ -83,6 +83,8 @@ MOTION_STEPS = (("motion", 31), ("open", 0), ("length", 1), ("compare", 26), ("b
                 ("reject", 27), ("back", 6), ("refresh", 26), ("accept", 27), ("undo", "ctrl-z"),
                 ("redo", "ctrl-shift-z"), ("save", 7), ("reselect", 31), ("reopen", 0),
                 ("reopen-length", 1), ("close", "escape"))
+MOTION_PART_STEPS = (MOTION_STEPS[:4] + (("start-before", 2),) + MOTION_STEPS[4:8] +
+                    (("start-after", 2), ("both", 1), ("length-only", 3)) + MOTION_STEPS[8:])
 MOTION_SAVED = fixture.MOTION_SOURCE.replace(b"duration = 0.60", b"duration = 0.75")
 
 
@@ -103,13 +105,31 @@ def expected_motion(step, before, after):
                 stale=step == "reject", disk="saved" if saved else "original")
 
 
+def expected_motion_parts(step, before, after):
+    # The second save in the lab changes only the omitted right edge.
+    alias = {"start-before": "compare", "start-after": "refresh",
+             "both": "refresh", "length-only": "refresh"}.get(step, step)
+    row = expected_motion(alias, before, after)
+    row.update(step=step, verifiedStart=.625 if row["source"] else None, preview=None)
+    if row["review"]:
+        row["review"].update(start=.625, offset=.625)
+        if step in ("start-before", "blocked-save", "reject", "start-after"):
+            row["preview"] = [.625, .6]
+        elif step == "length-only":
+            row["preview"] = [.40000001, .75]
+        else:
+            row["preview"] = [.625, row["verifiedLength"]]
+    return row
+
+
 def documents(cue, curve, motion=False):
     need(sum((cue, curve, motion)) <= 1, "Conflicting check modes")
     return fixture.document(cue, curve, motion), CUE_SAVED if cue else CURVE_SAVED if curve else MOTION_SAVED if motion else SAVED
 
 
-def verify(output, log, advance, disk, cue=False, curve=False, motion=False):
-    steps = CUE_STEPS if cue else CURVE_STEPS if curve else MOTION_STEPS if motion else STEPS
+def verify(output, log, advance, disk, cue=False, curve=False, motion=False, motion_parts=False):
+    need(not motion_parts or motion, "Expected both animation edges")
+    steps = MOTION_PART_STEPS if motion_parts else CUE_STEPS if cue else CURVE_STEPS if curve else MOTION_STEPS if motion else STEPS
     source, saved = documents(cue, curve, motion)
     events = (s.rstrip("\r\n") for s in output if s.startswith("MAGS_"))
     def event(tag, step):
@@ -144,7 +164,9 @@ def verify(output, log, advance, disk, cue=False, curve=False, motion=False):
             else:
                 after = revision
                 need(before != after, "A changed playable reused the first receipt")
-        wanted = (expected_cue if cue else expected_curve if curve else expected_motion if motion else expected)(step, before, after)
+        expectation = (expected_motion_parts if motion_parts else expected_cue if cue else
+                       expected_curve if curve else expected_motion if motion else expected)
+        wanted = expectation(step, before, after)
         need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
              f"Wrong track, draft, history or receipt at {step}")
         need(disk() == (saved if wanted["disk"] == "saved" else source),
@@ -176,7 +198,8 @@ def fingerprint(root):
     return result
 
 
-def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=False):
+def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=False, motion_parts=False):
+    motion = motion or motion_parts
     source, saved = documents(cue, curve, motion)
     need(sys.platform == "darwin" and not lab.is_symlink() and not os.path.lexists(out), "Expected a new Mac lab run")
     lab, binary = lab.resolve(strict=True), binary.resolve(strict=True)
@@ -198,8 +221,11 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
             if motion:
                 need(data.find(b"MAGS_CAMERA_READ_MOTION") >= 0 and data.find(b"readDuration") >= 0,
                      "Missing attached animation trim controls")
+            if motion_parts:
+                need(data.find(b"MAGS_CAMERA_READ_MOTION_PARTS") >= 0 and data.find(b"start-before") >= 0,
+                     "Missing partial animation review controls")
             binary_sha = hashlib.sha256(data).hexdigest()
-    first = fixture.verify(lab,pid,cue=cue,curve=curve,motion=motion)
+    first = fixture.verify(lab,pid,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts)
     need(not os.path.lexists(lab / ".mags-workspace.json"), "Unexpected workspace")
     folder = fixture.checked(lab, ".gamedev-studio")
     if folder.exists():
@@ -222,6 +248,8 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
         env["MAGS_CAMERA_READ_CURVE"] = "1"
     if motion:
         env["MAGS_CAMERA_READ_MOTION"] = "1"
+    if motion_parts:
+        env["MAGS_CAMERA_READ_MOTION_PARTS"] = "1"
     def disk():
         p = fixture.checked(lab, fixture.DOCUMENT)
         need(p.is_file() and p.stat().st_nlink == 1 and p.stat().st_size <= 4096, "Wrong source file")
@@ -248,7 +276,7 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
             timer.cancel()
             if child.poll() is None:
                 child.kill()
-    final = fixture.verify(lab,pid,changed=True,cue=cue,curve=curve,motion=motion)
+    final = fixture.verify(lab,pid,changed=True,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts)
     need(fingerprint(lab) == originals and disk() == saved and
          (lab/".gamedev-studio/studio.db").is_file(), "Unrelated asset, script or Studio state changed")
     scope = "Attached Unity voice start into a linked line and voice GPUI draft" if cue else (
@@ -265,6 +293,9 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
         result.update(firstTrimMillis=first["motionMillis"], savedTrimMillis=final["motionMillis"],
                       startMillis=final["startMillis"], animation=final["animationHash"],
                       animationMeta=final["animationMeta"])
+    if motion_parts:
+        scope = "Attached Unity start and length reviewed separately, only length saved to script"
+        result.update(savedScriptOffset=.40000001, omittedStartMillis=625, rejectedHiddenLengthChange=True)
     result.update(scope=scope, pid=pid,
                   initialPlayable=first["timelineHash"], editedPlayable=final["timelineHash"],
                   scene=final["sceneHash"], script=fixture.digest(lab/fixture.DOCUMENT), binary=binary_sha,
@@ -283,6 +314,7 @@ if __name__ == "__main__":
     mode.add_argument("--cue", action="store_true")
     mode.add_argument("--curve", action="store_true")
     mode.add_argument("--motion", action="store_true")
+    mode.add_argument("--motion-parts", action="store_true")
     p.add_argument("--preview-seconds", type=int, choices=range(7), default=0)
     try:
         print(json.dumps(run(**vars(p.parse_args()))))

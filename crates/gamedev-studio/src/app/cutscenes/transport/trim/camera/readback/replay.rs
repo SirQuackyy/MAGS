@@ -31,6 +31,10 @@ fn motion_mode() -> bool {
     std::env::var("MAGS_CAMERA_READ_MOTION").as_deref() == Ok("1")
 }
 
+fn motion_parts() -> bool {
+    std::env::var("MAGS_CAMERA_READ_MOTION_PARTS").as_deref() == Ok("1")
+}
+
 fn motion_script() -> String {
     format!(
         r#"{SCRIPT}animations = [{{ target = "Lantern", clip = "Assets/MagsCameraAction.anim", at = 0.40000001, duration = 0.60 }}] # keep my notes
@@ -124,6 +128,7 @@ fn marked(root: &Path, changed: bool) -> bool {
         && read(root, ".mags-camera-fixture/issued").as_ref() == Some(&ticket)
         && ready["ticket"] == ticket
         && ready["pid"] == pid
+        && (!motion_parts() || motion_mode())
         && [cue_mode(), curve_mode(), motion_mode()]
             .into_iter()
             .filter(|enabled| *enabled)
@@ -151,7 +156,7 @@ fn marked(root: &Path, changed: bool) -> bool {
                 && ready["curveMode"] == if changed { "hold" } else { "linear" }
         } else if motion_mode() {
             ready["firstX"] == 0
-                && ready["startMillis"] == 400
+                && ready["startMillis"] == if motion_parts() { 625 } else { 400 }
                 && ready["motionMillis"] == if changed { 750 } else { 825 }
         } else {
             ready["firstX"] == if changed { 3 } else { 1 }
@@ -199,6 +204,11 @@ impl Transport {
             return Ok(());
         }
         if motion_mode() {
+            let (start, offset) = if motion_parts() {
+                (0.625, 0.625)
+            } else {
+                (0.4, 0.40000001)
+            };
             ensure!(
                 rel == FILE
                     && base == motion_script()
@@ -211,10 +221,11 @@ impl Transport {
                         && s.scene_path == "Assets/MagsCameraImport.unity"
                         && s.original == 0.4
                         && s.marker.is_none()
-                        && s.clip == Some(0.4)
+                        && s.clip == Some(start)
                         && s.clip_duration == Some(0.75)
-                        && s.offset == 0.40000001
-                        && s.time == 0.4),
+                        && s.source_duration.is_none()
+                        && s.offset == offset
+                        && s.time == start),
                 "Blocked an unexpected animation trim save."
             );
             return Ok(());
@@ -530,7 +541,7 @@ impl Lab<'_> {
                     let plan = t.source.as_ref().map(|(_,_,p)|p);
                     let selected = t.selected_event().filter(|m|m.lane == Lane::Animation)
                         .and_then(|m|plan.map(|p|m.title(p)));
-                    return json!({
+                    let mut row = json!({
                         "step":step, "selected":selected, "motion":plan.and_then(|p|p.animations.first()),
                         "lengthMode":d.map(|d|d.length), "draft":d.map(|d|d.times()),
                         "review":review.map(|v|json!({"start":v.time,"offset":v.offset,"duration":v.clip_duration})),
@@ -540,6 +551,11 @@ impl Lab<'_> {
                         "disk":if disk.as_deref()==Some(script.as_str()) {"original"}
                           else if disk==Some(script.replace("duration = 0.60", "duration = 0.75")) {"saved"} else {"other"}
                     });
+                    if motion_parts() {
+                        row["preview"]=json!(d.filter(|d|d.review.is_some()).map(|d|d.display_times()));
+                        row["verifiedStart"]=json!(receipt.map(|s|s.time));
+                    }
+                    return row;
                 }
                 let c=t.draft.as_ref().and_then(Draft::camera);
                 let r=c.and_then(|c|c.review.as_ref());
@@ -631,10 +647,14 @@ async fn replay(
             ("open", 0, ""),
             ("length", 1, ""),
             ("compare", 26, ""),
+            ("start-before", 2, ""),
             ("blocked-save", 0, "ctrl-s"),
             ("reject", 27, ""),
             ("back", 6, ""),
             ("refresh", 26, ""),
+            ("start-after", 2, ""),
+            ("both", 1, ""),
+            ("length-only", 3, ""),
             ("accept", 27, ""),
             ("undo", 0, "ctrl-z"),
             ("redo", 0, "ctrl-shift-z"),
@@ -662,6 +682,14 @@ async fn replay(
         ]
     };
     for &(step, slot, key) in steps {
+        if !motion_parts()
+            && matches!(
+                step,
+                "start-before" | "start-after" | "both" | "length-only"
+            )
+        {
+            continue;
+        }
         if curve_mode() && step == "next" {
             // There is no changed-key navigation for a pure curve change.
             continue;
@@ -678,7 +706,12 @@ async fn replay(
         }
         lab.gesture(cx, changed, step, slot, key).await?;
         lab.observe(cx, changed, step).await?;
-        if step == "next" || ((cue_mode() || curve_mode() || motion_mode()) && step == "refresh") {
+        if step == "next"
+            || step == "length-only"
+            || ((cue_mode() || curve_mode() || motion_mode())
+                && !motion_parts()
+                && step == "refresh")
+        {
             let seconds = std::env::var("MAGS_CAMERA_PREVIEW_SECONDS")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
