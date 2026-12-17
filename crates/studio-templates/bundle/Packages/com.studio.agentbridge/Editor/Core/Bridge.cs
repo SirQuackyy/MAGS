@@ -520,6 +520,11 @@ namespace Studio.AgentBridge
             {
                 if (req.Args["editorEpoch"] != null && (string)req.Args["editorEpoch"] != Epoch)
                     throw new CliException("Editor session changed. Refresh before continuing.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
+                    (string)req.Args["op"]=="revert" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Inspector revert requires the attached desktop.");
+                if (req.Command=="cutscene_camera_read" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Camera key readback requires the attached desktop.");
                 if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Animator cue lookup requires the attached desktop.");
                 if (req.Command=="editor_objects" && req.Role!="studio" &&

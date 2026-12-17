@@ -78,33 +78,65 @@ namespace Studio.AgentBridge
                 Digest(identity) + ":" + Digest(bytes) + ":";
         }
 
+        // Shared identity and cleanliness checks. Only the read-only camera
+        // inspector accepts a different saved content hash. Check below always
+        // requires the full prefix before authorizing preview or replacement.
+        static TimelineAsset Saved(string path, string root, bool vacant, out string prefix, out string data)
+        {
+            prefix = data = null;
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !path.EndsWith(".playable", StringComparison.Ordinal) ||
+                path.Split('/').Any(p => string.IsNullOrWhiteSpace(p) || p == "." || p == ".."))
+                throw Conflict("Choose a playable inside Assets.");
+            string current = ProjectPaths.Root;
+            foreach (string segment in path.Split('/'))
+            {
+                current = Path.Combine(current, segment);
+                if (!Present(current)) break;
+            }
+            string destination = ProjectPaths.Full(path);
+            bool file = Present(destination) && File.Exists(destination);
+            bool meta = Present(destination + ".meta");
+            var main = AssetDatabase.LoadMainAssetAtPath(path);
+            if (!main && !file && !meta && !Directory.Exists(destination) && vacant)
+                return null;
+            if (!file || !meta || !(main is TimelineAsset timeline))
+                throw Conflict("The playable, its metadata or its import is missing.");
+            prefix = Prefix(timeline, path, root, out var importer);
+            data = importer.userData;
+            if (string.IsNullOrEmpty(data) || !data.StartsWith(Tag, StringComparison.Ordinal))
+                throw Conflict("No generated ownership proof was found for this legacy or custom asset.");
+            return timeline;
+        }
+
+        internal static string CameraRevision(string path, GameObject root, string expectedPlan, out bool changed)
+        {
+            try
+            {
+                if (!Valid(expectedPlan)) throw Conflict("Build a verified script before reading camera keys.");
+                var timeline = Saved(path, root.name, false, out var prefix, out var data);
+                var stamp = data.Split(':');
+                var current = prefix.Split(':');
+                if (stamp.Length != 8 || !stamp.Take(4).SequenceEqual(current.Take(4)) ||
+                    !Valid(stamp[4]) || stamp[5] != expectedPlan ||
+                    root.GetComponent<PlayableDirector>().playableAsset != timeline)
+                    throw Conflict("This camera does not belong to the saved script and playable.");
+                RequireRig(path, root);
+                changed = stamp[4] != current[4];
+                using var proof = new MemoryStream(Encoding.UTF8.GetBytes(data + "\0" + prefix));
+                return Digest(proof);
+            }
+            catch (CliException) { throw; }
+            catch (Exception) { throw Conflict("The camera source could not be verified."); }
+        }
+
         // Returns null exclusively for a completely vacant destination.
         internal static TimelineAsset Check(string path, string root, string expectedPlan = null)
         {
             try
             {
-                if (!path.StartsWith("Assets/", StringComparison.Ordinal) ||
-                    !path.EndsWith(".playable", StringComparison.Ordinal) ||
-                    path.Split('/').Any(p => string.IsNullOrWhiteSpace(p) || p == "." || p == ".."))
-                    throw Conflict("Choose a playable inside Assets.");
-                string current = ProjectPaths.Root;
-                foreach (string segment in path.Split('/'))
-                {
-                    current = Path.Combine(current, segment);
-                    if (!Present(current)) break;
-                }
-                string destination = ProjectPaths.Full(path);
-                bool file = Present(destination) && File.Exists(destination);
-                bool meta = Present(destination + ".meta");
-                var main = AssetDatabase.LoadMainAssetAtPath(path);
-                if (!main && !file && !meta && !Directory.Exists(destination) && expectedPlan == null)
-                    return null;
-                if (!file || !meta || !(main is TimelineAsset timeline))
-                    throw Conflict("The playable, its metadata or its import is missing.");
-                string prefix = Prefix(timeline, path, root, out var importer);
-                var data = importer.userData;
-                if (string.IsNullOrEmpty(data) || !data.StartsWith(Tag, StringComparison.Ordinal))
-                    throw Conflict("No generated ownership proof was found for this legacy or custom asset.");
+                var timeline = Saved(path, root, expectedPlan == null, out var prefix, out var data);
+                if (!timeline) return null;
                 if (!data.StartsWith(prefix, StringComparison.Ordinal))
                     throw Conflict("The playable changed since it was generated.");
                 var fields = data.Substring(prefix.Length).Split(':');

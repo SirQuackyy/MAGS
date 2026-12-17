@@ -479,6 +479,100 @@ public sealed class TimelineOwnershipTests
         CollectionAssert.AreEqual(hashes, files.Select(Hash).ToArray());
     }
 
+    // Exercise the same reader as the active-scene command, scoped to our
+    // unsaved runner scene. Never save the runner's own scene or change its
+    // active selection just to meet the desktop command's saved-scene guard.
+    object ReadOpening(string digest = null, string subject = null)
+    {
+        string body = @"{'root':'Cutscene_Ownership','timelinePath':'@PATH@','planSha256':'@PLAN@',
+          'shot':{'id':'opening','clipStart':0,'end':2,'camera':{@SPACE@,
+          'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}}";
+        var type = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneCameraRead");
+        var inspect = type.GetMethod("Inspect", BindingFlags.Static | BindingFlags.NonPublic);
+        var parse = inspect.GetParameters()[1].ParameterType.GetMethod("Parse", new[] { typeof(string) });
+        var text = body.Replace("@PATH@", path).Replace("@PLAN@", digest ?? Plan)
+            .Replace("@SPACE@", subject == null ? "'space':'world'" : "'space':'subject','subject':'" + subject + "'");
+        return inspect.Invoke(null, new object[] { scene, parse.Invoke(null, new object[] { text }) });
+    }
+
+    static double ReadAxis(object snapshot, int key, int axis)
+    {
+        object At(object value, object index) =>
+            value.GetType().GetProperty("Item", new[] { index.GetType() }).GetValue(value, new[] { index });
+        return double.Parse(At(At(At(At(snapshot, "keys"), key), "offset"), axis).ToString(),
+            System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [Test]
+    public void ReadSavedCameraKeysPreservesArtistTracksAndCannotAuthorizeRebuild()
+    {
+        WithBuild((root, timeline, camera) => {
+            var initial = ReadOpening();
+            Assert.AreEqual(1, ReadAxis(initial, 0, 1));
+            var move = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
+            var clip = ((AnimationPlayableAsset)move.GetClips().Single().asset).clip;
+            var extra = timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Rig", typeof(Transform),
+                "m_LocalPosition.y"), AnimationCurve.Linear(0, 7, 2, 3));
+            EditorUtility.SetDirty(clip);
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            var files = Files();
+            var hashes = files.Select(Hash).ToArray();
+            var selection = Selection.objects;
+            int undo = Undo.GetCurrentGroup();
+            var director = root.GetComponent<PlayableDirector>();
+            double time = director.time;
+            var snapshot = ReadOpening();
+            Assert.AreNotEqual(Field(initial, "revision"), Field(snapshot, "revision"));
+            Assert.AreEqual(Field(snapshot, "revision"), Field(ReadOpening(), "revision"));
+            Assert.AreEqual(7, ReadAxis(snapshot, 0, 1));
+            Assert.AreEqual(3, ReadAxis(snapshot, 1, 1));
+            Assert.AreEqual(-3, ReadAxis(snapshot, 1, 2));
+            Assert.AreEqual("opening", Field(snapshot, "shot"));
+            Assert.AreEqual(Plan, Field(snapshot, "planSha256"));
+            Assert.IsTrue(timeline.GetRootTracks().Contains(extra));
+            Assert.AreEqual(time, director.time);
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            CollectionAssert.AreEqual(selection, Selection.objects);
+            CollectionAssert.AreEqual(hashes, files.Select(Hash).ToArray());
+            RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
+            RefusedWithoutChanges(root, () => Command("PreviewVerified", PreviewRequest()), "Timeline conflict");
+        });
+    }
+
+    [TestCase("wrong plan")]
+    [TestCase("dirty move")]
+    [TestCase("retimed key")]
+    [TestCase("retimed clip")]
+    [TestCase("wrong binding")]
+    public void CameraImportRejectsDriftWithoutTouchingOriginals(string problem)
+    {
+        WithBuild((root, timeline, camera) => {
+            var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
+            var move = track.GetClips().Single();
+            var clip = ((AnimationPlayableAsset)move.asset).clip;
+            if (problem == "dirty move") EditorUtility.SetDirty(clip);
+            if (problem == "retimed key")
+            {
+                AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Rig", typeof(Transform),
+                    "m_LocalPosition.y"), AnimationCurve.Linear(0, 7, 1.75f, 3));
+                EditorUtility.SetDirty(clip);
+                AssetDatabase.SaveAssetIfDirty(clip);
+            }
+            if (problem == "retimed clip")
+            {
+                move.start = .1;
+                EditorUtility.SetDirty(track);
+                AssetDatabase.SaveAssetIfDirty(track);
+            }
+            if (problem == "wrong binding") root.GetComponent<PlayableDirector>().ClearGenericBinding(track);
+            RefusedWithoutChanges(root, () => ReadOpening(problem == "wrong plan" ? new string('b', 64) : Plan),
+                problem == "wrong plan" || problem == "dirty move" ? "Timeline conflict" :
+                problem == "retimed key" ? "XYZ" : "generated camera");
+        });
+    }
+
     [TestCase("dirty track")]
     [TestCase("dirty curve")]
     [TestCase("dirty marker")]
