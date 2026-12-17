@@ -6,6 +6,9 @@ pub(super) mod check;
 #[cfg(debug_assertions)]
 #[path = "manual_sync/inspect_check.rs"]
 mod inspect_check;
+#[cfg(debug_assertions)]
+#[path = "manual_sync/impact_check.rs"]
+mod impact_check;
 #[path = "manual_sync/checkpoint.rs"]
 mod checkpoint;
 #[path = "manual_sync/impact.rs"]

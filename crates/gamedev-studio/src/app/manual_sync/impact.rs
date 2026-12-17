@@ -9,7 +9,7 @@ use studio_core::{
 };
 
 #[path = "impact/panel.rs"]
-mod panel;
+pub(super) mod panel;
 type Branch = (Option<String>, Option<String>, bool);
 
 pub(super) fn explanation(issue: SyncBlock) -> &'static str {

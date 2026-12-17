@@ -12,6 +12,7 @@ fn peer_enabled() -> bool {
 pub(in crate::app::settings) struct Lab {
     pub(super) view: Connection,
     inspector: inspect_check::Paint,
+    pub(super) impact: impact_check::ImpactLab,
     attempt: Option<Attempt>,
     pub(super) started: u8,
     painted: Rc<RefCell<Option<(Arc<()>, Bounds<Pixels>)>>>,
@@ -23,6 +24,9 @@ impl StudioApp {
         &self,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if impact_check::enabled() {
+            return self.impact_lab_controls(cx);
+        }
         let lab = &self.settings.manual_lab;
         let rendered = Scope::new(&lab.view);
         let version = rendered.version.clone();
@@ -125,6 +129,9 @@ impl StudioApp {
             return None;
         }
         let lab = &self.settings.manual_lab;
+        if impact_check::enabled() {
+            return lab.impact.sample();
+        }
         let (version, bounds) = lab.painted.borrow_mut().take()?;
         let ledger = &lab.view.manual;
         if !Arc::ptr_eq(&ledger.version, &version) {
