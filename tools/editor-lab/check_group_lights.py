@@ -30,7 +30,26 @@ def unchanged(group):
                                 for member in group["members"]])
 
 
+def check_refusal(log):
+    # Only report native fixed categories. Never include a raw error, path,
+    # ticket or bridge exception in a failed CLI summary.
+    known = {
+        "window-focus", "editor-busy", "editor-revision", "pending-gesture", "stale-review",
+        "selection-event", "hierarchy-event", "undo-event", "expired", "inactive", "ticket",
+        "editor-session", "desktop-role",
+        "refresh-pending", "scene-revision", "component-identity", "signature", "field-access",
+        "write-rejected", "readback", "foreign-undo", "timeout", "unclassified",
+    }
+    for line in log.splitlines():
+        if line.startswith("MAGS_GROUP_REFUSED"):
+            match = re.fullmatch(r"MAGS_GROUP_REFUSED stage=(select|review|cancel|apply) cause=([a-z-]+)", line)
+            if match and match[2] in known:
+                raise ValueError(f"Group command refused at {match[1]} ({match[2]}). No retry.")
+            raise ValueError("Group command refused. No retry.")
+
+
 def verify_edit(log, before, restored, hold):
+    check_refusal(log)
     lines = log.splitlines()
     start = next((i for i, line in enumerate(lines) if line == click("group-lights-off")), None)
     end = next((i for i, line in enumerate(lines) if line == click("inspector-second")), None)
@@ -126,6 +145,7 @@ class LightEdit:
             (out / "restored.json").write_text(json.dumps(self.restored, indent=2))
 
     def check(self, root, log, before, hold):
+        check_refusal(log)
         issued = root / "Library/MagsGroupLights.issued"
         need(issued.is_file() and not issued.is_symlink() and issued.stat().st_size == 0,
              "No one-use edit dispatch")

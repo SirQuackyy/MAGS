@@ -64,6 +64,16 @@ class GroupLightsTests(unittest.TestCase):
         self.assertEqual(details["undos"], 1)
         self.assertEqual(details["lightReceiptsMs"], [5, 5, 5, 5, 50, 4])
 
+    def test_native_refusal_is_reported_even_before_undo_and_hides_unknown_details(self):
+        before, _, log = edit_fixture()
+        log = log.split(click("group-lights-apply"))[0]
+        with self.assertRaisesRegex(ValueError, r"at apply .refresh-pending."):
+            verify_edit(log + "MAGS_GROUP_REFUSED stage=apply cause=refresh-pending", before, None, 1800)
+        for private in ["secret", "ticket extra detail", "/private/path", "selection-event token=private"]:
+            with self.assertRaises(ValueError) as failed:
+                verify_edit(log + "MAGS_GROUP_REFUSED stage=review cause=" + private, before, None, 1800)
+            self.assertEqual(str(failed.exception), "Group command refused. No retry.")
+
     def test_any_extra_or_missing_step_or_unsolicited_edit_is_rejected(self):
         before, restored, log = edit_fixture()
         lines = log.splitlines()
