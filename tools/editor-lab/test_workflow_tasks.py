@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -164,7 +165,7 @@ class DiskTests(unittest.TestCase):
                     "INSERT INTO meta VALUES('mags-local-retry:other','other')",
                     "INSERT INTO meta VALUES('effect-v1:another','{}')"]:
             with self.subTest(sql=sql):
-                with sqlite3.connect(db_path) as conn:
+                with closing(sqlite3.connect(db_path)) as conn, conn:
                     conn.execute(sql)
                 conn.close()
                 with self.assertRaises(ValueError):

@@ -89,6 +89,7 @@ impl StudioApp {
             let id = idea.to_owned();
             row = row.child(primary(SharedString::from(format!("{key}-apply")), "Review and apply…", ACCENT)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.diff_review.as_ref().is_some_and(|r| r.applying) { return; }
                     this.open_diff_review(id.clone(), cx);
                     if let Some(review) = &mut this.diff_review {
                         review.upgrade = true;

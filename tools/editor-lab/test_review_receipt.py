@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import subprocess
 import tempfile
@@ -84,7 +85,7 @@ class ReceiptReplay(unittest.TestCase):
         self.write()
 
     def write(self, record=None, decision=False):
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
             conn.execute("DELETE FROM meta")
             for k, v in (("merge-done", "1234"), ("phone-merge-pin", self.pin),

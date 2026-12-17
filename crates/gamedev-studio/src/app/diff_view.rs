@@ -83,7 +83,7 @@ pub struct ReviewUi {
     rotation: rotation_compare::View,
     confirm_revert: Option<String>,
     busy: bool,
-    applying: bool,
+    pub(super) applying: bool,
     loading_stage: &'static str,
     rechecking: bool,
     retryable: bool,
@@ -493,6 +493,7 @@ impl ReviewUi {
 
 impl StudioApp {
     pub(super) fn open_diff_review(&mut self, idea: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
         let quick = self.backend.studio().is_some_and(|s| s.is_quick_edit(&idea));
@@ -544,6 +545,7 @@ impl StudioApp {
     /// Review `base..head` read-only (e.g. what one agent turn changed). `key` identifies the
     /// review for late worker results; it is not an idea id.
     pub(super) fn open_range_review(&mut self, key: String, title: String, base: String, head: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
         self.prepare_range_review(key, title, base, head);
         self.reload_diff_review(cx);
         cx.notify();
@@ -1116,6 +1118,7 @@ impl StudioApp {
 
     /// A menu action only opens the decision. Confirm against the visible revision.
     pub(super) fn review_quick_discard(&mut self, idea: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
         let Some(studio) = self.backend.studio() else { return };
         if !studio.is_quick_edit(&idea) {
             self.backend.log(Level::Warn, "quick-edit", "Select a Quick Edit to discard.".to_string());
@@ -1194,8 +1197,8 @@ impl StudioApp {
             .child(div().flex_1())
             .when(self.editor_visible(), |d| d.child(measure_review(self, "rv-size",
                 button("rv-size", if docked { "Full width" } else { "Beside Scene" }, ACCENT))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(r) = this.diff_review.as_mut() {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation) {
                         r.full_width = !r.full_width;
                         r.confirm_discard = false;
                         r.confirm_revert = None;
@@ -1228,11 +1231,15 @@ impl StudioApp {
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
                 let Some(Ok(shown)) = rv.target.clone() else {return d};
                 d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK))
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_review(generation, shown.clone(), cx))))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
+                        if w.is_window_active() && event.click_count() <= 1 {
+                            this.apply_review(generation, shown.clone(), cx);
+                        }
+                    })))
             })
             .when(rv.applying, |d| d.child(chip(if rv.quick { "Checking and applying edit…" } else { "Checking and merging…" }, ACCENT)))
             .when(merged, |d| d.child(chip("merged into your project", OK)))
-            .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(|this, _, _, cx| {
+            .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(move |this, _, _, cx| {
                 if this.diff_review.as_ref().is_some_and(|r| r.generation == generation && !r.applying) {
                     this.diff_review = None;
                     cx.notify();

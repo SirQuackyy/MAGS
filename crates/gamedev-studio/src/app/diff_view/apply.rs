@@ -3,9 +3,9 @@
 use super::*;
 use studio_core::engine::CheckedMerge;
 
-fn same_review(
-    shown: &CheckedMerge,
-    target: Option<&CheckedMerge>,
+fn same_review<T: Eq>(
+    shown: &T,
+    target: Option<&T>,
     generation: u64,
     current: u64,
     owned: bool,
@@ -131,25 +131,20 @@ mod tests {
     use super::*;
     #[test]
     fn apply_is_bound_to_one_owner_generation_and_receipt() {
-        let t = CheckedMerge {
-            branch: "main".into(),
-            base: "1".repeat(40),
-            head: "2".repeat(40),
-            checked_ms: 4,
-            checks: vec![],
-        };
+        // Use the same equality gate without fabricating an engine receipt.
+        let t = ("feature", "main", "base", "head", 4, "compile-log");
         assert!(same_review(&t, Some(&t), 4, 4, true));
         assert!(!same_review(&t, Some(&t), 4, 4, false));
         assert!(!same_review(&t, Some(&t), 4, 5, true));
         assert!(!same_review(&t, None, 4, 4, true));
-        for field in ["branch", "base", "head", "stamp"] {
-            let mut changed = t.clone();
-            match field {
-                "branch" => changed.branch.push('x'),
-                "base" => changed.base = "3".repeat(40),
-                "head" => changed.head = "4".repeat(40),
-                _ => changed.checked_ms += 1,
-            }
+        for changed in [
+            ("other", t.1, t.2, t.3, t.4, t.5),
+            (t.0, "other", t.2, t.3, t.4, t.5),
+            (t.0, t.1, "other", t.3, t.4, t.5),
+            (t.0, t.1, t.2, "other", t.4, t.5),
+            (t.0, t.1, t.2, t.3, 5, t.5),
+            (t.0, t.1, t.2, t.3, t.4, "other"),
+        ] {
             assert!(!same_review(&t, Some(&changed), 4, 4, true));
         }
     }
