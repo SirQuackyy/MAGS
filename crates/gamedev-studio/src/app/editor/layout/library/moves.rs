@@ -98,6 +98,11 @@ pub(super) struct Menu {
 }
 
 impl Menu {
+    #[cfg(debug_assertions)]
+    pub(super) fn replay_focused(&self, editor: &Editor, tab: Tab, w: &Window) -> bool {
+        self.current(editor, tab) && self.focus.is_focused(w)
+    }
+
     fn current(&self, e: &Editor, tab: Tab) -> bool {
         self.tab == tab
             && self.origin == Snapshot::new(String::new(), e.layouts)

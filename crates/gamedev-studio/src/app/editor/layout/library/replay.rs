@@ -1,5 +1,6 @@
 //! Input only in a marked, offline project with a private preferences folder.
 use super::*;
+mod guard;
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput,
@@ -143,7 +144,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         Ok("check") => &["ctrl-k", "layouts", "enter", "escape", "finish"],
         Ok("float") => &["ctrl-k", "layouts", "enter", "tab", "enter", "finish"],
         Ok("dock") => &[
-            "focus-main",
+            "observe-main",
             "ctrl-k",
             "layouts",
             "enter",
@@ -220,72 +221,26 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ],
         _ => return,
     };
-    let rail = std::env::var("MAGS_LAYOUT_PHASE").as_deref() == Ok("rail");
-    let mut rail_owner: Option<(gpui::AnyWindowHandle, Arc<AtomicU8>)> = None;
-    let mut activation_used = false;
+    let phase = std::env::var("MAGS_LAYOUT_PHASE").unwrap_or_default();
+    let rail = phase == "rail";
+    cx.background_executor()
+        .timer(Duration::from_millis(1400))
+        .await;
+    let Some(owner) = guard::Owner::observe(&this, cx, &phase).await else {
+        cx.update(|app| app.quit());
+        return;
+    };
     for (i, &step) in steps.iter().enumerate() {
-        cx.background_executor()
-            .timer(Duration::from_millis(if i == 0 { 1400 } else { 330 }))
-            .await;
-        // A separate native test application can own the active display
-        // while GPUI still remembers keyboard focus on the tool navigator.
-        // Wait before dispatch, never reissue a key after delivery.
-        let mut requested = false;
-        if rail {
-            let Ok(Some((window, owner))) = this.update(cx, |app, _| {
-                let e = &app.editor;
-                let root = e.lab.as_ref()?;
-                if app.backend.studio().is_some()
-                    || e.connected
-                    || !root.join(".mags-disposable").is_file()
-                    || root.join("ProjectSettings").exists()
-                {
-                    return None;
-                }
-                Some((e.windows.main?, e.keys.clone()))
-            }) else {
-                break;
-            };
-            if let Some((initial, keys)) = &rail_owner {
-                if *initial != window || !Arc::ptr_eq(keys, &owner) {
-                    eprintln!("MAGS_RAIL_GUARD changed owner before {i}");
-                    break;
-                }
-            } else {
-                rail_owner = Some((window, owner));
-            }
-            let start = Instant::now();
-            let mut active = false;
-            while start.elapsed() < Duration::from_secs(3) {
-                active = cx
-                    .update_window(window, |_, w, cx| {
-                        if w.is_window_active() {
-                            return true;
-                        }
-                        if !activation_used && start.elapsed() >= Duration::from_millis(240) {
-                            activation_used = true;
-                            requested = true;
-                            cx.activate(true);
-                            w.activate_window();
-                        }
-                        false
-                    })
-                    .unwrap_or(false);
-                if active {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
-            }
-            if !active {
-                eprintln!("MAGS_RAIL_GUARD inactive window before {i}");
-                break;
-            }
+        if i != 0 {
+            cx.background_executor()
+                .timer(Duration::from_millis(330))
+                .await;
         }
-        let Ok(Some((handle, hit, input))) = this.update(cx, |app, cx| {
+        let expected = guard::expected(&phase, steps, i);
+        let fail = |reason: &str| guard::report(&phase, i, step, reason, expected);
+        let Ok(Some((mut state, hit, input))) = this.update(cx, |app, cx| {
             let e = &app.editor;
-            if app.backend.studio().is_some() || e.connected {
+            if !owner.current(app) {
                 return None;
             }
             let form = e.library.form.as_ref();
@@ -310,17 +265,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "n":form.and_then(|f|f.shelf.as_ref()).map(|s|s.rows.len())});
             if rail {
                 state["rail"] = e.rail_trace(app.tab);
-                state["rail"]["activationRequested"] = json!(requested);
-            }
-            println!("MAGS_LAYOUT {state}");
-            if rail {
-                // Never drive subsequent controls against an unexpected page
-                // or menu ordering. A Home-only swap would shift all indices.
-                if (i >= 13 && app.tab != Tab::Lighting)
-                    || (i == 29 && menu.is_none_or(|m| m.entries[m.selected] != moves::Move::Stack(true))) {
-                    eprintln!("MAGS_RAIL_GUARD wrong page or move before {i}");
-                    return None;
-                }
+                state["rail"]["activationRequested"] = json!(false);
             }
             let hit = match step {
                 "resize-rail" => tree,
@@ -328,13 +273,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 _ if rail => None,
                 _ => e.lab_targets.borrow_mut().remove(step),
             };
-            Some((e.windows.main?, hit, input))
+            Some((state, hit, input))
         }) else {
+            fail("changed-owner");
             break;
         };
-        if step == "finish" {
-            break;
-        }
         if matches!(
             step,
             "move-panel"
@@ -353,24 +296,22 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 | "reset-layout"
         ) && hit.is_none()
         {
+            fail("missing-control");
             break;
         }
-        let delivered = cx.update_window(handle, |_, w, cx| {
-            if let Some((window, owner)) = &rail_owner {
-                if !w.is_window_active()
-                    || w.window_handle() != *window
-                    || !this
-                        .update(cx, |s, _| {
-                            Arc::ptr_eq(owner, &s.editor.keys)
-                                && s.editor.windows.main == Some(handle)
-                                && !s.editor.connected
-                                && s.backend.studio().is_none()
-                                && (!(2..=12).contains(&i) && i != 14 || s.editor.rail_has_focus(w))
-                        })
-                        .unwrap_or(false)
-                {
-                    return false;
-                }
+        let delivered = cx.update_window(owner.window, |_, w, cx| {
+            let Ok(ready) = this.update(cx, |s, cx| owner.ready(s, w, cx, expected, &phase, i))
+            else {
+                return Err("lost-owner");
+            };
+            ready?;
+            state["phase"] = json!(phase);
+            state["index"] = json!(i);
+            state["active"] = json!(true);
+            state["focus"] = json!(expected.label());
+            println!("MAGS_LAYOUT {state}");
+            if matches!(step, "finish" | "observe-main") {
+                return Ok(());
             }
             let text = match step {
                 "draft" => Some("Panorama"),
@@ -381,12 +322,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "renamed" => Some("Daylight"),
                 _ => None,
             };
-            if step == "focus-main" {
-                w.activate_window();
-            } else if let Some(s) = text {
-                if input.read(cx).focus_handle().is_focused(w) {
-                    input.update(cx, |v, cx| v.replace_text_in_range(None, s, w, cx));
-                }
+            if let Some(s) = text {
+                input.update(cx, |v, cx| v.replace_text_in_range(None, s, w, cx));
             } else if let Some(bounds) = hit {
                 let mut position = bounds.center();
                 if step == "resize-rail" {
@@ -434,10 +371,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             } else {
                 w.dispatch_keystroke(Keystroke::parse(step).unwrap(), cx);
             }
-            true
+            Ok(())
         });
-        if !delivered.unwrap_or(false) {
-            eprintln!("MAGS_LAYOUT_GUARD lost pre-dispatch focus before {i}");
+        if let Err(reason) = delivered.unwrap_or(Err("lost-window")) {
+            fail(reason);
             break;
         }
     }

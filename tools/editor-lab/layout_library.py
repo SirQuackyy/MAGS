@@ -7,6 +7,47 @@ from pathlib import Path
 import subprocess
 
 
+def checked_rows(phase, trace):
+    """A trace with a guard or missing pre-dispatch focus is never a pass."""
+    rows = []
+    for line in trace.splitlines():
+        if line.startswith(("MAGS_LAYOUT_GUARD ", "MAGS_RAIL_GUARD ")):
+            raw = line.split(" ", 1)[1]
+            if raw.startswith("{"):
+                guard = json.loads(raw)
+                if guard.get("phase") != phase or guard.get("index") != len(rows):
+                    raise ValueError("Layout guard and trace disagree")
+                if (not rows and guard.get("step") == "startup"
+                        and guard.get("reason") == "inactive-display"):
+                    raise RuntimeError(f"BLOCKED: inactive display before {phase}, no inputs sent")
+                raise ValueError(f"Layout {phase} stopped before input {len(rows)} "
+                                 f"({guard['step']}, expected {guard['expected']}): {guard['reason']}")
+            raise ValueError(f"Legacy layout guard stopped {phase}: {raw}")
+        if not line.startswith("MAGS_LAYOUT "):
+            continue
+        r = json.loads(line.split(" ", 1)[1])
+        i = len(rows)
+        if (r.get("phase") != phase or type(r.get("index")) is not int
+                or r["index"] != i or r.get("active") is not True):
+            raise ValueError(f"Missing active window or wrong layout receipt at {phase} input {i}")
+        prev = rows[-1]["step"] if rows else None
+        if prev in ("tab", "move-panel"):
+            choice = f"Window(Hierarchy, {'false' if phase == 'dock' else 'true'})"
+            if r["move"] != choice:
+                raise ValueError(f"Layout {phase} input {i-1} ({prev}) did not open {choice}")
+        if r["palette"] and r["panel"] or (r["move"] is not None or r["remove"] is not None) and not r["panel"]:
+            raise ValueError(f"Conflicting layout controls at {phase} input {i}")
+        expected = ("menu" if r["move"] is not None else "remove" if r["remove"] is not None
+                    else "name" if r["panel"] else "palette" if r["palette"]
+                    else "rail" if phase == "rail" and (2 <= i <= 12 or i == 14) else "main")
+        if r.get("focus") != expected or (r["step"] in ("tab", "move-panel") and expected != "name"):
+            raise ValueError(f"Expected {expected} focus at {phase} input {i}")
+        if phase == "rail" and r["rail"].get("activationRequested") is not False:
+            raise ValueError(f"Layout replay requested activation at input {i}")
+        rows.append(r)
+    return rows
+
+
 def run(args):
     out = args.out.resolve()
     out.mkdir(exist_ok=False, parents=True)
@@ -28,9 +69,7 @@ def run(args):
             subprocess.run([args.binary.resolve()], cwd=out, timeout=60,
                            stdout=stream, stderr=subprocess.STDOUT,
                            env=dict(env, MAGS_LAYOUT_PHASE=phase), check=True)
-        prefix = "MAGS_LAYOUT "
-        rows = [json.loads(line[len(prefix):]) for line in log.read_text().splitlines()
-                if line.startswith(prefix)]
+        rows = checked_rows(phase, log.read_text())
         if phase == "rail" and len(rows) > 13:
             first = rows[13]["rail"]
             if first["tab"] != "Lighting" or first["focused"]:
@@ -88,8 +127,7 @@ def verify_rail(rows, names, saved, active):
     if any(r["tab"] != "Lighting" for r in rail[13:]) or rail[13]["focused"]:
         raise ValueError("Enter did not open Lighting and release rail focus at input 12")
     if (any(r.get("requests") != int(i >= 13) for i, r in enumerate(rail))
-            or any(type(r.get("activationRequested")) is not bool for r in rail)
-            or sum(r["activationRequested"] for r in rail) > 1):
+            or any(r.get("activationRequested") is not False for r in rail)):
         raise ValueError("Unverified or repeated rail activation or page request")
     for index, state in enumerate(rail):
         visible = 1 <= index <= 20 or index == 30

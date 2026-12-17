@@ -241,6 +241,20 @@ impl Editor {
                         ..Default::default()
                     }),
                     window_min_size: Some(gpui::size(px(260.), px(180.))),
+                    // The offline replay drives the main window across detach and
+                    // restart. Show the real pane without taking the keyboard.
+                    #[cfg(debug_assertions)]
+                    focus: !(group == Hierarchy
+                        && self.lab.as_ref().is_some_and(|root| {
+                            root.join(".mags-disposable").is_file()
+                                && !root.join("ProjectSettings").exists()
+                        })
+                        && !self.connected
+                        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("layout-library")
+                        && matches!(
+                            std::env::var("MAGS_LAYOUT_PHASE").as_deref(),
+                            Ok("float" | "dock")
+                        )),
                     ..Default::default()
                 },
                 move |w, cx| {
