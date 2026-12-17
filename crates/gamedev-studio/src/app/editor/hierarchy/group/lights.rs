@@ -113,6 +113,8 @@ fn refusal(error: &str) -> &'static str {
     match line.strip_prefix("unity bridge error: ").unwrap_or(line) {
         "Window focus changed. Review the Lights again." => "window-focus",
         "Editor changed or busy" => "editor-busy",
+        "Editor session changed. Refresh before continuing." => "editor-session",
+        "Group selection and editing require the attached desktop." => "desktop-role",
         "Stale revision. Refresh selection." => "editor-revision",
         "An edit is in progress" => "pending-gesture",
         "The reviewed lights changed or expired. Refresh the selection before editing." => {
