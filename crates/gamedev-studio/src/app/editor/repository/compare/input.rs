@@ -33,13 +33,18 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this,cx|{
             let mut handle=None;
             let mode=std::env::var("MAGS_CONFLICT_RESOLVE").ok();
-            let resolving=matches!(mode.as_deref(), Some("ours"|"theirs"|"stale"));
+            let resolving=matches!(mode.as_deref(), Some("ours"|"theirs"|"stale"|"reopen"));
             let mut activated=false;
             let recover=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("conflict-recovery");
             let stale=std::env::var_os("MAGS_CONFLICT_STALE").is_some();
             let history=recover && std::env::var_os("MAGS_CONFLICT_HISTORY").is_some();
             let paired=!recover && std::env::var("MAGS_CONFLICT_PAIR").as_deref()==Ok("1");
-            let steps:&[&str]=if resolving {
+            let reopen=mode.as_deref()==Some("reopen");
+            let steps:&[&str]=if reopen {
+                &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-cancel",
+                  "resolve-review","hold-stage","resolve-confirm","resolve-reopen","resolve-review",
+                  "resolve-cancel","finish"]
+            } else if resolving {
                 &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-cancel",
                   "resolve-review","hold-stage","resolve-confirm","finish"]
             } else if paired {
@@ -79,7 +84,8 @@ impl StudioApp {
                         let b=&e.repo_browser;
                         let c=&b.compare;
                         let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
-                        let expected=if resolving && key=="finish" && mode.as_deref()!=Some("stale"){4}else{5};
+                        let expected=if reopen && i>=10 {6}
+                            else if matches!(mode.as_deref(),Some("ours"|"theirs")) && key=="finish" {4}else{5};
                         if c.loading.is_some() || c.recovery_busy() || b.staging.is_some() || e.repo_pending
                             || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=expected)) {
                             return None;
@@ -107,6 +113,7 @@ impl StudioApp {
                             "step":key, "tab": format!("{:?}",app.tab),
                             "recovery":c.recovery.sample(), "archive":archive,
                             "resolution":c.resolution.sample(),
+                            "versions":receipt.filter(|_|reopen).map(|v|&v.data.blob_sha256),
                             "staged":b.staged.as_ref().map(|p|[&p.blob,&p.index,&p.receipt]),
                             "conflicts":entries.map(Vec::len),
                             "view":b.view, "index":b.index, "offset":c.offset,

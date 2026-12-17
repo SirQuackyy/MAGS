@@ -17,6 +17,7 @@ pub(super) enum Resolution {
 #[derive(Clone)]
 enum Action {
     Review,
+    Reopen,
     Cancel(Arc<Review>),
     Confirm(Arc<Review>),
 }
@@ -25,6 +26,7 @@ impl Action {
     fn button(self, owner: &Arc<()>, cx: &mut Context<StudioApp>) -> impl IntoElement {
         let (id, title) = match &self {
             Self::Review => ("resolve-review", "Review working file…"),
+            Self::Reopen => ("resolve-reopen", "Reopen latest conflict"),
             Self::Cancel(_) => ("resolve-cancel", "Cancel"),
             Self::Confirm(plan) => (
                 "resolve-confirm",
@@ -132,6 +134,11 @@ impl Compare {
             )),
             Resolution::Denied(error) => panel
                 .child(label(error.to_string()).text_color(rgb(0xffbe75)))
+                .when(
+                    matches!(error, Issue::Stale | Issue::Different)
+                        && matches!(self.recovery, recovery::Recovery::Idle),
+                    |d| d.child(row().child(Action::Reopen.button(owner, cx))),
+                )
                 .child(self.recovery.panel(owner, cx)),
             Resolution::Ready(plan) => {
                 let side = if plan.ours() { "Ours" } else { "Theirs" };
@@ -169,7 +176,7 @@ pub(super) fn fixture(root: &std::path::Path) -> bool {
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && matches!(
             std::env::var("MAGS_CONFLICT_RESOLVE").as_deref(),
-            Ok("ours" | "theirs" | "stale")
+            Ok("ours" | "theirs" | "stale" | "reopen")
         )
         && [
             ".mags-disposable",
@@ -182,6 +189,7 @@ pub(super) fn fixture(root: &std::path::Path) -> bool {
 }
 
 enum Outcome {
+    Reopened(Box<RepositoryStatus>, usize),
     Preview(Arc<Review>),
     Staged(Staged),
 }
@@ -228,6 +236,7 @@ impl StudioApp {
         }
         let confirming = match (&b.compare.resolution, &action) {
             (Resolution::Idle, Action::Review) => false,
+            (Resolution::Denied(Issue::Stale | Issue::Different), Action::Reopen) => false,
             (Resolution::Ready(active), Action::Cancel(shown)) if Arc::ptr_eq(active, shown) => {
                 b.compare.resolution = Resolution::Idle;
                 cx.notify();
@@ -269,6 +278,12 @@ impl StudioApp {
         let ticket = Arc::new(());
         let session = e.keys.clone();
         let source = owner.clone();
+        let reopening = matches!(action, Action::Reopen);
+        // Take the same inspection slot as the periodic Workspace check.
+        // Keep that poll from racing the fresh branch and row selection.
+        if reopening {
+            e.repo_pending = true;
+        }
         b.compare.resolution = if confirming {
             b.staging = Some(ticket.clone());
             Resolution::Saving
@@ -281,6 +296,8 @@ impl StudioApp {
             let outcome=cx.background_executor().spawn(async move {
                 if lab && !fixture(&here){return Err(Issue::Unsupported)}
                 match action {
+                    Action::Reopen=>stage::reopen(&here,&branch,&head,target.exact_path().ok_or(Issue::Unsupported)?)
+                        .map(|(repo,index)|Outcome::Reopened(Box::new(repo),index)),
                     Action::Review=>stage::review(&here,&branch,&head,&target)
                         .map(|p|Outcome::Preview(Arc::new(p))),
                     Action::Confirm(plan) if plan.branch()==branch && plan.head()==head && target.exact_path()==Some(plan.path())=>
@@ -293,6 +310,7 @@ impl StudioApp {
                 let current=s.tab==Tab::Workspace && s.workspace_ui.browsing_repository();
                 let e=&mut s.editor;
                 let b=&mut e.repo_browser;
+                if reopening {e.repo_pending=false;cx.notify();}
                 if confirming {
                     if !b.staging.as_ref().is_some_and(|t|Arc::ptr_eq(t,&ticket)) {return}
                     b.staging=None;
@@ -312,6 +330,22 @@ impl StudioApp {
                 }
                 if !matches!(&b.compare.result,Some(Ok(c)) if Arc::ptr_eq(&source,&c.ticket)){return}
                 if !confirming && !matches!(&b.compare.resolution,Resolution::Checking(t) if Arc::ptr_eq(&ticket,t)){return}
+                if let Ok(Outcome::Reopened(repo,index))=outcome {
+                    b.invalidate();
+                    if current && b.archive.is_none() && b.view==2 {
+                        e.repo=Some(*repo);
+                        e.repo_browsed=true;
+                        e.repo_checked=Some(Instant::now());
+                        b.select(2,index);
+                        // Re-compare only. An old Review can never be attached
+                        // to the newly discovered stages or used to stage them.
+                        s.compare_git_versions(cx);
+                    } else {
+                        e.repo_checked=None;
+                    }
+                    cx.notify();
+                    return;
+                }
                 b.compare.resolution=match outcome {
                     Ok(Outcome::Preview(plan)) if current=>Resolution::Ready(plan),
                     Err(error)=>Resolution::Denied(error),

@@ -23,6 +23,10 @@ def color_sample(pixel):
             + chunk(b"IEND", b""))
 
 
+NEW_BASE = b"Updated common ancestor"
+NEW_INCOMING = b"Updated incoming document"
+
+
 def run(desktop, out, recovery=None, paired=False, resolve=None):
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
@@ -126,6 +130,20 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
                                 and document.read_bytes() == stages[document.name][1], "Document replaced")
                         document.write_bytes(b"Independent edit during review")
                         before = snapshot()
+                    if resolve == "reopen":
+                        require(not document.is_symlink() and document.stat().st_nlink == 1
+                                and document.read_bytes() == stages[document.name][1], "Document replaced")
+                        updates = []
+                        for entry, number, body in [("0-before.txt", 2, b"Unrelated earlier row"),
+                                                    (document.name, 1, NEW_BASE),
+                                                    (document.name, 3, NEW_INCOMING)]:
+                            oid = git("hash-object", "-w", "--stdin", data=body).strip().decode()
+                            updates.append(f"100644 {oid} {number}\t{entry}\n")
+                        git("update-index", "--index-info", data="".join(updates).encode())
+                        document.write_bytes(NEW_INCOMING)
+                        before = snapshot()
+                        require(len(git("ls-files", "-u").splitlines()) == 14,
+                                "The new fixture conflict did not shift row order")
                     (root / ".git/mags-stage-reviewed").touch(exist_ok=False)
                 if recovery == "stale":
                     deadline = time.monotonic() + 45
@@ -163,18 +181,20 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
                     app.terminate()
                     app.wait(timeout=10)
     after = snapshot()
-    if not resolve or resolve == "stale":
+    if not resolve or resolve in ("stale", "reopen"):
         require(after == before, "Comparison changed index, HEAD, artist edits or working files")
     trace = log.read_text()
     require(not any(s in trace for s in ("MAGS_RECEIPT", "Sky layer", "Soft shadows", "worktree decoy",
                                          "Original import", "Artist.txt", "A-Sky.txt", "A-Notes.txt",
-                                         "Independent edit during review", "Notes from the", "Prior guidance")),
+                                         "Independent edit during review", "Notes from the", "Prior guidance",
+                                         NEW_BASE.decode(), NEW_INCOMING.decode(), "Unrelated earlier row")),
             "Unexpected action or leaked index or working content")
     rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in trace.splitlines()
             if s.startswith("MAGS_CONFLICT ")]
     folders = list((root / ".git").glob("mags-recovery-*"))
     if resolve:
-        require(trace.count("MAGS_GIT_COMPARE ") == 1, "Unexpected re-comparison or retry")
+        require(trace.count("MAGS_GIT_COMPARE ") == (2 if resolve == "reopen" else 1),
+                "Unexpected re-comparison or retry")
         verify_resolution(resolve, root, folders, rows, stages, before, after)
         return
     if recovery:
@@ -214,11 +234,14 @@ def verify_resolution(mode, root, folders, rows, stages, before, after):
     steps = ("ctrl-0 right right ctrl-alt-i resolve-review resolve-cancel resolve-review "
              "hold-stage resolve-confirm finish").split()
     side = "theirs" if mode == "theirs" else "ours"
+    phases = ["idle"] * 5 + [side, "idle", side, side, "stale" if mode in ("stale", "reopen") else "idle"]
+    if mode == "reopen":
+        steps[-1:] = ["resolve-reopen", "resolve-review", "resolve-cancel", "finish"]
+        phases.extend(["idle", "theirs", "idle"])
     require([r["step"] for r in rows] == steps, "Incomplete document review")
-    require([r["resolution"] for r in rows] == ["idle"] * 5 + [side, "idle", side, side,
-            "stale" if mode == "stale" else "idle"], "Wrong side, missed cancel or stale check")
-    require(all(r["tab"] == "Workspace" and r["view"] == 2 and r["index"] == 0 for r in rows[3:]),
-            "Wrong conflict selected")
+    require([r["resolution"] for r in rows] == phases, "Wrong side, missed cancel or stale check")
+    require(all(r["tab"] == "Workspace" and r["view"] == 2 and r["index"] == (1 if i >= 10 else 0)
+            for i, r in enumerate(rows) if i >= 3), "Wrong conflict selected")
     require(all(r["recovery"][0] == "idle" and r["archive"] is None for r in rows),
             "Unrelated recovery action")
     require(all(not r["receipt"] for r in rows[:4]) and all(r["receipt"] and r["pair"] is None
@@ -229,6 +252,19 @@ def verify_resolution(mode, root, folders, rows, stages, before, after):
     require(not any(os.path.lexists(root / ".git" / name) for name in ("index.lock", "mags-resolve.pending")),
             "Unexpected lock or recovery journal")
     final = rows[-1]
+    if mode == "reopen":
+        original = stages["A-Notes.txt"]
+        latest = [NEW_BASE, original[1], NEW_INCOMING]
+        require(after == before and not folders and final["staged"] is None, "Reopen wrote to Git or project")
+        for i in range(4, 13):
+            expected = original if i < 10 else latest
+            r = rows[i]
+            require(r["receipt"] and r["conflicts"] == (5 if i < 10 else 6)
+                    and r["stages"] == ["text"] * 3 and r["pair"] is None
+                    and r["versions"] == [hashlib.sha256(v).hexdigest() for v in expected],
+                    "Reopen kept stale data or read the unrelated row")
+        print("PASS changed base and new earlier conflict, stale refusal, exact path reopened, fresh review canceled")
+        return
     if mode == "stale":
         require(after == before and not folders and final["conflicts"] == 5 and final["staged"] is None
                 and final["receipt"], "Changed document was staged or the earlier review was lost")
@@ -368,7 +404,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--recovery", choices=["save", "stale", "history"], help="Check an explicit recovery copy")
     parser.add_argument("--pair", action="store_true", help="Inspect paired PNG and metadata in both directions")
-    parser.add_argument("--resolve", choices=["ours", "theirs", "stale"],
+    parser.add_argument("--resolve", choices=["ours", "theirs", "stale", "reopen"],
                         help="Review, cancel, recheck and explicitly stage one matching text document")
     args = parser.parse_args()
     if sum(map(bool, [args.pair, args.recovery, args.resolve])) > 1:
