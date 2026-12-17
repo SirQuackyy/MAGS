@@ -478,6 +478,33 @@ async fn blocked_candidate(studio: &Studio, idea: &str, task: &str) -> Result<()
     Ok(())
 }
 
+// Keep the original deadlines. Capture why a disposable task timed out
+// before an agent call, or which checkpoint was still waiting for settlement.
+fn dispatch_timeout(studio: &Studio, idea: &str, stage: &str) -> anyhow::Error {
+    let statuses = studio.db.tasks(idea).map(|rows| {
+        rows.into_iter()
+            .map(|(task, _, _)| (task.id, task.status, task.attempts))
+            .collect::<Vec<_>>()
+    });
+    let phases = studio.db.with(|db| {
+        let mut query = db.prepare(
+            "SELECT phase FROM dispatch_journal_v2 WHERE idea=?1 ORDER BY seq DESC LIMIT 8",
+        )?;
+        let phases = query
+            .query_map([idea], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(phases)
+    });
+    anyhow::anyhow!(
+        "{stage} timed out: tasks={statuses:?}; dispatch phases={phases:?}; \
+         scheduler={:?}; session ready={}; gate={:?}; storage={:?}",
+        studio.db.decisions(idea),
+        studio.session_ready(),
+        studio.gate.status(),
+        studio.storage_notice(),
+    )
+}
+
 async fn scripted_turn_with_restore(recover: bool) -> Result<()> {
     let Some(driver) = std::env::var_os("MAGS_TEST_DURABLE_AUTHORITY") else {
         return Ok(());
@@ -525,12 +552,16 @@ async fn scripted_turn_with_restore(recover: bool) -> Result<()> {
     let (client, mut agent) = pair();
     a.inject_server(client).await;
     let job = tokio::spawn(a.clone().execute(idea.clone()));
-    let thread = tokio::time::timeout(Duration::from_secs(20), agent.recv()).await?;
+    let thread = tokio::time::timeout(Duration::from_secs(20), agent.recv())
+        .await
+        .map_err(|_| dispatch_timeout(&a, &idea, "restored desktop thread start"))?;
     assert_eq!(thread["method"], "thread/start");
     agent
         .reply(&thread, json!({"thread":{"id":"t1"},"model":"m"}))
         .await;
-    let turn = tokio::time::timeout(Duration::from_secs(10), agent.recv()).await?;
+    let turn = tokio::time::timeout(Duration::from_secs(10), agent.recv())
+        .await
+        .map_err(|_| dispatch_timeout(&a, &idea, "restored desktop agent turn"))?;
     assert_eq!(turn["method"], "turn/start");
     agent
         .reply(
@@ -658,10 +689,13 @@ async fn scripted_turn_with_restore(recover: bool) -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(75)).await;
                 }
             })
-            .await?;
+            .await
+            .map_err(|_| dispatch_timeout(&a, &idea, "restored desktop completion settlement"))?;
         }
     }
-    tokio::time::timeout(Duration::from_secs(20), job).await??;
+    tokio::time::timeout(Duration::from_secs(20), job)
+        .await
+        .map_err(|_| dispatch_timeout(&a, &idea, "restored desktop workflow exit"))??;
     eprintln!(
         "Verified one scripted turn and completion with no duplicate after expiry or restore (orphan recovery: {recover})"
     );
@@ -688,7 +722,9 @@ async fn durable_pre_turn_pause_settles_after_parking_and_never_calls_agent() ->
         }),
     )?;
     let job = tokio::spawn(s.clone().execute(idea.clone()));
-    let call = tokio::time::timeout(Duration::from_secs(30), fake.recv()).await?;
+    let call = tokio::time::timeout(Duration::from_secs(30), fake.recv())
+        .await
+        .map_err(|_| dispatch_timeout(&s, &idea, "pre-turn pause test thread start"))?;
     assert_eq!(call["method"], "thread/start");
     s.clone()
         .set_paused(idea.clone(), Some(task.clone()), true)
@@ -700,7 +736,8 @@ async fn durable_pre_turn_pause_settles_after_parking_and_never_calls_agent() ->
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await?;
+    .await
+    .map_err(|_| dispatch_timeout(&s, &idea, "pre-turn pause settlement"))?;
     let trace = observed.lock().clone();
     assert_eq!(trace.len(), 2);
     assert_eq!(trace[0].id, trace[1].id);
