@@ -759,20 +759,23 @@ impl OutputScope {
         app.tab == Tab::Review && self.current(app)
     }
 
-    fn click<'cx, F>(
+    fn click<F>(
         scope: &Option<Self>,
-        cx: &Context<'cx, StudioApp>,
+        cx: &Context<StudioApp>,
         apply: F,
-    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static + use<'cx, F>
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static + use<F>
     where
         F: Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + 'static,
     {
         let scope = scope.clone();
-        cx.listener(move |app, _, window, cx| {
-            if scope.as_ref().is_some_and(|scope| scope.reviewing(app)) {
-                apply(app, window, cx);
-            }
-        })
+        let app = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                if scope.as_ref().is_some_and(|scope| scope.reviewing(app)) {
+                    apply(app, window, cx);
+                }
+            });
+        }
     }
 }
 
