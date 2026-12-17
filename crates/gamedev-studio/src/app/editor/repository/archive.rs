@@ -3,7 +3,10 @@
 use super::*;
 use gpui::ObjectFit;
 use studio_core::gitops::inspection::{
-    recovery::history::{self, Catalog, Inspected, Issue},
+    recovery::{
+        history::{self, Catalog, Inspected, Issue},
+        Receipt,
+    },
     StagePreview,
 };
 
@@ -138,13 +141,13 @@ fn control(
                 cx.stop_propagation();
                 if !ev.is_held && !ev.prefer_character_input {
                     w.focus(&app.pane_focus(w), cx);
-                    app.open_backup(action, key_owner.as_ref(), cx);
+                    app.open_backup(action, key_owner.as_ref(), None, cx);
                 }
             }
         }))
         .on_click(cx.listener(move |app, _, w, cx| {
             w.focus(&app.pane_focus(w), cx);
-            app.open_backup(action, owner.as_ref(), cx);
+            app.open_backup(action, owner.as_ref(), None, cx);
         }));
     compare::measure(id, button, cx)
 }
@@ -166,6 +169,26 @@ impl History {
             .and_then(|p| p.as_ref().ok())
             .and_then(|p| p.copies.as_deref().ok())
             .unwrap_or_default()
+    }
+    fn pair(&self) -> Option<[&Version; 2]> {
+        let versions = self.copies();
+        let selected = &versions.get(self.version)?.data.identity;
+        if !matches!(selected.stage, 2 | 3) {
+            return None;
+        }
+        let side = |stage: usize| {
+            versions
+                .iter()
+                .find(|v| v.data.identity.path == selected.path && v.data.identity.stage == stage)
+        };
+        Some([side(2)?, side(3)?])
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn verified_pair(&self) -> Option<[&str; 2]> {
+        let pair = self.pair()?;
+        pair.iter()
+            .all(|v| v.data.preview.is_ok())
+            .then(|| pair.map(|v| v.data.identity.sha256.as_str()))
     }
     pub(super) fn navigate(&mut self, cmd: Command) {
         let last = self.copies().len().saturating_sub(1);
@@ -329,7 +352,32 @@ impl History {
             );
         }
         panel = panel.child(choices);
-        if let Some(copy) = versions.get(self.version) {
+        if let Some([ours, theirs]) = self.pair() {
+            // Keep the cards scoped independently so identical hash controls
+            // and image previews do not share a GPUI element identity.
+            let selected = versions[self.version].data.identity.stage;
+            let side = |id: &'static str, title: &'static str, copy: &Version| {
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_w_0()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if selected == copy.data.identity.stage {
+                        0x648ae4
+                    } else {
+                        0x303b49
+                    }))
+                    .child(div().p_1().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(copy.card())
+            };
+            panel = panel.child(
+                row()
+                    .items_start()
+                    .child(side("preserved-ours", "Ours", ours))
+                    .child(side("preserved-theirs", "Theirs", theirs)),
+            );
+        } else if let Some(copy) = versions.get(self.version) {
             panel = panel.child(copy.card());
         }
         panel.child(label("↑ ↓  Versions   ·   Esc  Back   ·   Read only"))
@@ -337,13 +385,24 @@ impl History {
 }
 
 impl StudioApp {
-    fn open_backup(&mut self, action: Action, owner: Option<&Arc<()>>, cx: &mut Context<Self>) {
+    pub(super) fn inspect_saved_backup(&mut self, receipt: Arc<Receipt>, cx: &mut Context<Self>) {
+        self.open_backup(Action::Open, None, Some(receipt), cx);
+    }
+
+    fn open_backup(
+        &mut self,
+        action: Action,
+        owner: Option<&Arc<()>>,
+        requested: Option<Arc<Receipt>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root() else {
             return;
         };
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
+            || !self.workspace_ui.browsing_repository()
             || self.palette_open
             || e.drag.is_some()
             || e.capture
@@ -405,6 +464,7 @@ impl StudioApp {
             }
         }
         let ticket = Arc::new(());
+        let focus_saved = requested.is_some();
         b.archive = Some(History {
             root: root.clone(),
             ticket: ticket.clone(),
@@ -422,9 +482,13 @@ impl StudioApp {
                         Some((catalog, at)) => (catalog, at, false),
                         None => {
                             let catalog = Arc::new(history::scan(&dir)?);
-                            let position = prior.as_ref().and_then(|shown| {
-                                catalog.entries.iter().position(|e| e.same_copy(shown))
-                            });
+                            let position = if let Some(receipt) = requested {
+                                Some(catalog.position_for_receipt(&receipt)?)
+                            } else {
+                                prior.as_ref().and_then(|shown| {
+                                    catalog.entries.iter().position(|e| e.same_copy(shown))
+                                })
+                            };
                             (
                                 catalog,
                                 position.unwrap_or(0),
@@ -462,7 +526,31 @@ impl StudioApp {
                 else {
                     return;
                 };
-                if result.as_ref().is_ok_and(|p| p.prior_missing) {
+                if focus_saved {
+                    live.version = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|page| {
+                            let file = &page
+                                .catalog
+                                .entries
+                                .get(page.at)?
+                                .summary
+                                .as_ref()
+                                .ok()?
+                                .selected;
+                            let versions = page.copies.as_ref().ok()?;
+                            versions
+                                .iter()
+                                .position(|v| {
+                                    &v.data.identity.path == file && v.data.identity.stage == 2
+                                })
+                                .or_else(|| {
+                                    versions.iter().position(|v| &v.data.identity.path == file)
+                                })
+                        })
+                        .unwrap_or(0);
+                } else if result.as_ref().is_ok_and(|p| p.prior_missing) {
                     live.version = 0;
                 }
                 live.page = Some(result);

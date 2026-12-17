@@ -83,6 +83,7 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
     }
     if paired:
         env["MAGS_CONFLICT_PAIR"] = "1"
+    if paired or recovery == "both":
         stages["Assets/B-Map.bin"] = tuple(color_sample(rgb) for rgb in
                                           [(80, 88, 160), (240, 166, 36), (67, 187, 140)])
     document = root / "A-Notes.txt"
@@ -121,6 +122,8 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
             env["MAGS_CONFLICT_STALE"] = "1"
         if recovery == "history":
             env["MAGS_CONFLICT_HISTORY"] = "1"
+        if recovery == "both":
+            env["MAGS_CONFLICT_BOTH"] = "1"
     with log.open("xb") as stream:
         with subprocess.Popen([desktop], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT) as app:
             try:
@@ -395,9 +398,27 @@ def verify_recovery(mode, root, folders, rows, stages, before):
         require(not folders, "Stale recovery wrote a directory")
         print("PASS 9 GPUI observations, changed metadata refused, zero recovery output")
         return
-    require(len(rows) == 13 and status[5:] == [
-        "idle", "review", "idle", "review", "saved", "rechecked", "idle", "idle"
-    ], "Review, Cancel, Save, Verify again or navigation failed")
+    if mode == "both":
+        steps = ("ctrl-0 right right down ctrl-alt-i recovery-review recovery-save "
+                 "recovery-inspect down down down down recovery-back finish").split()
+        require([r["step"] for r in rows] == steps and status == ["idle"] * 6 + ["review"] + ["saved"] * 7,
+                "Preserve, inspect both versions or return failed")
+        for i, row in enumerate(rows):
+            asset = "Assets/B-Map.bin" if i in (8, 9) else "Assets/B-Map.bin.meta" if i in (11, 12) else None
+            hashes = [hashlib.sha256(v).hexdigest() for v in stages[asset][1:]] if asset else None
+            require(row["preserved"] == hashes
+                    and row["archive"] == ([6, i - 7, 0, 0] if 8 <= i <= 12 else None),
+                    "Wrong saved pair, tab or digest")
+            if i >= 5:
+                require(row["tab"] == "Workspace" and row["view"] == 2 and row["index"] == 1
+                        and row["receipt"] and row["pair"] == 2 and row["reviewed"] == [3, 3]
+                        and row["stages"] == ["image"] * 3 and row["conflicts"] == 5
+                        and row["resolution"] == "idle" and row["staged"] is None,
+                        "Inspect changed the original conflict, selection or comparison")
+    else:
+        require(len(rows) == 13 and status[5:] == [
+            "idle", "review", "idle", "review", "saved", "rechecked", "idle", "idle"
+        ], "Review, Cancel, Save, Verify again or navigation failed")
     require(len(folders) == 1 and not folders[0].is_symlink(), "Expected one private copy")
     folder = folders[0]
     require(folder.stat().st_mode & 0o777 == 0o700, "Directory is not private")
@@ -407,7 +428,8 @@ def verify_recovery(mode, root, folders, rows, stages, before):
     digest = hashlib.sha256(raw).hexdigest()
     require((folder / "manifest.sha256").read_text() == f"{digest}  manifest.json\n",
             "Invalid manifest proof")
-    require(all(rows[n]["recovery"][1:] == [6, digest] for n in [9, 10]),
+    verified = range(7, 14) if mode == "both" else [9, 10]
+    require(all(rows[n]["recovery"][1:] == [6, digest] for n in verified),
             "Receipt does not match the generated manifest")
     doc = json.loads(raw)
     require(doc["format"] == "mags-git-conflict-v1" and doc["selected"] == "Assets/B-Map.bin"
@@ -429,14 +451,17 @@ def verify_recovery(mode, root, folders, rows, stages, before):
         require(f'{record["blob"]} {record["stage"]}\t{record["path"]}\n'.encode() in before[1],
                 "Wrong Git object")
     require(not expected, "Incomplete copy")
-    print("PASS 13 GPUI observations, one verified six-version export, 0700/0600, unchanged HEAD and index")
+    if mode == "both":
+        print("PASS 14 GPUI observations, saved image and importer pairs inspected in place, no resolution")
+    else:
+        print("PASS 13 GPUI observations, one verified six-version export, 0700/0600, unchanged HEAD and index")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--recovery", choices=["save", "stale", "history"], help="Check an explicit recovery copy")
+    parser.add_argument("--recovery", choices=["save", "stale", "history", "both"], help="Check an explicit recovery copy")
     parser.add_argument("--pair", action="store_true", help="Inspect paired PNG and metadata in both directions")
     parser.add_argument("--resolve", choices=["ours", "theirs", "stale", "reopen", "merge"],
                         help="Review, cancel, recheck and explicitly stage one matching text document")

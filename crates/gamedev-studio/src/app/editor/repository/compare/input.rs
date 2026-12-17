@@ -38,6 +38,7 @@ impl StudioApp {
             let recover=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("conflict-recovery");
             let stale=std::env::var_os("MAGS_CONFLICT_STALE").is_some();
             let history=recover && std::env::var_os("MAGS_CONFLICT_HISTORY").is_some();
+            let both=recover && std::env::var("MAGS_CONFLICT_BOTH").as_deref()==Ok("1");
             let paired=!recover && std::env::var("MAGS_CONFLICT_PAIR").as_deref()==Ok("1");
             let reopen=mode.as_deref()==Some("reopen");
             let merged=mode.as_deref()==Some("merge");
@@ -54,6 +55,9 @@ impl StudioApp {
             } else if paired {
                 &["ctrl-0","right","right","down","ctrl-alt-i","compare-identities","compare-identities",
                 "compare-pair","compare-identities","compare-identities","compare-pair","finish"]
+            } else if both {
+                &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","recovery-save",
+                  "recovery-inspect","down","down","down","down","recovery-back","finish"]
             } else if history {
                 &["ctrl-0","right","right","down","ctrl-alt-i","recovery-review","recovery-save",
                     "recovery-history","down","recovery-back","recovery-history","hold-damage",
@@ -116,6 +120,7 @@ impl StudioApp {
                         println!("MAGS_CONFLICT {}",json!({
                             "step":key, "tab": format!("{:?}",app.tab),
                             "recovery":c.recovery.sample(), "archive":archive,
+                            "preserved":b.archive.as_ref().filter(|_|both).and_then(|history|history.verified_pair()),
                             "resolution":c.resolution.sample(),
                             "versions":receipt.filter(|_|reopen || merged).map(|v|&v.data.blob_sha256),
                             "proposal":match &c.resolution {
@@ -151,7 +156,7 @@ impl StudioApp {
                 }
                 if key=="hold-review" || key=="hold-damage" || key=="hold-stage" {continue;}
                 let Some(handle)=handle else {break};
-                if resolving {
+                if resolving || recover {
                     for n in 0..30 {
                         let active=cx.update_window(handle,|_,w,cx|{
                             if !w.is_window_active() && n==3 && !activated {
@@ -166,7 +171,7 @@ impl StudioApp {
                     }
                 }
                 let sent=cx.update_window(handle,|_,w,cx| {
-                    if resolving && !w.is_window_active() {return false}
+                    if (resolving || recover) && !w.is_window_active() {return false}
                     if let Some(position)=click {
                         let button=MouseButton::Left;
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
