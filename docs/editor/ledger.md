@@ -1672,3 +1672,13 @@ The interactive Unity probe and native desktop replay are separate. An attached 
 - M08 · The revised group review at `fe6d279bc3f5dabf30bce0705870fda6fff73eac` keeps names and sibling suffixes in view and shows the full path on hover. Review, Cancel, Review and Apply passed again with native input on a simulated peer. The independent comparison replay omitted the capability flag and still painted counts and missing scripts. The locked desktop suite passed 1,035 cases. See pass100/group-boolean-ch/verified.json, pass100/group-components-legacy-ch/verified.json and impact54/studio100ch-desktop.log.
 
 Network LFS, filesystem differences across platforms and approved variant operations outside the verified scope remain open. Checklist count remains 121 of 175.
+
+## 2026-12-17 · Reference texture mip inspection
+
+Source `faf4c0cc7879775aad03352b6a4a555e43aa4f42` adds Finer and Coarser in the Asset Forge image preview. Levels use the decoded PNG dimensions, fold odd edges into the filtered result and average sRGB colors in linear space with alpha weighting. The channel and level stay selected during A/B. The Stage and approval flows use the original variant bytes.
+
+- M15 · Native macOS GPUI verified 13 observations at 740 points. The preview stepped through 1280 × 720, 640 × 360 and 320 × 180, preserved Alpha through A/B and kept Stage in view while enlarged. The saved Scene stayed visible. The sample and unrelated staged file were unchanged. See pass100/forge-mip-cj/mip-result.json and mip-preview.png-small.png in the same folder.
+- M15 · The separate native replay passed 32 observations across channels, tile previews, three repairs, staged restart and a single approval at original resolution in the disposable repository. See pass100/forge-tile-cj.log and its per-scenario logs.
+- M23 · The locked offline Rust desktop suite passed 1,037 tests, including odd-edge coverage, transparent color bleed, linear averaging and a 1 × 4096 strip. See impact54/studio100cj-desktop.log.
+
+The PNG reference does not inspect Unity's platform compression or importer mip settings. Actual device texture memory, Unity-rendered variant parity and wider preview acceptance remain open. The checklist remains 121 of 175 verified.
