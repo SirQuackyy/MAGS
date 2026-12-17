@@ -640,7 +640,9 @@ impl AssetPreview {
     }
 
     fn waveform(a: &AudioState, progress: f32, compact: bool) -> impl IntoElement {
-        let wf = a.clip.envelope.clone();
+        let seam = a.seam_view();
+        let wf = seam.map_or(&a.clip.envelope, |s| &s.envelope).clone();
+        let boundary = seam.is_some();
         canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -658,6 +660,15 @@ impl AssetPreview {
                         Bounds::new(point(x, top), gpui::size((w - px(0.5)).max(px(1.)), (bottom - top).max(px(1.)))),
                         rgb(if played { WARN } else { OK }),
                     ));
+                }
+                if boundary {
+                    let x = bounds.center().x;
+                    let bar = |left, width, color| fill(
+                        Bounds::new(point(x - px(left), bounds.origin.y), gpui::size(px(width), bounds.size.height)),
+                        rgb(color),
+                    );
+                    window.paint_quad(bar(1.5, 3., BG));
+                    window.paint_quad(bar(0.5, 1., WARN));
                 }
             },
         )
@@ -780,10 +791,8 @@ impl Render for AssetPreview {
                 let playing = a.player.as_ref().is_some_and(|p| p.is_playing());
                 let paused = a.player.as_ref().is_some_and(|p| p.is_paused());
                 if playing { window.request_animation_frame(); }
-                let progress = if (playing || paused) && a.duration() > 0. {
-                    let seconds = a.player.as_ref().map_or(0., |p| p.position_s()) as f32;
-                    let fraction = seconds / a.duration();
-                    if a.looped || fraction > 1. { fraction.fract() } else { fraction }
+                let progress = if playing || paused {
+                    a.progress(a.player.as_ref().map_or(0., |p| p.position_s()))
                 } else { 0. };
                 if compact {
                     div().flex().flex_col().size_full().min_h_0().gap_1()
@@ -802,26 +811,32 @@ impl Render for AssetPreview {
                     let lufs = a.clip.stats.integrated_lufs;
                     let tp = a.clip.stats.true_peak_dbtp;
                     let seam = a.clip.stats.loop_seam_db;
+                    let excerpt = a.seam;
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .child(Self::waveform(a, progress, false))
-                        .child(div().flex().justify_between().text_xs().text_color(rgb(MUTED))
-                            .child(format!("{:.2} s",progress*a.duration())).child(format!("{:.2} s",a.duration())))
+                        .child(a.time_bar(progress))
                         .child(
                             div()
                                 .flex()
                                 .gap_1()
-                                .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, OK)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.generation == generation { this.toggle_playback(cx); }
+                                .flex_wrap()
+                                .child(button("aplay", if playing { "❚❚ Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else if excerpt { "▶ Play seam" } else { "▶ Play" }, OK)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                    if this.generation == generation && w.is_window_active()
+                                        && matches!(&this.content, Content::Audio(audio) if audio.seam == excerpt) {
+                                        this.toggle_playback(cx);
+                                    }
                                 })))
                                 .child(button("astop", "■ Stop", MUTED).on_click(cx.listener(move |this, _, _, cx| {
                                     if this.generation == generation { this.stop_audio(); cx.notify(); }
                                 })))
-                                .child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_loop(generation, cx)))),
+                                .when(!excerpt, |d| d.child(button("aloop", if a.looped { "● Loop test" } else { "○ Loop test" }, ACCENT)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_loop(generation, cx)))))
+                                .child(a.seam_button(generation, cx))
+                                .when(excerpt, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("One pass · No fade"))),
                         )
                         .child(a.controls(generation, cx))
                         .child(

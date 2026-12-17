@@ -3,7 +3,7 @@
 use super::*;
 use std::path::Path;
 use studio_media::player::{
-    audition::{Clip, Level, Monitor},
+    audition::{Clip, Level, Monitor, Stream},
     AudioPlayer,
 };
 
@@ -45,6 +45,7 @@ impl Session {
             paired: other.is_some(),
             matched: self.matched && level.is_some(),
             looped: self.looped,
+            seam: false,
             activation: None,
             player: None,
             monitor: None,
@@ -61,6 +62,7 @@ pub struct AudioState {
     pub(super) player: Option<AudioPlayer>,
     pub(super) player_err: Option<String>,
     pub(super) looped: bool,
+    pub(super) seam: bool,
     monitor: Option<Monitor>,
     level: Option<Level>,
     paired: bool,
@@ -73,6 +75,101 @@ pub struct AudioState {
 impl AudioState {
     pub(super) fn duration(&self) -> f32 {
         self.clip.stats.duration_s as f32
+    }
+
+    pub(super) fn seam_view(&self) -> Option<&studio_media::player::audition::Seam> {
+        self.seam.then(|| self.clip.seam()).flatten()
+    }
+
+    fn switch_seam(&mut self, expected: bool) -> bool {
+        if self.seam != expected || self.clip.seam().is_none() {
+            return false;
+        }
+        self.stop();
+        self.seam = !expected;
+        true
+    }
+
+    fn source(&self) -> anyhow::Result<(Monitor, Stream)> {
+        if self.seam {
+            self.clip
+                .seam_stream(self.selected_level())
+                .ok_or_else(|| anyhow::anyhow!("A loop boundary needs at least two audio frames."))
+        } else {
+            Ok(self.clip.stream(self.selected_level(), self.looped))
+        }
+    }
+
+    pub(super) fn progress(&self, seconds: f64) -> f32 {
+        if !seconds.is_finite() || seconds < 0. {
+            return 0.;
+        }
+        if let Some(s) = self.seam_view() {
+            // The one-pass excerpt must never wrap to zero with the source
+            // loop preference, even while an output is draining its buffer.
+            (seconds / (2. * s.seconds_per_side)).min(1.) as f32
+        } else {
+            let f = seconds / self.clip.stats.duration_s;
+            (if self.looped || f > 1. { f.fract() } else { f }) as f32
+        }
+    }
+
+    pub(super) fn time_bar(&self, progress: f32) -> gpui::Div {
+        let row = div()
+            .flex()
+            .justify_between()
+            .text_xs()
+            .text_color(rgb(MUTED));
+        if let Some(s) = self.seam_view() {
+            let ms = s.seconds_per_side * 1000.;
+            let span = if ms < 1. {
+                format!("{ms:.3}")
+            } else {
+                format!("{ms:.1}")
+            };
+            row.child(format!("Last {span} ms"))
+                .child(div().text_color(rgb(WARN)).child("Loop point"))
+                .child(format!("First {span} ms"))
+        } else {
+            row.child(format!("{:.2} s", progress * self.duration()))
+                .child(format!("{:.2} s", self.duration()))
+        }
+    }
+
+    pub(super) fn seam_button(
+        &self,
+        generation: u64,
+        cx: &mut Context<AssetPreview>,
+    ) -> impl IntoElement {
+        let enabled = self.clip.seam().is_some();
+        let active = self.seam;
+        let hint = if active {
+            "Stop the excerpt and return to the full clip. The original loop preference is kept."
+        } else if enabled {
+            "Stop and inspect the last half-second into the first, or half of a shorter clip on each side. Press Play seam to hear one pass without a fade."
+        } else {
+            "Inspecting the loop point requires at least two audio frames."
+        };
+        button(
+            "audio-seam",
+            if active { "Full clip" } else { "Inspect seam" },
+            ACCENT,
+        )
+        .tooltip(crate::app::tooltip(hint))
+        .when(enabled, |b| {
+            b.on_click(cx.listener(move |view, _, w, cx| {
+                if view.generation != generation || !w.is_window_active() {
+                    return;
+                }
+                let Content::Audio(audio) = &mut view.content else {
+                    return;
+                };
+                if audio.switch_seam(active) {
+                    cx.notify();
+                }
+            }))
+        })
+        .when(!enabled, |b| b.opacity(0.45).cursor_default())
     }
 
     pub(super) fn stop(&mut self) {
@@ -95,8 +192,8 @@ impl AudioState {
         }
         self.stop();
         // Connect on explicit input only and pick up a new OS output after Stop.
-        let result = connect().and_then(|mut player| {
-            let (monitor, stream) = self.clip.stream(self.selected_level(), self.looped);
+        let result = self.source().and_then(|(monitor, stream)| {
+            let mut player = connect()?;
             player.play_preview(stream)?;
             self.monitor = Some(monitor);
             Ok(player)
@@ -337,6 +434,9 @@ impl AssetPreview {
         let Content::Audio(a) = &mut self.content else {
             return;
         };
+        if a.seam {
+            return;
+        }
         a.looped = !a.looped;
         if let Some(monitor) = &a.monitor {
             monitor.looped(a.looped);
@@ -423,5 +523,51 @@ mod tests {
             assert!(audio.player.is_none() && audio.looped);
             assert_eq!(audio.clip.envelope, original);
         }
+    }
+
+    #[test]
+    fn seam_is_an_explicit_one_shot_and_switching_versions_restores_the_full_take() {
+        let s = session();
+        let Content::Audio(mut a) = s.content(Path::new("new.wav")) else {
+            panic!()
+        };
+        let original = a.clip.envelope.clone();
+        assert!(!a.seam && a.looped && a.matched);
+        assert!(a.switch_seam(false));
+        assert!(!a.switch_seam(false)); // Ignore a second click from the prior paint.
+        assert!(a.player.is_none() && a.monitor.is_none());
+        assert_eq!(a.seam_view().unwrap().seconds_per_side, 0.1);
+        assert_eq!(a.progress(0.1), 0.5);
+        for value in [0.2, 0.25, 1.] {
+            assert_eq!(a.progress(value), 1.);
+        }
+        assert_eq!(a.progress(f64::NAN), 0.);
+        let (monitor, source) = a.source().unwrap();
+        assert_eq!(source.take(4_801).count(), 4_800);
+        a.monitor = Some(monitor);
+        assert!(a.switch_seam(true));
+        assert!(a.monitor.is_none() && a.player.is_none());
+        assert!(a.matched && a.looped && !a.seam);
+        assert_eq!(a.source().unwrap().1.take(4_801).count(), 4_801);
+        assert_eq!(a.clip.envelope, original);
+        assert!(a.switch_seam(false));
+        let Content::Audio(b) = s.content(Path::new("old.wav")) else {
+            panic!()
+        };
+        assert!(!b.seam && b.player.is_none() && b.matched && b.looped);
+    }
+
+    #[test]
+    fn unavailable_device_cannot_switch_to_whole_file_or_autoplay_on_return() {
+        let s = session();
+        let Content::Audio(mut a) = s.content(Path::new("new.wav")) else {
+            panic!()
+        };
+        assert!(a.switch_seam(false));
+        a.toggle(|| anyhow::bail!("no output"));
+        assert_eq!(a.player_err.as_deref(), Some("no output"));
+        assert!(a.seam_view().is_some() && a.monitor.is_none() && a.player.is_none());
+        assert!(a.switch_seam(true));
+        assert!(a.seam_view().is_none() && a.monitor.is_none() && a.player.is_none());
     }
 }

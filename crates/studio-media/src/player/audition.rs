@@ -1,4 +1,4 @@
-//! Playback-only gain for one immutable decoded source. The measured signals
+//! Playback-only gain and loop seam inspection for one immutable decoded source. The measured signals
 //! and waveform never pass through a file encoder or a second decoder.
 use crate::audio::{self, AudioStats, PcmBuffer};
 use anyhow::{ensure, Result};
@@ -13,6 +13,29 @@ pub struct Clip {
     pcm: Arc<PcmBuffer>,
     pub stats: AudioStats,
     pub envelope: Vec<(f32, f32)>,
+    seam: Option<Seam>,
+}
+
+/// Two equal, non-overlapping slices of the decoded signal. The last source
+/// frame and the first source frame meet at exactly half the preview width.
+pub struct Seam {
+    frames_per_side: usize,
+    pub seconds_per_side: f64,
+    pub envelope: Vec<(f32, f32)>,
+}
+
+fn columns(pcm: &PcmBuffer, offset: usize, frames: usize, limit: usize) -> Vec<(f32, f32)> {
+    let count = frames.min(limit);
+    let channels = usize::from(pcm.channels);
+    (0..count)
+        .map(|i| {
+            let start = (offset + i * frames / count) * channels;
+            let end = (offset + (i + 1) * frames / count) * channels;
+            pcm.samples[start..end]
+                .iter()
+                .fold((0f32, 0f32), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+        })
+        .collect()
 }
 
 impl Clip {
@@ -35,20 +58,24 @@ impl Clip {
         // Keep opposite-phase channels visible. Averaging them before
         // drawing would present a loud stereo clip as digital silence.
         let frames = pcm.frames();
-        let columns = frames.min(480);
-        let channels = usize::from(pcm.channels);
-        let envelope = (0..columns)
-            .map(|i| {
-                let start = (i * frames / columns) * channels;
-                let end = ((i + 1) * frames / columns) * channels;
-                pcm.samples[start..end]
-                    .iter()
-                    .fold((0f32, 0f32), |(lo, hi), &x| (lo.min(x), hi.max(x)))
-            })
-            .collect();
+        let envelope = columns(&pcm, 0, frames, 480);
+        // Compute at most one extra second on the same decoding worker.
+        // Short clips divide at the midpoint. Skip an odd middle frame
+        // instead of repeating it or nudging the end-to-start boundary.
+        let half = (pcm.sample_rate as usize / 2).min(frames / 2);
+        let seam = (half > 0).then(|| {
+            let mut envelope = columns(&pcm, frames - half, half, 240);
+            envelope.extend(columns(&pcm, 0, half, 240));
+            Seam {
+                frames_per_side: half,
+                seconds_per_side: half as f64 / pcm.sample_rate as f64,
+                envelope,
+            }
+        });
         Ok(Self {
             stats: audio::analyze_pcm(&pcm, -60.)?,
             envelope,
+            seam,
             pcm: Arc::new(pcm),
         })
     }
@@ -74,6 +101,21 @@ impl Clip {
         })
     }
 
+    pub fn seam(&self) -> Option<&Seam> {
+        self.seam.as_ref()
+    }
+
+    /// One pass from tail into head. Repeating this excerpt would introduce
+    /// an artificial jump from head back to tail, so loop controls cannot
+    /// turn it into a repeating source. No fade is added at the real seam.
+    pub fn seam_stream(&self, level: Option<Level>) -> Option<(Monitor, Stream)> {
+        let width = self.seam()?.frames_per_side * usize::from(self.pcm.channels);
+        let (monitor, mut source) = self.stream(level, false);
+        source.index = self.pcm.samples.len() - width;
+        source.wrap_once = Some(width);
+        Some((monitor, source))
+    }
+
     pub fn stream(&self, level: Option<Level>, looped: bool) -> (Monitor, Stream) {
         let gain = level.map_or(1., |v| v.gain);
         let controls = Arc::new(Controls {
@@ -84,6 +126,8 @@ impl Clip {
             pcm: self.pcm.clone(),
             controls: controls.clone(),
             index: 0,
+            end: self.pcm.samples.len(),
+            wrap_once: None,
             remaining: 0,
             gain,
             goal: gain,
@@ -120,6 +164,8 @@ pub struct Stream {
     pcm: Arc<PcmBuffer>,
     controls: Arc<Controls>,
     index: usize,
+    end: usize,
+    wrap_once: Option<usize>,
     remaining: u32,
     gain: f32,
     goal: f32,
@@ -128,8 +174,12 @@ pub struct Stream {
 impl Iterator for Stream {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.index >= self.pcm.samples.len() {
-            if !self.controls.looped.load(Ordering::Relaxed) {
+        if self.index >= self.end {
+            if let Some(head_end) = self.wrap_once.take() {
+                self.end = head_end;
+            } else if self.end != self.pcm.samples.len()
+                || !self.controls.looped.load(Ordering::Relaxed)
+            {
                 return None;
             }
             self.index = 0;
@@ -270,5 +320,92 @@ mod tests {
         let clip = Clip::read(&path, || true).unwrap();
         assert_eq!(clip.stream(None, false).1.count(), 2048);
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn inspect_seam_matches_exact_tail_then_head_and_never_adds_a_second_jump() {
+        let pcm = PcmBuffer {
+            sample_rate: 8_000,
+            channels: 2,
+            samples: (0..16_000)
+                .flat_map(|frame| {
+                    let v = if frame < 4_000 {
+                        0.25
+                    } else if frame >= 12_000 {
+                        -0.75
+                    } else {
+                        0.99
+                    };
+                    [v, -v]
+                })
+                .collect(),
+        };
+        let clip = Clip::from_pcm(pcm).unwrap();
+        let seam = clip.seam().unwrap();
+        assert_eq!(seam.seconds_per_side, 0.5);
+        assert_eq!(seam.envelope.len(), 480);
+        assert_eq!(seam.envelope[..240], [(-0.75, 0.75); 240]);
+        assert_eq!(seam.envelope[240..], [(-0.25, 0.25); 240]);
+        let (monitor, mut stream) = clip.seam_stream(None).unwrap();
+        monitor.looped(true);
+        let samples: Vec<_> = stream.by_ref().take(16_001).collect();
+        assert_eq!(samples.len(), 16_000);
+        assert_eq!(&samples[..8_000], &clip.pcm.samples[24_000..]);
+        assert_eq!(&samples[8_000..], &clip.pcm.samples[..8_000]);
+        assert_eq!(stream.next(), None);
+        assert!((clip.stats.loop_seam_db.unwrap() - 0.).abs() < 1e-6);
+        // Full playback still starts at the first frame and can wrap.
+        assert_eq!(clip.stream(None, true).1.nth(32_000), Some(0.25));
+    }
+
+    #[test]
+    fn short_and_odd_clips_never_duplicate_the_middle_or_split_channels() {
+        for n in [1, 2, 3, 4, 11, 12] {
+            let clip = Clip::from_pcm(PcmBuffer {
+                sample_rate: 8_000,
+                channels: 2,
+                samples: (1..=n)
+                    .flat_map(|i| [i as f32 / 20., -(i as f32) / 20.])
+                    .collect(),
+            })
+            .unwrap();
+            let half = n / 2;
+            if n == 1 {
+                assert!(clip.seam().is_none() && clip.seam_stream(None).is_none());
+                continue;
+            }
+            let seam = clip.seam().unwrap();
+            assert_eq!(seam.envelope.len(), half * 2);
+            assert_eq!(seam.seconds_per_side, half as f64 / 8_000.);
+            let out = clip.seam_stream(None).unwrap().1.collect::<Vec<_>>();
+            assert_eq!(out.len(), half * 4);
+            let samples = &clip.pcm.samples;
+            assert_eq!(&out[..half * 2], &samples[(n - half) * 2..]);
+            assert_eq!(&out[half * 2..], &samples[..half * 2]);
+        }
+    }
+
+    #[test]
+    fn monitor_matching_remains_frame_aligned_across_the_raw_boundary() {
+        let clip = tone(0.75);
+        let matched = clip.level(None).unwrap();
+        let (monitor, mut stream) = clip.seam_stream(Some(matched)).unwrap();
+        let middle = clip.pcm.samples.len() / 2;
+        for i in (0..middle).step_by(2) {
+            let l = stream.next().unwrap();
+            assert_eq!(l, clip.pcm.samples[middle + i] * matched.gain);
+            if i == middle - 2 {
+                monitor.level(None);
+            }
+            assert_eq!(stream.next(), Some(-l));
+        }
+        for i in (0..middle).step_by(2) {
+            let l = stream.next().unwrap();
+            assert_eq!(stream.next(), Some(-l));
+            if i > 400 {
+                assert_eq!(l, clip.pcm.samples[i]);
+            }
+        }
+        assert_eq!(stream.next(), None);
     }
 }
