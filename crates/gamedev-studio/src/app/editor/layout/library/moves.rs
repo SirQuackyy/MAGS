@@ -521,8 +521,12 @@ impl StudioApp {
             return None;
         }
         let after = choice.preview(e.layouts, menu.prior.as_ref());
+        let persisted_shape = |placement: tool_dock::Placement| {
+            serde_json::from_str::<Value>(&serde_json::to_string(&placement).ok()?).ok()
+        };
         Some((menu.entries[menu.selected] == choice, json!({
-            "before": e.layouts.tools[0], "after": after.tools[0],
+            "before": persisted_shape(e.layouts.tools[0])?,
+            "after": persisted_shape(after.tools[0])?,
         })))
     }
 
