@@ -65,6 +65,8 @@ pub struct ReviewUi {
     inspected_run: Option<receipts::Selection>,
     #[cfg(debug_assertions)]
     receipt_sample: Option<receipts::sample::Sample>,
+    #[cfg(debug_assertions)]
+    archived_receipt: Option<receipts::archived::Archive>,
     sel: usize,
     group: Option<KindGroup>,
     split: bool,
@@ -166,6 +168,8 @@ impl AssetData {
 mod snapshot;
 mod blocker;
 mod receipts;
+#[cfg(debug_assertions)]
+pub(in crate::app) use receipts::archived::replay as replay_verified_receipt;
 
 fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f: &FileReview) -> Result<AssetData, String> {
     let old = snapshot::load(root, base, f.old_path.as_deref().unwrap_or(&f.path), f.old_oid.as_deref(), None, f.kind)
@@ -466,6 +470,14 @@ pub(super) fn review_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> 
     }))
 }
 
+impl ReviewUi {
+    fn is_receipt_archive(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.archived_receipt.is_some() { return true; }
+        false
+    }
+}
+
 impl StudioApp {
     pub(super) fn open_diff_review(&mut self, idea: String, cx: &mut Context<Self>) {
         let v = self.model.ideas.get(&idea);
@@ -482,6 +494,8 @@ impl StudioApp {
             inspected_run: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
+            #[cfg(debug_assertions)]
+            archived_receipt: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -512,6 +526,12 @@ impl StudioApp {
     /// Review `base..head` read-only (e.g. what one agent turn changed). `key` identifies the
     /// review for late worker results; it is not an idea id.
     pub(super) fn open_range_review(&mut self, key: String, title: String, base: String, head: String, cx: &mut Context<Self>) {
+        self.prepare_range_review(key, title, base, head);
+        self.reload_diff_review(cx);
+        cx.notify();
+    }
+
+    fn prepare_range_review(&mut self, key: String, title: String, base: String, head: String) {
         self.diff_review = Some(ReviewUi {
             idea: key,
             title,
@@ -522,6 +542,8 @@ impl StudioApp {
             inspected_run: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
+            #[cfg(debug_assertions)]
+            archived_receipt: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -545,8 +567,6 @@ impl StudioApp {
             can_revert: false,
             range: Some((base, head)),
         });
-        self.reload_diff_review(cx);
-        cx.notify();
     }
 
     /// Run `work` on a blocking worker; `apply` runs on the UI thread if the review it
@@ -949,7 +969,7 @@ impl StudioApp {
                     f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
                 } else { f.display_path() }))
             .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
-            .when(f.status != "deleted", |d| {
+            .when(f.status != "deleted" && !rv.is_receipt_archive(), |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
             .when(rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
@@ -1145,11 +1165,12 @@ impl StudioApp {
                 }
                 cx.notify();
             }))))
-            .when(!rv.busy && !rv.rechecking, |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
+            .when(!rv.busy && !rv.rechecking && !rv.is_receipt_archive(), |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
             }))))
-            .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
+            .when(rv.range.is_some(), |d| d.child(chip(
+                if rv.is_receipt_archive() { "Quick Edit · read-only" } else { "one agent turn · read-only" }, MUTED)))
             .when(rv.quick && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard
                 && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
                 d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
@@ -1199,6 +1220,8 @@ impl StudioApp {
                 this.diff_review = None;
                 cx.notify();
             })));
+        #[cfg(debug_assertions)]
+        let top = top.when_some(rv.archived_receipt.as_ref(), |d, archive| d.child(archive.panel(rv, cx)));
         let body = match &rv.diff {
             Load::Loading => div().text_sm().text_color(rgb(MUTED)).child("Computing the diff (hunks, word diffs, scene summaries)…").into_any_element(),
             Load::Failed(e) => div().text_sm().text_color(rgb(ERR)).child(e.clone()).into_any_element(),

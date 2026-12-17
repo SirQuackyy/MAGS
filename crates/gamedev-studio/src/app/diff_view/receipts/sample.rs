@@ -6,8 +6,8 @@ use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
-type Hits = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
-type Labels = Rc<RefCell<HashMap<&'static str, String>>>;
+pub(super) type Hits = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+pub(super) type Labels = Rc<RefCell<HashMap<&'static str, String>>>;
 
 pub(in crate::app::diff_view) struct Sample {
     target: CheckedMerge,
@@ -40,11 +40,11 @@ pub(super) fn mark(
     value: Option<&str>,
     view: Stateful<gpui::Div>,
 ) -> Stateful<gpui::Div> {
-    let Some(sample) = &review.receipt_sample else {
-        return view;
+    let (labels, hits) = match (&review.receipt_sample, &review.archived_receipt) {
+        (Some(sample), None) => (sample.painted.clone(), sample.hits.clone()),
+        (None, Some(archive)) => (archive.painted.clone(), archive.hits.clone()),
+        _ => return view,
     };
-    let labels = sample.painted.clone();
-    let hits = sample.hits.clone();
     let value = value.map(str::to_owned);
     view.relative().child(
         canvas(
@@ -75,6 +75,10 @@ impl StudioApp {
             .studio()
             .ok_or_else(|| anyhow::anyhow!("no lab owner"))?;
         let root = &studio.paths.root;
+        ensure!(root
+            .parent()
+            .and_then(|parent| self.receipt_lab_window(parent))
+            .is_some());
         let r = self
             .diff_review
             .as_mut()
@@ -82,7 +86,6 @@ impl StudioApp {
         ensure!(
             std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck")
                 && std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("receipt")
-                && root.parent() == self.editor.lab.as_deref()
                 && root.join(".mags-disposable").is_file()
                 && !root.join("ProjectSettings").exists()
                 && r.owner.ptr_eq(&Arc::downgrade(&studio))
