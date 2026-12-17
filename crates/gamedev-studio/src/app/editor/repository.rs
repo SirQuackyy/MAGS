@@ -485,6 +485,9 @@ impl StudioApp {
                             })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if !s.editor.repo_pending {
+                                    // Local refresh never reads an origin implicitly. Even an
+                                    // equal status must retire the previous sample and action.
+                                    s.editor.repo_browser.origin = Default::default();
                                     s.editor.repo_checked = None;
                                     cx.notify();
                                 }

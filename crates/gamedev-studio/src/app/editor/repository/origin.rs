@@ -11,6 +11,7 @@ type Owner = Option<Weak<Studio>>;
 
 #[derive(Default)]
 pub(super) struct Preview {
+    generation: Arc<()>,
     pending: Option<Arc<()>>,
     last: Option<(
         Owner,
@@ -20,6 +21,54 @@ pub(super) struct Preview {
     )>,
     #[cfg(debug_assertions)]
     painted: std::rc::Rc<std::cell::RefCell<Option<(gpui::Bounds<gpui::Pixels>, Value)>>>,
+}
+
+// A matching branch and HEAD alone do not identify a displayed action.
+// Reopening Transfer or refreshing an unchanged checkout retires old input.
+#[derive(Clone)]
+struct Ticket {
+    rendered: Arc<()>,
+    checked: Instant,
+}
+
+impl Preview {
+    fn ticket(&self, checked: Option<Instant>, refreshing: bool) -> Option<Ticket> {
+        if refreshing || self.pending.is_some() {
+            return None;
+        }
+        Some(Ticket {
+            rendered: self.generation.clone(),
+            checked: checked?,
+        })
+    }
+
+    fn reserve(&mut self, ticket: &Ticket, checked: Option<Instant>, refreshing: bool) -> bool {
+        if refreshing
+            || checked != Some(ticket.checked)
+            || self.pending.is_some()
+            || !Arc::ptr_eq(&self.generation, &ticket.rendered)
+        {
+            return false;
+        }
+        self.generation = Arc::new(());
+        self.pending = Some(ticket.rendered.clone());
+        self.last = None;
+        true
+    }
+
+    fn finish(&mut self, ticket: &Ticket, checked: Option<Instant>, refreshing: bool) -> bool {
+        // A stale reply must never release a newer read or become the receipt
+        // of a local check that completed while the bare origin was open.
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, &ticket.rendered))
+        {
+            return false;
+        }
+        self.pending = None;
+        !refreshing && checked == Some(ticket.checked)
+    }
 }
 
 fn current_plan(e: &Editor) -> Option<&OriginReview> {
@@ -68,12 +117,15 @@ impl StudioApp {
         if state.pending.is_some() {
             return panel.child(label(format!("Reading {origin} locally…")));
         }
+        let Some(ticket) = state.ticket(e.repo_checked, e.repo_pending) else {
+            return panel.child(label("Checking the local branch. Origin preview paused."));
+        };
         let result = state
             .last
             .as_ref()
             .filter(|(owner, shown, _, _)| bound(self, owner, shown));
         let owner = self.backend.studio().as_ref().map(Arc::downgrade);
-        if !e.repo_pending && bound(self, &owner, plan) {
+        if bound(self, &owner, plan) {
             let title = if result.is_some() {
                 "Recheck origin"
             } else {
@@ -96,7 +148,7 @@ impl StudioApp {
                     if !w.is_window_active() {
                         return;
                     }
-                    s.preview_local_origin(shown.clone(), owner.clone(), cx);
+                    s.preview_local_origin(shown.clone(), owner.clone(), ticket.clone(), cx);
                 }));
             #[cfg(debug_assertions)]
             let action = state.measure(action, plan, result.and_then(|v| v.3.as_ref().ok()));
@@ -149,28 +201,32 @@ impl StudioApp {
         panel.child(label("Read only   ·   Cached ref and project unchanged"))
     }
 
-    fn preview_local_origin(&mut self, plan: OriginReview, owner: Owner, cx: &mut Context<Self>) {
+    fn preview_local_origin(
+        &mut self,
+        plan: OriginReview,
+        owner: Owner,
+        ticket: Ticket,
+        cx: &mut Context<Self>,
+    ) {
         if !bound(self, &owner, &plan) || !self.editor_unobstructed() {
             return;
         }
         let e = &mut self.editor;
-        if e.capture
-            || e.drag.is_some()
-            || e.camera_drag.is_some()
-            || e.repo_pending
-            || e.repo_checked.is_none()
-            || e.repo_browser.origin.pending.is_some()
-        {
+        if e.capture || e.drag.is_some() || e.camera_drag.is_some() {
             return;
         }
         let Some(root) = e.link.as_ref().map(|link| link.root.clone()) else {
             return;
         };
-        let ticket = Arc::new(());
+        if !e
+            .repo_browser
+            .origin
+            .reserve(&ticket, e.repo_checked, e.repo_pending)
+        {
+            return;
+        }
         let session = e.keys.clone();
         let lab = e.lab.clone();
-        e.repo_browser.origin.pending = Some(ticket.clone());
-        e.repo_browser.origin.last = None;
         let backend = Arc::downgrade(&self.backend);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -195,22 +251,17 @@ impl StudioApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if !Arc::ptr_eq(&session, &app.editor.keys)
-                    || !app
-                        .editor
-                        .repo_browser
-                        .origin
-                        .pending
-                        .as_ref()
-                        .is_some_and(|pending| Arc::ptr_eq(&ticket, pending))
-                {
+                if !Arc::ptr_eq(&session, &app.editor.keys) {
                     return;
                 }
                 let visible = bound(app, &owner, &plan);
-                let preview = &mut app.editor.repo_browser.origin;
-                preview.pending = None;
-                if visible {
-                    preview.last = Some((owner, plan, Instant::now(), receipt));
+                let e = &mut app.editor;
+                if e.repo_browser
+                    .origin
+                    .finish(&ticket, e.repo_checked, e.repo_pending)
+                    && visible
+                {
+                    e.repo_browser.origin.last = Some((owner, plan, Instant::now(), receipt));
                 }
                 cx.notify();
             });
@@ -256,6 +307,63 @@ mod tests {
             "Tips differ. Linear history could not be verified."
         );
     }
+    #[test]
+    fn old_input_cannot_start_an_origin_read_after_reopen_or_an_equal_status_refresh() {
+        let at = Instant::now();
+        let later = at + Duration::from_millis(1);
+        let mut p = Preview::default();
+        let shown = p.ticket(Some(at), false).unwrap();
+        assert!(p.ticket(None, false).is_none());
+        assert!(p.ticket(Some(at), true).is_none());
+        assert!(!p.reserve(&shown, None, false));
+        assert!(!p.reserve(&shown, Some(at), true));
+        assert!(!p.reserve(&shown, Some(later), false));
+        assert!(p.reserve(&shown, Some(at), false));
+        assert!(p.finish(&shown, Some(at), false));
+        assert!(
+            !p.reserve(&shown, Some(at), false),
+            "cannot reuse a consumed button"
+        );
+        let current = p.ticket(Some(at), false).unwrap();
+        p = Preview::default();
+        assert!(
+            !p.reserve(&current, Some(at), false),
+            "same data after leaving and returning"
+        );
+    }
+
+    #[test]
+    fn pending_or_completed_recheck_retires_old_receipt_even_if_the_checkout_matches() {
+        let at = Instant::now();
+        for (checked, refreshing) in [
+            (None, false),
+            (Some(at), true),
+            (Some(at + Duration::from_millis(1)), false),
+        ] {
+            let mut p = Preview::default();
+            let shown = p.ticket(Some(at), false).unwrap();
+            assert!(p.reserve(&shown, Some(at), false));
+            assert!(!p.finish(&shown, checked, refreshing));
+            assert!(p.pending.is_none() && p.last.is_none());
+        }
+    }
+
+    #[test]
+    fn a_retired_reply_cannot_satisfy_or_unlock_a_new_read_on_the_same_branch() {
+        let at = Some(Instant::now());
+        let mut b = Browser::default();
+        b.select(4, 0);
+        let first = b.origin.ticket(at, false).unwrap();
+        assert!(b.origin.reserve(&first, at, false));
+        b.invalidate();
+        let second = b.origin.ticket(at, false).unwrap();
+        assert!(b.origin.reserve(&second, at, false));
+        assert!(!b.origin.finish(&first, at, false));
+        assert!(b.origin.ticket(at, false).is_none());
+        assert!(b.origin.finish(&second, at, false));
+        assert!(!b.origin.finish(&second, at, false));
+    }
+
     #[test]
     fn leaving_transfer_or_invalidating_the_repo_retires_the_pressed_button() {
         for leave in [true, false] {
