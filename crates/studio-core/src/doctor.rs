@@ -12,6 +12,7 @@
 use crate::codex::protocol::AccountState;
 use crate::codex::{CodexAppServer, SpawnOptions};
 use crate::health::Probe;
+use crate::coordination::load::storage;
 use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{bail, Context, Result};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -233,12 +234,16 @@ pub const DISK_WARN_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 pub const DISK_FAIL_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 pub fn disk_verdict(free: u64, place: &str) -> Outcome {
-    let gib = free as f64 / (1024.0 * 1024.0 * 1024.0);
-    let detail = format!("{gib:.1} GB free on the drive holding {place}");
-    if free < DISK_FAIL_BYTES {
-        Outcome::fail(detail, "Free up space: Unity imports, worktrees and builds need several GB (delete old Builds/ or unused worktrees).")
+    // A rounded-up number can tell someone just below the reserve that
+    // they already have enough space. Display complete tenths of a GiB.
+    let tenths = u128::from(free) * 10 / (1024 * 1024 * 1024);
+    let detail = format!("{}.{} GiB free on the drive holding {place}", tenths / 10, tenths % 10);
+    if free < storage::RESERVE {
+        Outcome::fail(detail, "New tasks wait below 2 GiB free. MAGS checks again automatically. Aim for 20 GiB for Unity builds.")
+    } else if free < DISK_FAIL_BYTES {
+        Outcome::fail(detail, "The 2 GiB checkpoint minimum is met. Free at least 5 GiB for Unity imports and builds.")
     } else if free < DISK_WARN_BYTES {
-        Outcome::warn(detail, "Space is getting low; each agent worktree and player build takes GBs. Keep 20 GB+ free.")
+        Outcome::warn(detail, "Keep 20 GiB available for Unity builds and agent checkouts.")
     } else {
         Outcome::pass(detail)
     }
@@ -500,31 +505,24 @@ pub async fn check_git(git: Option<PathBuf>) -> Outcome {
     }
 }
 
-/// Free bytes on the drive holding `path`.
+/// Keep slow filesystem calls off the UI and Tokio worker threads.
+async fn disk_read<T: Send + 'static>(probe: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    tokio::time::timeout(storage::TIMEOUT, tokio::task::spawn_blocking(probe))
+        .await.context("Disk check timed out")?.context("Disk check interrupted")
+}
+
+/// Bytes available to this user in the specified directory.
 pub async fn free_bytes(path: &Path) -> Result<u64> {
-    if cfg!(windows) {
-        let root = path
-            .components()
-            .find_map(|c| match c {
-                std::path::Component::Prefix(p) => Some(format!("{}\\", p.as_os_str().to_string_lossy())),
-                _ => None,
-            })
-            .context("path has no drive")?;
-        // the drive goes through the environment, never into the script text
-        let out = run_cmd(Path::new("powershell.exe"), &["-NoProfile", "-NonInteractive", "-Command", "[System.IO.DriveInfo]::new($env:GDS_DOCTOR_DRIVE).AvailableFreeSpace"], &[("GDS_DOCTOR_DRIVE", &root)]).await?;
-        out.trim().parse().with_context(|| format!("unexpected output {out:?}"))
-    } else {
-        let p = path.to_string_lossy().into_owned();
-        let out = run_cmd(Path::new("df"), &["-Pk", "--", &p], &[]).await?;
-        parse_df_available(&out).with_context(|| format!("unexpected df output {out:?}"))
-    }
+    let path = path.to_owned();
+    disk_read(move || storage::available(&path)).await?.context("Cannot read the selected drive")
 }
 
 pub async fn check_disk(path: PathBuf) -> Outcome {
-    let place = if path.join("Assets").is_dir() { "the project".to_owned() } else { path.display().to_string() };
-    match free_bytes(&path).await {
-        Ok(free) => disk_verdict(free, &place),
-        Err(e) => Outcome::warn(format!("could not read free space: {e:#}"), "Check the drive manually; keep 20 GB+ free."),
+    let fix = "Check the drive and folder permissions. MAGS waits for a valid reading before starting new tasks.";
+    match disk_read(move || storage::diagnostic(&path)).await {
+        Ok(Ok((place, free))) => disk_verdict(free, &format!("the {place}")),
+        Ok(Err(place)) => Outcome::warn(format!("Cannot read free space on the {place} drive"), fix),
+        Err(_) => Outcome::warn("Disk check timed out or was interrupted", fix),
     }
 }
 
@@ -656,7 +654,16 @@ mod tests {
         assert_eq!(disk_verdict(100 * g, "x").status, Status::Pass);
         assert_eq!(disk_verdict(10 * g, "x").status, Status::Warn);
         assert_eq!(disk_verdict(2 * g, "x").status, Status::Fail);
-        assert!(disk_verdict(2 * g, "x").detail.starts_with("2.0 GB free"));
+        let below = disk_verdict(2 * g - 1, "x");
+        assert!(below.detail.starts_with("1.9 GiB free"));
+        assert!(below.fix.unwrap().contains("New tasks wait"));
+        let reserve = disk_verdict(2 * g, "x");
+        assert!(reserve.detail.starts_with("2.0 GiB free"));
+        assert!(reserve.fix.unwrap().contains("minimum is met"));
+        assert_eq!(disk_verdict(5 * g - 1, "x").status, Status::Fail);
+        assert_eq!(disk_verdict(5 * g, "x").status, Status::Warn);
+        assert_eq!(disk_verdict(20 * g - 1, "x").status, Status::Warn);
+        assert_eq!(disk_verdict(20 * g, "x").status, Status::Pass);
     }
 
     #[test]
@@ -743,11 +750,20 @@ mod tests {
         assert_eq!(check_unity_bridge(None, None).await.status, Status::Skip);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn disk_space_is_readable_here() {
-        let free = free_bytes(&std::env::temp_dir()).await.unwrap();
-        assert!(free > 0);
-        assert_ne!(check_disk(std::env::temp_dir()).await.detail, "");
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("private folder with spaces");
+        assert!(free_bytes(&selected).await.is_err());
+        let missing = check_disk(selected.clone()).await;
+        assert_eq!(missing.status, Status::Warn);
+        assert!(missing.detail.contains("Cannot read free space"));
+        assert!(!missing.detail.contains("private folder"));
+        std::fs::create_dir(&selected).unwrap();
+        free_bytes(&selected).await.unwrap();
+        assert!(check_disk(selected.clone()).await.detail.contains("GiB free"));
+        std::fs::write(selected.join(".gamedev-studio"), "not a directory").unwrap();
+        let blocked = check_disk(selected).await;
+        assert!(blocked.detail.contains("workflow database") || blocked.status == Status::Fail);
     }
 }

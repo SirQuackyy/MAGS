@@ -36,7 +36,9 @@ impl Progress {
 }
 impl Studio {
     pub(in crate::engine) fn enroll_direct(&self, id: &str) -> Result<()> {
-        if self.can_automate().is_ok_and(|p| p.auto_approve_blueprints) {
+        // Record the owner's automation policy now even if the first disk
+        // reading is pending. Actual approval still uses can_automate().
+        if self.can_continue_automation().is_ok_and(|p| p.auto_approve_blueprints) {
             self.db.meta_set(&format!("auto-plan:{id}"), "enabled")?;
         }
         Ok(())

@@ -50,9 +50,10 @@ impl Studio {
         let ready: HashSet<&str> = ready.iter().map(String::as_str).collect();
         let session_ready = self.session_ready();
         let (dispatch_hold, task_holds) = self.dispatch_holds(idea);
-        let storage_low = self.storage_low.load(std::sync::atomic::Ordering::Acquire);
+        let storage_reason = self.storage.state().reason();
         let gate_open = matches!(self.gate.status(),crate::resilience::GateStatus::Open);
         let capacity_waiting = self.capacity_waiting();
+        let plan_unavailable = !ready.is_empty() && self.execution_plan(idea).is_err();
         let mut reasons = BTreeMap::new();
         for n in dag
             .nodes()
@@ -72,14 +73,14 @@ impl Studio {
                 .collect::<Vec<_>>();
             let reason = if budget {
                 "Waiting for budget approval".into()
-            } else if storage_low {
-                "Low disk space · free at least 2 GiB for checkpoints".into()
             } else if let Some(hold) = dispatch_hold {
                 hold.into()
             } else if !session_ready {
                 "Waiting for desktop reconnection".into()
             } else if view.held {
                 "Paused by owner".into()
+            } else if plan_unavailable {
+                manifest::PLAN_HOLD.into()
             } else if !deps.is_empty() {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {
@@ -88,6 +89,8 @@ impl Studio {
                 reason
             } else if let Some(reason) = task_holds.get(&n.id) {
                 (*reason).into()
+            } else if let Some(why) = storage_reason {
+                why.into()
             } else if !gate_open {
                 "Waiting for agent access".into()
             } else if capacity_waiting {
@@ -192,7 +195,7 @@ impl Studio {
         let source = match checkout.as_deref() {
             Some(path) if path.is_dir() => Some(path),
             _ if !node.role.needs_worktree() && !admission::needs_doc_checkout(node)
-                && matches!(self.db.meta_get(&format!("plan-v1:{idea}")), Ok(None)) => Some(self.paths.root.as_path()),
+                && matches!(self.execution_plan(idea), Ok(None)) => Some(self.paths.root.as_path()),
             _ => None,
         };
         if let Ok(extra) = crate::coordination::knowledge::related_at(&self.db, idea, node, source) {

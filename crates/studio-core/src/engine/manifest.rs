@@ -1,6 +1,9 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod continuity;
+pub(crate) use continuity::{can_reconcile, check_completion, is_bound};
+pub(super) use continuity::HOLD as PLAN_HOLD;
 mod dispatch_context;
 pub(super) use dispatch_context::{DispatchHold, Frozen};
 mod overlap;
@@ -24,6 +27,7 @@ enum Fallback {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Plan {
     base: String,
     revision: String,
@@ -198,15 +202,10 @@ impl Studio {
             );
             fallback(&repo, &plan, asset)?;
         }
-        self.db
-            .meta_set(&format!("plan-v1:{id}"), &serde_json::to_string(&plan)?)
+        continuity::bind(self, id, plan)
     }
     pub(super) fn execution_plan(&self, id: &str) -> Result<Option<Plan>> {
-        Ok(self
-            .db
-            .meta_get(&format!("plan-v1:{id}"))?
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?)
+        continuity::read(self, id)
     }
     pub(super) fn latest_assets(&self, id: &str) -> Result<BTreeMap<String, ReviewItem>> {
         Ok(self
@@ -337,6 +336,7 @@ impl Studio {
                     node.id
                 );
             }
+            self.db.with(|c| Ok(continuity::check_input(c,id,&node.id,&d.input)))??;
             d.input.scope.verify_methods(&self.db,id,&node.id)?;
             typed::verify(&repo, d.input.snapshot.parse()?, rev, d.input.scope.typed_outputs())?;
             for p in &d.input.scope.required_files {
@@ -590,9 +590,9 @@ impl Studio {
         wt: &Path,
         summary: &str,
     ) -> Result<()> {
-        if self.execution_plan(id)?.is_none() {
+        let Some(plan) = self.execution_plan(id)? else {
             return self.db.finish_delivery(id, &n.id, n.status, summary, None);
-        }
+        };
         let expected = git(wt, &["rev-parse", "HEAD"])?.trim().to_owned();
         let input: Input = serde_json::from_str(
             &self
@@ -600,6 +600,8 @@ impl Studio {
                 .meta_get(&format!("inputs-v1:{id}:{}", n.id))?
                 .context("Missing task input receipt")?,
         )?;
+        ensure!(input.plan == plan, continuity::HOLD);
+        self.db.with(|c| Ok(continuity::check_input(c,id,&n.id,&input)))??;
         let runs = self.verify_runs(id, Some(&n.id), &input.snapshot, &expected).await?;
         let r = Repository::open(wt)?;
         let head = r.head()?.peel_to_commit()?;

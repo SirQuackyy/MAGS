@@ -458,6 +458,9 @@ impl Studio {
         task: &str,
         shape: &str,
     ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit, Version, Proof)>> {
+        // Establish the approved local plan before spending a cloud start.
+        // The SQLite claim checks the same binding again after the RPC.
+        self.execution_plan(idea)?;
         let (mut proof, callback, durable_binding) = {
             let state = self.dispatch_control.read();
             let callback = match &state.enrollment {
@@ -610,7 +613,7 @@ impl Studio {
         let state = self.dispatch_control.read();
         if !matches!(proof.generation.has_changed(), Ok(false))
             || !state.session.current(crate::db::now_ms())
-            || self.storage_low.load(gate_atomic::Ordering::Acquire)
+            || self.storage.blocked()
             || self.draining()
             || self.shutting_down.load(gate_atomic::Ordering::Acquire)
             || !matches!(self.gate.status(), crate::resilience::GateStatus::Open)
@@ -641,6 +644,7 @@ impl Studio {
                         || {
                             grant.fresh()
                                 && state.session.current(crate::db::now_ms())
+                                && !self.storage.blocked()
                                 && !self.draining()
                                 && !self.shutting_down.load(gate_atomic::Ordering::Acquire)
                         },

@@ -42,6 +42,9 @@ impl Db {
             AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('plan-v1:'||?1,'main-merge:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1,'mags-cancelled:'||?1)
               OR instr(key,'output-v1:'||?1||':')=1 OR instr(key,'effect-v1:'||?1||':')=1 OR instr(key,'mags-pause:'||?1||'/')=1)",
             [id],|r|r.get::<_,String>(0)).optional())? else{return Ok(None)};
+        if !self.with(|c|crate::engine::manifest::can_reconcile(c,id))? {
+            return Ok(None);
+        }
         let mut bp: FeatureBlueprint = serde_json::from_str(&raw)?;
         let old = bp.clone();
         bp.resolve_staged_reviews()?;
@@ -107,6 +110,7 @@ impl Db {
         ensure!(revision == plan.revision, "Review changed. Refresh the proposal.");
         let mut c = self.conn.lock();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(crate::engine::manifest::can_reconcile(&tx,id)?, "A bound plan cannot be reassigned as legacy");
         ensure!(tx.execute("UPDATE ideas SET blueprint=?3,updated_ms=?4 WHERE id=?1 AND blueprint=?2 AND gate='approved'
            AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='failed')
            AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','cancelled','failed'))

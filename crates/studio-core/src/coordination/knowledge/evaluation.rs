@@ -387,7 +387,7 @@ fn compiled_task_grounding_is_bound_to_receipts_and_candidate() -> Result<()> {
             TaskStatus::Done
         };
     }
-    db.upsert_tasks(&id, &nodes)?;
+    db.seed_fixture_tasks(&id, &nodes)?;
     let install = nodes.iter().find(|n| n.id == "install").unwrap();
     assert_ne!(
         install.detail,

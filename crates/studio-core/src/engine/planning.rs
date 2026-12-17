@@ -43,9 +43,13 @@ impl Studio {
         Ok(())
     }
     pub(super) fn can_automate(&self) -> Result<AutopilotConfig> {
+        if let Some(why) = self.storage.state().reason() { bail!("{why}"); }
+        self.can_continue_automation()
+    }
+    // Used for policy enrollment and work already claimed before a storage
+    // hold. Existing ownership, manual controls, budget and capacity still apply.
+    pub(super) fn can_continue_automation(&self) -> Result<AutopilotConfig> {
         ensure!(self.session_ready(), "Waiting for desktop reconnection");
-        ensure!(!self.storage_low.load(std::sync::atomic::Ordering::Acquire),
-            "Low disk space. Free at least 2 GiB before starting more work.");
         let p = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
         ensure!(
             p.enabled && !self.draining()
@@ -188,7 +192,7 @@ impl Studio {
         tokio::spawn(async move {
             let _slot=planning_slot;
             let result=async {
-                studio.can_automate()?;
+                studio.can_continue_automation()?;
                 studio.clone().plan_checked(&idea,&class,false).await
             }.await;
             if let Err(e)=result {

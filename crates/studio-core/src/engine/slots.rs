@@ -90,6 +90,24 @@ impl Drop for Worker {
     }
 }
 impl Studio {
+    /// The current project's disk admission warning. Running workers and
+    /// owner holds do not change when a reading fails or recovers.
+    pub fn storage_notice(&self) -> Option<String> {
+        self.storage.state().detail()
+    }
+
+    pub(super) async fn refresh_storage(&self) {
+        if self.storage.refresh(self.paths.clone()).await {
+            self.wake.notify_waiters();
+            self.emit(StudioEvent::BacklogChanged);
+            if let Some(detail) = self.storage_notice() {
+                self.log(Level::Warn, "storage", detail);
+            } else {
+                self.log(Level::Info, "storage", "Disk space verified. Checking queued tasks.");
+            }
+        }
+    }
+
     /// Critics and workers compete on the same FIFO semaphore. Polling
     /// try_acquire alone lets a stream of new reviews jump past ready work.
     pub(super) async fn wait_worker(
@@ -107,7 +125,7 @@ impl Studio {
                 _=tokio::time::sleep(Duration::from_secs(2))=>None,
             };
             let view = if ready.is_some() { Some(self.db.scheduler_view(id)?) } else { None };
-            if !self.session_ready() || self.storage_low.load(std::sync::atomic::Ordering::Acquire) || self
+            if !self.session_ready() || self.storage.blocked() || self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)
                 || self.draining()
@@ -207,9 +225,9 @@ mod tests {
         s.set_session_ready(false);
         assert!(try_claim().await?.is_none());
         s.set_session_ready(true);
-        s.storage_low.store(true,std::sync::atomic::Ordering::Release);
+        s.storage.fixture(crate::coordination::load::storage::State::Low("project", 1024));
         assert!(try_claim().await?.is_none());
-        s.storage_low.store(false,std::sync::atomic::Ordering::Release);
+        s.storage.fixture(crate::coordination::load::storage::State::Ready);
         s.use_local_session();
         let (permit,current)=try_claim().await?.expect("verified opportunity");
         s.db.meta_set(&format!("mags-pause:{id}/{}",n.id),"1")?;
@@ -218,6 +236,69 @@ mod tests {
         let after=s.db.tasks(&id)?;
         assert_eq!(after[0].0.status,n.status);
         assert_eq!(after[0].0.attempts,n.attempts);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_holds_are_project_local_and_clear_without_retrying_work() -> Result<()> {
+        use crate::coordination::load::storage::State;
+        let one = init_repo();
+        let two = init_repo();
+        let (tx, _) = crate::events::channel();
+        let s = Studio::open(one.path(), StudioConfig::default(), tx.clone()).await?;
+        let other = Studio::open(two.path(), StudioConfig::default(), tx).await?;
+        let seed = |studio: &Studio| -> Result<String> {
+            let id = studio.db.create_idea("storage", "fixture", "feature", None)?;
+            studio.db.set_gate(&id, GateState::Approved)?;
+            let mut n = blueprint::quick_edit_blueprint("edit")
+                .to_dag()?.nodes().next().unwrap().clone();
+            n.id = "candidate".into();
+            n.deps.clear();
+            studio.db.upsert_tasks(&id, &[n])?;
+            Ok(id)
+        };
+        let id = seed(&s)?;
+        let unrelated = seed(&other)?;
+        let running = seed(&s)?;
+        let done = seed(&s)?;
+        assert!(s.db.reserve_task(&running, "candidate")?);
+        assert!(s.db.reserve_task(&done, "candidate")?);
+        s.db.finish_task(&done, "candidate", TaskStatus::Done, "retained output")?;
+        let view = s.db.scheduler_view(&id)?;
+        let offer = || s.dispatch_order(
+            &id, &view.dag, vec!["candidate".into()], &BTreeSet::new(), false,
+        );
+        assert_eq!(offer(), ["candidate"]);
+        let (slot, version, proof) = s.authorized_worker(&id, "candidate", &view.version.shape)
+            .await?.context("initial admission")?;
+        s.storage.fixture(State::Slow);
+        assert!(!s.claim_dispatch(&id, "candidate", &version, proof)?);
+        drop(slot);
+        let backlog_id = s.db.backlog_add("queued", &[], &[], 1)?;
+        for state in [State::Checking, State::Unavailable("project"), State::Slow,
+                      State::Low("project", 1024)] {
+            s.storage.fixture(state);
+            assert!(s.storage_notice().is_some());
+            assert!(offer().is_empty());
+            assert_eq!(s.db.decisions(&id)?["candidate"], state.reason().unwrap());
+            assert!(s.wait_worker(&id, "candidate", &view.version.shape).await?.is_none());
+            s.launch_backlog_item(s.db.backlog_item(backlog_id)?.unwrap(), true)?;
+            assert_eq!(s.db.backlog_item(backlog_id)?.unwrap().status, BacklogStatus::Queued);
+            assert_eq!(s.db.tasks(&running)?[0].0.status, TaskStatus::Running);
+            assert_eq!(s.db.tasks(&done)?[0].0.status, TaskStatus::Done);
+            assert_eq!(s.db.tasks(&done)?[0].2.as_deref(), Some("retained output"));
+            assert_eq!(s.db.tasks(&id)?[0].0.attempts, 0);
+            assert!(!s.db.manually_paused(&id, None)?);
+        }
+        let other_view = other.db.scheduler_view(&unrelated)?;
+        assert!(other.wait_worker(&unrelated, "candidate", &other_view.version.shape).await?.is_some());
+        s.storage.fixture(State::Ready);
+        assert!(s.storage_notice().is_none());
+        assert_eq!(offer(), ["candidate"]);
+        assert!(!s.db.decisions(&id)?["candidate"].contains("disk"));
+        assert!(s.wait_worker(&id, "candidate", &view.version.shape).await?.is_some());
+        s.shutdown().await;
+        other.shutdown().await;
         Ok(())
     }
 

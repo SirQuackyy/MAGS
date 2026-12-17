@@ -60,6 +60,9 @@ impl StudioApp {
                     window.focus(&this.prompt.read(cx).focus_handle(), cx);
                     cx.notify();
                 }))))
+            .when_some(self.backend.studio().and_then(|s| s.storage_notice()), |d, notice| {
+                d.child(div().w_full().text_xs().text_color(rgb(WARN)).child(notice))
+            })
     }
 
     pub(super) fn composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

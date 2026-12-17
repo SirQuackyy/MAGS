@@ -34,8 +34,7 @@ pub(super) fn ready(tx: &Connection, id: &str, producer: &str) -> rusqlite::Resu
 }
 
 fn same_plan(tx: &Connection, id: &str, expected: &Plan) -> Result<()> {
-    let plan = meta(tx, &format!("plan-v1:{id}"))?;
-    ensure!(plan.as_deref().and_then(|s|serde_json::from_str::<Plan>(s).ok()).as_ref()==Some(expected),
+    ensure!(continuity::resolve(tx, id, false)?.as_ref()==Some(expected),
             "Approved plan changed during checkout preparation. Keep the checkout and revalidate the plan before resuming.");
     Ok(())
 }
@@ -296,7 +295,7 @@ impl Studio {
                 }
                 if let Some(inputs)=frozen {inputs.verify_rows(&tx,id)?;}
                 else {
-                    ensure!(meta(&tx,&format!("plan-v1:{id}"))?.is_none()
+                    ensure!(!continuity::is_bound(&tx,id)?
                         && meta(&tx,&format!("inputs-v1:{id}:{}",node.id))?.is_none(),
                         "Unbound task has a saved plan or inputs. Restore its approved plan before resuming.");
                     for item in legacy {
@@ -532,7 +531,7 @@ mod tests {
                 task.status = TaskStatus::Running;
             }
         }
-        s.db.upsert_tasks(&id, &nodes)?;
+        s.db.seed_fixture_tasks(&id, &nodes)?;
         let insert = |file: &str| {
             s.db.insert_review_item(
                 &id,

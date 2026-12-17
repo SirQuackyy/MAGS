@@ -58,6 +58,8 @@ jobs:
           "$RUNNER_TEMP/recovery"
           swiftc -D COMPANION_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Studio.swift Tests/Sync.swift -o "$RUNNER_TEMP/sync"
           "$RUNNER_TEMP/sync"
+          swiftc -D COMPANION_TEST -D ALERT_BINDING_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Notifications.swift Tests/AlertBinding.swift -o "$RUNNER_TEMP/alerts"
+          "$RUNNER_TEMP/alerts"
       - name: Build the device app without signing
         run: |
           xcodebuild -scheme MAGSCompanion -project MAGSCompanion.xcodeproj -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build

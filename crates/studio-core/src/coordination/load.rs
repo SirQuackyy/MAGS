@@ -1,15 +1,12 @@
 //! Local pressure affects new admissions only. Do not hold a queue lock
 //! while sampling, or start a separate monitoring thread for each job.
+pub(crate) mod storage;
 #[cfg(not(test))]
-use std::path::Path;
-#[cfg(not(test))]
-use sysinfo::{Disks, System};
+use sysinfo::System;
 #[cfg(not(test))]
 pub(crate) struct Meter {
     system: System,
-    disks: Disks,
     consecutive: u8,
-    pub(crate) storage_low: bool,
 }
 #[cfg(not(test))]
 impl Meter {
@@ -18,12 +15,10 @@ impl Meter {
         system.refresh_cpu_usage();
         Self {
             system,
-            disks: Disks::new_with_refreshed_list(),
             consecutive: 0,
-            storage_low: false,
         }
     }
-    pub(crate) fn overloaded(&mut self, root: &Path,agent:Option<u32>,wait_ms:u128) -> bool {
+    pub(crate) fn overloaded(&mut self, agent:Option<u32>,wait_ms:u128) -> bool {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
         // Only count processes in this agent tree. Large unrelated projects
@@ -43,23 +38,11 @@ impl Meter {
             }
             false
         });
-        let low = self
-            .disks
-            .list_mut()
-            .iter_mut()
-            .filter(|d| root.starts_with(d.mount_point()))
-            .max_by_key(|d| d.mount_point().components().count())
-            .is_some_and(|disk| {
-                disk.refresh()
-                    && disk.total_space() > 0
-                    && disk.available_space() < 2 * 1024 * 1024 * 1024
-            });
-        self.storage_low=low;
         let memory = self.system.total_memory() > 0
             && self.system.available_memory() < self.system.total_memory() / 16;
         sustained(
             &mut self.consecutive,
-            low || memory || process_pressure || self.system.global_cpu_usage() > 94. || wait_ms>=250 || file_pressure(agent),
+            memory || process_pressure || self.system.global_cpu_usage() > 94. || wait_ms>=250 || file_pressure(agent),
         )
     }
 }

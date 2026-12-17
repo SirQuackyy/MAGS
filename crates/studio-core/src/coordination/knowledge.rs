@@ -698,7 +698,7 @@ mod tests {
         n.consumes_assets = bp.tasks[0].consumes_assets.clone();
         let mut maker = node("producer", "maker");
         maker.role = Role::Modeling3d;
-        db.upsert_tasks(&id, &[maker, n.clone()])?;
+        db.seed_fixture_tasks(&id, &[maker, n.clone()])?;
         let revision = Sha256::digest(serde_json::to_vec(&bp)?)
             .iter()
             .map(|b| format!("{b:02x}"))

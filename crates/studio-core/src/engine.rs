@@ -52,7 +52,7 @@ mod qa_hold;
 mod slots;
 mod project_graph;
 mod verification;
-mod manifest;
+pub(crate) mod manifest;
 mod planning;
 mod pause;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
@@ -123,7 +123,7 @@ pub struct Studio {
     _project_lease: ProjectLease,
     draining: admission_gate::AdmissionGate,
     dispatch_control: RwLock<cloud_dispatch::Control>,
-    storage_low: std::sync::atomic::AtomicBool,
+    storage: crate::coordination::load::storage::Storage,
     shutting_down: std::sync::atomic::AtomicBool,
     pub paths: ProjectPaths,
     cfg: RwLock<StudioConfig>,
@@ -244,7 +244,7 @@ impl Studio {
             _project_lease: lease,
             draining: Default::default(),
             dispatch_control: RwLock::new(cloud_dispatch::Control::load(&db, &root)),
-            storage_low: Default::default(),
+            storage: Default::default(),
             shutting_down: Default::default(),
             worktrees: WorktreeManager::new(&paths.root),
             paths,
@@ -274,8 +274,16 @@ impl Studio {
             budget: Default::default(),
             runners: Default::default(),
         });
+        #[cfg(test)]
+        studio.storage.fixture(crate::coordination::load::storage::State::Ready);
         if crate::config::account_migration_held(&root) {
             studio.gate.pause_manual("Project migration in progress");
+        }
+        // The project lease is held. Repair an interrupted phone approval
+        // before launching the scheduler, integration refresh or phone feed.
+        if let Err(error)=studio.recover_phone_publication() {
+            studio.log(Level::Warn,"merge",format!("Inspect the interrupted phone merge. Local edits are preserved. {error:#}"));
+            studio.toast("Phone merge needs review","Check the project branch and staged changes before merging or saving again.");
         }
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
@@ -471,16 +479,26 @@ impl Studio {
 
     fn start_pollers(self: &Arc<Self>) {
         let mut bg = self.background.lock();
+        // Disk admission is independent of CPU sampling and database locks.
+        // The first probe runs immediately. Startup waits for a valid reading.
+        if !cfg!(test) {
+            let owner = Arc::downgrade(self);
+            bg.push(tokio::spawn(async move {
+                while let Some(studio) = owner.upgrade() {
+                    studio.refresh_storage().await;
+                    drop(studio);
+                    tokio::time::sleep(crate::coordination::load::storage::INTERVAL).await;
+                }
+            }));
+        }
         #[cfg(not(test))]
         {
             let owner=Arc::downgrade(self);
-            let root=self.paths.root.clone();
             bg.push(tokio::spawn(async move{
                 let Ok(mut meter)=tokio::task::spawn_blocking(crate::coordination::load::Meter::new).await else{return};
                 loop{
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     if owner.strong_count()==0{break}
-                    let path=root.clone();
                     let Some(current)=owner.upgrade() else{break};
                     let pid=current.server.try_lock().ok().and_then(|s|s.as_ref()?.child_pid());
                     let db=current.db.clone();
@@ -488,13 +506,10 @@ impl Studio {
                     let Ok((sample,high))=tokio::task::spawn_blocking(move ||{
                         let t=std::time::Instant::now();
                         let _=db.with(|c|c.query_row("SELECT 1",[],|_|Ok(())));
-                        let high=meter.overloaded(&path,pid,t.elapsed().as_millis());(meter,high)
+                        let high=meter.overloaded(pid,t.elapsed().as_millis());(meter,high)
                     }).await else{break};
                     meter=sample;
                     let Some(studio)=owner.upgrade() else{break};
-                    if studio.storage_low.swap(meter.storage_low, std::sync::atomic::Ordering::AcqRel)!=meter.storage_low {
-                        studio.wake.notify_waiters();
-                    }
                     if high{
                         let max=studio.cfg.read().harness.max_parallel_agents.max(1);
                         studio.admission.lock().pressure(crate::db::now_ms(),max);
@@ -1184,6 +1199,7 @@ impl Studio {
 
     /// Commit everything in your project (respecting .gitignore) so agents see it.
     pub fn save_point(&self, message: Option<&str>) -> Result<Option<String>> {
+        let _write=self.checked_project_write()?;
         let msg = message.filter(|m| !m.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| {
             let when = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string();
             format!("Save point {when}")
@@ -1207,10 +1223,18 @@ impl Studio {
 
     /// Merge a finished feature into your project's current branch (local only).
     pub fn merge_to_main(&self, idea: &str) -> Result<String> {
+        self.apply_to_main(idea, false)
+    }
+
+    fn apply_to_main(&self, idea: &str, automatic: bool) -> Result<String> {
         self.require_upstream_merges(idea)?;
         self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
-        let _write=self.write_guard("project")?;
+        let _write=self.checked_project_write()?;
+        if automatic {
+            anyhow::ensure!(self.db.meta_get(&crate::models::no_auto_merge_key(idea))?.is_none(),
+                "Review and approve this merge on desktop or phone.");
+        }
         let proof=self.verified(idea)?;
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
@@ -1244,6 +1268,7 @@ impl Studio {
 
     /// Revert a merge made by [`Self::merge_to_main`] (new commit; history is kept).
     pub fn undo_merge(&self, idea: &str) -> Result<String> {
+        let _write=self.checked_project_write()?;
         let raw = self.db.meta_get(&main_merge_key(idea))?.context("this feature was not merged into your project by the studio")?;
         let v: Value = serde_json::from_str(&raw).unwrap_or(json!({"commit": raw}));
         let commit = v["commit"].as_str().context("bad merge record")?.to_owned();
@@ -1553,6 +1578,10 @@ impl Studio {
             self.autopilot_detail(true, "waiting for the rate limit to reset");
         }
         if stopped.is_none() && !paused && budget_block.is_none() {
+            if let Some(reason) = self.storage.state().reason().filter(|_| active + queued > 0) {
+                self.autopilot_detail(true, reason);
+                return Ok(());
+            }
             if active > 0 || queued>0 || !needs_human.is_empty() {
                 let executing=self.active_features()?;
                 let planning={let st=self.autopilot.lock();st.submitting.len()+st.revising.len()};
@@ -1579,7 +1608,7 @@ impl Studio {
 
     fn launch_backlog_item(self: &Arc<Self>, item: BacklogItem, planning:bool) ->Result<()> {
         let Some(_claim) = self.draining.enter() else { return Ok(()) };
-        if !self.db.claim_backlog(item.id)? {return Ok(())}
+        if self.storage.blocked() || !self.db.claim_backlog(item.id)? {return Ok(())}
         {
             let mut st = self.autopilot.lock();
             st.session_started_ms.get_or_insert(crate::db::now_ms());
@@ -1595,7 +1624,9 @@ impl Studio {
         tokio::spawn(async move {
             let _slot=planning_slot;
             let r = async{
-                this.can_automate()?;
+                // A claimed backlog row is already in progress. A later
+                // disk hold must not turn it into a failed, stopped plan.
+                this.can_continue_automation()?;
                 let prompt=this.reference_prompt(item.prompt.clone(),item.refs.clone())?;
                 this.clone().submit_origin(prompt,item.labels.clone(),None,Some(item.id)).await
             }.await;
@@ -1685,6 +1716,7 @@ impl Studio {
     pub async fn companion_request(self: Arc<Self>, id: String, op: String, prompt: String,
                                    idea: String, revision: String) -> Result<()> {
         let ticket = format!("mags-desktop-run:{id}");
+        let publication=op=="merge";
         if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
         let result = async {
             if op.starts_with("repair-") {
@@ -1750,7 +1782,9 @@ impl Studio {
             }
             Ok(())
         }.await;
-        if result.is_err() && self.db.meta_get(&ticket)?.is_none() {
+        if result.is_err() && publication {
+            self.db.fail_phone_publication(&ticket)?;
+        } else if result.is_err() && self.db.meta_get(&ticket)?.is_none() {
             self.db.meta_set(&ticket, "failed")?;
         }
         result
@@ -2857,7 +2891,7 @@ impl Studio {
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
                     if autopilot::should_auto_merge(&tasks, &ap, clean) && self.verified(idea).is_ok() && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (required checks satisfied, tree clean)"));
-                        let _ = self.merge_to_main(idea);
+                        let _ = self.apply_to_main(idea,true);
                     }
                     if self.cfg.read().harness.auto_open_pr && !quick {
                         if let Err(e) = self.clone().open_pr(idea.to_owned()).await {

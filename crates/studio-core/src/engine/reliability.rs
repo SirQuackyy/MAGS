@@ -252,7 +252,7 @@ impl Studio {
                 return Ok(false);
             }
             // merge_to_main rechecks the current tree and proof under the project lock.
-            match self.merge_to_main(&id) {
+            match self.apply_to_main(&id,true) {
                 Ok(_) => return Ok(true),
                 Err(e) => self.log(Level::Warn,"merge",format!("{id} · {e:#}")),
             }

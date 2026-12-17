@@ -374,7 +374,12 @@ impl Db {
         version: &scheduler::Version,
         approved: bool,
     ) -> Result<bool> {
-        self.try_admit(|c| Self::claim_row(c, idea, id, version, approved, None))
+        self.try_admit(|c| {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let claimed = Self::claim_row(&tx, idea, id, version, approved, None)?;
+            tx.commit()?;
+            Ok(claimed)
+        })
     }
 
     pub(crate) fn dispatch_stamp(&self, idea: &str) -> Result<String> {
@@ -485,6 +490,7 @@ impl Db {
         approved: bool,
         binding: Option<&str>,
     ) -> Result<bool> {
+        crate::engine::manifest::is_bound(c, idea)?;
         let changed = c.execute("UPDATE tasks SET status='running',updated_ms=?3 WHERE idea_id=?1 AND task_id=?2 AND status IN ('pending','ready')
             AND EXISTS (SELECT 1 FROM scheduler_versions WHERE idea=?1 AND shape=?6 AND cursor=?7)
             AND (SELECT policy FROM scheduler_epoch WHERE singleton=1)=?8

@@ -3,6 +3,7 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod lane;
+pub(crate) mod publication;
 mod pause;
 pub(crate) mod durable;
 pub(crate) mod scheduler;
@@ -579,12 +580,38 @@ impl Db {
         self.save_tasks(idea, nodes, None)
     }
 
+    // Tests that import synthetic history must not create a production
+    // way to publish Done without the approved delivery and its receipt.
+    #[cfg(test)]
+    pub(crate) fn seed_fixture_tasks(&self, idea: &str, nodes: &[TaskNode]) -> Result<()> {
+        let mut seed = nodes.to_vec();
+        for node in &mut seed {
+            if node.status == TaskStatus::Done {
+                node.status = TaskStatus::Pending;
+            }
+        }
+        self.upsert_tasks(idea, &seed)?;
+        self.with(|c| {
+            for node in nodes.iter().filter(|n| n.status == TaskStatus::Done) {
+                c.execute("UPDATE tasks SET status='done' WHERE idea_id=?1 AND task_id=?2",
+                    params![idea, node.id])?;
+            }
+            Ok(())
+        })
+    }
+
     // Approve exactly the blueprint reviewed on the phone. Gate, revision,
     // idempotency receipt and new DAG all change in one write transaction.
     pub(crate) fn save_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>) -> Result<()> {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Upsert installs a DAG. It must never substitute for publication
+        // of a modern completed task, including on a partially restored DB.
+        if let Some(done) = nodes.iter().find(|n| n.status == TaskStatus::Done) {
+            anyhow::ensure!(approval.is_none(), "Newly approved tasks cannot already be complete");
+            crate::engine::manifest::check_completion(&tx, idea, &done.id, None)?;
+        }
         if let Some((ticket, expected)) = approval {
             let raw: String = tx.query_row("SELECT blueprint FROM ideas WHERE id=? AND gate='awaiting-approval'",
                                          [idea], |r| r.get(0))?;
@@ -663,13 +690,22 @@ impl Db {
     }
 
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
-        self.with(|c| {
+        let update = |c: &Connection| {
             c.execute(
                 "UPDATE tasks SET status=?3, updated_ms=?4 WHERE idea_id=?1 AND task_id=?2 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-cancelled:'||?1)",
                 params![idea, task, enum_str(&s), now_ms()],
             )
             .map(|_| ())
-        })
+        };
+        if s != TaskStatus::Done {
+            return self.with(update);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::engine::manifest::check_completion(&tx, idea, task, None)?;
+        update(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
@@ -686,6 +722,9 @@ impl Db {
     pub(crate) fn finish_task(&self, idea:&str, task:&str, status:TaskStatus, summary:&str) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if status == TaskStatus::Done {
+            crate::engine::manifest::check_completion(&tx, idea, task, None)?;
+        }
         let n = tx.execute(
             "UPDATE tasks SET summary=?3,status=?4,updated_ms=?5 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
             params![idea,task,summary,enum_str(&status),now_ms()])?;
@@ -707,6 +746,7 @@ impl Db {
         anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
         let mut conn=self.conn.lock();
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         for (path,guid) in assets {
             tx.execute("INSERT OR IGNORE INTO unity_identity_v2 VALUES(?,?,?,?,?)",params![base,path,guid,idea,task])?;
             let (other,owner,source,prior):(String,String,String,String)=tx.query_row(
@@ -912,40 +952,6 @@ impl Db {
             .optional()
         })
     }
-
-    /// Use the same lock as desktop and phone review decisions. A run that is
-    /// re-opened or superseded while a phone is reviewing it cannot be merged.
-    pub(crate) fn commit_phone_merge(&self, idea:&str, title:&str, checked:i64, ticket:&str,
-                                    apply:impl FnOnce()->Result<String>) -> Result<Option<String>> {
-        let mut conn=self.conn.lock();
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
-        if exists(ticket)?.is_some(){return Ok(None)}
-        let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
-            exists(&format!("merge-blocked:{idea}"))?.is_none() &&
-            exists(&format!("mags-pause:{idea}"))?.is_none() &&
-            exists(&format!("mags-cancelled:{idea}"))?.is_none() &&
-            exists(&format!("mags-deleted:{idea}"))?.is_none() &&
-            exists(&format!("main-merge:{idea}"))?.is_none() &&
-            exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
-            exists(&format!("discarded:{idea}"))?.is_none() &&
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
-              AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
-              AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')
-              AND NOT EXISTS(SELECT 1 FROM review_items WHERE idea_id=?1 AND status IN ('pending','sent-back'))",
-              [idea],|r|r.get::<_,bool>(0))?;
-        if !current {
-            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
-            tx.commit()?;
-            return Ok(None)
-        }
-        let commit=apply()?;
-        let info=serde_json::json!({"commit":commit,"title":title,"at":now_ms()}).to_string();
-        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",params![format!("main-merge:{idea}"),info,ticket])?;
-        tx.commit()?;
-        Ok(Some(commit))
-    }
-
 
     /// Reserve a live phone ticket and re-read the complete offer while the
     /// pending row is protected from replacement by a second MCP process.

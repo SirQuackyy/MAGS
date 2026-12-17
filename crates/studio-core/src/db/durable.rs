@@ -1037,7 +1037,8 @@ mod tests {
             assert!(
                 matches!(prepare(&db,&idea,"a").unwrap_err().downcast_ref::<Hold>(),Some(h) if h.0==CLOSED.0)
             );
-            db.set_task_status(&idea, "a", TaskStatus::Done)?;
+            // Restore the intentionally rewound fixture after checking the closed receipt.
+            db.with(|c| c.execute("UPDATE tasks SET status='done' WHERE idea_id=?1 AND task_id='a'", [&idea]))?;
             assert!(db.end_workflow(&idea, false, None)?.is_some());
             let reopened = Db::open(db.path())?;
             let cancelled = reopened.pending_durable_settlements(ACCOUNT, 2)?;

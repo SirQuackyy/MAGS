@@ -400,6 +400,26 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
             && (from == to || repo.graph_descendant_of(to, from)?),
         "Destination changed. Recheck the candidate."
     );
+    check_checkout(root,old,new)?;
+    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+    tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
+    git(root, &["read-tree", "-m", "-u", old, new])?;
+    if let Err(e) = tx.commit() {
+        if repo.refname_to_id(&name)? == from {
+            git(root, &["read-tree", "-m", "-u", new, old])?;
+        }
+        return Err(e.into());
+    }
+    ensure!(
+        repo.head()?.peel_to_commit()?.id() == to,
+        "Project moved during apply"
+    );
+    Ok(())
+}
+
+pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+    let from: Oid = old.parse()?;
+    let to: Oid = new.parse()?;
     // Editors may restore the original bytes with a new mtime. read-tree
     // refuses stale stat data even then. Refresh metadata only, without
     // staging content. The checks below still reject staged and overlapping
@@ -429,18 +449,5 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
             "Local or ignored file at {p} would be overwritten"
         );
     }
-    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
-    tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
-    git(root, &["read-tree", "-m", "-u", old, new])?;
-    if let Err(e) = tx.commit() {
-        if repo.refname_to_id(&name)? == from {
-            git(root, &["read-tree", "-m", "-u", new, old])?;
-        }
-        return Err(e.into());
-    }
-    ensure!(
-        repo.head()?.peel_to_commit()?.id() == to,
-        "Project moved during apply"
-    );
     Ok(())
 }
