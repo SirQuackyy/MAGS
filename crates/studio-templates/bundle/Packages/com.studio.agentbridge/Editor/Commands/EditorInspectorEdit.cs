@@ -317,9 +317,9 @@ namespace Studio.AgentBridge
 
         // A prefab merge can invoke validation callbacks. Require every
         // other visible property and its override state to survive unchanged.
-        static Dictionary<string,(Hash128 hash,bool overridden)> OtherFields(SerializedObject so,string except)
+        static Dictionary<string,(uint hash,bool overridden)> OtherFields(SerializedObject so,string except)
         {
-            var fields=new Dictionary<string,(Hash128,bool)>(StringComparer.Ordinal);
+            var fields=new Dictionary<string,(uint,bool)>(StringComparer.Ordinal);
             using var p=so.GetIterator();
             bool enter=true;
             while (p.NextVisible(enter))
