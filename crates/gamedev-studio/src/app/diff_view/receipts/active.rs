@@ -26,6 +26,7 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this, cx| {
             match rx.await {
                 Ok(Ok(active)) => {
+                    let active = Arc::new(active);
                     if let Err(error) = replay(this.clone(), cx, &active).await {
                         // Never print repository details, raw errors, paths or ticket material.
                         let code = error
@@ -168,7 +169,7 @@ fn click(
 async fn replay(
     this: WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
-    active: &ActiveQuickReview,
+    active: &Arc<ActiveQuickReview>,
 ) -> Result<()> {
     let studio = &active.studio;
     let id = &active.id;
@@ -226,6 +227,44 @@ async fn replay(
         json!({"ticket":digest,"base":base,"head":head,"id":id,
         "generation":generation,"checked":active.target.checked_ms,"diff":active.diff,
         "editor":run.editor_sha256,"log":run.log_sha256,"failed":failed,"failedLog":failed_log})
+    );
+    // The normal worker verifies the Editor and compiler logs against both
+    // sides of the diff. Its I/O deadline is separate from a missing GPUI hit.
+    // Observe the original generation only. Never refresh or restart a check.
+    let started = std::time::Instant::now();
+    loop {
+        let loaded = this.update(cx, |app, _| -> Result<bool> {
+            ensure!(owned(app, active, window), ReplayStop("owner"));
+            let r = app.diff_review.as_ref().context(ReplayStop("closed"))?;
+            ensure!(
+                r.generation == generation
+                    && r.idea == *id
+                    && r.owner.ptr_eq(&Arc::downgrade(studio)),
+                ReplayStop("panel")
+            );
+            match r.diff {
+                Load::Loading => Ok(false),
+                Load::Failed(_) => Err(ReplayStop("diff").into()),
+                Load::Ready(_) => {
+                    state(app, active, window, generation, false, false)?;
+                    Ok(true)
+                }
+            }
+        })??;
+        if loaded {
+            break;
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(240),
+            ReplayStop("loading")
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+    }
+    eprintln!(
+        "MAGS_QUICK_REVIEW_LOAD_MS {}",
+        started.elapsed().as_millis()
     );
     for (i, step) in steps.into_iter().enumerate() {
         println!("MAGS_ACTIVE_EXPECT {step}");
@@ -315,7 +354,16 @@ async fn replay(
         }
         if matches!(step, "rv-merge" | "rv-discard-yes") {
             ensure!((step == "rv-discard-yes") == active.discard);
-            active.spend_once().context(ReplayStop("spend"))?;
+            // Hashing the signed executable and verification archive can be
+            // expensive. Recheck the exact paint and ownership again on return.
+            let guard = Arc::clone(active);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(guard.spend_once());
+            });
+            rx.await
+                .context(ReplayStop("spend"))?
+                .context(ReplayStop("spend"))?;
         }
         this.update(cx, |app, _| -> Result<()> {
             let p = state(app, active, window, generation, expanded, confirm)?;
