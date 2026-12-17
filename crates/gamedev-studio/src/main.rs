@@ -33,6 +33,15 @@ fn main() -> anyhow::Result<()> {
     if !check && app::editor::lab().is_none() { backend.updates_on_startup(); }
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
+        // macOS can terminate directly from the native quit callback. Let
+        // Tokio finish background reads while GPUI is dropping the windows.
+        let polls = b2.editor_polls.clone();
+        cx.on_app_quit(move |cx| {
+            let closing = polls.retire();
+            let grace = gpui::SHUTDOWN_TIMEOUT.saturating_sub(std::time::Duration::from_millis(30));
+            let timer = cx.background_executor().timer(grace.min(closing.remaining()));
+            closing.finish(timer)
+        }).detach();
         app::palette::bind_keys(cx);
         let dimensions = if small { size(px(820.), px(620.)) } else if check && std::env::var_os("MAGS_CHECK_WIDE").is_some() { size(px(1360.), px(900.)) } else { size(px(1180.), px(740.)) };
         let bounds = Bounds::centered(None, dimensions, cx);

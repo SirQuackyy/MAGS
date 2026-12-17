@@ -221,6 +221,7 @@ async fn work(
     preview_size: PreviewSize,
     scene_focus: scene_dispatch::SceneFocus,
     history: History,
+    polls: crate::backend::editor_polls::EditorPolls,
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
     #[cfg(debug_assertions)]
@@ -539,7 +540,9 @@ async fn work(
             },
             _=interval.tick()=>{
                 if rx.is_closed(){break}
-                let state=history.monitor(async {
+                // Only the periodic read is retired on quit. Never interrupt
+                // explicit commands, Save/Undo receipts or follow-up reads.
+                let Some(state)=polls.monitor(history.monitor(async {
                     if modern {
                         let state=editor.request("editor_objects",json!({"action":"status","componentOverview":true})).await?;
                         ensure!(state["epoch"].as_str()==editor.epoch.as_deref(),"Editor session reloaded");
@@ -551,8 +554,8 @@ async fn work(
                         return Ok(Some(json!({"playing":heartbeat.is_playing,"paused":mode["isPaused"]})));
                     }
                     Ok(None)
-                }).await?;
-                if let Some(state)=state { tx.send(Reply::Poll(state)).await?; }
+                })).await else { break };
+                if let Some(state)=state? { tx.send(Reply::Poll(state)).await?; }
             }
         }
     }
@@ -1708,6 +1711,7 @@ impl StudioApp {
             let lab = e.lab.clone();
             let scene_focus = e.scene_focus.clone();
             let history = e.diagnostics.history.clone();
+            let polls = self.backend.editor_polls.clone();
             let save_origin = move |path: &std::path::Path| {
                 let Some(backend) = backend.upgrade() else {
                     return false;
@@ -1733,6 +1737,7 @@ impl StudioApp {
                     preview_size,
                     scene_focus,
                     history,
+                    polls,
                     save_origin,
                 )
                 .await

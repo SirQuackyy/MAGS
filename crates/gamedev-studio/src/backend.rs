@@ -3,6 +3,7 @@
 //! results come back as `StudioEvent`s.
 
 pub mod caps;
+pub(crate) mod editor_polls;
 pub mod preferences;
 pub mod doctor;
 pub mod usage;
@@ -41,6 +42,7 @@ pub struct CodexStatus {
 
 pub struct Backend {
     pub rt: tokio::runtime::Runtime,
+    pub(crate) editor_polls: editor_polls::EditorPolls,
     pub tx: EventTx,
     pub rx: studio_core::workspace::DesktopEvents,
     pub studio: Mutex<Option<Arc<Studio>>>,
@@ -68,6 +70,7 @@ impl Backend {
         let toolchain_cfg = tc_path.as_deref().and_then(|p| toolchain_manager::ToolchainConfig::load(p).ok()).unwrap_or_default();
         let backend = Arc::new(Self {
             rt,
+            editor_polls: Default::default(),
             engines,
             workspace_capped: Default::default(),
             open_generation: Default::default(),
@@ -607,6 +610,13 @@ impl Backend {
 
     pub fn shutdown(&self) {
         self.open_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        // Some platforms return from the event loop, even if their native
+        // quit callback did not finish. Share its deadline and never restart a poll.
+        let closing = self.editor_polls.retire();
+        self.rt.block_on(async move {
+            let timeout = tokio::time::sleep(closing.remaining());
+            closing.finish(timeout).await;
+        });
         self.rt.block_on(self.engines.shutdown_all());
         if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
             self.rt.block_on(a.shutdown());
