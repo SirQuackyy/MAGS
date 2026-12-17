@@ -46,6 +46,7 @@ pub(super) struct Compare {
 struct Cards {
     data: Comparison,
     commits: Option<Conflict>,
+    local_risk: Option<(studio_core::gitops::inspection::TransferRisk, Instant)>,
     companion: Option<(Conflict, Box<Cards>)>,
     aligned: Option<Aligned>,
     ticket: Arc<()>,
@@ -91,6 +92,7 @@ impl Cards {
         Self {
             data,
             commits: None,
+            local_risk: None,
             companion: None,
             pictures,
             aligned,

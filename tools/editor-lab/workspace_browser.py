@@ -32,7 +32,7 @@ def swatch(rgb):
             chunk(b'IDAT', zlib.compress(scanlines)) + chunk(b'IEND', b''))
 
 
-def run(desktop, destination, transfer=False):
+def run(desktop, destination, transfer=False, risk=False):
     desktop = desktop.resolve(strict=True)
     destination = destination.resolve()
     destination.mkdir(mode=0o700)
@@ -55,9 +55,12 @@ def run(desktop, destination, transfer=False):
 
     git('init', '-b', 'pier')
     (root/'.mags-disposable').touch()
-    if transfer:
+    if transfer or risk:
         (root/'.git/mags-transfer-fixture').touch()
         env.update(MAGS_TRANSFER_COMPARE='1', MAGS_DISABLE_STREAM='1')
+    if risk:
+        from workspace_transfer_risk import run_risk
+        return run_risk(git, desktop, destination, root, env, swatch)
     note = root/'Lighting.txt'
     texture = root/'Wood.png'
     texture.write_bytes(swatch((196, 167, 130)))
@@ -147,6 +150,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('desktop', type=Path)
     parser.add_argument('evidence', type=Path)
-    parser.add_argument('--transfer', action='store_true', help='Compare committed versions from Transfer')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--transfer', action='store_true', help='Compare committed versions from Transfer')
+    scenario.add_argument('--risk', action='store_true', help='Check incoming conflicts with ignored and local files')
     args = parser.parse_args()
-    run(args.desktop, args.evidence, args.transfer)
+    run(args.desktop, args.evidence, args.transfer, args.risk)
