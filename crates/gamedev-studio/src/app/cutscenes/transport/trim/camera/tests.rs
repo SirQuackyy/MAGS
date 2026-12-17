@@ -568,3 +568,90 @@ fn camera_cues_use_the_owning_shot_and_actual_clip_clock_across_fractional_cuts(
     assert_eq!(camera(&t).frame.keys[1].t, 0.117);
     assert_eq!(fs::read_to_string(path).unwrap(), body);
 }
+
+#[test]
+fn inspecting_frames_around_a_subframe_cue_preserves_the_key_draft_and_redo() {
+    let (_dir, path, mut t) = timeline(BODY, Lane::Voice);
+    t.arm_camera(None).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    t.adjust(Command::Undo).unwrap();
+    t.adjust_camera(Action::Cue(0)).unwrap();
+    let plan = t.source.as_ref().unwrap().2.clone();
+    let c = camera(&t);
+    let selection = c.frame.selected;
+    let keys = c.frame.keys.clone();
+    let revision = c.revision.clone();
+    assert_eq!(c.frame.cursor, 0.117);
+    assert_eq!(panel::frame_badge(c.frame.cursor), "F 3+");
+    assert_eq!(
+        panel::step_time(c.frame.cursor, c.duration, false),
+        Some(0.1)
+    );
+    let next = panel::step_time(c.frame.cursor, c.duration, true).unwrap();
+    t.adjust_camera(Action::Seek(next)).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.frame.cursor, 4. / RATE);
+    assert_eq!(panel::frame_badge(c.frame.cursor), "F 4");
+    assert_eq!(c.current_cue(), None);
+    assert!(!t.current_camera(&revision));
+    assert_eq!(c.frame.selected, selection);
+    assert_eq!(c.frame.keys, keys);
+    assert!(!c.modified(&c.frame));
+    assert!(c.undo.is_empty());
+    assert_eq!(c.redo.len(), 1);
+    assert!(Arc::ptr_eq(&plan, &t.source.as_ref().unwrap().2));
+    t.adjust(Command::Redo).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].t, 0.117);
+    t.draft.as_mut().unwrap().stale = true;
+    assert!(t.adjust_camera(Action::Seek(next)).is_err());
+    assert_eq!(camera(&t).frame.cursor, 0.117);
+    assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+}
+
+#[test]
+fn stepping_stays_on_shot_clock_through_a_blend_and_includes_a_fractional_end() {
+    let body = BODY
+        .replace("duration=3.0", "duration=3.014")
+        .replace("duration=2.0", "duration=2.017\nblend=0.4");
+    let (_dir, _path, mut t) = timeline(&body, Lane::Camera);
+    t.seek(100);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.index, 1);
+    let next = panel::step_time(c.frame.cursor, c.duration, true).unwrap();
+    assert_eq!(next, 10. / RATE);
+    t.adjust_camera(Action::Seek(next)).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].t, next);
+    let shot = &t.source.as_ref().unwrap().2.shots[1];
+    assert!(shot.camera.keys.iter().any(|k| k.t == 0.733));
+    assert_eq!(panel::step_time(2., 2.017, true), Some(2.017));
+    assert_eq!(panel::step_time(2.017, 2.017, false), Some(2.));
+    assert_eq!(panel::step_time(2.017, 2.017, true), None);
+    assert_eq!(panel::step_time(0., 2.017, false), None);
+    assert_eq!(panel::step_time(f64::NAN, 2., true), None);
+    assert_eq!(panel::step_time(0., f64::INFINITY, true), None);
+}
+
+#[test]
+fn camera_ruler_grid_stays_bounded_and_matches_bidirectional_frame_steps() {
+    for n in 1..=(cutscene::MAX_SHOT_S * RATE) as usize {
+        let time = n as f64 / RATE;
+        let before = (n - 1) as f64 / RATE;
+        assert_eq!(panel::step_time(before, time, true), Some(time));
+        assert_eq!(panel::step_time(time, time, false), Some(before));
+        assert_eq!(panel::frame_badge(time), format!("F {n}"));
+    }
+    for duration in [0.1, 1.017, 3., 5., cutscene::MAX_SHOT_S] {
+        for width in [13., 140., 500., 8192.] {
+            let ticks: Vec<_> = panel::ruler_ticks(duration, width).collect();
+            assert!((2..=66).contains(&ticks.len()));
+            assert_eq!(ticks.first(), Some(&(0., true)));
+            assert_eq!(ticks.last(), Some(&(duration, true)));
+            for pair in ticks.windows(2) {
+                assert!(pair[0].0 < pair[1].0);
+                assert!(!panel::frame_badge(pair[0].0).ends_with('+'));
+            }
+        }
+    }
+}

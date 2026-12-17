@@ -1,5 +1,6 @@
 //! One ruler and three aligned, independently scaled position channels.
 use super::*;
+use crate::app::perf::tip;
 use gpui::PathBuilder;
 
 const AXES: [(&str, u32); 3] = [("X", 0xff928c), ("Y", 0x74deb8), ("Z", 0x8eb8ff)];
@@ -10,6 +11,56 @@ const HEIGHT: f32 = ROW * 3. + RULER;
 
 fn key_x(t: f64, duration: f64, width: f32) -> f32 {
     INSET + (t / duration).clamp(0., 1.) as f32 * (width - INSET * 2.)
+}
+
+// The camera editor uses a shot-local grid. Preserve a cue's subframe time
+// until the user steps, then land on the adjacent boundary in that direction.
+fn frame_position(time: f64) -> f64 {
+    let frame = time * RATE;
+    if (frame - frame.round()).abs() <= 4. * f64::EPSILON * frame.max(1.) {
+        frame.round()
+    } else {
+        frame
+    }
+}
+
+pub(super) fn step_time(time: f64, duration: f64, forward: bool) -> Option<f64> {
+    if !duration.is_finite() || !(0.0..=duration).contains(&time) {
+        return None;
+    }
+    let frame = frame_position(time);
+    let next = if forward {
+        (frame.floor() + 1.) / RATE
+    } else {
+        (frame.ceil() - 1.) / RATE
+    };
+    // The exact authored endpoint is editable even on a partial final frame.
+    let next = next.clamp(0., duration);
+    (next != time).then_some(next)
+}
+
+pub(super) fn frame_badge(time: f64) -> String {
+    let frame = frame_position(time);
+    let suffix = if frame.fract() == 0. { "" } else { "+" };
+    format!("F {}{suffix}", frame.floor() as u64)
+}
+
+// Unlike equal tenths of a shot, these ticks coincide with the positions
+// reached by stepping. Keep enough space for cue ticks in small docks.
+pub(super) fn ruler_ticks(duration: f64, width: f32) -> impl Iterator<Item = (f64, bool)> {
+    let pixels = f64::from((width - INSET * 2.).max(1.));
+    let frames = (duration * RATE).clamp(0., cutscene::MAX_SHOT_S * RATE);
+    let min_step = frames / (pixels / 12.).clamp(1., 64.);
+    let stride = [
+        1, 2, 3, 5, 10, 15, 30, 60, 90, 150, 300, 600, 900, 1800, 3600,
+    ]
+    .into_iter()
+    .find(|&n| f64::from(n) >= min_step)
+    .unwrap_or(3600);
+    (0..=64)
+        .map(move |i| (f64::from(i * stride) / RATE, i % 5 == 0))
+        .take_while(move |&(time, _)| time == 0. || (duration - time) * pixels >= 6. * duration)
+        .chain(std::iter::once((duration, true)))
 }
 
 // Paint and hit testing must share each channel's independent value range.
@@ -218,8 +269,19 @@ impl Transport {
             .flex()
             .flex_col()
             .flex_none()
+            .min_w(px(52.))
             .text_xs()
-            .child(div().h(px(RULER)).text_color(rgb(MUTED)).child("Guide"));
+            .child(
+                div()
+                    .id("camera-frame-counter")
+                    .h(px(RULER))
+                    .text_color(rgb(0xffcb75))
+                    .tooltip(tip(format!(
+                        "Shot frame at 30 fps, starting at 0. + means between frames.\n{} s after the cut. Blend pre-roll is excluded.",
+                        exact::display(f.cursor)
+                    )))
+                    .child(frame_badge(f.cursor)),
+            );
         let mut offsets = row();
         for (axis, (label, color)) in AXES.into_iter().enumerate() {
             axis_labels = axis_labels.child(
@@ -337,20 +399,26 @@ impl Transport {
                 enabled && f.selected + 1 < f.keys.len(),
             ))
             .child(div().flex_1())
-            .child(control(
-                24,
-                format!("{} −1f", key(Command::Branch(false))),
-                MUTED,
-                Act::Command(Command::Branch(false)),
-                can_shift(false),
-            ))
-            .child(control(
-                25,
-                format!("+1f {}", key(Command::Branch(true))),
-                MUTED,
-                Act::Command(Command::Branch(true)),
-                can_shift(true),
-            ));
+            .child(
+                control(
+                    24,
+                    format!("{} −1f", key(Command::Branch(false))),
+                    MUTED,
+                    Act::Command(Command::Branch(false)),
+                    can_shift(false),
+                )
+                .tooltip(tip("Move the selected key one frame earlier")),
+            )
+            .child(
+                control(
+                    25,
+                    format!("+1f {}", key(Command::Branch(true))),
+                    MUTED,
+                    Act::Command(Command::Branch(true)),
+                    can_shift(true),
+                )
+                .tooltip(tip("Move the selected key one frame later")),
+            );
         offsets = offsets.child(div().flex_1()).child(control(
             21,
             format!("Step  {}", STEPS[c.step]),
@@ -412,11 +480,40 @@ impl Transport {
                 })
                 .child(actions)
         };
-        let mut playhead = row().child(
-            div()
-                .text_color(rgb(TEXT))
-                .child(format!("Playhead   {:.3} s", f.cursor)),
-        );
+        let seek = |forward: bool| {
+            let time = step_time(f.cursor, c.duration, forward);
+            let revision = c.revision.clone();
+            let (id, caption, hint) = if forward {
+                (
+                    "camera-seek-next",
+                    "›",
+                    "Inspect the next shot frame or end",
+                )
+            } else {
+                ("camera-seek-prev", "‹", "Inspect the previous shot frame")
+            };
+            button(id, caption, MUTED)
+                .flex_none()
+                .py(px(2.))
+                .tooltip(tip(format!("{hint} without moving the selected key")))
+                .when(time.is_none(), |b| b.opacity(0.45).cursor_default())
+                .when_some(time, |b, time| {
+                    b.on_click(cx.listener(move |s, _, w, cx| {
+                        if s.cutscene_ui.transport.current_camera(&revision) {
+                            w.focus(&s.focus, cx);
+                            s.cue_action(Act::Key(Action::Seek(time)), cx);
+                        }
+                    }))
+                })
+        };
+        let mut playhead = row()
+            .when(enabled, |d| d.child(seek(false)))
+            .child(
+                div()
+                    .text_color(rgb(TEXT))
+                    .child(format!("Playhead   {:.3} s", f.cursor)),
+            )
+            .when(enabled, |d| d.child(seek(true)));
         if enabled && !c.cues.is_empty() {
             playhead = playhead.child(c.cue_strip(self, cx));
         } else {
@@ -550,9 +647,8 @@ impl Session {
                         let rect = |x: f32, y: f32, dx: f32, dy: f32, color| {
                             fill(Bounds::new(at(x, y), size(px(dx), px(dy))), rgb(color))
                         };
-                        for i in 0..=10 {
-                            let x = x(duration * i as f64 / 10.);
-                            let major = i % 5 == 0;
+                        for (time, major) in ruler_ticks(duration, width) {
+                            let x = x(time);
                             w.paint_quad(rect(
                                 x,
                                 if major { 4. } else { 10. },
