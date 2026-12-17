@@ -147,7 +147,12 @@ enum SimulatorStudy {
                     return ["id":source+"/"+task.id,"source":source,"state":state,"title":task.title,
                             "stamp":task.updated,"nodes":try JSONSerialization.jsonObject(with:nodes)]
                 }
-                if let id=query?["run"] as? String {
+                if query?["action"] as? String == "task-execution" {
+                    guard ProcessInfo.processInfo.arguments.contains("--check-quarantined"),
+                          query?["feed"] as? String == mac,query?["idea"] as? String == "salvage",
+                          query?["task"] as? String == "ui" else {throw Issue.disabledPreview}
+                    bytes=Data(#"{"state":"quarantined","attempt":0}"#.utf8)
+                } else if let id=query?["run"] as? String {
                     let selected=rows.filter{($0["id"] as? String)==id}
                     let after=query?["after"] as? Int64 ?? 0
                     let history=after==0 && id==source+"/salvage" ? events:[]

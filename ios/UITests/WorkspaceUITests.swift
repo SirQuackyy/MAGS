@@ -7,6 +7,7 @@ final class WorkspaceUITests:XCTestCase {
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
+        if name.contains("testQuarantinedTaskReceipt") {app.launchArguments.append("--check-quarantined")}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -154,6 +155,21 @@ final class WorkspaceUITests:XCTestCase {
         alert.buttons["Keep run"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.buttons["Pause run"].waitForExistence(timeout:8))
+    }
+    func testQuarantinedTaskReceipt(){
+        button("editor.tab.Runs").tap()
+        button("Active").tap()
+        labelled("Salvage pickups").tap()
+        button("Changes").tap()
+        button("Run details and actions").tap()
+        let task=labelled("Show owner")
+        if !task.isHittable { app.swipeUp() }
+        task.tap()
+        let check=button("Check execution record")
+        if !check.isHittable { app.swipeUp() }
+        check.tap()
+        let receipt=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "An operator closed this attempt")).firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout:12))
     }
     func testPlan(){
         button("editor.tab.Runs").tap()
