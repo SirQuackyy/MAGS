@@ -29,6 +29,13 @@ struct Transport {
     private struct CommandConflict: Decodable { let error: String }
     let profile:Profile
     let token:String
+    #if COMPANION_TEST
+    var signedPushEnvironment:String?="development"
+    #else
+    private var signedPushEnvironment:String? {
+        Bundle.main.object(forInfoDictionaryKey:"MAGSAPNSEnvironment") as? String
+    }
+    #endif
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
     private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false) async throws -> Data {
         _ = try profile.checked()
@@ -72,9 +79,22 @@ struct Transport {
     }
     func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
                               reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String {
+        // The push token can only be sent to the pinned account project or
+        // the original staging service, never an arbitrary pairing profile.
+        let accountProject=profile.project.flatMap { try? Profile.accountProject($0) }
         guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
-              profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
-        var fields:[String:Any]=["op":op,"device":device]
+              accountProject==profile || profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
+        let environment:String
+        switch signedPushEnvironment {
+        case "development":environment="sandbox"
+        case "production" where accountProject==profile:environment="production"
+        default:throw Issue.invalid
+        }
+        // A legacy server ignores new fields. A distinct operation keeps
+        // production requests from touching an old sandbox installation.
+        let operation=environment=="production" ? op+"-production":op
+        var fields:[String:Any]=["op":operation,"device":device]
+        if accountProject==profile {fields["environment"]=environment}
         if op=="register" {
             guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }
             fields["token"]=token
@@ -85,7 +105,9 @@ struct Transport {
             fields["activity"]=activity
         }
         let reply=try await request("notifications/"+scope,body:try JSONSerialization.data(withJSONObject:fields),method:"POST")
-        guard let state=(try JSONSerialization.jsonObject(with:reply) as? [String:String])?["state"] else { throw Issue.invalid }
+        guard let receipt=try JSONSerialization.jsonObject(with:reply) as? [String:String],
+              let state=receipt["state"],receipt["environment"]==environment ||
+              (environment=="sandbox" && receipt["environment"]==nil) else {throw Issue.invalid}
         return state
     }
     func events(after:Int64) async throws -> [Event] {

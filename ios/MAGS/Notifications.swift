@@ -13,6 +13,7 @@ struct AlertDestination:Identifiable {
 
 @MainActor final class PhoneAlerts:NSObject,UIApplicationDelegate,ObservableObject,UNUserNotificationCenterDelegate {
     @Published var destination:AlertDestination?
+    @Published private(set) var foregroundHint:AlertDestination?
     @Published var permission:UNAuthorizationStatus = .notDetermined
     @Published var lockScreen=false
     @Published var enabled=UserDefaults.standard.bool(forKey:"push.enabled")
@@ -27,6 +28,7 @@ struct AlertDestination:Identifiable {
     @Published var activity:Bool=UserDefaults.standard.object(forKey:"push.activity") as? Bool ?? true
     @Published var sound:Bool=UserDefaults.standard.object(forKey:"push.sound") as? Bool ?? true
     private var token:String?
+    private weak var enrollment:Studio?
     private var device:String {CompanionIdentity.installation}
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
         let center=UNUserNotificationCenter.current()
@@ -56,6 +58,13 @@ struct AlertDestination:Identifiable {
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,
                                              withCompletionHandler completion:@escaping (UNNotificationPresentationOptions)->Void){
+        let data=notification.request.content.userInfo
+        if let scope=data["scope"] as? String,scope.isRef,let kind=data["kind"] as? String {
+            // A push only invalidates cached reads. Neither the claimed status
+            // nor a command in the payload is trusted as a service response.
+            let hint=AlertDestination(kind:kind,scope:scope,job:nil,source:nil,action:"")
+            Task { @MainActor in self.foregroundHint=hint }
+        }
         completion([.banner,.list,.sound])
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,
@@ -100,15 +109,26 @@ struct AlertDestination:Identifiable {
         guard let scope=studio.space?.scope ?? (try? Workspace.scope(for:studio.workspaceName)) else{return}
         do {
             let api=try await studio.client()
-            guard !enabled else{return}
+            guard !Task.isCancelled,!enabled,studio.paired else{return}
             _=try await api.notificationSettings(scope:scope,device:device,op:"disable")
+            guard !Task.isCancelled,!enabled,studio.paired,enrollment===studio else{return}
             UserDefaults.standard.set(false,forKey:"push.removePending")
             progress=nil
-        }catch{progress="Off on this iPhone. Server removal will retry when connected."}
+        } catch {
+            guard !Task.isCancelled,!enabled,studio.paired,enrollment===studio else{return}
+            progress="Off on this iPhone. Server removal will retry when connected."
+        }
     }
     func refresh(_ studio:Studio) async {
+        guard !Task.isCancelled,studio.paired else{return}
+        if enrollment !== studio {
+            // A workspace name, hence its scope hash, can be the same under
+            // two different accounts. Never inherit the old registration.
+            enrollment=studio;registered=nil;progress=nil;testResult=nil
+        }
+        let version=revision
         await inspect()
-        guard !Task.isCancelled else{return}
+        guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision else{return}
         if !enabled {
             if UserDefaults.standard.bool(forKey:"push.removePending"){await remove(studio)}
             return
@@ -122,31 +142,46 @@ struct AlertDestination:Identifiable {
             try Task.checkCancellation()
             let state=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token,
                                                           reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
-            guard !Task.isCancelled,enabled,scope==studio.space?.scope,state=="on" else{return}
+            guard !Task.isCancelled,enabled,scope==studio.space?.scope,studio.paired,
+                  enrollment===studio,version==revision,self.token==token else{return}
+            guard state=="on" else{throw Issue.invalid}
             UserDefaults.standard.set(false,forKey:"push.removePending")
             registered=scope;progress=nil
         }catch{
-            guard !Task.isCancelled else{return}
-            registered=nil;progress="Couldn’t save alerts for this workspace. Reconnect and try again."
+            guard !Task.isCancelled,enabled,studio.paired,enrollment===studio,version==revision else{return}
+            registered=nil
+            if case Issue.server(503)=error {progress="Alert delivery is unavailable for this build. Reconnect when the service is ready."}
+            else {progress="Couldn’t save alerts for this workspace. Reconnect and try again."}
         }
     }
     func test(_ studio:Studio,check:Bool=false) async {
-        guard !sendingTest,let scope=studio.space?.scope,scope==registered else{return}
+        guard !sendingTest,studio.paired,enrollment===studio,let scope=studio.space?.scope,scope==registered else{return}
+        let version=revision
         sendingTest=true
         defer{sendingTest=false}
         do {
             let api=try await studio.client()
             let state=try await api.notificationSettings(scope:scope,device:device,op:check ? "status":"test")
-            guard studio.space?.scope==scope else{return}
+            guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision,
+                  enabled,studio.space?.scope==scope else{return}
             switch state {
             case "queued","sending":testResult="Test queued. Lock your iPhone now. The service sends it in about 10 seconds."
             case "accepted":testResult="Apple accepted the test. If it didn’t appear, check Lock Screen, Focus and Scheduled Summary."
             case "retry":testResult="Delivery is delayed. The service will try again."
             case "on":testResult="Ready to send a test."
+            case "auth":testResult="The service could not authenticate with Apple. Check the notification service configuration."
+            case "invalid":registered=nil;testResult="Apple rejected this registration. Reconnecting…";revision+=1
             default:testResult="Delivery failed. Reconnect notifications and retry."
             }
-        }catch Issue.server(429){testResult="Wait 20 seconds between tests."}
-        catch {testResult="Couldn’t reach this registration. Reconnect and try again."}
+        } catch {
+            guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision,enabled else{return}
+            switch error {
+            case Issue.server(429):testResult="Wait 20 seconds between tests."
+            case Issue.conflict:registered=nil;testResult="This registration expired. Reconnecting…";revision+=1
+            case Issue.server(503):testResult="Alert delivery is unavailable for this build."
+            default:testResult="Couldn’t reach this registration. Reconnect and try again."
+            }
+        }
     }
 }
 
@@ -239,10 +274,12 @@ struct AlertLanding:View {
             }
             .toolbar {ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}}
         }
-        .task {
+        .task(id:studio.space?.scope) {
             guard route.scope==studio.space?.scope else{return}
+            await studio.receivedActivity(scope:route.scope,kind:route.kind)
+            guard !Task.isCancelled,route.scope==studio.space?.scope else{return}
             await studio.sync()
-            await studio.pollDesktops()
+            guard !Task.isCancelled,route.scope==studio.space?.scope else{return}
             await studio.refreshReviewIndex()
         }
     }

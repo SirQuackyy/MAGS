@@ -934,6 +934,54 @@ struct LiveIndex: Decodable {
     }
 }
 
+// Only the first page is conditional. The proof covers this workspace's
+// complete front page, including source heartbeats and desktop sessions.
+// A cursor revision alone cannot establish that those values are unchanged.
+struct LiveBoardRead {
+    let page:LiveIndex
+    let token:String?
+    let checked:Date
+    let unchanged:Bool
+
+    private struct Unchanged:Decodable {
+        let unchanged:Bool
+        let scope,boardToken:String
+        let observed:Int64
+    }
+    static func decode(_ raw:[String:Any],scope:String,requested:Date,token:String?,
+                       prior:LiveIndex?,checked:Date?)throws -> Self {
+        guard scope.isRef,raw["scope"]==nil || raw["scope"] as? String==scope else {throw Issue.stale}
+        if raw["unchanged"] != nil {
+            guard Set(raw.keys)==["unchanged","scope","boardToken","observed"],
+                  let token,token.isDigest,let prior,let checked,let at=prior.observed,
+                  prior.sources != nil,prior.revision != nil,requested>=checked else {throw Issue.stale}
+            let receipt=try JSONDecoder().decode(Unchanged.self,from:JSONSerialization.data(withJSONObject:raw))
+            guard receipt.unchanged,receipt.scope==scope,receipt.boardToken==token,
+                  receipt.observed>=at else {throw Issue.stale}
+            let page=LiveIndex(runs:prior.runs,total:prior.total,sources:prior.sources,revision:prior.revision,
+                               observed:receipt.observed,hasMore:prior.hasMore,reset:prior.reset,next:prior.next)
+            // If the service clock stalls or a response is delayed, time spent
+            // on the phone still counts against the original 75s source lease.
+            let renewed=min(requested,checked.addingTimeInterval(Double(receipt.observed-at)/1000))
+            return Self(page:page,token:token,checked:renewed,unchanged:true)
+        }
+        let page=try LiveIndex.parse(raw,scope:scope)
+        let next=raw["boardToken"] as? String
+        guard raw["boardToken"]==nil || (next?.isDigest==true && page.observed != nil &&
+              page.sources != nil && page.revision != nil) else {throw Issue.invalid}
+        return Self(page:page,token:next,checked:requested,unchanged:false)
+    }
+    func needsPresence(_ devices:[DesktopDevice]) -> Bool {
+        let known=Dictionary(devices.map{("mac-"+$0.feed,$0)},uniquingKeysWith:{first,_ in first})
+        return (page.sources ?? []).contains { source in
+            guard source.source.hasPrefix("mac-"),let observed=page.observed,let stamp=source.observed,
+                  stamp>0,stamp<=observed,observed-stamp<75000 else{return false}
+            guard let device=known[source.source] else{return true}
+            return !device.online || device.session != source.session
+        }
+    }
+}
+
 // The live stream and file checkpoint may reach the phone in either order.
 // A workflow ID is only unique within one paired desktop.
 struct DesktopProgress: Identifiable {

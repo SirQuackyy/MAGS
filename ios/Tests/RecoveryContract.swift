@@ -84,6 +84,7 @@ import Foundation
         flags["repairScopes"]=["outbox"]
         let pending:JobRecovery.Record=try JobRecovery.decode(flags)
         precondition(pending.safeRepairs==[.outbox] && !pending.canOffer)
+        try await passiveRefresh(account,project,original)
         try await recoveryIssues(account,project,job)
         try await editorRecovery(project,job,target)
         try await desktopPickup(project,job,desk,target)
@@ -542,5 +543,51 @@ extension TestJobRecovery {
         }
         precondition(reviewed==[true,false])
         print("Local service fixtures passed for \(cases.count) desktop pickup decisions and saved acknowledgements")
+    }
+}
+
+extension TestJobRecovery {
+    @MainActor static func passiveRefresh(_ owner:String,_ project:String,_ original:JSON) async throws {
+        let epoch=UUID()
+        let row:JobRecovery.Record=try JobRecovery.decode(original)
+        var count=0
+        let first=try await JobRecovery.read(project:project,attention:true,cursor:nil,owner:owner,maxPages:1){path,body in
+            precondition(path=="jobs/page" && body?["cursor"]==nil)
+            count+=1
+            return ["jobs":[],"next":"carry","reads":1000]
+        }
+        precondition(first.reads==1 && count==1)
+        func start() -> JobRecovery.Scan {.init(project:project,owner:owner,attention:true,epoch:epoch,depth:2)}
+        var scan=start()
+        let pending=try scan.accept(first,prior:[row],project:project,owner:owner,attention:true,epoch:epoch)
+        precondition(pending==nil && scan.cursor=="carry")
+        let second=try await JobRecovery.read(project:project,attention:true,cursor:scan.cursor,owner:owner,maxPages:1){path,body in
+            precondition(path=="jobs/page" && body?["cursor"] as? String=="carry")
+            count+=1
+            return ["jobs":[original],"next":"next"]
+        }
+        let result=try scan.accept(second,prior:[],project:project,owner:owner,attention:true,epoch:epoch)
+        precondition(count==2 && result?.jobs==[row] && result?.reads==2 && result?.next=="next")
+        func reject(_ page:JobRecovery.Page,account:String=owner,workspace:String=project,filter:Bool=true,
+                    token:UUID=epoch,prior:[JobRecovery.Record]=[])throws {
+            var scanner=start()
+            _=try scanner.accept(first,prior:prior,project:project,owner:owner,attention:true,epoch:epoch)
+            do {
+                _=try scanner.accept(page,prior:prior,project:workspace,owner:account,attention:filter,epoch:token)
+                preconditionFailure("Retired or mismatched recovery page was accepted")
+            } catch {}
+        }
+        try reject(first)
+        try reject(second,account:UUID().uuidString.lowercased())
+        try reject(second,workspace:UUID().uuidString.lowercased())
+        try reject(second,filter:false)
+        try reject(second,token:UUID())
+        let newer:JobRecovery.Record=try JobRecovery.decode(original.merging(["generation":2]){_,v in v})
+        try reject(second,prior:[newer])
+        let adjusted:JobRecovery.Record=try JobRecovery.decode(original.merging(["saved":10]){_,v in v})
+        try reject(second,prior:[adjusted])
+        let foreign:JobRecovery.Record=try JobRecovery.decode(original.merging(["accountId":UUID().uuidString.lowercased()]){_,v in v})
+        try reject(.init(jobs:[foreign],next:nil))
+        print("PASS • passive recovery refresh preserves pagination and rejects old account, project, epoch and job responses")
     }
 }

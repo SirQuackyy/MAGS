@@ -63,7 +63,7 @@ private struct ActiveWorkspace:View {
                 } while !Task.isCancelled
             }
             .onAppear { studio.monitor(phase == .active) }
-            .onDisappear { studio.monitor(false) }
+            .onDisappear { studio.monitor(false);studio.suspendDesktops() }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
     }
 }
@@ -77,6 +77,10 @@ private struct WorkspaceTabs:View {
     @State private var alertID=UUID()
     @State private var previous:Int?
     private var summary:ReviewSummary {studio.reviewSummary}
+    private var watchingWorkflows:Bool {
+        editor.tab == .workflows || editor.tab == .review ||
+            (alerts.destination?.scope==studio.space?.scope && alerts.destination != nil)
+    }
     var body:some View {
         VStack(spacing:0) {
             EditorHeader()
@@ -127,13 +131,21 @@ private struct WorkspaceTabs:View {
         .onChange(of:phase) { _,phase in
             if phase != .active { newCount=0;previous=nil;studio.suspendDesktops() }
         }
-        .task(id:phase == .active ? studio.space?.scope : nil) {
-            guard phase == .active else { return }
+        .task(id:phase == .active ? studio.foregroundEpoch : nil) {
+            guard phase == .active,studio.space != nil else { return }
             await studio.monitorDesktops()
         }
-        .task(id:phase == .active ? studio.space?.scope : nil) {
+        .task(id:"\(phase == .active)-\(studio.foregroundEpoch)-\(watchingWorkflows)") {
             guard phase == .active else {return}
-            await studio.monitorWorkflows()
+            await studio.monitorWorkflows(focused:watchingWorkflows)
+        }
+        .onChange(of:alerts.foregroundHint?.id) { _,_ in
+            guard phase == .active,let hint=alerts.foregroundHint,hint.scope==studio.space?.scope else{return}
+            let epoch=studio.foregroundEpoch
+            Task {
+                guard phase == .active,studio.foregroundEpoch==epoch,studio.paired else{return}
+                await studio.receivedActivity(scope:hint.scope,kind:hint.kind)
+            }
         }
         .task(id:phase == .active ? studio.space?.head.digest : nil) {
             guard phase == .active else { return }

@@ -327,6 +327,46 @@ enum JobRecovery {
     struct Page:Decodable {
         let jobs:[Record]
         let next:String?
+        // Count the actual server pages including sparse attention pages.
+        // This field comes from the local reader, never from the wire.
+        var reads=1
+        private enum CodingKeys:String,CodingKey {case jobs,next}
+    }
+    // Refresh exactly the displayed window, one directory read at a time.
+    // Keep the existing list in place until the entire window is verified.
+    // A switch, explicit check, action or manual pagination retires the scan.
+    struct Scan {
+        let project,owner:String
+        let attention:Bool
+        let epoch:UUID
+        let depth:Int
+        private(set) var cursor:String?
+        private var seen=Set<String>()
+        private var ids=Set<String>()
+        private var rows=[Record]()
+        private var reads=0
+        init(project:String,owner:String,attention:Bool,epoch:UUID,depth:Int) {
+            self.project=project;self.owner=owner;self.attention=attention;self.epoch=epoch;self.depth=depth
+        }
+        mutating func accept(_ page:Page,prior:[Record],project:String,owner:String,attention:Bool,epoch:UUID)throws -> Page? {
+            guard self.project==project,self.owner==owner,self.attention==attention,self.epoch==epoch,
+                  reads<depth,page.reads==1,page.jobs.count<=40 else{throw Failure.stale}
+            let old=Dictionary(prior.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+            for row in page.jobs {
+                try row.validate(project,owner:owner)
+                guard ids.insert(row.id).inserted else{throw Failure.invalid}
+                if let before=old[row.id] {
+                    guard before.kind==row.kind,before.mode==row.mode,row.generation>=before.generation,
+                          row.generation>before.generation || (row.saved ?? 0)>=(before.saved ?? 0) else{throw Failure.stale}
+                }
+            }
+            if let next=page.next {guard seen.insert(next).inserted else{throw Failure.invalid}}
+            rows+=page.jobs
+            reads+=1
+            cursor=page.next
+            guard reads==depth || cursor==nil else{return nil}
+            return Page(jobs:rows,next:cursor,reads:reads)
+        }
     }
     enum Action:Equatable {
         case offer(Target)
@@ -362,17 +402,18 @@ enum JobRecovery {
     static func decode<T:Decodable>(_ json:[String:Any]) throws -> T {
         try JSONDecoder().decode(T.self,from:JSONSerialization.data(withJSONObject:json))
     }
-    @MainActor static func read(project:String,attention:Bool,cursor:String?,owner:String?=nil,send:Request) async throws -> Page {
-        guard uuid(project),owner.map(uuid) != false else{throw Failure.invalid}
+    @MainActor static func read(project:String,attention:Bool,cursor:String?,owner:String?=nil,maxPages:Int=4,send:Request) async throws -> Page {
+        guard uuid(project),owner.map(uuid) != false,(1...4).contains(maxPages) else{throw Failure.invalid}
         var known=Set<String>(),next=cursor
-        for _ in 0..<4 {
+        for count in 1...maxPages {
             var body:[String:Any]=["limit":40,"needsAttention":attention]
             if let next {
                 guard known.insert(next).inserted else{throw Failure.invalid}
                 body["cursor"]=next
             }
             try Task.checkCancellation()
-            let page:Page=try decode(await send("jobs/page",body))
+            var page:Page=try decode(await send("jobs/page",body))
+            page.reads=count
             try Task.checkCancellation()
             guard page.jobs.count<=40,Set(page.jobs.map(\.id)).count==page.jobs.count else{throw Failure.invalid}
             for item in page.jobs {try item.validate(project,owner:owner)}
@@ -382,7 +423,7 @@ enum JobRecovery {
             if !page.jobs.isEmpty || page.next==nil {return page}
             next=page.next
         }
-        return Page(jobs:[],next:next)
+        return Page(jobs:[],next:next,reads:maxPages)
     }
     // This path never fetches a result blob or triggers a repair. The
     // generation may advance during a read, but it must never go backwards.
@@ -523,6 +564,12 @@ private struct JobRecoveryList:View {
     @State private var sending:String?
     @State private var epoch=UUID()
     @State private var decision:Decision?
+    @State private var passive:JobRecovery.Scan?
+    @State private var observing:UUID?
+    @State private var visibleDepth=1
+    @State private var lastProbe:ContinuousClock.Instant?
+    @State private var lastTargets:ContinuousClock.Instant?
+    @State private var delayed=false
     private struct Decision:Identifiable {
         let row:JobRecovery.Record
         let action:JobRecovery.Action
@@ -542,7 +589,14 @@ private struct JobRecoveryList:View {
             return value
         }
     }
+    private func cancelScan() {
+        observing=nil
+        passive=nil
+    }
     private func invalidate() {
+        cancelScan()
+        delayed=false
+        lastProbe=nil;lastTargets=nil
         epoch=UUID()
         decision=nil
         loading=false
@@ -571,14 +625,54 @@ private struct JobRecoveryList:View {
             guard current,epoch==token else{return}
             targetError=false
             targets=found
+            lastTargets = .now
         } catch {
             guard current,epoch==token,!Task.isCancelled else{return}
             targetError=true
             targets=[]
         }
     }
+    private func observe() async {
+        guard current,phase == .active,!Task.isCancelled,sending==nil,!loading,
+              decision==nil,observing==nil else{return}
+        if let lastProbe,lastProbe.duration(to:.now) < (delayed ? .seconds(30):.seconds(3)) {return}
+        let token=epoch,filter=attention,id=UUID()
+        var scan=passive ?? JobRecovery.Scan(project:project,owner:owner,attention:filter,epoch:token,depth:visibleDepth)
+        observing=id;lastProbe = .now
+        defer {if observing==id {observing=nil}}
+        do {
+            let page=try await JobRecovery.read(project:project,attention:filter,cursor:scan.cursor,owner:owner,maxPages:1,send:request)
+            guard current,phase == .active,!Task.isCancelled,epoch==token,observing==id,
+                  decision==nil,sending==nil,!loading,attention==filter else{return}
+            guard let fresh=try scan.accept(page,prior:items,project:project,owner:owner,attention:attention,epoch:epoch) else {
+                passive=scan
+                return
+            }
+            passive=nil
+            // An automatic check must not restore controls after an ambiguous
+            // write. The user must check that row or refresh explicitly.
+            let unconfirmed=Set(items.map(\.id)).subtracting(confirmed)
+            let ids=Set(fresh.jobs.map(\.id))
+            confirmed=ids.subtracting(unconfirmed)
+            statusTimes=statusTimes.filter{ids.contains($0.key)}
+            items=fresh.jobs
+            next=fresh.next
+            visibleDepth=fresh.reads
+            checked=Date();delayed=false
+            if !items.contains(where:\.canChooseDesktop) {targets=[];targetError=false;lastTargets=nil}
+            else if lastTargets.map({$0.duration(to:.now) >= .seconds(45)}) ?? true {
+                await refreshTargets(token)
+            }
+        } catch {
+            guard current,phase == .active,!Task.isCancelled,epoch==token,observing==id else{return}
+            passive=nil
+            delayed=true
+        }
+    }
     private func refresh(more:Bool=false) async {
         guard current,phase == .active,sending==nil,(!more || (next != nil && !loading)) else{return}
+        cancelScan()
+        lastProbe = .now
         let token=UUID()
         epoch=token
         loading=true
@@ -599,6 +693,8 @@ private struct JobRecoveryList:View {
                 guard current,epoch==token,attention==filter,!Task.isCancelled else{return}
             } else {targets=[];targetError=false}
             items=rows
+            visibleDepth=(more ? visibleDepth:0)+page.reads
+            delayed=false
             if !more {confirmed=[];statusTimes=[:]}
             confirmed.formUnion(page.jobs.map(\.id))
             checked=Date()
@@ -609,6 +705,7 @@ private struct JobRecoveryList:View {
     }
     private func check(_ row:JobRecovery.Record) async {
         guard current,phase == .active,sending==nil,!loading,items.contains(row) else{return}
+        cancelScan()
         let token=epoch
         decision=nil
         sending=row.id
@@ -632,6 +729,7 @@ private struct JobRecoveryList:View {
     }
     private func apply(_ choice:Decision) async {
         guard current,phase == .active,sending==nil,!loading,confirmed.contains(choice.row.id),items.contains(choice.row) else{return}
+        cancelScan()
         let token=epoch
         sending=choice.row.jobId
         note=nil
@@ -741,8 +839,9 @@ private struct JobRecoveryList:View {
                 }.pickerStyle(.segmented).disabled(sending != nil)
                 if let note {Text(note).font(.subheadline).textSelection(.enabled)}
                 if let checked {Text("Checked "+checked.formatted(date:.omitted,time:.shortened)).font(.caption).foregroundStyle(.secondary)}
+                if delayed {Label("Showing the last check. The service hasn’t confirmed a new update yet.",systemImage:"wifi.exclamationmark").foregroundStyle(.orange)}
                 if loading {ProgressView("Checking account jobs…")}
-                if checked != nil && !loading && items.isEmpty && next==nil {
+                if checked != nil && !delayed && !loading && items.isEmpty && next==nil {
                     ContentUnavailableView(attention ? "No jobs need attention":"No account jobs",systemImage:"checkmark.circle")
                 }
                 ForEach(items) {row in cell(row)}
@@ -760,10 +859,19 @@ private struct JobRecoveryList:View {
         .onChange(of:phase) {_,value in if value != .active {invalidate()} }
         .onChange(of:current) {_,valid in if !valid {invalidate()} }
         .onDisappear {invalidate()}
+        .onChange(of:studio.activityHint) {_,_ in
+            guard phase == .active,current else{return}
+            Task {await observe()}
+        }
         .task(id:"\(current)-\(phase == .active)-\(attention)") {
             guard phase == .active,current else{return}
             if sending==nil {items=[];checked=nil;next=nil;targets=[];confirmed=[];statusTimes=[:];decision=nil}
             await refresh()
+            while !Task.isCancelled && current && phase == .active {
+                let delay=delayed ? 30 : (passive != nil ? 3 : (items.isEmpty ? 20:12))
+                do {try await Task.sleep(for:.seconds(delay))} catch {return}
+                await observe()
+            }
         }
         .confirmationDialog("Confirm recovery",isPresented:Binding(get:{decision != nil},set:{if !$0 {decision=nil}}),
                             titleVisibility:.visible,presenting:decision) {choice in

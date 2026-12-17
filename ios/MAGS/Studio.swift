@@ -1,6 +1,55 @@
 import Foundation
 import SwiftUI
 
+// Shared by pull-to-refresh, foreground monitors and APNs invalidations.
+// Hints arriving during a request cause one trailing read. A cancelled flight
+// can finish after a new workspace or foreground session has already loaded.
+@MainActor private final class ForegroundRead {
+    enum Trigger {case manual,monitor,hint}
+    private var flight:(id:UUID,task:Task<Void,Never>)?
+    private var fetching=false
+    private var pending=false
+    private var started:ContinuousClock.Instant?
+    private var backoff:Duration = .zero
+    func reset() {
+        flight?.task.cancel()
+        flight=nil;started=nil;pending=false;fetching=false;backoff = .zero
+    }
+    func remaining(_ cadence:Duration)->Duration {
+        guard let started else{return .zero}
+        return max(.zero,max(backoff,cadence)-started.duration(to:.now))
+    }
+    func run(_ trigger:Trigger,minimum:Duration,load:@escaping @MainActor () async -> Duration) async {
+        guard !Task.isCancelled else{return}
+        if let flight {
+            if trigger == .hint && fetching {pending=true}
+            await flight.task.value
+            return
+        }
+        // Do not trap an explicit refresh behind a monitor waiting out an
+        // outage. The monitor will wake again when the cooldown has passed.
+        if trigger != .manual,remaining(.zero) > .zero {return}
+        let id=UUID()
+        let task=Task { @MainActor in
+            defer {if flight?.id==id {flight=nil}}
+            var urgent=trigger == .manual
+            repeat {
+                if !urgent {
+                    do {try await Task.sleep(for:remaining(minimum))} catch {return}
+                }
+                guard !Task.isCancelled,flight?.id==id else{return}
+                urgent=false;pending=false;fetching=true;started = .now
+                let cooldown=await load()
+                guard !Task.isCancelled,flight?.id==id else{return}
+                fetching=false;backoff=cooldown
+                if cooldown > .zero {started = .now;pending=false}
+            } while pending
+        }
+        flight=(id,task)
+        await task.value
+    }
+}
+
 @MainActor final class Studio:ObservableObject {
     @Published var profile:Profile?
     @Published var paired=false
@@ -90,7 +139,12 @@ import SwiftUI
     @Published private(set) var liveFailure:String?
     @Published private(set) var liveChecked:Date?
     @Published private(set) var liveIndex:LiveIndex?
-    private var liveProbe=UUID()
+    private let boardRead=ForegroundRead(),presenceRead=ForegroundRead()
+    private var liveToken:String?
+    @Published private(set) var foregroundEpoch=UUID()
+    private var needsDeviceCheck=false
+    private var liveFailures=0
+    @Published private(set) var activityHint=UUID()
     var desktopProgress:[DesktopProgress] {
         DesktopProgress.rows(verifiedReviews?.desktop ?? [],live:liveDesktop ?? [])
     }
@@ -107,6 +161,8 @@ import SwiftUI
               let active=liveIndex.active(devices:devices,elapsed:now.timeIntervalSince(liveChecked)) else{return nil}
         // A newer checkpoint may already contain a transition absent from
         // the live snapshot. Avoid an exact zero until the channels converge.
+        let known=Set(devices.map{"mac-"+$0.feed})
+        if liveIndex.sources?.contains(where:{$0.running>0 && $0.source.hasPrefix("mac-") && !known.contains($0.source)})==true {return nil}
         if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
         return active
     }
@@ -123,35 +179,81 @@ import SwiftUI
     func originName(_ source:String)->String {
         source.hasPrefix("mac-") ? desktopName(String(source.dropFirst(4))) : "Cloud"
     }
-    func pollWorkflows() async {
-        guard let scope=space?.scope else { return }
-        let probe=UUID(),requested=Date()
-        liveProbe=probe
-        do {
-            let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
-            let page=try LiveIndex.parse(raw,scope:scope)
-            guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
-            liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
-            liveIndex=page
-            liveChecked=requested
-            liveDelayed=false
-            liveFailure=nil
-        } catch {
-            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {
-                liveDelayed=true
-                switch error {
-                case Issue.account, Issue.server(401): liveFailure="Sign in to refresh desktop status"
-                case Issue.server(403): liveFailure="Desktop access unavailable"
-                default: liveFailure="Desktop sync unavailable"
-                }
-                reportLimit(error)
-            }
+    func pollWorkflows() async {await readWorkflows(.manual)}
+    private func readWorkflows(_ trigger:ForegroundRead.Trigger) async {
+        guard let scope=space?.scope else{return}
+        let account=generation
+        await boardRead.run(trigger,minimum:.milliseconds(1250)) { [weak self] in
+            guard let self,self.generation==account,self.space?.scope==scope else{return .zero}
+            return await self.fetchWorkflows(scope:scope,account:account)
         }
     }
-    func monitorWorkflows() async {
-        while !Task.isCancelled && space != nil {
-            await pollWorkflows()
-            do {try await Task.sleep(for:.seconds(liveDelayed ? 30 : (runningDesktops.isEmpty ? 20 : 10)))} catch {return}
+    private func fetchWorkflows(scope:String,account:UUID) async -> Duration {
+        let requested=Date(),token=liveToken
+        do {
+            var query:[String:Any]=["action":"live","after":0]
+            if let token {query["ifBoardToken"]=token}
+            let raw=try await client().repository(scope:scope,query:query)
+            guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
+            let result=try LiveBoardRead.decode(raw,scope:scope,requested:requested,token:token,prior:liveIndex,checked:liveChecked)
+            liveToken=result.token
+            liveFailures=0
+            if !result.unchanged {liveDesktop=result.page.runs.filter{$0.source.hasPrefix("mac-")}}
+            liveIndex=result.page
+            liveChecked=result.checked
+            if liveDelayed {liveDelayed=false;liveFailure=nil}
+            // The new desktop may have come online moments after a presence
+            // read. Keep that check due across unchanged board receipts.
+            if !result.unchanged {needsDeviceCheck=result.needsPresence(devices)}
+            if needsDeviceCheck,presenceRead.remaining(.seconds(3)) == .zero {
+                needsDeviceCheck=false
+                if result.needsPresence(devices) {await readDesktops(.monitor)}
+            }
+            return .zero
+        } catch {
+            guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
+            liveDelayed=true
+            liveFailures=min(4,liveFailures+1)
+            let delay:Duration
+            switch error {
+            case Issue.account,Issue.server(401):
+                liveFailure="Sign in to refresh desktop status";delay = .seconds(30)
+            case Issue.server(403):
+                liveFailure="Desktop access unavailable";delay = .seconds(30)
+            case Issue.server(429),Issue.dailyLimit:
+                liveFailure=error.localizedDescription;delay = .seconds(60)
+            default:
+                // Reset an unusable proof so a reconnect can get a full page.
+                if !(error is URLError) {liveToken=nil}
+                liveFailure="Desktop sync unavailable";delay = .seconds(min(30,2 << liveFailures))
+            }
+            reportLimit(error)
+            return delay
+        }
+    }
+    func workflowCadence(focused:Bool)->Duration {
+        if liveDelayed {return .zero} // The shared reader enforces the failure backoff.
+        if liveToken==nil {return .seconds(runningDesktops.isEmpty ? 20:10)}
+        if focused {return .milliseconds(1500)}
+        return .seconds(runningDesktops.isEmpty ? 15:4)
+    }
+    func monitorWorkflows(focused:Bool) async {
+        guard let scope=space?.scope else{return}
+        let account=generation,epoch=foregroundEpoch
+        while !Task.isCancelled && space?.scope==scope && generation==account && foregroundEpoch==epoch {
+            await readWorkflows(.monitor)
+            guard epoch==foregroundEpoch else{return}
+            do {try await Task.sleep(for:boardRead.remaining(workflowCadence(focused:focused)))} catch {return}
+        }
+    }
+    func receivedActivity(scope:String,kind:String) async {
+        guard !Task.isCancelled,scope==space?.scope else{return}
+        let account=generation,epoch=foregroundEpoch
+        activityHint=UUID()
+        await readWorkflows(.hint)
+        guard !Task.isCancelled,account==generation,foregroundEpoch==epoch,scope==space?.scope else{return}
+        if ["macOnline","macOffline","interrupted","toDesktop","returned"].contains(kind) {
+            await readDesktops(.hint)
         }
     }
     func suspendDesktops() {
@@ -159,13 +261,17 @@ import SwiftUI
         repairLoads.removeAll()
         repairCache.removeAll()
         repairRequests.removeAll()
-        liveProbe=UUID()
+        foregroundEpoch=UUID()
+        needsDeviceCheck=false
+        boardRead.reset()
+        presenceRead.reset()
+        liveToken=nil
+        liveFailures=0
         liveDesktop=nil
         liveIndex=nil
         liveChecked=nil
         liveFailure=nil
         liveDelayed=false
-        deviceProbe=UUID()
         devices=[]
         deviceCheck=nil
         deviceError=false
@@ -301,28 +407,38 @@ import SwiftUI
         if case Issue.dailyLimit=error { limitMessage=error.localizedDescription }
         if case Issue.server(429)=error { limitMessage=error.localizedDescription }
     }
-    private var deviceProbe=UUID()
-    func pollDesktops() async {
-        guard let base=space else { return }
-        let stamp=UUID(),requested=Date()
-        deviceProbe=stamp
-        do {
-            let rows=try await client().desktops(in:base)
-            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
-            devices=rows
-            deviceCheck=requested
-            deviceError=false
-        } catch {
-            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
-            devices=[]
-            deviceCheck=nil
-            deviceError=true
-            reportLimit(error)
+    func pollDesktops() async {await readDesktops(.manual)}
+    private func readDesktops(_ trigger:ForegroundRead.Trigger) async {
+        guard let base=space else{return}
+        let account=generation
+        await presenceRead.run(trigger,minimum:.seconds(2)) { [weak self] in
+            guard let self,self.generation==account,self.space?.scope==base.scope else{return .zero}
+            let requested=Date()
+            do {
+                let rows=try await self.client().desktops(in:base)
+                guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
+                self.devices=rows
+                self.deviceCheck=requested
+                self.deviceError=false
+                return .zero
+            } catch {
+                guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
+                self.devices=[]
+                self.deviceCheck=nil
+                self.deviceError=true
+                self.reportLimit(error)
+                switch error {
+                case Issue.server(429),Issue.dailyLimit:return .seconds(60)
+                default:return .seconds(30)
+                }
+            }
         }
     }
     func monitorDesktops() async {
-        while !Task.isCancelled && space != nil {
-            await pollDesktops()
+        let epoch=foregroundEpoch
+        while !Task.isCancelled && space != nil && foregroundEpoch==epoch {
+            await readDesktops(.monitor)
+            guard foregroundEpoch==epoch else{return}
             do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : (deviceError ? 30 : 18))) }
             catch { return }
         }

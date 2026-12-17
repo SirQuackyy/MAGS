@@ -234,6 +234,8 @@ struct SignIn {
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
         try await livePresence(p)
+        try await liveRefresh(p)
+        try await pushRoutes()
         let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
         let device=UUID().uuidString.lowercased(),scope=try Workspace.scope(for:"notifications")
         let token=String(repeating:"af",count:32)
@@ -821,5 +823,147 @@ extension Reconnect {
         let fresh=try Draft.decision(job(a.id,2),approve:true,displayed:digest)
         _=try reopened.snapshot.enqueue(fresh)
         print("PASS • confirmed stale decisions stay parked across restart, other jobs and duplicate receipts flow")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func liveRefresh(_ profile:Profile) async throws {
+        let app=Studio(),scope=String(repeating:"a",count:40),wrong=String(repeating:"b",count:40)
+        let sample=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                             manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        app.space=sample
+        let token=String(repeating:"a",count:64),replacement=String(repeating:"b",count:64)
+        var calls=0,blocked=false,started=0
+        var hold:CheckedContinuation<Void,Never>?
+        @MainActor func reply(_ req:URLRequest) async throws -> (Data,URLResponse) {
+            let url=req.url!
+            precondition(url.path.hasSuffix("/repository/"+scope))
+            let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(body["action"] as? String=="live" && body["after"] as? Int==0)
+            calls+=1
+            let index=calls
+            let value:[String:Any]
+            if [1,5,7,9].contains(index) {
+                precondition(body["ifBoardToken"]==nil)
+                value=["runs":[],"sources":[],"revision":"0","total":0,"hasMore":false,
+                       "boardToken":index==1 ? token:replacement,"observed":index*1000]
+            } else {
+                let expected=index<5 ? token:replacement
+                precondition(body["ifBoardToken"] as? String==expected)
+                value=["unchanged":true,"boardToken":expected,"scope":scope,"observed":index*1000]
+            }
+            if blocked {
+                blocked=false
+                await withCheckedContinuation {hold=$0}
+            }
+            return (try JSONSerialization.data(withJSONObject:value),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:profile,token:"fixture") {try await reply($0)}
+        func waitForHold() async throws -> CheckedContinuation<Void,Never> {
+            for _ in 0..<200 where hold==nil {try await Task.sleep(for:.milliseconds(10))}
+            guard let value=hold else{fatalError("board request missing")}
+            hold=nil
+            return value
+        }
+        precondition(app.workflowCadence(focused:true) == .seconds(20))
+        await app.pollWorkflows()
+        precondition(calls==1 && app.workflowCadence(focused:true) == .milliseconds(1500))
+        precondition(app.workflowCadence(focused:false) == .seconds(15))
+        let original=app.activityHint
+        await app.receivedActivity(scope:wrong,kind:"macStarted")
+        precondition(calls==1 && original==app.activityHint)
+        blocked=true
+        let reading=Task {await app.pollWorkflows()}
+        let release=try await waitForHold()
+        let group=(0..<8).map { n in Task {
+            started+=1
+            if n.isMultiple(of:2) {await app.pollWorkflows()}
+            else {await app.receivedActivity(scope:scope,kind:"macStarted")}
+        }}
+        for _ in 0..<200 where started<8 {try await Task.sleep(for:.milliseconds(10))}
+        precondition(started==8 && calls==2)
+        release.resume()
+        await reading.value
+        for pending in group {await pending.value}
+        precondition(calls==3 && app.liveIndex?.observed==3000 && original != app.activityHint)
+        // A non-cooperative transport can return a stale success after wake.
+        blocked=true
+        let sleeping=Task {await app.pollWorkflows()}
+        let late=try await waitForHold()
+        app.suspendDesktops()
+        precondition(app.liveIndex==nil && app.liveChecked==nil)
+        let waking=Task {await app.monitorWorkflows(focused:true)}
+        for _ in 0..<200 where app.liveIndex==nil {try await Task.sleep(for:.milliseconds(10))}
+        waking.cancel()
+        await waking.value
+        late.resume()
+        await sleeping.value
+        precondition(calls==5 && app.liveIndex?.observed==5000 && !app.liveDelayed)
+        // Leave and return to the identical scope while a response is held.
+        blocked=true
+        let changing=Task {await app.pollWorkflows()}
+        let old=try await waitForHold()
+        app.space=nil;app.space=sample
+        await app.pollWorkflows()
+        old.resume()
+        await changing.value
+        precondition(calls==7 && app.liveIndex?.observed==7000)
+        blocked=true
+        let signingOut=Task {await app.pollWorkflows()}
+        let priorAccount=try await waitForHold()
+        app.disconnect()
+        priorAccount.resume()
+        await signingOut.value
+        precondition(calls==8 && app.liveIndex==nil && app.liveChecked==nil && !app.liveDelayed)
+        print("PASS • foreground wake, scoped notifications, burst coalescing, late responses, workspace replay and logout")
+    }
+
+    @MainActor static func pushRoutes() async throws {
+        let id=UUID().uuidString.lowercased(),device=UUID().uuidString.lowercased()
+        let scope=try Workspace.scope(for:"notifications"),token=String(repeating:"ab",count:32)
+        let project=try Profile.accountProject(id)
+        for build in ["development","production"] {
+            let environment=build=="development" ? "sandbox":"production"
+            var api=Transport(profile:project,token:"fixture") {req in
+                let url=req.url!
+                precondition(url.absoluteString==Profile.awsAccount.api+"/v1/projects/"+id+"/notifications/"+scope)
+                let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+                precondition(body["environment"] as? String==environment && body["device"] as? String==device)
+                let op=body["op"] as! String
+                precondition(op.hasSuffix("-production") == (environment=="production"))
+                if op.hasPrefix("register") {precondition(body["token"] as? String==token)}
+                else {precondition(body["token"]==nil)}
+                let reply=try JSONSerialization.data(withJSONObject:["state":"on","environment":environment])
+                return (reply,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            api.signedPushEnvironment=build
+            for op in ["register","status","test","disable"] {
+                let state=try await api.notificationSettings(scope:scope,device:device,op:op,token:token)
+                precondition(state=="on")
+            }
+        }
+        var wrong=project
+        wrong.project=UUID().uuidString.lowercased()
+        let staging=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:project.origin,
+                            clientId:project.clientId,commit:project.commit)
+        for (route,build) in [(wrong,"development"),(.awsAccount,"development"),(staging,"production"),(project,"unverified"),(project,nil)] as [(Profile,String?)] {
+            var api=Transport(profile:route,token:"fixture") {_ in fatalError("Unverified push endpoint")}
+            api.signedPushEnvironment=build
+            do {
+                _=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token)
+                fatalError("Incorrect push environment or project accepted")
+            }catch Issue.invalid{}
+        }
+        for reply in [["state":"on"],["state":"on","environment":"sandbox"]] {
+            var api=Transport(profile:project,token:"fixture") {req in
+                (try JSONSerialization.data(withJSONObject:reply),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            api.signedPushEnvironment="production"
+            do {
+                _=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token)
+                fatalError("Production accepted legacy or mismatched receipt")
+            } catch Issue.invalid {}
+        }
+        print("PASS • signed push environment, exact account project, production receipts and staging isolation")
     }
 }

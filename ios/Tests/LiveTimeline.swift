@@ -44,6 +44,7 @@ import Foundation
             try apply(page(rows,base+100))
         }
         precondition(timeline.messages.count==2000 && timeline.messages.first?.seq==201 && timeline.after==2200)
+        try conditionalBoard(scope)
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
         print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
@@ -133,5 +134,52 @@ extension TimelineContract {
         for page in stream {try timeline.apply(page,scope:scope,initial:initial)}
         precondition(timeline.messages.count==137 && timeline.messages.first?.key=="replacement-1")
         print("Service output decoded through live Companion pages and a restored timeline")
+    }
+}
+
+extension TimelineContract {
+    static func conditionalBoard(_ scope:String)throws {
+        let token=String(repeating:"f",count:64),server:Int64=100_000
+        let checked=Date(timeIntervalSince1970:100)
+        let feed=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
+        let source="mac-"+feed
+        let snapshot:[String:Any]=["boardToken":token,"revision":String(repeating:"d",count:32),"observed":server,
+            "total":1,"hasMore":false,"sources":[["source":source,"session":session,"running":1,"total":1,"observed":server-74_000]],
+            "runs":[["id":source+"/demo","source":source,"state":"running","title":"Demo","stamp":50]]]
+        func device(_ id:String,_ session:String)throws -> DesktopDevice {
+            let fields:[String:Any]=["feed":id,"session":session,"age":1,"online":true,"label":"Desk"]
+            return try JSONDecoder().decode(DesktopDevice.self,from:JSONSerialization.data(withJSONObject:fields))
+        }
+        let devices=try [device(feed,session)]
+        let load=try LiveBoardRead.decode(snapshot,scope:scope,requested:checked,token:nil,prior:nil,checked:nil)
+        precondition(load.token==token && !load.unchanged && !load.needsPresence(devices))
+        let other=try device(UUID().uuidString.lowercased(),session),restarted=try device(feed,UUID().uuidString.lowercased())
+        precondition(load.needsPresence([other]) && load.needsPresence([restarted]))
+        precondition(load.page.active(devices:devices,elapsed:0)==1)
+        let now=checked.addingTimeInterval(2)
+        let same:[String:Any]=["unchanged":true,"boardToken":token,"observed":server+2_000,"scope":scope]
+        func reply(_ change:[String:Any]) throws -> LiveBoardRead {
+            try LiveBoardRead.decode(same.merging(change){_,v in v},scope:scope,requested:now,
+                                     token:token,prior:load.page,checked:load.checked)
+        }
+        for response in [try reply([:]),try reply(["observed":server])] {
+            precondition(response.unchanged && response.page.runs.first?.id==source+"/demo")
+            precondition(response.page.sources?.first?.observed==server-74_000)
+            precondition(response.page.active(devices:devices,elapsed:now.timeIntervalSince(response.checked))==nil)
+        }
+        for change:[String:Any] in [["scope":String(repeating:"2",count:40)],["boardToken":String(repeating:"a",count:64)],
+                ["unchanged":1],["unchanged":false],["observed":server-1],["observed":true],["runs":[]],["reset":true]] {
+            precondition((try? reply(change))==nil)
+        }
+        precondition((try? LiveBoardRead.decode(same,scope:scope,requested:now,token:nil,prior:nil,checked:nil))==nil)
+        var old=snapshot
+        old["boardToken"]=nil
+        let legacy=try LiveBoardRead.decode(old,scope:scope,requested:now,token:token,prior:load.page,checked:checked)
+        precondition(!legacy.unchanged && legacy.token==nil)
+        for malformed:Any in [NSNull(),false,String(repeating:"B",count:64),"short"] {
+            old["boardToken"]=malformed
+            precondition((try? LiveBoardRead.decode(old,scope:scope,requested:now,token:nil,prior:nil,checked:nil))==nil)
+        }
+        print("PASS • conditional board receipts preserve heartbeat age, source identity, scope and legacy behavior")
     }
 }
