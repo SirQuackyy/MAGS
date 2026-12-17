@@ -22,7 +22,7 @@ pub(super) fn marked(root: &Path) -> bool {
                 "epoch":std::env::var("MAGS_COMPONENT_EPOCH").ok(),"pid":std::env::var("MAGS_COMPONENT_PID").ok()}))
 }
 
-fn view(data: &Value, enabled: bool, epoch: &str) -> Result<()> {
+pub(super) fn view(data: &Value, enabled: bool, epoch: &str) -> Result<()> {
     let prefix = format!("{epoch}.");
     let rows = &data["components"];
     let item = &rows[1];
