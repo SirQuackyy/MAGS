@@ -123,22 +123,6 @@ pub struct MusicUi {
 impl MusicUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         let text = cx.new(|cx| TextInput::new(cx, "", false));
-        cx.subscribe(&text, |this: &mut StudioApp, input, ev: &InputEvent, cx| {
-            if this.music_ui.text.entity_id() != input.entity_id() { return; }
-            match ev {
-                InputEvent::Submit(v) => {
-                    let v = v.trim().to_owned();
-                    if let Some(t) = this.music_ui.editing.take() {
-                        this.music_apply_text(t, v, cx);
-                    }
-                    input.update(cx, |i, _| i.text.clear());
-                }
-                InputEvent::Cancel => this.music_ui.editing = None,
-                _ => {}
-            }
-            cx.notify();
-        })
-        .detach();
         Self {
             loaded_root: None,
             projects: None,
@@ -562,12 +546,51 @@ impl StudioApp {
         self.music_ui.sel = Sel::Project;
     }
 
-    fn music_begin_text(&mut self, t: TextTarget, initial: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.music_ui.editing = Some(t);
-        let init = initial.to_owned();
-        self.music_ui.text.update(cx, |i, _| i.text = init);
-        let f = self.music_ui.text.read(cx).focus_handle();
-        window.focus(&f, cx);
+    fn music_begin_text(&mut self, target: TextTarget, initial: &str, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        // Each form owns its input and its window. A delayed cancel or submit
+        // from an earlier form must not close a new one, even for the same cue.
+        let field = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "", false);
+            input.text = initial.to_owned();
+            input
+        });
+        cx.subscribe_in(&field, w, |s, field, event: &InputEvent, w, cx| {
+            if s.tab != super::Tab::Music || !w.is_window_active()
+                || !field.read(cx).focus_handle().is_focused(w) || field.read(cx).composition_pending()
+            {
+                return;
+            }
+            s.music_sync_session(cx);
+            if field.entity_id() != s.music_ui.text.entity_id() {
+                return;
+            }
+            match event {
+                InputEvent::Submit(value) => s.music_close_text(Some(value.trim().to_owned()), w, cx),
+                InputEvent::Cancel => s.music_close_text(None, w, cx),
+                _ => {}
+            }
+        }).detach();
+        self.music_ui.editing = Some(target);
+        self.music_ui.text = field;
+        w.focus(&self.music_ui.text.read(cx).focus_handle(), cx);
+    }
+
+    fn music_close_text(&mut self, value: Option<String>, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(target) = self.music_ui.editing.take() else { return };
+        self.music_ui.text.update(cx, |input, _| { let _ = input.take(); });
+        if let Some(value) = value {
+            self.music_apply_text(target, value, cx);
+        }
+        // A focused handle may outlive its element. Without this handoff,
+        // the next Tab targets a removed field and never reaches the mix.
+        if self.tab == super::Tab::Music && w.is_window_active()
+            && (!self.editor_visible() || self.editor_unobstructed())
+        {
+            let ui = &self.music_ui;
+            let has_mix = ui.cue.as_deref().and_then(|id| ui.project.as_ref()?.cue(id)).is_some();
+            w.focus(if has_mix { &ui.focus } else { &self.focus }, cx);
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------ waveforms

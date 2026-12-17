@@ -12,7 +12,7 @@ PREFIX = "MAGS_MUSIC_KEYS "
 STEPS = """
 wrong focus empty-m first mute held-m next solo held-s ime-next held-next edge previous up held-left
 arm-space held-space space rearm late-space ime-escape escape late-escape
-open-field compose text-next text-m text-tab unmark cancel-field refocus
+open-field compose text-next text-m text-tab unmark cancel-field back-tab refocus
 confirm confirm-next confirm-m dismiss leave outside done
 """.split()
 
@@ -63,19 +63,16 @@ def verify(trace):
         if between("solo", "done"):
             lanes["melody"] = [False, True]
         editing = between("open-field", "unmark")
-        focus = between("focus", "late-escape") or between("refocus", "dismiss")
+        focus = between("focus", "late-escape") or stage == "cancel-field" or between("refocus", "dismiss")
         pending = between("arm-space", "held-space") or between("rearm", "ime-escape")
         tabs = row.get("tabs")
         need(type(tabs) is int and (1 <= tabs <= 24 if stage in ("focus", "refocus") else tabs == 0),
              f"Unexpected Tab count at {stage}")
-        # GPUI can retain the removed text handle until the next traversal.
-        # Both focus states are safe only during this one unmounted transition.
-        field = row.get("field") if stage == "cancel-field" else editing
         expected = dict(after=stage, layer=selected, lanes=lanes, intensity=55 if stage == "up" else 50,
                         pending=pending, confirm=between("confirm", "confirm-m"), focus=focus,
-                        tabs=tabs, editing=editing, field=field, marked=between("compose", "text-tab"),
-                        text="音" if between("compose", "done") else "", player=False)
-        need(type(field) is bool and json.dumps(expected, sort_keys=True) == json.dumps(row, sort_keys=True),
+                        tabs=tabs, editing=editing, field=editing, marked=between("compose", "text-tab"),
+                        text="音" if between("compose", "unmark") else "", player=False)
+        need(json.dumps(expected, sort_keys=True) == json.dumps(row, sort_keys=True),
              f"Music context, selection, mix, text or cancellation differed at {stage}")
         rows.append(row)
     return rows

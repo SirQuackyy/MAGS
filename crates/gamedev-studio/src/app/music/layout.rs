@@ -146,6 +146,7 @@ impl StudioApp {
         }
         if let Some(t) = self.music_ui.editing.clone() {
             let text = self.music_ui.text.clone();
+            let owner = text.entity_id();
             let mut bx = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL2)).child(
                 div()
                     .flex()
@@ -153,7 +154,11 @@ impl StudioApp {
                     .gap_2()
                     .child(div().text_xs().text_color(rgb(ACCENT)).child(t.label()))
                     .child(div().flex_1().child(text))
-                    .child(button("mu-text-cancel", "Cancel", MUTED).on_click(on(cx, |a, _, _| a.music_ui.editing = None))),
+                    .child(button("mu-text-cancel", "Cancel", MUTED).on_click(on(cx, move |a, w, cx| {
+                        if a.music_ui.text.entity_id() == owner {
+                            a.music_close_text(None, w, cx);
+                        }
+                    }))),
             );
             if let super::TextTarget::NewProject(kind) = t {
                 let opts: Vec<(Template, String, String)> = Template::ALL.iter().map(|t| (*t, t.label().to_owned(), String::new())).collect();
