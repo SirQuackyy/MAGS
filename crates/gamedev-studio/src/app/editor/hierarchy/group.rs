@@ -265,7 +265,7 @@ impl StudioApp {
             return body.child(label(STALE));
         }
         body = body
-            .child(label("Transform comparison  ·  Select one for details."))
+            .child(label("Selection comparison  ·  Select one for field details."))
             .child(
                 row()
                     .id("comparison-title")

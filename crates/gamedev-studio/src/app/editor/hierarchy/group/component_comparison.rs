@@ -131,7 +131,8 @@ pub(super) fn panel(_e: &Editor, group: &Value, selected: usize) -> Option<Div> 
         body = body.child(line);
     }
     if comparison.missing > 0 {
-        let missing = label(format!("Missing scripts · {} slots on {} of {} objects",
+        let slot_label = if comparison.missing == 1 { "slot" } else { "slots" };
+        let missing = label(format!("Missing scripts · {} {slot_label} on {} of {} objects",
             comparison.missing, comparison.missing_members, selected)).id("group-component-missing");
         #[cfg(debug_assertions)]
         let missing = measured(_e, "group-component-missing", missing);
@@ -153,7 +154,6 @@ impl StudioApp {
         if self.backend.studio().is_some() {
             return;
         }
-        use gpui::AppContext;
         self._tasks.push(cx.spawn(async move |this, cx| {
             for _ in 0..100 {
                 cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
