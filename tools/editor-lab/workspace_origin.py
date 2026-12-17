@@ -1,6 +1,6 @@
 """Check the real Transfer preview against a fresh, private bare sibling.
 
-Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR
+Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh]
 Each commit is created independently with Git plumbing. Neither the fixture nor
 the desktop runs a Git transport, fetch, checkout or push.
 """
@@ -18,11 +18,11 @@ def need(ok, why):
         raise ValueError(why)
 
 
-def verify(data, base, first, last, origin):
+def verify(data, base, first, last, origin, refresh=False):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
     lines = [line for line in data.splitlines() if line.startswith('MAGS_ORIGIN_')]
-    need(len(lines) == 8 and all(line.startswith('MAGS_ORIGIN_INPUT ') for line in lines),
+    need(len(lines) == (12 if refresh else 8) and all(line.startswith('MAGS_ORIGIN_INPUT ') for line in lines),
          'Incomplete or failed origin replay')
     rows = [json.loads(line.split(' ', 1)[1]) for line in lines]
     initial = dict(branch='pier', local=base, cached=base, origin=origin, tip=None,
@@ -31,6 +31,8 @@ def verify(data, base, first, last, origin):
                     summary='2 new commits at origin')
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
+    if refresh:
+        expected[5:5] = [('refresh', observed), ('refreshed', initial), ('preview', initial), ('updated', observed)]
     for row, (step, proof) in zip(rows, expected):
         need(json.dumps(row, sort_keys=True) == json.dumps(dict(step=step, proof=proof), sort_keys=True),
              f'Unexpected input, branch, stale proof or missing commit at {step}')
@@ -49,7 +51,7 @@ def manifest(root):
     return ans
 
 
-def run(binary, out):
+def run(binary, out, refresh=False):
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir(mode=0o700)
@@ -105,6 +107,8 @@ def run(binary, out):
     before = check()
     env.update(MAGS_EDITOR='1', MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM='1',
                MAGS_CHECK_INPUT='workspace', MAGS_ORIGIN_PREVIEW=badge)
+    if refresh:
+        env['MAGS_ORIGIN_REFRESH'] = '1'
     log = out/'input.log'
     with log.open('xb') as output:
         with subprocess.Popen([binary], env=env, stdout=output, stderr=subprocess.STDOUT) as app:
@@ -118,9 +122,11 @@ def run(binary, out):
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
     need(git(root, 'cat-file', '--batch-check', data=(last+'\n').encode()) == last+' missing',
          'Origin commit was unexpectedly present in local objects')
-    receipt = verify(log.read_text(), base, first, last, origin)
+    receipt = verify(log.read_text(), base, first, last, origin, refresh)
     proof = dict(inputs=8, localReads=2, cachedHeadEqual=True,
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
+    if refresh:
+        proof.update(inputs=12, localReads=3, checkedAgain=True, retiredReceipt=True)
     (out/'verified.json').write_text(json.dumps(proof, indent=2)+'\n')
     print(json.dumps(proof))
 
@@ -129,5 +135,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--refresh', action='store_true',
+                        help='Click Check again and confirm that an equal local status retires the old origin preview')
     args = parser.parse_args()
-    run(args.binary, args.out)
+    run(args.binary, args.out, args.refresh)

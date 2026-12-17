@@ -458,6 +458,22 @@ impl StudioApp {
                 return history.panel(cx);
             }
         }
+        let refresh = div()
+            .id("refresh-git")
+            .cursor_pointer()
+            .text_color(rgb(ACCENT))
+            .child(if e.repo_pending { "Checking…" } else { "Check again" })
+            .on_click(cx.listener(|s, _, _, cx| {
+                if !s.editor.repo_pending {
+                    // Local refresh never reads an origin implicitly. Even an
+                    // equal status must retire the previous sample and action.
+                    s.editor.repo_browser.origin = Default::default();
+                    s.editor.repo_checked = None;
+                    cx.notify();
+                }
+            }));
+        #[cfg(debug_assertions)]
+        let refresh = e.repo_browser.origin.measure_refresh(refresh);
         let mut panel = col()
             .flex_none()
             .gap_1()
@@ -473,26 +489,7 @@ impl StudioApp {
                     )
                     .child(div().flex_1())
                     .when(e.repo.is_some(), |d| d.child(self.review_save_button(cx)))
-                    .child(
-                        div()
-                            .id("refresh-git")
-                            .cursor_pointer()
-                            .text_color(rgb(ACCENT))
-                            .child(if e.repo_pending {
-                                "Checking…"
-                            } else {
-                                "Check again"
-                            })
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                if !s.editor.repo_pending {
-                                    // Local refresh never reads an origin implicitly. Even an
-                                    // equal status must retire the previous sample and action.
-                                    s.editor.repo_browser.origin = Default::default();
-                                    s.editor.repo_checked = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    .child(refresh),
             );
         let root = e
             .lab
