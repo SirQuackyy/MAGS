@@ -78,9 +78,9 @@ pub(super) fn interpolation(keys: &[CameraKey]) -> &'static str {
     }
 }
 
-pub(super) fn guide(mode: CameraInterpolation, keys: &[CameraKey], imported: bool) -> String {
-    if imported {
-        // Position readback intentionally ignores artist-authored tangents.
+pub(super) fn guide(mode: CameraInterpolation, keys: &[CameraKey], unknown_curve: bool) -> String {
+    if unknown_curve {
+        // Legacy receipts and arbitrary artist tangents have no exact mode.
         let shape = match mode {
             CameraInterpolation::Auto => "Auto · linear guide",
             CameraInterpolation::Linear => "Linear",
@@ -187,7 +187,11 @@ impl Transport {
         } else {
             "Subject offset · X right, Y up, Z forward"
         };
-        let curve_hint = guide(f.interpolation, effective, imported);
+        let unknown_curve = f
+            .imported
+            .as_ref()
+            .is_some_and(|source| source.position_curve.interpolation().is_none());
+        let curve_hint = guide(f.interpolation, effective, unknown_curve);
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
