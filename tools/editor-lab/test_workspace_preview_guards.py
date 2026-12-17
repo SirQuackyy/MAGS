@@ -88,6 +88,7 @@ class PartialTransferTests(unittest.TestCase):
         def log(sample):
             checks = ['Missing', 'Missing', 'Matched', 'Missing', 'Matched', 'Matched']
             return '\n'.join(['MAGS_LOCAL_LFS '+v for v in checks[:2 if len(sample)==12 else 6]]
+                             + [f'MAGS_LFS_CONFIRM index={i}' for i in ([0, 1] if len(sample)==12 else [0, 1, 1])]
                              + ['MAGS_LFS_PARTIAL '+json.dumps(r) for r in sample])
 
         verify_partial(log(rows[:12]), head, digests, before_repair=True)
@@ -104,6 +105,8 @@ class PartialTransferTests(unittest.TestCase):
                 verify_partial(log(sample), head, digests)
         with self.assertRaises(ValueError):
             verify_partial(log(rows)+'\nMAGS_LOCAL_LFS Matched', head, digests)
+        with self.assertRaisesRegex(ValueError, 'missed button'):
+            verify_partial(log(rows).replace('MAGS_LFS_CONFIRM index=1', '', 1), head, digests)
 
 
 class PreviewVerifierTests(unittest.TestCase):
