@@ -1647,3 +1647,9 @@ Desktop source `8b1897999547aefe1789768a7b476854d10e3f36` shows shared and parti
 - M23 · All 1,034 locked desktop tests passed, including rejection of a duplicate wire row and invalid enabled counts. See impact54/studio100bz-desktop.log and pass100/bz-inspector-verified.json.
 
 The checklist count remains 121 of 175. Live bridge-to-GPUI verification of this comparison, generic mixed-field editing and native drawers for all supported components remain open.
+
+## 2026-12-17 · Group Inspector connected to the real Unity Editor
+
+The verified launcher and fixture source is `9c9c5d365af64e3c9982fd7e6299be67c352ce5d`. The test attached the unchanged desktop payload from `8b1897999547aefe1789768a7b476854d10e3f36` to a signed local Unity 6000.5.10f1 Editor opened on a disposable project. The Inspector showed AudioSource on one of two objects and one to two BoxColliders per object, with two enabled and one disabled. The exact Unity selection group and revision matched before and after the native capture, the scene was clean, and all 302 source files matched their pre-capture bytes. The launched Unity process exited normally and released its project lock. See pass100/group-live-ca/reopen/verified.json, pass100/group-live-ca/reopen/driver.log and pass100/group-live-ca/reopen/live-inspector.png-small.png.
+
+The first run used Unity batch serving and was refused by the bridge's interactive-only scene command gate. The accepted retry reopened the same disposable scene using the interactive Editor. No protocol gate changed. This is live local read-only Inspector evidence. It does not establish mixed-property editing, Game input, Console parity or the Scene frame-rate requirement.
