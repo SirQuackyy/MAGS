@@ -129,7 +129,9 @@ pub(super) fn stage(typed: &str, pick: Pick) -> Option<String> {
 
 pub(super) fn draft(key: &str, row: &Value) -> Option<Value> {
     let mask = current(row)?;
-    if key.is_empty() {
+    if key.is_empty()
+        || (row["physicsOverride"]["version"] == 2 && row["physicsOverride"]["key"] != key)
+    {
         return None;
     }
     let mut d = json!({"key":key,"op":"edit","kind":KIND,"label":row["label"],"path":row["path"],
@@ -146,6 +148,7 @@ pub(super) fn valid_set(row: &Value, q: &Value) -> bool {
             && q["path"] == row["path"]
             && q["layerTable"] == row["layerTable"]
             && q.get("physicsOverride") == row.get("physicsOverride")
+            && (row["physicsOverride"]["version"] != 2 || row["physicsOverride"]["key"] == q["key"])
             && (row.get("physicsOverride").is_none()
                 || (q["op"] == "set" && q.as_object().is_some_and(|o| o.len() == 8)))
             && signed(&q["previousMask"]) == Some(before)

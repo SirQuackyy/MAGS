@@ -104,9 +104,11 @@ namespace Studio.AgentBridge
         const string PriorityPath="m_LayerOverridePriority";
 
         static bool PhysicsField(SerializedObject so,string path) =>
-            so.targetObject is BoxCollider && (path==IncludePath || path==ExcludePath);
+            (path==IncludePath || path==ExcludePath) && (so.targetObject is BoxCollider ||
+                so.targetObject is CapsuleCollider || so.targetObject is SphereCollider ||
+                so.targetObject is MeshCollider);
 
-        // These fields are visible together on the supported BoxCollider.
+        // Only the supported 3D colliders share this three-field review.
         // The two masks can be equal. Both the side and the sibling values
         // therefore belong to the review, even if the requested value is 0.
         static JObject PhysicsPair(SerializedObject so,string path)
@@ -123,8 +125,19 @@ namespace Studio.AgentBridge
                 priority.propertyType!=SerializedPropertyType.Integer ||
                 priority.numericType!=SerializedPropertyNumericType.Int32 || priority.hasMultipleDifferentValues)
                 return null;
-            return new JObject { ["version"]=1, ["path"]=path, ["include"]=include.intValue,
+            var pair=new JObject { ["version"]=1, ["path"]=path, ["include"]=include.intValue,
                 ["exclude"]=exclude.intValue, ["priority"]=priority.intValue };
+            // Preserve the original BoxCollider contract. Bind other shapes to
+            // their concrete class and exact session component in both rows.
+            // Older desktops reject the extended review and can still read it.
+            if (!(so.targetObject is BoxCollider))
+            {
+                var collider=(Collider)so.targetObject;
+                pair["version"]=2;
+                pair["owner"]=collider.GetType().FullName;
+                pair["key"]=EditorInspector.Key(collider);
+            }
+            return pair;
         }
 
         internal static void CheckPhysics(SerializedObject so,JObject args,bool applied)
@@ -133,7 +146,7 @@ namespace Studio.AgentBridge
             if (!PhysicsField(so,path))
             {
                 if (args["physicsOverride"]!=null)
-                    throw new CliException("The field is not a Box Collider layer override.");
+                    throw new CliException("The field is not a supported 3D collider layer override.");
                 return;
             }
             var current=PhysicsPair(so,path);

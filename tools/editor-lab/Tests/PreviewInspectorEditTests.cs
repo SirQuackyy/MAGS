@@ -288,13 +288,14 @@ public class PreviewInspectorEditTests
     }
 
 #if UNITY_6000_0_OR_NEWER
-    JObject ColliderMaskRequest(string path,int requested)
+    JObject ColliderMaskRequest(string path,int requested,Collider source=null)
     {
-        int page=Array.IndexOf(go.GetComponents<Component>(),box)/8;
+        if (!source) source=box;
+        int page=Array.IndexOf(go.GetComponents<Component>(),source)/8;
         for (int n=0;;n++)
         {
             var panel=(JObject)Call(read,"Read",go,new JObject {
-                ["page"]=page,["key"]=Key(box),["propertyPage"]=n
+                ["page"]=page,["key"]=Key(source),["propertyPage"]=n
             });
             var detail=panel["detail"];
             var rows=detail["properties"];
@@ -308,13 +309,25 @@ public class PreviewInspectorEditTests
                 Assert.IsNull(row["renderingMaskEdit"]);
                 var pair=row["physicsOverride"];
                 Assert.AreEqual(path,(string)pair["path"]);
-                Assert.AreEqual(box.includeLayers.value,(int)pair["include"]);
-                Assert.AreEqual(box.excludeLayers.value,(int)pair["exclude"]);
-                Assert.AreEqual(box.layerOverridePriority,(int)pair["priority"]);
+                if (source is BoxCollider)
+                {
+                    Assert.AreEqual(1,(int)pair["version"]);
+                    Assert.IsNull(pair["key"]);
+                    Assert.IsNull(pair["owner"]);
+                }
+                else
+                {
+                    Assert.AreEqual(2,(int)pair["version"]);
+                    Assert.AreEqual(Key(source),(string)pair["key"]);
+                    Assert.AreEqual(source.GetType().FullName,(string)pair["owner"]);
+                }
+                Assert.AreEqual(source.includeLayers.value,(int)pair["include"]);
+                Assert.AreEqual(source.excludeLayers.value,(int)pair["exclude"]);
+                Assert.AreEqual(source.layerOverridePriority,(int)pair["priority"]);
                 Assert.AreEqual(2,rows.Count(p=>(int?)p["layerMaskEdit"]==2));
                 Assert.IsTrue(rows.Any(p=>(string)p["path"]=="m_LayerOverridePriority" &&
-                    (int)p["value"]==box.layerOverridePriority));
-                var request=(JObject)Request(box,"set");
+                    (int)p["value"]==source.layerOverridePriority));
+                var request=(JObject)Request(source,"set");
                 request["path"]=path;
                 request["kind"]="LayerMask";
                 request["previousMask"]=row["displayValues"][0].DeepClone();
@@ -326,6 +339,58 @@ public class PreviewInspectorEditTests
                 return request;
             }
             Assert.Less(n+1,(int)detail["pages"],"Missing collider override");
+        }
+    }
+
+    [TestCase(typeof(CapsuleCollider),"m_IncludeLayers")]
+    [TestCase(typeof(CapsuleCollider),"m_ExcludeLayers")]
+    [TestCase(typeof(SphereCollider),"m_IncludeLayers")]
+    [TestCase(typeof(SphereCollider),"m_ExcludeLayers")]
+    [TestCase(typeof(MeshCollider),"m_IncludeLayers")]
+    [TestCase(typeof(MeshCollider),"m_ExcludeLayers")]
+    public void TypedColliderMaskRequiresBothTheReviewedShapeAndInstance(Type type,string path)
+    {
+        var source=(Collider)go.AddComponent(type);
+        var twin=(Collider)go.AddComponent(type);
+        const int initial=int.MinValue;
+        const int wanted=initial|33;
+        foreach (var collider in new[]{source,twin,box})
+        {
+            collider.includeLayers=collider.excludeLayers=initial;
+            collider.layerOverridePriority=3;
+        }
+        bool include=path=="m_IncludeLayers";
+        int Read(Collider c) => include ? c.includeLayers.value : c.excludeLayers.value;
+        int Other(Collider c) => include ? c.excludeLayers.value : c.includeLayers.value;
+        var patch=ColliderMaskRequest(path,wanted,source);
+        int group=Undo.GetCurrentGroup();
+        foreach (var replacement in new Collider[]{twin,box})
+        {
+            var retyped=ColliderMaskRequest(path,wanted,replacement);
+            retyped["physicsOverride"]=patch["physicsOverride"].DeepClone();
+            Rejected(()=>Apply(retyped));
+        }
+        foreach (var field in new[]{"owner","key","priority","path","version"})
+        {
+            var stale=(JObject)patch.DeepClone();
+            stale["physicsOverride"][field]=field=="key" ? Key(twin) : "other";
+            Rejected(()=>Apply(stale));
+        }
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(initial,Read(source));
+        Apply(JObject.Parse(patch.ToString()));
+        Assert.AreEqual(wanted,Read(source));
+        Assert.AreEqual(initial,Other(source));
+        Assert.AreEqual(initial,Read(twin));
+        Assert.AreEqual(initial,Read(box));
+        Assert.AreEqual(wanted,(int)ColliderMaskRequest(path,0,source)["previousMask"]);
+        Rejected(()=>Apply(patch));
+        Undo.PerformUndo();
+        foreach (var collider in new[]{source,twin,box})
+        {
+            Assert.AreEqual(initial,Read(collider));
+            Assert.AreEqual(initial,Other(collider));
+            Assert.AreEqual(3,collider.layerOverridePriority);
         }
     }
 
