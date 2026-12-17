@@ -681,6 +681,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_protects_late_ignored_files_on_desktop_and_phone_approval() -> Result<()> {
+        use crate::engine::evidence::BEFORE_INSTALL;
+        for phone in [false,true] {
+            let (dir,s,id)=fixture().await;
+            let root=dir.path();
+            let plan=s.merge_offer(&id)?;
+            let hash=crate::phone_assets::digest(&encode(&plan)?);
+            fs::write(root.join(".git/info/exclude"),format!("/{EXTRA}\n"))?;
+            BEFORE_INSTALL.set(Some(|root|fs::write(root.join(EXTRA),"new local ignored bytes").unwrap()));
+            if phone {
+                assert!(s.approve_phone_merge(&id,&hash,"mags-desktop-run:late-file").is_err());
+            } else {
+                assert!(s.merge_to_main(&id).is_err());
+            }
+            assert!(BEFORE_INSTALL.take().is_none());
+            assert_eq!(git(root,&["check-ignore","--no-index",EXTRA])?.trim(),EXTRA);
+            assert_eq!(fs::read_to_string(root.join(EXTRA))?,"new local ignored bytes");
+            assert_eq!(fs::read_to_string(root.join(SCRIPT))?,"class A {}\n");
+            assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),plan.base);
+            assert!(git(root,&["diff","--cached","--name-only"])?.is_empty());
+            assert!(s.main_merge_commit(&id).is_none());
+            s.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_rollback_refuses_an_ignored_file_created_after_the_final_preflight() -> Result<()> {
+        use crate::engine::evidence::BEFORE_INSTALL;
+        let (dir,p)=interrupted("deletion").await?;
+        let root=dir.path();
+        let staged=git(root,&["diff","--cached"])?;
+        fs::write(root.join(".git/info/exclude"),format!("/{REMOVED}\n"))?;
+        BEFORE_INSTALL.set(Some(|root|fs::write(root.join(REMOVED),"ignored file arrived during recovery").unwrap()));
+        let s=reopen(root).await?;
+        assert!(BEFORE_INSTALL.take().is_none());
+        assert!(s.db.phone_publication()?.is_some());
+        assert!(s.db.meta_get(&p.ticket)?.is_none());
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(fs::read_to_string(root.join(REMOVED))?,"ignored file arrived during recovery");
+        assert_eq!(fs::read_to_string(root.join(EXTRA))?,"class Orchard {}\n");
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn publication_does_not_overwrite_an_ignored_replacement_for_a_deleted_file() -> Result<()> {
         let (dir,p)=interrupted("deletion").await?;
         let root=dir.path();

@@ -260,7 +260,7 @@ fn rollback_checkout(root: &Path, repo: &Repository, p: &Intent) -> Result<()> {
         index_matches(root, &p.commit)?,
         "The staged checkout changed during recovery"
     );
-    git(root, &["read-tree", "-m", "-u", &p.commit, &p.base])?;
+    super::super::evidence::checkout(root, &p.commit, &p.base)?;
     ensure!(
         index_matches(root, &p.base)?,
         "Inspect the recovered checkout before approving again"
@@ -344,7 +344,7 @@ impl Studio {
             clean(root, &repo, from, p.head.parse()?)?;
             super::super::evidence::check_checkout(root, &p.base, &p.commit)?;
             plan.acceptance.recheck(root)?;
-            git(root, &["read-tree", "-m", "-u", &p.base, &p.commit])?;
+            super::super::evidence::checkout(root, &p.base, &p.commit)?;
             #[cfg(test)]
             ensure!(STOP.get() != Some("checkout"), "interrupted after checkout");
             checked_out(&repo, &target, from)?;
