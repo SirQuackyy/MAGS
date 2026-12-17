@@ -136,7 +136,7 @@ fn interrupted_rotation_lost_primary_bad_checksum_and_repair_race() {
     // Model death between durable backup publication and primary replacement.
     let old = fs::read(&p).unwrap();
     let side = p.with_extension("json.bak");
-    let backup = json!({"version":1,"sha256":format!("{:x}",<sha2::Sha256 as sha2::Digest>::digest(&old)),
+    let backup = json!({"version":1,"sha256":<sha2::Sha256 as sha2::Digest>::digest(&old).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         "json":std::str::from_utf8(&old).unwrap()});
     fs::write(&side, backup.to_string()).unwrap();
     assert_eq!(Layouts::load(&p), prefs);
