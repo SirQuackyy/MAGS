@@ -317,7 +317,7 @@ enum ReadTarget {
 
 enum Snapshot {
     Camera(CameraValues),
-    Cue(cutscene::CueValues),
+    Cue(cutscene::CueReview),
 }
 
 impl Transport {
@@ -360,6 +360,7 @@ impl StudioApp {
                 | Act::CameraKeys(_)
                 | Act::CameraInspect(_)
                 | Act::CuePart(_)
+                | Act::CueSide(_)
                 | Act::Align(_)
         ) && !self
             .cutscene_ui
@@ -536,11 +537,17 @@ impl StudioApp {
             }
             Edit::Timing(d) => {
                 let request = match (d.review.is_some(), action) {
-                    (true, Act::ReadUnity(true) | Act::CuePart(_))
+                    (true, Act::ReadUnity(true) | Act::CuePart(_) | Act::CueSide(_))
                         if *stale || ui.transport.notice.as_deref() == Some(cue_read::CHANGED) =>
                     {
                         return true
                     }
+                    (true, Act::CueSide(side)) => {
+                        ui.transport.notice = d.choose_side(side).err().map(report);
+                        cx.notify();
+                        return true;
+                    }
+                    (true, Act::ReadUnity(true)) if !d.resolved() => return true,
                     (true, Act::CuePart(part)) => {
                         ui.transport.notice = d.choose_part(part).err().map(report);
                         cx.notify();
@@ -551,6 +558,7 @@ impl StudioApp {
                         if matches!(action, Act::Command(Command::Cancel)) {
                             d.review = None;
                             d.choices = None;
+                            d.pair = None;
                             d.revision = Arc::new(());
                             if !*stale {
                                 ui.transport.notice = None;
@@ -627,7 +635,7 @@ impl StudioApp {
                 ReadTarget::Camera(index) => {
                     reviewed.camera_values(index).await.map(Snapshot::Camera)
                 }
-                ReadTarget::Cue(selector) => reviewed.cue_values(selector).await.map(Snapshot::Cue),
+                ReadTarget::Cue(selector) => reviewed.cue_review(selector).await.map(Snapshot::Cue),
             }
         });
         cx.notify();

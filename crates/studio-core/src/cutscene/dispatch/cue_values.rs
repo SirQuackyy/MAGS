@@ -30,6 +30,36 @@ pub struct CueValues {
     pub offset: f64,
 }
 
+/// A diverged voice pair has no implicit winner. Each candidate retains
+/// both exact Unity times and the same immutable scene/asset receipt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CueReview {
+    Single(CueValues),
+    Diverged { line: CueValues, voice: CueValues },
+}
+
+impl CueReview {
+    fn unambiguous(self) -> Result<CueValues> {
+        match self {
+            Self::Single(v) => Ok(v),
+            Self::Diverged { .. } => anyhow::bail!(
+                "The voice and line moved to different times. Choose one in the cue review or align them in Unity."
+            ),
+        }
+    }
+
+    /// Match the exact reviewed choice, including the *other* cue time.
+    /// Equality of the chosen time alone is never evidence of freshness.
+    pub fn matching(&self, expected: &CueValues) -> Option<&CueValues> {
+        match self {
+            Self::Single(v) if v == expected => Some(v),
+            Self::Diverged { line, .. } if line == expected => Some(line),
+            Self::Diverged { voice, .. } if voice == expected => Some(voice),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Receipt {
@@ -102,7 +132,7 @@ impl ReviewedCutscene {
         Ok(request)
     }
 
-    fn verify_cue(&self, source: CueSource, epoch: &str, raw: Value) -> Result<CueValues> {
+    fn verify_cue_review(&self, source: CueSource, epoch: &str, raw: Value) -> Result<CueReview> {
         let receipt: Receipt =
             serde_json::from_value(raw).context("Unity returned an incomplete cue inspection.")?;
         let Receipt {
@@ -147,15 +177,12 @@ impl ReviewedCutscene {
                 (&a.shot, a.time)
             }
         };
-        let mut time = original;
         for value in [marker, clip].into_iter().flatten() {
             ensure!(value.is_finite() && value == round3(value), OUTSIDE);
-            if value != original {
-                ensure!(time == original || time == value,
-                    "The voice and line moved to different times. Align them in Unity before importing.");
-                time = value;
-            }
         }
+        let moved_line = marker.filter(|&t| t != original);
+        let moved_clip = clip.filter(|&t| t != original);
+        let time = moved_line.or(moved_clip).unwrap_or(original);
         ensure!(
             time != original || clip_duration.is_some(),
             "Saved Unity timing already matches this cue."
@@ -216,7 +243,7 @@ impl ReviewedCutscene {
             );
         }
         ensure!(cue_time(&sc, index, offset)? == time, OUTSIDE);
-        Ok(CueValues {
+        let values = CueValues {
             epoch: session,
             revision,
             scene_path,
@@ -230,12 +257,32 @@ impl ReviewedCutscene {
             source_duration,
             time,
             offset,
-        })
+        };
+        if let Some(voice) = moved_clip.filter(|&t| t != time) {
+            // A single authored "at" token drives both cues. Validate BOTH
+            // candidates before offering either, using the unrounded cut.
+            let at = (voice - cut).clamp(0., sc.shots[index].duration);
+            ensure!(cue_time(&sc, index, at)? == voice, OUTSIDE);
+            return Ok(CueReview::Diverged {
+                voice: CueValues {
+                    time: voice,
+                    offset: at,
+                    ..values.clone()
+                },
+                line: values,
+            });
+        }
+        Ok(CueReview::Single(values))
+    }
+
+    /// Callers without an explicit resolution UI must decline a split pair.
+    pub async fn cue_values(&self, source: CueSource) -> Result<CueValues> {
+        self.cue_review(source).await?.unambiguous()
     }
 
     /// Read only from the attached desktop. A new capability keeps older
     /// Editors on the manual edit path with no fallback build or batch launch.
-    pub async fn cue_values(&self, source: CueSource) -> Result<CueValues> {
+    pub async fn cue_review(&self, source: CueSource) -> Result<CueReview> {
         let cue = self.cue_request(source)?;
         let editor = EditorSession::attach(&self.root)
             .await
@@ -271,13 +318,19 @@ impl ReviewedCutscene {
             "Play Mode changed. Read the cue again."
         );
         self.check_dispatch(&self.root, || Ok(()))?;
-        self.verify_cue(source, epoch, result)
+        self.verify_cue_review(source, epoch, result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl ReviewedCutscene {
+        fn verify_cue(&self, source: CueSource, epoch: &str, raw: Value) -> Result<CueValues> {
+            self.verify_cue_review(source, epoch, raw)?.unambiguous()
+        }
+    }
+
     const BODY: &str = r#"name="Pier"
 scene="Assets/Pier.unity"
 [[shot]]
@@ -336,6 +389,34 @@ signals=[{name="Flash",at=0.5}]
         assert!(r
             .verify_cue(s, "session", receipt(&r, s, Some(1.125), None))
             .is_err());
+    }
+
+    #[test]
+    fn diverged_line_and_voice_keep_both_times_and_the_unrounded_shot_cut() {
+        let (_dir, r) = fixture(BODY);
+        let s = CueSource::Signal(0);
+        let inspect = |m, v| r.verify_cue_review(s, "session", receipt(&r, s, Some(m), Some(v)));
+        let pair = inspect(1.125, 1.325).unwrap();
+        let CueReview::Diverged { line, voice } = &pair else {
+            panic!()
+        };
+        assert_eq!((line.time, voice.time), (1.125, 1.325));
+        assert!((line.offset - 0.1246).abs() < 1e-9 && (voice.offset - 0.3246).abs() < 1e-9);
+        for candidate in [line, voice] {
+            assert_eq!(
+                (candidate.marker, candidate.clip),
+                (Some(1.125), Some(1.325))
+            );
+            assert_eq!(pair.matching(candidate), Some(candidate));
+            assert_eq!(inspect(1.126, 1.325).unwrap().matching(candidate), None);
+            assert_eq!(inspect(1.125, 1.326).unwrap().matching(candidate), None);
+            assert_eq!(inspect(1.125, 1.125).unwrap().matching(candidate), None);
+        }
+        assert!(pair.unambiguous().is_err());
+        for invalid in [0.999, 1.1173, 4.001] {
+            assert!(inspect(invalid, 1.325).is_err());
+            assert!(inspect(1.125, invalid).is_err());
+        }
     }
 
     #[test]

@@ -3,10 +3,22 @@
 use super::*;
 use anyhow::Context as _;
 use camera::readback::{report, Request};
-use cutscene::CueValues;
+use cutscene::{CueReview, CueValues};
 
 pub(super) const CHECKING: &str = "Checking the saved Unity cue…";
 pub(super) const CHANGED: &str = "Unity changed. Go back and read the cue again.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Line,
+    Voice,
+}
+
+pub(super) struct Pair {
+    line: Arc<CueValues>,
+    voice: Arc<CueValues>,
+    selected: Option<Side>,
+}
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Part {
@@ -71,7 +83,27 @@ impl Timing {
             .times_from(self.frame.delta, self.frame.anchor, projected.as_deref())
     }
 
+    pub(super) fn resolved(&self) -> bool {
+        self.pair.as_ref().is_none_or(|p| p.selected.is_some())
+    }
+
+    pub(super) fn choose_side(&mut self, side: Side) -> Result<()> {
+        ensure!(!self.modified() && self.review.is_some(), CHANGED);
+        let pair = self.pair.as_mut().context(CHANGED)?;
+        pair.selected = Some(side);
+        self.review = Some(match side {
+            Side::Line => pair.line.clone(),
+            Side::Voice => pair.voice.clone(),
+        });
+        self.read_watch = None;
+        self.revision = Arc::new(());
+        Ok(())
+    }
+
     pub(super) fn display_times(&self) -> (f64, Option<f64>) {
+        if !self.resolved() {
+            return self.times();
+        }
         let Some(v) = &self.review else {
             return self.times();
         };
@@ -192,6 +224,7 @@ impl Transport {
         };
         d.read_watch = None;
         d.choices = None;
+        d.pair = None;
         d.revision = Arc::new(());
         if (d.review.take().is_some() || self.notice.as_deref() == Some(CHECKING)) && !*stale {
             self.notice = Some(
@@ -206,6 +239,14 @@ impl Transport {
     }
 
     fn compare_cue(&mut self, values: CueValues) -> Result<()> {
+        self.compare_review(CueReview::Single(values))
+    }
+
+    fn compare_review(&mut self, incoming: CueReview) -> Result<()> {
+        let (values, alternate) = match incoming {
+            CueReview::Single(v) => (v, None),
+            CueReview::Diverged { line, voice } => (line, Some(voice)),
+        };
         let plan = &self.source.as_ref().context(STALE)?.2;
         let Some(Draft {
             edit: Edit::Timing(d),
@@ -221,7 +262,40 @@ impl Transport {
                 && (values.original != values.time || values.clip_duration.is_some()),
             CHANGED
         );
+        let split = values
+            .marker
+            .zip(values.clip)
+            .is_some_and(|(a, b)| a != b && a != values.original && b != values.original);
+        ensure!(split == alternate.is_some(), CHANGED);
         let values = Arc::new(values);
+        let pair = if let Some(voice) = alternate {
+            ensure!(
+                matches!(values.source, cutscene::CueSource::Signal(_))
+                    && values.original == d.source.original
+                    && values.marker == Some(values.time)
+                    && values.clip == Some(voice.time)
+                    && values.clip_duration.is_none()
+                    && values.source_duration.is_none()
+                    && CueValues {
+                        time: values.time,
+                        offset: values.offset,
+                        ..voice.clone()
+                    } == *values,
+                CHANGED
+            );
+            let voice = Arc::new(voice);
+            d.render(&TimingFrame {
+                imported: Some(voice.clone()),
+                ..Default::default()
+            })?;
+            Some(Pair {
+                line: values.clone(),
+                voice,
+                selected: None,
+            })
+        } else {
+            None
+        };
         let valid = |part| {
             d.render(&TimingFrame {
                 part,
@@ -240,6 +314,7 @@ impl Transport {
         } else {
             None
         };
+        d.pair = pair;
         d.review = Some(values);
         Ok(())
     }
@@ -252,7 +327,10 @@ impl Transport {
         else {
             anyhow::bail!(STALE)
         };
-        ensure!(!d.modified() && d.review.as_deref() == Some(fresh), CHANGED);
+        ensure!(
+            !d.modified() && d.resolved() && d.review.as_deref() == Some(fresh),
+            CHANGED
+        );
         let frame = TimingFrame {
             part: d.part(),
             anchor: [None; 2],
@@ -260,6 +338,7 @@ impl Transport {
             imported: d.review.clone(),
         };
         let what = match frame.part {
+            Part::Both if d.pair.is_some() => "linked line and voice timing",
             Part::Both => "timing",
             Part::Start => "start only",
             Part::Length => "length only",
@@ -310,7 +389,7 @@ impl Transport {
                 "accept",
                 "Recheck & use in draft",
                 Act::ReadUnity(true),
-                !stale,
+                !stale && d.resolved(),
             ),
         ] {
             let ticket = d.revision.clone();
@@ -343,6 +422,57 @@ impl Transport {
                     .truncate()
                     .child(format!("{}  ·  Shot {}", v.scene_path, v.shot)),
             );
+        if let Some(pair) = &d.pair {
+            let mut options = div().flex().items_center().gap_1().flex_wrap();
+            for (slot, side, caption, at) in [
+                (1, Side::Line, "Use line", pair.line.time),
+                (2, Side::Voice, "Use voice", pair.voice.time),
+            ] {
+                let selected = pair.selected == Some(side);
+                let ticket = d.revision.clone();
+                options = options.child(
+                    button(
+                        ("trim-pair", slot as usize),
+                        format!("{}{caption} · {at:.3} s", if selected { "✓ " } else { "" }),
+                        if selected { ACCENT } else { MUTED },
+                    )
+                    .relative()
+                    .child(self.target(slot))
+                    .when(stale, |b| b.opacity(0.45).cursor_default())
+                    .when(selected, |b| b.cursor_default())
+                    .when(!stale && !selected, |b| {
+                        b.on_click(cx.listener(move |s, _, w, cx| {
+                            s.timeline_read_click(&ticket, Act::CueSide(side), w, cx);
+                        }))
+                    }),
+                );
+            }
+            let preview = if d.resolved() {
+                format!(
+                    "Draft · Both at {:.3} s · +{:.6} s from cut",
+                    v.time, v.offset
+                )
+            } else {
+                "Choose which Unity time to use for both linked cues.".to_string()
+            };
+            return panel
+                .child(div().text_color(rgb(WARN)).child(format!(
+                    "Line and voice moved apart in Unity · Script {:.3} s",
+                    v.original
+                )))
+                .child(options)
+                .child(
+                    div()
+                        .text_color(rgb(if d.resolved() { OK } else { TEXT }))
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Script only. Neither Unity track will move."),
+                )
+                .child(buttons);
+        }
         if let Some(choices) = &d.choices {
             let mut options = div().flex().items_center().gap_1().flex_wrap();
             for (id, part, label, checked) in [
@@ -411,7 +541,7 @@ impl StudioApp {
     pub(super) fn finish_cue_read(
         &mut self,
         request: Request,
-        result: Result<CueValues>,
+        result: Result<CueReview>,
         cx: &mut Context<Self>,
     ) {
         let t = &mut self.cutscene_ui.transport;
@@ -423,19 +553,26 @@ impl StudioApp {
             return;
         };
         d.revision = Arc::new(());
-        let verified = result
-            .as_ref()
-            .is_ok_and(|s| d.frame.imported.as_deref() == Some(s));
+        let expected = match request {
+            Request::Compare => None,
+            Request::Accept => d.review.as_deref(),
+            Request::Save => d.frame.imported.as_deref(),
+        };
+        let verified = expected
+            .and_then(|v| result.as_ref().ok()?.matching(v))
+            .cloned();
         t.notice = None;
-        let outcome = match (request, result) {
-            (_, Err(e)) => Err(e),
-            (Request::Compare, Ok(snapshot)) => t.compare_cue(snapshot),
-            (Request::Accept, Ok(snapshot)) => t.accept_cue(&snapshot),
-            (Request::Save, Ok(snapshot)) if verified => {
+        let outcome = match (request, result, verified) {
+            (_, Err(e), _) => Err(e),
+            (Request::Compare, Ok(CueReview::Single(v)), _) => t.compare_cue(v),
+            (Request::Compare, Ok(snapshot), _) => t.compare_review(snapshot),
+            (Request::Accept, _, Some(snapshot)) => t.accept_cue(&snapshot),
+            (Request::Accept, _, None) => Err(anyhow::anyhow!(CHANGED)),
+            (Request::Save, _, Some(snapshot)) => {
                 self.cue_checked(Act::Command(Command::Save), None, Some(&snapshot), cx);
                 return;
             }
-            (Request::Save, _) => Err(anyhow::anyhow!(
+            (Request::Save, _, None) => Err(anyhow::anyhow!(
                 "Unity changed. Your draft was kept. Undo the import to read again."
             )),
         };
@@ -470,6 +607,119 @@ mod tests {
             time,
             offset: time,
         }
+    }
+
+    fn distinct(t: &Transport, a: f64, b: f64) -> CueReview {
+        let mut line = snapshot(t, b);
+        line.marker = Some(a);
+        let mut voice = line.clone();
+        line.time = a;
+        line.offset = a;
+        voice.time = b;
+        voice.offset = b;
+        CueReview::Diverged { line, voice }
+    }
+
+    #[test]
+    fn a_split_pair_requires_explicit_choice_then_one_undo_and_verified_script_only_save() {
+        let body = BODY.replace(
+            "line=\"Tone\",at=0.117,audio=\"Assets/Other.wav\"",
+            "line=\"Other\",at=0.117,audio=\"Assets/Other.wav\"",
+        );
+        let text = format!("# keep artist notes\n{body}");
+        for (lane, pick, at, token) in [
+            (Lane::Voice, Side::Line, 0.553, "0.553"),
+            (Lane::Dialogue, Side::Voice, 0.811, "0.811"),
+        ] {
+            let (dir, path, mut t) = timeline(&text, lane);
+            t.arm(None).unwrap();
+            let incoming = distinct(&t, 0.553, 0.811);
+            let CueReview::Diverged { line, voice } = &incoming else {
+                panic!()
+            };
+            assert!(t.compare_cue(line.clone()).is_err());
+            t.compare_review(incoming.clone()).unwrap();
+            assert_eq!(timing(&mut t).display_times(), (0.117, None));
+            assert!(!timing(&mut t).resolved());
+            assert!(t.accept_cue(line).is_err());
+            assert!(t.accept_cue(voice).is_err());
+            let revision = timing(&mut t).revision.clone();
+            timing(&mut t).choose_side(Side::Voice).unwrap();
+            assert!(!Arc::ptr_eq(&revision, &timing(&mut t).revision));
+            assert_eq!(timing(&mut t).display_times(), (0.811, None));
+            timing(&mut t).choose_side(pick).unwrap();
+            assert_eq!(timing(&mut t).display_times(), (at, None));
+            assert_eq!(t.position(), 0.117);
+            assert!(timing(&mut t).undo.is_empty());
+            let (selected, other) = if pick == Side::Line {
+                (line, voice)
+            } else {
+                (voice, line)
+            };
+            assert!(t.accept_cue(other).is_err());
+            let mut stale = selected.clone();
+            if pick == Side::Line {
+                stale.clip = Some(0.851)
+            } else {
+                stale.marker = Some(0.613)
+            }
+            assert!(t.accept_cue(&stale).is_err());
+            t.accept_cue(incoming.matching(selected).unwrap()).unwrap();
+            assert_eq!(timing(&mut t).undo.len(), 1);
+            assert!(timing(&mut t).pair.is_none());
+            assert!(timing(&mut t).choose_side(pick).is_err());
+            let p = &t.source.as_ref().unwrap().2;
+            assert_eq!(p.audio[0].time, at);
+            assert!(p
+                .signals
+                .iter()
+                .any(|s| s.name == "Line.Tone" && s.time == at));
+            t.adjust(Command::Undo).unwrap();
+            assert_eq!(t.position(), 0.117);
+            t.adjust(Command::Redo).unwrap();
+            assert_eq!(t.position(), at);
+            assert_eq!(timing(&mut t).frame.imported.as_deref(), Some(selected));
+            assert!(t.commit(dir.path(), None).is_err());
+            assert!(t
+                .commit_reviewed(dir.path(), None, None, Some(&stale))
+                .is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            t.commit_reviewed(dir.path(), None, None, Some(selected))
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                text.replacen("Tone\",at=0.117", &format!("Tone\",at={token}"), 1)
+            );
+        }
+    }
+
+    #[test]
+    fn mismatched_or_unrepresentable_alternate_never_enters_review_and_parking_clears_both() {
+        let (_dir, path, mut t) = timeline(BODY, Lane::Dialogue);
+        t.arm(None).unwrap();
+        for i in 0..4 {
+            let mut pair = distinct(&t, 0.553, 0.811);
+            let CueReview::Diverged { voice, .. } = &mut pair else {
+                panic!()
+            };
+            match i {
+                0 => voice.epoch = "second".into(),
+                1 => voice.offset = 3.1,
+                2 => voice.marker = Some(0.523),
+                _ => voice.time = 0.9,
+            }
+            assert!(t.compare_review(pair).is_err());
+            assert!(timing(&mut t).review.is_none());
+            assert!(timing(&mut t).pair.is_none());
+        }
+        t.compare_review(distinct(&t, 0.553, 0.811)).unwrap();
+        timing(&mut t).choose_side(Side::Line).unwrap();
+        t.park_cue_review();
+        assert!(timing(&mut t).pair.is_none());
+        assert!(timing(&mut t).review.is_none());
+        assert!(timing(&mut t).choose_side(Side::Voice).is_err());
+        assert!(timing(&mut t).undo.is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), BODY);
     }
 
     #[test]

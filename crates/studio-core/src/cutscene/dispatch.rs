@@ -12,7 +12,7 @@ use std::{
 
 mod camera_values;
 mod cue_values;
-pub use cue_values::{CueSource, CueValues};
+pub use cue_values::{CueReview, CueSource, CueValues};
 pub use camera_values::{CameraCurveRead, CameraValues};
 
 const STALE: &str = "The saved cutscene changed. Refresh and review it before continuing.";

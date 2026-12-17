@@ -45,6 +45,7 @@ struct Timing {
     redo: Vec<TimingFrame>,
     review: Option<Arc<cutscene::CueValues>>,
     choices: Option<cue_read::Choices>,
+    pair: Option<cue_read::Pair>,
     revision: Arc<()>,
     read_watch: Option<camera::readback::Watch>,
 }
@@ -78,6 +79,7 @@ enum Act {
     Camera,
     ReadUnity(bool),
     CuePart(cue_read::Part),
+    CueSide(cue_read::Side),
     Align(Option<bool>),
     CameraChannel(Option<usize>),
     CameraKeys(camera::readback::KeyPick),
@@ -144,6 +146,7 @@ impl Transport {
             frame: TimingFrame::default(),
             review: None,
             choices: None,
+            pair: None,
             revision: Arc::new(()),
             read_watch: None,
             length: false,
@@ -275,6 +278,7 @@ impl Transport {
         d.revision = Arc::new(());
         d.review = None;
         d.choices = None;
+        d.pair = None;
         self.notice = None;
         Ok(())
     }
@@ -568,6 +572,7 @@ impl StudioApp {
             Act::Camera => t.arm_camera(editor),
             Act::ReadUnity(_)
             | Act::CuePart(_)
+            | Act::CueSide(_)
             | Act::CameraChannel(_)
             | Act::CameraKeys(_)
             | Act::CameraInspect(_) => return,
