@@ -866,12 +866,13 @@ impl StudioApp {
             }))
     }
 
-    fn dag_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn dag_view(&self, view: Option<&studio::tasks::View>, cx: &mut Context<Self>) -> impl IntoElement {
         const W: f32 = 168.0;
         const H: f32 = 46.0;
         const GX: f32 = 56.0;
         const GY: f32 = 12.0;
-        let nodes = self.model.selected_idea.as_ref().and_then(|i| self.model.ideas.get(i)).map(|v| v.nodes.clone()).unwrap_or_default();
+        let nodes = view.map(studio::tasks::View::nodes).or_else(||
+            self.model.selected_idea.as_ref().and_then(|i| self.model.ideas.get(i)).map(|v| v.nodes.clone())).unwrap_or_default();
         let dag = Dag::from_nodes(nodes.clone()).ok();
         let mut pos = std::collections::BTreeMap::new();
         if let Some(d) = &dag {
@@ -892,7 +893,8 @@ impl StudioApp {
             let Some(to) = pos.get(&n.id).copied() else { continue };
             for d in visible.get(&n.id).unwrap_or(&n.deps) {
                 if let Some(from) = pos.get(d).copied() {
-                    edges.push((from, to, n.status == TaskStatus::Done));
+                    let done = dag.as_ref().and_then(|g|g.get(d)).is_some_and(|p|p.status == TaskStatus::Done);
+                    edges.push((from, to, done));
                 }
             }
         }
@@ -933,7 +935,8 @@ impl StudioApp {
                         let (x, y) = pos.get(&n.id).copied().unwrap_or((0.0, 0.0));
                         let role = n.role;
                         let task = n.id.clone();
-                        div()
+                        let selected = view.is_some_and(|v| v.active(self, &task));
+                        let tile = div()
                             .id(SharedString::from(format!("node-{}", n.id)))
                             .absolute()
                             .left(px(x))
@@ -942,18 +945,13 @@ impl StudioApp {
                             .h(px(H))
                             .p_1()
                             .rounded_md()
-                            .bg(rgb(PANEL2))
+                            .bg(rgb(if selected {tint(ACCENT)} else {PANEL2}))
                             .border_1()
-                            .border_color(rgb(status_color(n.status)))
+                            .border_color(rgb(if selected {ACCENT} else {status_color(n.status)}))
                             .cursor_pointer()
                             .child(div().flex().gap_1().items_center().child(chip(role.badge(), role.color())).child(div().text_xs().text_color(rgb(status_color(n.status))).child(format!("{:?}", n.status))))
-                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.title.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id)=this.model.selected_idea.clone() {
-                                    this.nav.task_detail=Some((id,task.clone()));
-                                }
-                                cx.notify();
-                            }))
+                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.title.clone()));
+                        if let Some(view) = view { view.graph_node(tile, task, cx) } else { tile }
                     })),
             )
     }

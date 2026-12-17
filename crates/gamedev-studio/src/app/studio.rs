@@ -1,5 +1,6 @@
 //! Project controls, request composer and workflow views.
 pub(super) mod patch;
+pub(super) mod tasks;
 pub(super) use patch::PatchPages;
 use super::*;
 use crate::icons::Icon;
@@ -681,12 +682,19 @@ impl StudioApp {
             }
         }
         if !v.nodes.is_empty() {
-            out = out.child(div().flex().flex_wrap().gap_2()
-                .child(button("graph-toggle", if self.nav.show_graph { "Hide dependencies" } else { "Show dependencies" }, ACCENT)
-                    .on_click(cx.listener(|this, _, _, cx| { this.nav.show_graph = !this.nav.show_graph; cx.notify(); })))
-                .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
-            if self.nav.show_graph { out = out.child(self.dag_view(cx)); }
-            if let Some(studio)=self.backend.studio() {
+            let quick = v.quick;
+            if let Some(studio) = self.backend.studio().filter(|s|self.workspace_ui.owns_draft(s)) {
+                let Ok(mut rows) = studio.db.tasks(id) else {
+                    return out.child(hint("The saved task list is unavailable. Reopen the workflow to check it."));
+                };
+                let Some(view) = tasks::View::new(&studio, id, rows.iter().map(|(n,_,_)| n.clone()).collect()) else {
+                    return out.child(hint("The saved task graph is empty or inconsistent. Review the blueprint before proceeding."));
+                };
+                out = out.child(div().flex().flex_wrap().gap_2()
+                    .child(view.graph_toggle(self.nav.show_graph, cx))
+                    .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
+                if self.nav.show_graph { out = out.child(self.dag_view(Some(&view), cx)); }
+                out = out.child(view.inspect_panel(self, &rows, quick, cx));
                 let unresolved=studio.db.meta_prefixed(&format!("effect-v1:{id}:")).map(|records|
                     records.iter().filter(|(_,value)|!serde_json::from_str::<serde_json::Value>(value).is_ok_and(|r|r["state"]=="confirmed")).count());
                 match unresolved {
@@ -695,7 +703,6 @@ impl StudioApp {
                         .child(hint(format!("{count} unconfirmed request(s). Check the provider’s history before requesting more output. Cancelling a workflow may leave a charge.")))),
                     Err(_)=>out=out.child(hint("Provider receipts unavailable. Verify previous requests before retrying.")),
                 }
-                let rows=studio.db.tasks(id).unwrap_or_default();
                 let decisions=studio.db.decisions(id).unwrap_or_default();
                 let schedule=studio_core::dag::Dag::from_nodes(rows.iter().map(|(n,_,_)|n.clone()).collect()).ok().map(|g|studio.simulate_workflow(&g));
                 if let Some(s)=&schedule {
@@ -724,32 +731,32 @@ impl StudioApp {
                     studio_core::resilience::GateStatus::Paused{until_ms,..} if until_ms!=i64::MAX=>Some(until_ms.to_string()),
                     _=>None
                 };
-                let mut rows=rows;
-                rows.sort_by_key(|(n,_,_)|match n.status{TaskStatus::AwaitingReview|TaskStatus::Failed=>0,TaskStatus::Running=>1,TaskStatus::Done|TaskStatus::Cancelled=>3,_=>2});
+                rows.sort_by_key(|(n,_,_)| tasks::priority(n.status));
                 for (n,_,summary) in rows {
-                    let pair=(id.clone(),n.id.clone());
-                    let expanded=self.nav.task_detail.as_ref()==Some(&pair);
+                    let expanded = view.active(self, &n.id);
                     let paused=flags.iter().any(|(k,_)|k==&format!("mags-pause:{id}/{}",n.id));
                     let stopping=draining.iter().any(|(k,_)|k==&format!("mags-drain:{id}/{}",n.id));
-                    let receipt=if n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
+                    let receipt=if expanded && n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
                     let unmet=n.deps.iter().filter(|k|!finished.contains(*k)).cloned().collect::<Vec<_>>();
                     let label=if stopping {"Pausing".to_owned()}else if paused{"Paused".into()}else{match n.status{
                         TaskStatus::Running if quota.is_some() && studio.db.meta_get(&format!("codex-task-wait-v1:{id}:{}",n.id)).ok().flatten()==quota=>"Waiting for Codex · resumes automatically".into(),
-                        TaskStatus::Running=>"Working".into(),TaskStatus::Done if receipt.is_some()=>"Output verified".into(),
+                        TaskStatus::Running=>"Working".into(),TaskStatus::Done=>"Completed".into(),
                         TaskStatus::AwaitingReview=>"Needs you · review".into(),TaskStatus::Failed=>"Needs you · failed".into(),
                         TaskStatus::Pending|TaskStatus::Ready if !unmet.is_empty()=>format!("Waiting for {}",unmet.join(", ")),
                         TaskStatus::Pending|TaskStatus::Ready=>"Queued".into(),_=>format!("{:?}",n.status)
                     }};
-                    let mut row=div().flex().items_center().gap_2().child(div().flex_1().child(
-                        button(SharedString::from(format!("summary-{id}-{}",n.id)),format!("{}  {}  ·  {label}",if expanded {"⌄"}else{"›"},n.title),if expanded{ACCENT}else{MUTED})
-                        .on_click(cx.listener(move|this,_,_,cx|{
-                            this.nav.task_detail=if expanded {None}else{Some(pair.clone())};cx.notify();
-                        }))));
+                    let label = format!("{}  {}  ·  {label}", if expanded {"⌄"} else {"›"}, n.title);
+                    let mut row = div().flex().items_center().gap_2()
+                        .child(div().flex_1().child(view.summary(&n.id, label, expanded, cx)));
                     if paused || matches!(n.status,TaskStatus::Running|TaskStatus::Ready|TaskStatus::Pending) {
                         let (idea,task)=(id.clone(),n.id.clone());
+                        let painted = view.clone();
                         row=row.child(button(SharedString::from(format!("hold-{id}-{}",n.id)),if paused {"Resume task"}else{"Pause task"},ACCENT)
-                            .on_click(cx.listener(move|this,_,_,cx|{
-                                if let Some(s)=this.backend.studio(){this.backend.spawn("task",s.set_paused(idea.clone(),Some(task.clone()),!paused));}
+                            .on_click(cx.listener(move|this,_,w,cx|{
+                                if let Some(s)=painted.can_pause(this,w).filter(|s|
+                                    s.db.manually_paused(&idea, Some(&task)).ok()==Some(paused)) {
+                                    this.backend.spawn("task",s.set_paused(idea.clone(),Some(task.clone()),!paused));
+                                }
                                 cx.notify();
                             })));
                     }
@@ -761,6 +768,8 @@ impl StudioApp {
                         if let Some(lines)=receipt{
                             block=block.child(title("Recorded evidence"));
                             for line in lines {block=block.child(hint(line));}
+                        } else if n.status == TaskStatus::Done {
+                            block = block.child(hint("No readable output receipt. Completion alone does not verify the files."));
                         }
                         if let Some(stats)=&schedule{
                             block=block.child(hint(format!("{} · {} downstream tasks",studio_core::coordination::admission::pool(&n),stats.impacted.get(&n.id).copied().unwrap_or_default())));
@@ -777,6 +786,8 @@ impl StudioApp {
                     }
                     out=out.child(block);
                 }
+            } else if self.nav.show_graph {
+                out = out.child(self.dag_view(None, cx));
             }
         }
         out
