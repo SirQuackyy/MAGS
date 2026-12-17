@@ -842,6 +842,9 @@ impl Cards<'_> {
                 ("property-edit", _) if _action["path"] == "m_Intensity" => {
                     Some("property-intensity")
                 }
+                ("property-revert", _) if _action["path"] == "m_Intensity" => {
+                    Some("property-revert-intensity")
+                }
                 ("property-toggle", _) if _action["path"] == "m_IsTrigger" => {
                     Some("property-is-trigger")
                 }

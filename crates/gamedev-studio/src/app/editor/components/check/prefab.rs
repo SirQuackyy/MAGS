@@ -26,7 +26,7 @@ pub(super) fn marked(root: &Path) -> bool {
         })
 }
 
-fn verify_source(test: &Replay, cx: &mut AsyncApp) -> Result<()> {
+pub(super) fn verify_source(test: &Replay, cx: &mut AsyncApp) -> Result<()> {
     test.observe(cx, |s| {
         let e = &s.editor;
         let selection = &e.state["selection"];

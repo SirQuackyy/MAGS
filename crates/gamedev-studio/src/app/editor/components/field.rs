@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct Draft {
-    command: Value,
+    pub(super) command: Value,
     pub(super) ticket: Option<Arc<()>>,
     pub(super) input: Entity<TextInput>,
     window: gpui::AnyWindowHandle,

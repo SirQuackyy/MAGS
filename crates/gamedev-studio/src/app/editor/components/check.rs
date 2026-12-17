@@ -5,6 +5,7 @@ use super::*;
 mod find;
 mod nested;
 mod prefab;
+mod revert;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WeakEntity,
@@ -22,6 +23,7 @@ fn marked(root: &Path) -> bool {
         && (std::env::var_os("MAGS_COMPONENT_FIND").is_none() || find::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_NESTED").is_none() || nested::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_PREFAB").is_none() || prefab::marked(root))
+        && (std::env::var_os("MAGS_COMPONENT_REVERT").is_none() || revert::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -230,6 +232,8 @@ struct Replay {
     revision: Value,
     tree: Value,
     stamp: Value,
+    // Set only after the one-shot prefab fixture has received its own edit.
+    reviewing_override: bool,
 }
 
 fn trigger(data: &Value) -> Option<&Value> {
@@ -309,7 +313,8 @@ impl Replay {
                 e.panel == Panel::Inspector
                     && e.state["revision"] == self.revision
                     && e.state["treeRevision"] == self.tree
-                    && e.state["dirty"] == false
+                    && e.state["dirty"] == self.reviewing_override
+                    && (!self.reviewing_override || revert::marked(&self.root))
                     && e.components.stamp == self.stamp
                     && e.components.origin == identity(&e.state)
                     && e.components.token.is_some(),
@@ -462,6 +467,18 @@ impl Replay {
             let mut hold_visible = false;
             let clicked = cx.update_window(self.window, |_, w, cx| -> Result<bool> {
                 ensure!(w.is_window_active(), "test window inactive");
+                if std::env::var_os("MAGS_COMPONENT_REVERT").is_some() {
+                    ensure!(
+                        cx.active_window() == Some(self.window)
+                            && w.pending_input().is_none()
+                            && !w.modifiers().modified()
+                            && self
+                                .app
+                                .upgrade()
+                                .is_some_and(|app| app.read(cx).focus.is_focused(w)),
+                        "lost focus before prefab input"
+                    );
+                }
                 let screen = w.viewport_size();
                 let (x, y) = (f32::from(mask.origin.x), f32::from(mask.origin.y));
                 let (width, height) = (f32::from(mask.size.width), f32::from(mask.size.height));
@@ -773,7 +790,11 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         .transpose()?;
     let nested = std::env::var_os("MAGS_COMPONENT_NESTED").is_some();
     let prefab = std::env::var_os("MAGS_COMPONENT_PREFAB").is_some();
-    let source_name = if prefab {
+    let revert = std::env::var_os("MAGS_COMPONENT_REVERT").is_some();
+    let source_name = if revert {
+        ensure!(write && !prefab && !keys && !nested && find.is_none() && revert::marked(&root));
+        "Pier Lantern"
+    } else if prefab {
         ensure!(!write && !keys && !nested && find.is_none() && prefab::marked(&root));
         "Pier Lantern"
     } else if nested {
@@ -817,7 +838,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         if let Some(value) = app.update(cx, |s, _| {
             let e = &mut s.editor;
             let mut rows = e.rows.iter().filter(|r| {
-                r["name"] == source_name && r["scene"] == SCENE && (!prefab || r["id"] == id)
+                r["name"] == source_name
+                    && r["scene"] == SCENE
+                    && (!(prefab || revert) || r["id"] == id)
             });
             let row = rows.next()?;
             if s.backend.studio().is_some()
@@ -839,7 +862,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                     .as_deref()
                     .is_some_and(|target| !find::twins(&e.rows, target))
                 || (nested && !nested::boards(&e.rows, &id))
-                || (prefab && !find::twins(&e.rows, &id))
+                || ((prefab || revert) && !find::twins(&e.rows, &id))
                 || (!nested && rows.next().is_some())
                 || !session.validate().is_ok_and(|h| !h.is_playing)
             {
@@ -896,12 +919,16 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         revision,
         tree,
         stamp,
+        reviewing_override: false,
     };
     test.observe(cx, |_| Ok(()))?;
     cx.update_window(window, |_, w, cx| {
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if revert {
+        return revert::run(&mut test, cx).await;
+    }
     if nested || prefab {
         test.read_focus = Some(ReadFocus::watch(&test, pane.clone(), cx)?);
         if prefab {
