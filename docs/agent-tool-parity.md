@@ -237,6 +237,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | remote runners | `remote_tests` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `runner_ops` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | task detail | `task_evidence` (engine/manifest.rs) | — | human-only | Read-only display of saved input and output receipts. Workers receive a scoped dependency handoff. |
+| Check Git inputs for a selected task | `inspect_task_inputs` (engine/manifest/inspect.rs) | — | human-only | Read-only inspection of the approved plan, recorded input commits, ancestry and upstream deliveries. It neither dispatches work nor grants merge approval. |
 | remote runners | `set_task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `tests_runner` (engine/runners.rs) | — | human-only | remote machines need the user's trust |

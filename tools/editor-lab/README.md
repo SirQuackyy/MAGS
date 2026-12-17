@@ -78,9 +78,10 @@ A frame is matched by surface, sequence and capture timestamp. Capture-to-arriva
 Run the following with the handoff panel CSV extracted in the private evidence folder. The inventory helper starts the compiled MCP server under temporary homes for each of the eight roles. It asks only for tools/list. Compare both files and review any schema change before updating the catalogue. A matching list does not establish permission or executable capability.
 
 ```sh
-python3 tools/editor-lab/inventory.py target/debug/gamedev-studio-mcp "$E/MAGS-Panel-Map.csv" "$E/role-inventory.json" "$E/tool-inputs.tsv"
+python3 tools/editor-lab/inventory.py target/debug/gamedev-studio-mcp "$E/MAGS-Panel-Map.csv" "$E/role-inventory.json" "$E/tool-inputs.tsv" "$E/forms.json"
 cmp "$E/role-inventory.json" docs/editor/role-inventory.json
 cmp "$E/tool-inputs.tsv" crates/gamedev-studio/src/app/editor/tool-inputs.tsv
+cmp "$E/forms.json" crates/gamedev-studio/src/app/editor/tool_inspector/forms.json
 ```
 
 ## Preview a material and check rate changes
