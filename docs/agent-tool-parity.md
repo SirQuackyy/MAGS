@@ -364,6 +364,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
 | Inspect merge repair | `repair_view` (merge_repair.rs) | — | n/a | Local review state for the desktop. |
+| Refresh merge checks for the selected desktop | `companion_merge_project` (companion_reports.rs) | — | n/a | The desktop refreshes bounded diagnostics for its paired devices. A report cannot approve a merge. |
 | Publish merge repair reports to paired devices | `phone_repairs` (merge_repair.rs) | — | n/a | Restricted projections of local review state. |
 | Act on a verified merge repair | `repair_command` (merge_repair.rs) | — | human-only | Requires a current review and an authorized user action or a configured automatic policy. |
 | Queue selected blueprint proposals | `enqueue_proposals` (planning.rs) | — | human-only | The selected set must contain its required proposals. |
