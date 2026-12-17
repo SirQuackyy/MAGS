@@ -157,7 +157,7 @@ struct WorkerToolLibrary:View {
             } else if message==nil {ProgressView("Loading tool directory…")}
             if submitting {ProgressView("Sending to "+studio.workspaceName+"…").padding()}
             if let message {Text(message).font(.callout).padding().textSelection(.enabled)}
-            if submitted {HStack { NavigationLink("Jobs & artifacts"){ Board() }; Spacer(); NavigationLink("Live output"){LiveWorkflows()} }.padding()}
+            if submitted {HStack { NavigationLink("Jobs & artifacts"){ Board() }; Spacer(); NavigationLink("Runs"){RunsHome()} }.padding()}
         }
         .navigationTitle(previous != nil ? "Edit a copy" : initial=="codex" ? "Codex orchestrator" : initial.hasPrefix("model_from_") ? "Asset Forge" : "Tool library")
         .navigationBarTitleDisplayMode(.inline)

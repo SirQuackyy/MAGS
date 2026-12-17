@@ -1223,7 +1223,7 @@ impl SessionHost {
                     .env_clear().envs(crate::worker::companion_env()?)
                     .env("MAGS_CONFIG_DIR",config)
                     .env("MAGS_ELEVEN_V4","1").env("MAGS_COMPOSER_V2","1")
-                    .env("MAGS_DEVLOG_V1","1").env("MAGS_PAUSE_V1","1").env("MAGS_STEP_CONTRACT_V1","1").env("MAGS_HANDOFF_V1","1")
+                    .env("MAGS_DEVLOG_V1","1").env("MAGS_PAUSE_V1","1").env("MAGS_MESSAGE_V1","1").env("MAGS_STEP_CONTRACT_V1","1").env("MAGS_HANDOFF_V1","1")
                     .env("MAGS_DESKTOP_REVIEW_V2","1").env("MAGS_DESKTOP_RUN_V1","1").env("MAGS_DESKTOP_RETRY_V1","1")
                     // Advertise support so late enrollment needs no process
                     // restart. Only the service inspection can opt in.

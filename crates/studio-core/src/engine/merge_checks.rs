@@ -35,6 +35,25 @@ pub(super) struct Check {
     gate: Gate,
     state: Outcome,
     count: usize,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub(super) stages: Vec<Stage>,
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub(super) struct Stage {
+    name:String,
+    state:Outcome,
+    deferred:usize,
+}
+impl Stage {
+    pub(super) fn waiting(name:&str)->Self {
+        Self {name:name.to_owned(),state:Outcome::Blocked,deferred:0}
+    }
+    pub(super) fn finished(run:&super::verification::Run)->Option<Self>{
+        if !matches!(run.stage.as_str(),"Compile"|"EditMode"|"PlayMode") {return None}
+        Some(Self {name:run.stage.clone(),state:if run.deferred>0 {Outcome::Warning}else{Outcome::Passed},
+            deferred:run.deferred.min(1_000_000)})
+    }
 }
 pub(super) fn complete(checks: &[Check]) -> bool {
     [
@@ -61,7 +80,7 @@ impl Check {
             (_, Some(_)) => Outcome::Warning,
             (_, None) => Outcome::Unavailable,
         };
-        Self { gate, state, count }
+        Self { gate, state, count, stages:vec![] }
     }
     pub(super) fn blocked(gate: Gate) -> Self {
         Self::measured(gate, None, 1)
@@ -74,6 +93,7 @@ impl Check {
             gate,
             state: Outcome::Skipped,
             count: 0,
+            stages:vec![],
         }
     }
 }

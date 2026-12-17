@@ -281,7 +281,7 @@ struct NotificationPreferences:View {
                     Toggle("Devices, queues, starts and handoffs",isOn:$alerts.activity)
                     Toggle("Reviews and approvals",isOn:$alerts.reviews)
                     Toggle("Failures",isOn:$alerts.failures)
-                    Toggle("Finished jobs and workflows",isOn:$alerts.completions)
+                    Toggle("Finished jobs and runs",isOn:$alerts.completions)
                     Toggle("Play sound",isOn:$alerts.sound)
                 } header:{Text("Alert me about")} footer:{
                     Text("Touch and hold an alert for options. Actions open the current task for confirmation. Prompts, source files and tool arguments stay off the lock screen. Tap to open MAGS and review before deciding.")
@@ -332,7 +332,7 @@ struct AlertLanding:View {
                     List {DesktopControlSection(reviewsOnly:false);NavigationLink("Recent activity"){ServiceActivity()}}.navigationTitle("Devices")
                 }else if route.kind=="interrupted" {InterruptedTasks(source:route.source)}
                 else if route.kind=="test" { NotificationPreferences() }
-                else if route.kind.hasPrefix("mac") || ["merged","mergeBlocked","returned","requestExpired","toDesktop"].contains(route.kind) {WorkflowBoard()}
+                else if route.kind.hasPrefix("mac") || ["merged","mergeBlocked","returned","requestExpired","toDesktop"].contains(route.kind) {RunsHome()}
                 else if let id=route.job,route.action != "review" {
                     if let job=studio.snapshot.jobs[id],job.belongs(to:route.scope){
                         if route.action=="transfer" && job.mayTransfer {DesktopTransfer(job:job)}
@@ -381,7 +381,7 @@ struct ServiceActivity:View {
                     else if item.kind.hasPrefix("phone") || ["macOnline","macOffline"].contains(item.kind){
                         List {DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices")
                     }else if ["asset","blueprint","tool","merge","review","recovery"].contains(item.kind){ReviewCenter()}
-                    else {WorkflowBoard()}
+                    else {RunsHome()}
                 } label:{
                     VStack(alignment:.leading,spacing:5){
                         Text(names[item.kind] ?? item.kind.capitalized).font(.headline)

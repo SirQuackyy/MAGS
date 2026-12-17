@@ -1,23 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Network
 
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
     @StateObject private var account=AccountCloud()
-    init() {
-        let panel = UIColor(Color.panel)
-        let background = UIColor(Color.ink)
-        let nav = UINavigationBarAppearance()
-        nav.configureWithOpaqueBackground()
-        nav.backgroundColor = background
-        nav.titleTextAttributes = [.foregroundColor:UIColor.white]
-        nav.largeTitleTextAttributes = [.foregroundColor:UIColor.white]
-        UINavigationBar.appearance().standardAppearance = nav
-        UINavigationBar.appearance().scrollEdgeAppearance = nav
-        UICollectionView.appearance().backgroundColor = background
-        UITableView.appearance().backgroundColor = background
-        UITableViewCell.appearance().backgroundColor = panel
-    }
+    @AppStorage(PhoneView.appearance) private var appearance = PhoneAppearance.studio
+    @State private var inspecting=Set<UUID>()
     @ViewBuilder private var entry:some View {
         if let studio=account.workspace,account.owner != nil {
             ActiveWorkspace(studio:studio).id(ObjectIdentifier(studio))
@@ -27,7 +16,8 @@ import UniformTypeIdentifiers
         WindowGroup {
             Group {
                 #if DEBUG && targetEnvironment(simulator)
-                if ProcessInfo.processInfo.arguments.contains("--verify-offline") {
+                if SimulatorStudy.enabled { SimulatorWorkspace() }
+                else if ProcessInfo.processInfo.arguments.contains("--verify-offline") {
                     NavigationStack { LevelLab() }.environmentObject(Studio())
                 } else {
                     entry
@@ -37,7 +27,10 @@ import UniformTypeIdentifiers
                 #endif
             }
             .environmentObject(account).environmentObject(alerts)
-            .preferredColorScheme(.dark).tint(.linkBlue)
+            .environment(\.focusInspector,{id,visible in
+                if visible {inspecting.insert(id)}else{inspecting.remove(id)}
+            })
+            .preferredColorScheme(appearance.style(inspecting:!inspecting.isEmpty)).tint(.linkBlue)
             .background(Color.ink.ignoresSafeArea())
         }
     }
@@ -62,17 +55,38 @@ private struct ActiveWorkspace:View {
                     do {try await Task.sleep(for:.seconds(20))} catch{return}
                 } while !Task.isCancelled
             }
+            .task(id:phase) {
+                guard phase == .active else{return}
+                let monitor=NWPathMonitor()
+                let paths=AsyncStream<NWPath.Status>(bufferingPolicy:.bufferingNewest(2)) { stream in
+                    monitor.pathUpdateHandler={stream.yield($0.status)}
+                    monitor.start(queue:DispatchQueue(label:"studio.mags.connection"))
+                }
+                defer {monitor.cancel()}
+                var lost=false
+                for await status in paths {
+                    guard !Task.isCancelled else{return}
+                    if status != .satisfied {lost=true;continue}
+                    guard lost else{continue}
+                    lost=false
+                    // Refresh presence only. Do not replay a control request.
+                    async let devices:Void=studio.pollDesktops()
+                    try? await account.loadRunners()
+                    await devices
+                }
+            }
             .onAppear { studio.monitor(phase == .active) }
             .onDisappear { studio.monitor(false);studio.suspendDesktops() }
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
     }
 }
 
-private struct WorkspaceTabs:View {
+struct WorkspaceTabs:View {
     @EnvironmentObject var alerts:PhoneAlerts
     @EnvironmentObject private var studio:Studio
     @Environment(\.scenePhase) private var phase
     @StateObject private var editor = EditorSession()
+    @AppStorage(PhoneView.appearance) private var appearance=PhoneAppearance.studio
     @State private var newCount=0
     @State private var alertID=UUID()
     @State private var previous:Int?
@@ -83,22 +97,19 @@ private struct WorkspaceTabs:View {
     }
     var body:some View {
         VStack(spacing:0) {
-            EditorHeader()
             TabView(selection:$editor.tab) {
-                NavigationStack { AgentHome() }.id(editor.agentRoot)
-                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.agent)
-                NavigationStack { WorkflowBoard() }
-                    .toolbar(.hidden,for:.tabBar).tag(EditorTab.workflows)
-                NavigationStack { ReviewCenter() }
+                NavigationStack { VStack(spacing:0) {EditorHeader();ProjectInbox()}.toolbar(.hidden,for:.navigationBar) }
                     .toolbar(.hidden,for:.tabBar).tag(EditorTab.review)
-                NavigationStack { ToolShelf() }
+                NavigationStack { VStack(spacing:0) {EditorHeader();RunsHome()}.toolbar(.hidden,for:.navigationBar) }
+                    .toolbar(.hidden,for:.tabBar).id(editor.runsReset).tag(EditorTab.workflows)
+                NavigationStack { VStack(spacing:0) {EditorHeader();ToolShelf()}.toolbar(.hidden,for:.navigationBar) }
                     .toolbar(.hidden,for:.tabBar).tag(EditorTab.tools)
                 Files().toolbar(.hidden,for:.tabBar).tag(EditorTab.files)
             }
             EditorTabs()
         }
         .background(Color.chrome.ignoresSafeArea())
-        .sheet(item:$editor.sheet) { route in EditorDestination(route:route) }
+        .sheet(item:$editor.sheet) { route in EditorDestination(route:route).preferredColorScheme(appearance.style(inspecting:false)) }
         .sheet(item:$alerts.destination) { route in AlertLanding(route:route) }
         .safeAreaInset(edge:.top,spacing:0) {
             if newCount>0 && summary.phone>0 && editor.tab != .review && phase == .active {
@@ -114,6 +125,16 @@ private struct WorkspaceTabs:View {
                 }.padding(.leading,16).padding(.trailing,4).background(Color.panel)
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear {
+            if SimulatorStudy.enabled {
+                editor.tab = EditorTab(rawValue:ProcessInfo.processInfo.environment["MAGS_CHECK_TAB"] ?? "") ?? .review
+                editor.feed=SimulatorStudy.mac
+                editor.attachment=SimulatorStudy.doc
+                editor.draft=SimulatorStudy.brief
+            }
+        }
+        #endif
         .task(id:alertID) {
             guard newCount>0 else{return}
             do { try await Task.sleep(for:.seconds(7));newCount=0 } catch {}
@@ -154,7 +175,7 @@ private struct WorkspaceTabs:View {
         .environmentObject(editor)
         .environment(\.defaultMinListRowHeight,44)
         .listSectionSpacing(14)
-        .font(.subheadline)
+        .font(.body)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -274,17 +295,12 @@ struct Board:View {
     var body:some View {
         List {
                 HStack {
-                    NavigationLink { LiveWorkflows() } label: { Label("Live output",systemImage:"waveform") }
+                    NavigationLink { RunsHome() } label: { Label("Runs",systemImage:"point.3.connected.trianglepath.dotted") }
                     Spacer()
                     Button { creating=true } label: { Label("Preview",systemImage:"plus") }.buttonStyle(.borderless)
                 }
                 if let failure=s.reviewError { Label(failure,systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                 if let note=s.note { Label(note,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
-                NavigationLink {
-                    WorkflowBoard()
-                } label: {
-                    Label("Workflows and backlog",systemImage:"list.bullet.rectangle")
-                }
                 if !allWorkspaces && (filter==0 || filter==2) && jobSearch.isEmpty { RunningStrip() }
                 Section("Cloud jobs & artifacts") {
                     jobFilters

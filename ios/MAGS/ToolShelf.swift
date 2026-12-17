@@ -15,7 +15,11 @@ struct ToolListing: Decodable {
         ("ideation-generalist","Design","pencil.and.ruler"),("unity-systems","Unity systems","gearshape.2"),
         ("qa-telemetry","QA & tests","checklist")
     ]
-    static func name(_ role:String)->String {disciplines.first{$0.0==role}?.1 ?? role.replacingOccurrences(of:"-",with:" ").capitalized}
+    static func name(_ role:String)->String {
+        if let name=disciplines.first(where:{$0.0==role})?.1 {return name}
+        let caps=["ui","vfx","qa","ux","ai","2d","3d"]
+        return role.replacingOccurrences(of:"-",with:" ").split(separator:" ").map{caps.contains($0.lowercased()) ? $0.uppercased():$0.capitalized}.joined(separator:" ")
+    }
     static func icon(_ role:String)->String {disciplines.first{$0.0==role}?.2 ?? "wrench"}
     var title:String { Self.titles[tool] ?? tool.replacingOccurrences(of:"_",with:" ").capitalized }
 }
@@ -29,7 +33,23 @@ struct ToolShelf:View {
     @State private var query=""
     @State private var role=""
     @State private var browsing=false
-    @State private var readyOnly=false
+    @AppStorage("phone.readyTools") private var readyOnly=false
+    @AppStorage("phone.pinnedTools") private var pins=ToolListing.pinned.joined(separator:"|")
+    @AppStorage(PhoneView.density) private var density=ListDensity.standard
+    @State private var editing=false
+    private var ordered:[String] { pins.split(separator:"|").map(String.init) }
+    private var pinnedRows:[ToolListing] {
+        let map=tools
+        return ordered.compactMap { key in
+            guard let list=map[key] else{return nil}
+            return list.first(where:\.available) ?? (readyOnly ? nil:list.first)
+        }
+    }
+    private func toggle(_ key:String){
+        var next=ordered
+        if next.contains(key) {next.removeAll{$0==key}}else{next.append(key)}
+        pins=next.joined(separator:"|")
+    }
     @State private var message: String?
     private var tools: [String:[ToolListing]] { Dictionary(grouping:rows,by:\.tool) }
     private var results: [ToolListing] {
@@ -47,102 +67,118 @@ struct ToolShelf:View {
         return standard.filter(seen.contains) + seen.subtracting(standard).sorted()
     }
     var body: some View {
-        VStack(spacing:0) {
-            ScrollView {
-                LazyVStack(alignment:.leading,spacing:13) {
-                    HStack {
-                        Text("Tools").font(.title2.bold())
-                        Spacer()
-                        if !tools.isEmpty {Text("\(tools.count) tools").font(.subheadline).foregroundStyle(Color.quiet)}
-                        Button {Task {await load()}} label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
-                            .accessibilityLabel("Refresh available tools")
-                    }
-                    HStack {
-                        Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
-                        TextField("Find a tool or agent…",text:$query).font(.body).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        if !query.isEmpty { Button {query=""} label: {Image(systemName:"xmark.circle.fill").frame(width:44,height:44)}.accessibilityLabel("Clear search") }
-                    }.padding(.horizontal,12).frame(minHeight:44).background(Color.chrome,in:RoundedRectangle(cornerRadius:8))
-                    if let scope=studio.space?.scope {
-                        NavigationLink {
-                            StudioPanelBrowser(scope:scope,rows:directoryScope==scope ? rows:[],directory:directoryScope==scope ? directory:nil)
-                        } label:{
-                            HStack {
-                                Label("Studio panels",systemImage:"square.grid.2x2").font(.headline)
-                                Spacer()
-                                Text(String(StudioPanel.bundled.count)).foregroundStyle(.secondary)
-                                Image(systemName:"chevron.right")
-                            }.frame(minHeight:44)
-                        }
-                    }
-                    if let message { Text(message).foregroundStyle(.orange);Button("Try again"){Task{await load()}} }
-                    if directory==nil && message==nil { ProgressView("Loading tools…") }
-                    if browsing || !query.isEmpty || !role.isEmpty {
-                        HStack {
-                            Menu {
-                                Button("All disciplines"){role=""}
-                                ForEach(roles,id:\.self) { r in Button(ToolListing.name(r)){role=r} }
-                            } label:{Label(role.isEmpty ? "All disciplines" : ToolListing.name(role),systemImage:"line.3.horizontal.decrease")}
-                            Spacer()
-                            Button("Reset"){query="";role="";browsing=false;readyOnly=false}
-                        }.frame(minHeight:40)
-                        Toggle("Ready to run only",isOn:$readyOnly)
-                        let matches=results
-                        Text("\(matches.count) tools").font(.caption).foregroundStyle(Color.quiet)
-                        ForEach(matches,id:\.tool) { row in link(row);Divider() }
-                        if matches.isEmpty { ContentUnavailableView("No matches",systemImage:"magnifyingglass",description:Text("Search by tool, role or description.")) }
-                    } else if !rows.isEmpty {
-                        HStack {
-                            Text("Pinned").font(.headline)
-                            Spacer()
-                            Button("Browse all"){browsing=true}.frame(minHeight:44)
-                        }
-                        VStack(spacing:0) {
-                            ForEach(ToolListing.pinned,id:\.self) { key in
-                                if let list=tools[key],let row=list.first(where:\.available) ?? list.first {
-                                    link(row).padding(.horizontal,12)
-                                    if key != ToolListing.pinned.last { Divider() }
-                                }
-                            }
-                        }.background(Color.panel,in:RoundedRectangle(cornerRadius:10))
-                        Text("Browse by discipline").font(.headline).padding(.top,5)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:143),spacing:9)],spacing:9) {
-                            ForEach(roles,id:\.self) { r in
-                                Button { role=r } label: {
-                                    Label(ToolListing.name(r),systemImage:ToolListing.icon(r))
-                                        .font(.footnote.weight(.medium)).frame(maxWidth:.infinity,alignment:.leading)
-                                }.buttonStyle(EditorButton())
-                            }
-                        }
-                    }
-                    NavigationLink {CloudTools()} label:{ Label("Quick generators",systemImage:"wand.and.stars").frame(minHeight:44) }
-                    NavigationLink {WorkerToolLibrary()} label:{Label("Full directory and setup details",systemImage:"list.bullet").frame(minHeight:44)}
-                }.padding(.horizontal,15).padding(.bottom,15)
-            }.refreshable {await load()}.scrollDismissesKeyboard(.interactively)
-            HStack {
-                NavigationLink { Board() } label:{ Label("Jobs & artifacts",systemImage:"tray.full").frame(minHeight:46) }
-                Spacer()
-                NavigationLink { ProjectLibrary() } label:{ Label("Shared library",systemImage:"books.vertical").frame(minHeight:46) }
-            }.font(.footnote.weight(.medium)).padding(.horizontal,15).background(Color.chrome)
-        }.background(Color.ink).toolbar(.hidden,for:.navigationBar)
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:10) {
+                WorkspaceTitle(title:"Tools") {
+                    Button("Edit"){editing=true}.font(.headline).frame(minWidth:44,minHeight:44)
+                        .accessibilityLabel("Edit pinned tools")
+                }
+                LookupField(label:"Find a tool or role",query:$query)
+                if let message {
+                    Text(message).foregroundStyle(Color.caution)
+                    Button("Try again"){Task{await load()}}.frame(minHeight:44)
+                }
+                if directory==nil && message==nil { ProgressView("Loading tools…") }
+                if browsing || !query.isEmpty || !role.isEmpty {
+                    availability
+                    catalog
+                } else {favorites}
+            }.padding(.horizontal,20).padding(.vertical,10)
+        }.background(Color.ink).refreshable {await load()}.scrollDismissesKeyboard(.interactively)
+            .toolbar(.hidden,for:.navigationBar)
             .task(id:studio.space?.scope){
                 if directoryScope != studio.space?.scope { directory=nil;rows=[];message=nil;role="";directoryScope=nil }
                 if directory==nil {await load()}
             }
+            .sheet(isPresented:$editing){PinEditor(rows:rows,pins:$pins)}
+    }
+    private var availability:some View {
+        Toggle("Ready to run only",isOn:$readyOnly).frame(minHeight:44)
+    }
+    @ViewBuilder private var catalog:some View {
+        HStack {
+            Menu {
+                Button("All roles"){role=""}
+                ForEach(roles,id:\.self){r in Button(ToolListing.name(r)){role=r}}
+            } label:{Label(role.isEmpty ? "All roles":ToolListing.name(role),systemImage:"line.3.horizontal.decrease")}
+            Spacer()
+            Button("Done"){query="";role="";browsing=false}
+        }.frame(minHeight:44)
+        let matches=results
+        Text("\(matches.count) tools").font(.subheadline).foregroundStyle(Color.quiet)
+        ForEach(matches,id:\.tool){row in
+            HStack(spacing:0) {
+                link(row)
+                Button {toggle(row.tool)} label:{
+                    Image(systemName:ordered.contains(row.tool) ? "pin.fill":"pin").frame(width:44,height:44)
+                }.accessibilityLabel((ordered.contains(row.tool) ? "Unpin ":"Pin ")+row.title)
+            }
+            Divider()
+        }
+        if matches.isEmpty && directory != nil {
+            ContentUnavailableView("No matching tools",systemImage:"magnifyingglass",description:Text(readyOnly ? "Try turning off Ready to run only.":"Search by tool, role or description."))
+        }
+        NavigationLink {WorkerToolLibrary()} label:{browseRow("Directory & setup","list.bullet")}
+    }
+    @ViewBuilder private var favorites:some View {
+        if directory != nil {
+            Text("Pinned").font(.title2.bold()).padding(.top,12)
+            if pinnedRows.isEmpty {
+                Text(readyOnly && !ordered.isEmpty ? "No pinned tools are ready.":"Tap Edit to pin your most used tools.")
+                    .foregroundStyle(Color.quiet)
+            }
+            VStack(spacing:0) {
+                ForEach(pinnedRows,id:\.tool){ row in
+                    link(row)
+                    if row.tool != pinnedRows.last?.tool {Divider().padding(.leading,46)}
+                }
+            }
+        }
+        availability
+        HStack {
+            Text("Browse").font(.title2.bold());Spacer()
+            Button("All tools"){browsing=true}.font(.headline).frame(minHeight:44)
+        }.padding(.top,8)
+        VStack(spacing:0) {
+            if let scope=studio.space?.scope {
+                NavigationLink {
+                    StudioPanelBrowser(scope:scope,rows:directoryScope==scope ? rows:[],directory:directoryScope==scope ? directory:nil)
+                } label:{browseRow("Studio panels","square.grid.2x2")}
+                Divider().padding(.leading,46)
+            }
+            NavigationLink {Board()} label:{browseRow("Jobs & artifacts","square.stack.3d.up")}
+            Divider().padding(.leading,46)
+            NavigationLink {ProjectLibrary()} label:{browseRow("Shared library","books.vertical")}
+            Divider().padding(.leading,46)
+            NavigationLink {CloudTools()} label:{browseRow("Quick generators","wand.and.stars")}
+        }.buttonStyle(.plain)
+    }
+    private func browseRow(_ title:String,_ symbol:String)->some View {
+        HStack(spacing:14) {
+            Image(systemName:symbol).font(.title3).frame(width:32)
+            Text(title).font(.body.weight(.medium))
+            Spacer()
+            Image(systemName:"chevron.right").font(.footnote).foregroundStyle(Color.quiet)
+        }.frame(minHeight:44+density.spacing).contentShape(Rectangle())
     }
     private func link(_ row:ToolListing) -> some View {
         NavigationLink {
             WorkerToolLibrary(initial:row.tool,preferredRole:row.role,seed:directory)
         } label:{
-            HStack(spacing:12) {
-                Image(systemName:ToolListing.icon(row.role)).foregroundStyle(Color.linkBlue).frame(width:22)
+            HStack(spacing:14) {
+                Image(systemName:ToolListing.icon(row.role)).font(.title2).foregroundStyle(Color.linkBlue).frame(width:32)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(row.title).font(.subheadline.weight(.semibold))
-                    Text(ToolListing.name(row.role)+(row.available ? "" : " · Setup needed")).font(.caption).foregroundStyle(row.available ? Color.quiet:.orange)
+                    Text(row.title).font(.headline)
+                    Text(ToolListing.name(row.role)+(row.available ? "" : " · Setup needed")).font(.subheadline).foregroundStyle(row.available ? Color.quiet:.caution)
                 }
                 Spacer()
                 Image(systemName:"chevron.right").foregroundStyle(Color.quiet).font(.caption)
-            }.frame(minHeight:58).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            }.padding(.vertical,density.spacing).frame(minHeight:52).contentShape(Rectangle())
+        }.buttonStyle(.plain).contextMenu{
+            Button {toggle(row.tool)} label:{
+                Label(ordered.contains(row.tool) ? "Unpin":"Pin",systemImage:ordered.contains(row.tool) ? "pin.slash":"pin")
+            }
+        }
     }
     private func load() async {
         guard let scope=studio.space?.scope else {return}
@@ -255,9 +291,9 @@ private struct StudioPanelDetail:View {
             Label("Preview project files",systemImage:"doc.text.magnifyingglass")
         }
         switch current.id {
-        case "workflows","blueprint","devlog":NavigationLink("Open workflows"){WorkflowBoard()}
-        case "backlog","pitches":NavigationLink("Open backlog"){WorkflowBoard(initial:.backlog)}
-        case "activity":NavigationLink("Inspect live workflows"){LiveWorkflows()}
+        case "workflows","blueprint","devlog":NavigationLink("Open Runs"){RunsHome()}
+        case "backlog","pitches":NavigationLink("Open backlog"){BacklogView()}
+        case "activity":NavigationLink("View runs"){RunsHome()}
         case "review","agent-review":NavigationLink("Review and approve"){ReviewCenter()}
         case "devices":NavigationLink("Paired desktops"){List{DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices")}
         case "workspace","checkpoints":NavigationLink("Browse repository"){RepositoryPanel(scope:scope)}
@@ -472,6 +508,42 @@ private struct WorkflowStepsView:View{
             head=studio.space?.head
             profile=studio.profile
             if desktops.count==1 {selected=desktops[0].feed}
+        }
+    }
+}
+
+private struct PinEditor:View {
+    let rows:[ToolListing]
+    @Binding var pins:String
+    @Environment(\.dismiss) private var dismiss
+    @State private var query=""
+    private var keys:[String] {pins.split(separator:"|").map(String.init)}
+    private var names:[String:String] {Dictionary(rows.map{($0.tool,$0.title)},uniquingKeysWith:{a,_ in a})}
+    private func change(_ action:(inout [String])->Void) {
+        var next=keys;action(&next);pins=next.joined(separator:"|")
+    }
+    var body:some View {
+        NavigationStack {
+            List {
+                let titles=names
+                Section("Pinned") {
+                    ForEach(keys,id:\.self){key in
+                        HStack {
+                            Button {change{$0.removeAll{$0==key}}} label:{Image(systemName:"minus.circle.fill").foregroundStyle(.red).frame(width:44,height:44)}
+                                .buttonStyle(.borderless).accessibilityLabel("Unpin "+(titles[key] ?? key))
+                            Text(titles[key] ?? key)
+                        }
+                    }.onMove{from,to in change{$0.move(fromOffsets:from,toOffset:to)}}
+                }
+                Section("Add tools") {
+                    ForEach(titles.keys.filter{!keys.contains($0) && (query.isEmpty || (titles[$0] ?? $0).localizedCaseInsensitiveContains(query))}.sorted{titles[$0]!<titles[$1]!},id:\.self){key in
+                        Button {change{$0.append(key)}} label:{Label(titles[key] ?? key,systemImage:"plus.circle.fill")}
+                    }
+                }
+                Button("Restore default pins"){pins=ToolListing.pinned.joined(separator:"|")}
+            }.environment(\.editMode,.constant(.active)).searchable(text:$query,prompt:"Find a tool to pin")
+                .navigationTitle("Edit pinned tools").navigationBarTitleDisplayMode(.inline)
+                .toolbar {ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
         }
     }
 }

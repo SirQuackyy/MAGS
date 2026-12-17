@@ -3,6 +3,7 @@ import SwiftUI
 struct Detail:View {
     @EnvironmentObject var s:Studio
     let id:String
+    var liveRun:LiveRun? = nil
     @State private var bytes:Data?
     @State private var verified:String?
     @State private var errorText:String?
@@ -21,6 +22,9 @@ struct Detail:View {
             if let j=job {
                 Section {
                     LabeledContent("State",value:j.statusLabel)
+                    if let liveRun,j.belongs(to:s.space?.scope) {
+                        NavigationLink {LiveRunView(initial:liveRun)} label:{Label("Run activity",systemImage:"waveform")}
+                    }
                     LabeledContent("Workspace",value:s.jobWorkspace(j))
                     if let address=j.target {
                         LabeledContent("Role",value:address.discipline)
@@ -61,7 +65,7 @@ struct Detail:View {
                             Label("Edit a copy",systemImage:"square.and.pencil")
                         }
                     } footer: {
-                        Text("Start a new draft using these settings. Check existing files and provider charges before sending another task. Use Review for workflow decisions.")
+                        Text("Start a new draft using these settings. Check existing files and provider charges before sending another task. Open Inbox for pending decisions.")
                     }
                 }
                 Section("Steps"){
@@ -229,7 +233,9 @@ struct Files:View {
     @EnvironmentObject var editor:EditorSession
     @State private var search=""
     @State private var folder=""
-    @State private var grid=true
+    @AppStorage(PhoneView.grid) private var grid=true
+    @AppStorage(PhoneView.previews) private var previews=true
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selected:Entry?
     private var listing:[Entry] {
         (s.space?.visible ?? []).filter { search.isEmpty ? $0.path.hasPrefix(folder) : $0.path.localizedCaseInsensitiveContains(search) }
@@ -249,33 +255,29 @@ struct Files:View {
     var body:some View {
         NavigationStack {
             VStack(spacing:0) {
+                EditorHeader()
                 if let base=s.space {
-                    HStack {
-                        Text("Files").font(.title2.bold())
-                        Spacer()
-                        Button { grid.toggle() } label:{
-                            Image(systemName:grid ? "list.bullet":"square.grid.2x2").frame(width:44,height:44)
+                    WorkspaceTitle(title:"Files"){
+                        Button { grid.toggle();selected=nil } label:{
+                            Image(systemName:grid ? "list.bullet":"square.grid.2x2").font(.title2).frame(width:44,height:44)
                         }.accessibilityLabel(grid ? "List view":"Grid view")
-                        NavigationLink {RepositoryPanel(scope:base.scope)} label: {
-                            Label("Git",systemImage:"arrow.triangle.branch").font(.footnote.weight(.semibold)).frame(minHeight:44)
-                        }
-                    }.padding(.horizontal,15)
+                    }.padding(.horizontal,20).padding(.top,10)
                     HStack(spacing:0) {
                         Button { folder="";search="";selected=nil } label:{
-                            Text("Browse").frame(maxWidth:.infinity,minHeight:44).background(Color.panel)
-                                .overlay(alignment:.bottom){Color.linkBlue.frame(height:2)}
-                        }.buttonStyle(.plain)
+                            Text("Browse").frame(maxWidth:.infinity,minHeight:44)
+                                .overlay(alignment:.bottom){Color.linkBlue.frame(height:3)}
+                        }.buttonStyle(.plain).foregroundStyle(Color.linkBlue)
                         forRepo("Changes","compare",base)
                         forRepo("History","history",base)
-                        forRepo("Pull requests","prs",base)
-                    }.font(.footnote.weight(.medium)).lineLimit(2).minimumScaleFactor(0.85).background(Color.chrome)
+                    }.font(.subheadline.weight(.semibold)).background(Color.chrome)
+                    Divider()
                     browser(base)
                     if let selected {
                         HStack(spacing:8) {
                             Text((selected.path as NSString).lastPathComponent).font(.caption).lineLimit(2).truncationMode(.middle)
                             Spacer()
                             NavigationLink { FileDetail(space:base,entry:selected) } label:{Text("Inspect").frame(minHeight:44)}
-                            Button {editor.compose(file:selected)} label: {Label("Ask Codex",systemImage:"sparkles").padding(.horizontal,10).frame(minHeight:42).background(Color.blueAction,in:RoundedRectangle(cornerRadius:8)).foregroundStyle(.white)}
+                            Button {editor.compose(file:selected)} label: {Label("Add to brief",systemImage:"paperclip").padding(.horizontal,10).frame(minHeight:42).background(Color.blueAction,in:RoundedRectangle(cornerRadius:8)).foregroundStyle(Color.actionText)}
                                 .disabled(editor.sending || !base.manifest.files.contains(selected))
                         }.font(.footnote).padding(.horizontal,13).padding(.vertical,8).background(Color.chrome)
                     }
@@ -296,48 +298,54 @@ struct Files:View {
         let items=listing,entries=direct(items),dirs=folders(items)
         return ScrollView {
             LazyVStack(alignment:.leading,spacing:10) {
-                HStack {
-                    Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
-                    TextField("Find a file or folder…",text:$search).font(.body).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    if !search.isEmpty { Button {search=""} label:{ Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }.accessibilityLabel("Clear search") }
-                }.padding(.horizontal,12).frame(minHeight:44).background(Color.chrome,in:RoundedRectangle(cornerRadius:8))
+                LookupField(label:"Find a file or folder",query:$search)
                 if let receipt=s.noteReceipt { Label(receipt,systemImage:"checkmark.circle").foregroundStyle(Color.signal).font(.footnote) }
                 if let issue=s.noteStorageError { Text(issue).foregroundStyle(.orange) }
                 drafts
-                HStack {
-                    if !folder.isEmpty && search.isEmpty {
-                        Button {folder=(folder.dropLast() as Substring).lastIndex(of:"/").map{String(folder[...$0])} ?? "";selected=nil} label:{
-                            Image(systemName:"chevron.left").frame(width:36,height:44)
-                        }.accessibilityLabel("Parent folder")
-                    }
-                    Text(search.isEmpty ? (folder.isEmpty ? "Checkpoint \(base.head.revision)":folder) : "\(entries.count) matches").font(.footnote.weight(.medium)).lineLimit(2).truncationMode(.head)
-                    Spacer()
-                    NavigationLink { ProjectLibrary() } label:{Text("Library").font(.footnote).frame(minHeight:44)}
+                if search.isEmpty && !folder.isEmpty {
+                    let parts=folder.split(separator:"/").map(String.init)
+                    ScrollView(.horizontal,showsIndicators:false) {
+                        HStack(spacing:9) {
+                            Button {folder="";selected=nil}label:{Image(systemName:"folder").frame(width:44,height:44)}.accessibilityLabel("Project root")
+                            ForEach(parts.indices,id:\.self){i in
+                                Image(systemName:"chevron.right").foregroundStyle(Color.quiet).font(.caption)
+                                Button(parts[i]) {
+                                    folder=parts.prefix(i+1).joined(separator:"/")+"/";selected=nil
+                                }.foregroundStyle(i==parts.count-1 ? Color.primary:.quiet).font(.headline).frame(minHeight:44)
+                            }
+                        }
+                    }.defaultScrollAnchor(.trailing)
                 }
+                Text(search.isEmpty ? "Checkpoint \(base.head.revision)" : "\(entries.count) matches").font(.subheadline).foregroundStyle(Color.quiet)
                 ForEach(dirs,id:\.self) { dir in
                     Button {folder+=dir+"/";selected=nil} label: {
                         HStack {
                             Image(systemName:"folder").foregroundStyle(Color.linkBlue)
-                            Text(dir).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                            Text(dir).font(.body.weight(.medium)).foregroundStyle(.primary)
                             Spacer()
                             Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.quiet)
                         }.frame(minHeight:44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     Divider()
                 }
-                if grid && search.isEmpty {
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:91),spacing:8)],spacing:8) {
+                if grid && search.isEmpty && !typeSize.isAccessibilitySize {
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:135),spacing:12)],alignment:.leading,spacing:16) {
                         ForEach(entries) { entry in
-                            Button { selected=entry } label:{
-                                VStack(spacing:4) {
-                                    ProjectThumbnail(entry:entry,base:base).frame(height:75).clipShape(RoundedRectangle(cornerRadius:5))
-                                    Text((entry.path as NSString).lastPathComponent).font(.caption).lineLimit(2).truncationMode(.middle).frame(height:33)
-                                }.padding(5).background(selected==entry ? Color.blueAction.opacity(0.25):.panel)
-                                .clipShape(RoundedRectangle(cornerRadius:8))
-                                .overlay(RoundedRectangle(cornerRadius:8).stroke(selected==entry ? Color.linkBlue:.edge))
+                            Button { selected=selected==entry ? nil:entry } label:{
+                                VStack(alignment:.leading,spacing:5) {
+                                    if previews {
+                                        ProjectThumbnail(entry:entry,base:base)
+                                            .aspectRatio(1.18,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10))
+                                    }
+                                    Text((entry.path as NSString).lastPathComponent).font(.subheadline.bold()).lineLimit(2).truncationMode(.middle)
+                                    if let size=entry.blob?.size {Text(ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file)).font(.footnote).foregroundStyle(Color.quiet)}
+                                }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                                .contentShape(Rectangle())
+                                .overlay {if selected==entry {RoundedRectangle(cornerRadius:10).stroke(Color.linkBlue,lineWidth:2).padding(-4)}}
                             }.buttonStyle(.plain).accessibilityAddTraits(selected==entry ? .isSelected:[])
+                                .accessibilityHint("Select to inspect or attach this file")
                         }
-                    }
+                    }.padding(.vertical,8)
                 } else {
                     ForEach(entries) { entry in
                         NavigationLink { FileDetail(space:base,entry:entry) } label:{
@@ -352,7 +360,9 @@ struct Files:View {
                     }
                 }
                 if dirs.isEmpty && entries.isEmpty {ContentUnavailableView(search.isEmpty ? "No files here" : "No matching files",systemImage:"folder",description:Text(search.isEmpty ? "Pull down to sync the latest project files." : "Try a filename or part of its path."))}
-                NavigationLink {RepositoryPanel(scope:base.scope)} label:{Label("Repository, branches and commits",systemImage:"arrow.triangle.branch").frame(minHeight:44)}
+                NavigationLink {RepositoryPanel(scope:base.scope)} label:{Label("Repository & branches",systemImage:"arrow.triangle.branch").frame(minHeight:44)}
+                NavigationLink {RepositoryPanel(scope:base.scope,initialView:"prs")} label:{Label("Pull requests",systemImage:"arrow.triangle.pull").frame(minHeight:44)}
+                NavigationLink {ProjectLibrary()} label:{Label("Shared library",systemImage:"books.vertical").frame(minHeight:44)}
             }.padding(.horizontal,15).padding(.vertical,10)
         }.refreshable {await s.sync()}.scrollDismissesKeyboard(.interactively)
             .onChange(of:search){_,_ in selected=nil}
@@ -595,7 +605,7 @@ struct DesktopTransfer:View {
             let current=try await api.workspace(named:studio.workspaceName,previous:base)
             guard studio.space?.scope==base.scope,current.head==base.head,studio.snapshot.jobs[job.id]==job else{throw Issue.stale}
             _=try await api.runOnDesktop(device,in:base,id:ticket,prompt:prompt,source:job)
-            message="Sent to "+device.name+". Watch Workflows for its plan."
+            message="Sent to "+device.name+". Watch Runs for its plan."
             self.prompt=nil
         } catch let conflict as ActionConflict {
             message=studio.conflictMessage(conflict,feed:device.feed,ticket:ticket)

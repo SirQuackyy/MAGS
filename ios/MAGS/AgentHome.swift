@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AgentHome: View {
+    var creating=false
     @EnvironmentObject private var account:AccountCloud
     @EnvironmentObject private var studio: Studio
     @EnvironmentObject private var editor: EditorSession
@@ -22,21 +23,29 @@ struct AgentHome: View {
         return cloud.first(where:{$0.value.gate=="awaiting-approval"}) ?? cloud.first
     }
     var body: some View {
+        Group {
+        if creating { newWork } else {
         VStack(spacing:0) {
             EditorStrip(labels:["Chat","Blueprint","Activity","Changes"],index:$editor.agentPage)
             switch editor.agentPage {
             case 1: blueprints
-            case 2: LiveWorkflows()
+            case 2: RunsHome()
             case 3: changes
             default: chat
             }
             if editor.agentPage == 0 { composer }
         }
+        }
+        }
         .background(Color.ink)
-        .toolbar(.hidden,for:.navigationBar)
+        .interactiveDismissDisabled(editor.sending)
         .sheet(isPresented:$picking) { ContextPicker() }
         .sheet(item:$pending) { request in
-            AgentConfirmation(request:request) {
+            AgentConfirmation(request:request,changeTarget:{ mac in
+                editor.feed=mac?.feed
+                if mac != nil {editor.planning=true}
+                prepare()
+            }) {
                 pending=nil
                 editor.sending=true
                 Task { await send(request) }
@@ -71,7 +80,7 @@ struct AgentHome: View {
         .onChange(of:editor.composing) { _,_ in focusIfNeeded() }
     }
     private func focusIfNeeded() {
-        if editor.composing { writing=true;editor.composing=false }
+        if editor.composing { writing=editor.draft.isEmpty;editor.composing=false }
     }
     private var chat: some View {
         ScrollView {
@@ -205,6 +214,65 @@ struct AgentHome: View {
             Button {editor.tab = .review} label:{Label("Review decisions",systemImage:"checkmark.square")}
         }.scrollContentBackground(.hidden)
     }
+    private func startOption(_ plan:Bool,_ title:String,_ explanation:String)->some View {
+        Button {
+            editor.planning=plan
+            if !plan {editor.feed=nil}
+        } label:{
+            HStack(spacing:14) {
+                Image(systemName:editor.planning==plan ? "checkmark.circle.fill":"circle")
+                    .font(.title2).foregroundStyle(editor.planning==plan ? Color.linkBlue:.quiet)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(title).font(.headline)
+                    Text(explanation).font(.subheadline).foregroundStyle(Color.quiet)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }.multilineTextAlignment(.leading).frame(minHeight:58).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(editor.planning==plan ? .isSelected:[])
+    }
+    private var newWork:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:15) {
+                Text("What should change?").font(.largeTitle.bold())
+                TextField("Describe the change you want",text:$editor.draft,axis:.vertical)
+                    .lineLimit(5...12).frame(minHeight:116,alignment:.topLeading).focused($writing)
+                    .font(.title3).padding(13)
+                    .overlay(RoundedRectangle(cornerRadius:12).stroke(Color.edge,lineWidth:1.3))
+                    .accessibilityIdentifier("work.brief")
+                if let entry=editor.attachment {
+                    HStack {
+                        Image(systemName:"doc")
+                        Text((entry.path as NSString).lastPathComponent).fontWeight(.semibold)
+                        Spacer()
+                        Button {editor.attachment=nil} label:{Image(systemName:"xmark.circle.fill").frame(width:44,height:44)}
+                            .foregroundStyle(Color.quiet).accessibilityLabel("Remove "+entry.path)
+                    }.padding(.leading,12).overlay(RoundedRectangle(cornerRadius:10).stroke(Color.edge))
+                }
+                Button {writing=false;picking=true} label:{
+                    Label(editor.attachment==nil ? "Add context":"Change context",systemImage:"paperclip").frame(minHeight:44)
+                }
+                Text("How to start").font(.title2.bold())
+                startOption(true,"Draft a plan","Review steps before work begins.")
+                startOption(false,"Run a cloud task","Can change files immediately.")
+                Divider()
+                HStack {Label("Run on",systemImage:hasMac ? "desktopcomputer":"icloud").font(.headline);Spacer();targetPicker}
+                if hasMac && device?.ready != true {
+                    Text("This Mac is busy or offline. Reconnect or choose Cloud.").foregroundStyle(Color.caution)
+                }
+                if let issue=editor.deliveryError {
+                    Text(issue).foregroundStyle(Color.caution)
+                    if hasMac {Button("Check connections"){editor.sheet = .desktops}}
+                }
+            }.padding(20).disabled(editor.sending)
+        }.scrollDismissesKeyboard(.interactively)
+            .navigationTitle("New work").navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge:.bottom) {
+                Button(action:prepare) {
+                    HStack {Text(editor.sending ? "Sending…":"Review request");Spacer();Image(systemName:"arrow.right")}
+                }.buttonStyle(EditorButton(primary:true)).accessibilityIdentifier("work.review")
+                    .disabled(editor.sending || studio.space==nil || editor.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (hasMac && device?.ready != true))
+                    .padding(.horizontal,20).padding(.vertical,10).background(Color.chrome)
+            }
+    }
     private var composer: some View {
         VStack(alignment:.leading,spacing:6) {
             if let error=editor.deliveryError {Text(error).foregroundStyle(.orange).font(.caption)}
@@ -229,7 +297,7 @@ struct AgentHome: View {
                     .font(.body).focused($writing).frame(minHeight:44)
                 Button {prepare()} label: {
                     if editor.sending {ProgressView().frame(width:44,height:44)}
-                    else { Image(systemName:"arrow.up").font(.headline).foregroundStyle(.white).frame(width:36,height:36)
+                    else { Image(systemName:"arrow.up").font(.headline).foregroundStyle(Color.actionText).frame(width:36,height:36)
                         .background(Color.blueAction,in:RoundedRectangle(cornerRadius:8)).frame(width:44,height:44) }
                 }.accessibilityLabel("Review request")
                     .disabled(studio.space==nil || editor.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (hasMac && device?.ready != true))
@@ -244,14 +312,14 @@ struct AgentHome: View {
     private var targetPicker: some View {
         Menu {
             Button { editor.feed=nil } label: { Label("Cloud worker",systemImage:"icloud") }
-            ForEach(studio.devices) { mac in
+            ForEach(studio.devices.filter(\.online)) { mac in
                 Button {editor.feed=mac.feed;editor.planning=true} label: {
                     Label(mac.name+(mac.ready ? "" : !mac.sourceValid ? " · Unavailable" : mac.connected ? " · Busy":" · Offline"),systemImage:"desktopcomputer")
                 }.disabled(!mac.ready)
             }
-            ForEach(account.onlineRunners.filter{machine in !studio.devices.contains{device in machine.copies.contains{$0.feed==device.feed && $0.live}}}) {machine in
+            ForEach(AccountRunner.pending(account.onlineRunners,devices:studio.devices,project:studio.profile?.projectID ?? "")) {machine in
                 Button {editor.sheet = .desktops} label:{
-                    Label(machine.name+" · "+machine.status(for:studio.profile?.projectID ?? ""),systemImage:"desktopcomputer")
+                    Label(machine.name+(machine.status(for:studio.profile?.projectID ?? "")=="No local copy" ? " · No local copy":" · Waiting for controls"),systemImage:"desktopcomputer")
                 }
             }
             Button("Manage devices") {editor.sheet = .desktops}
@@ -280,8 +348,14 @@ struct AgentHome: View {
         do {
             if let mac=request.mac {
                 try request.check(studio.space,profile:studio.profile,devices:studio.devices)
+                if !mac.supportsPhoneIntake {
+                    do {try studio.remember(request,on:mac)}
+                    catch Issue.conflict {editor.deliveryError="This request already has a ticket. Check its receipt before sending again.";return}
+                    catch {editor.deliveryError="Couldn’t save a local ticket. Nothing was sent.";return}
+                }
                 let receipt=try await studio.sendDesktopBrief(request.prompt,id:request.id,device:mac,in:request.workspace)
                 guard studio.space?.scope==request.workspace.scope,studio.profile==request.profile else {return}
+                studio.reconcileRequests(studio.devices,explicit:(mac.feed,receipt))
                 editor.receipt=receipt;editor.receiptFeed=mac.feed;editor.lastID=nil
             } else {
                 let api=try await studio.client()
@@ -296,6 +370,7 @@ struct AgentHome: View {
             editor.lastPrompt=request.prompt.replacingOccurrences(of:#"(?i)^feature\s*:\s*"#,with:"",options:.regularExpression)
             editor.deliveryError=nil;editor.draft="";editor.attachment=nil
             editor.macTicket=UUID()
+            if creating && editor.sheet == .newWork { editor.sheet = .requests }
             if request.mac != nil {await studio.pollDesktops()}
         } catch let conflict as ActionConflict {
             guard let mac=request.mac,studio.profile==request.profile else{return}
@@ -313,6 +388,9 @@ private struct AgentConfirmation: View {
     @State private var pendingChanges=false
     @State private var conflict:[RunnerConflict]=[]
     private func check() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorStudy.enabled {checking=false;return}
+        #endif
         guard let mac=request.mac else{checking=false;return}
         checking=true
         do {
@@ -345,11 +423,13 @@ private struct AgentConfirmation: View {
                 issue=account.title(problem.project)+" · "+problem.message
             }
         } catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
+          catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
           catch Issue.conflict {issue="A workflow changed on the desktop. Check again before pausing it."}
           catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
     }
 
     let request: AgentRequest
+    let changeTarget:(DesktopDevice?)->Void
     let confirm: () -> Void
     @EnvironmentObject var studio: Studio
     @Environment(\.dismiss) var dismiss
@@ -357,9 +437,30 @@ private struct AgentConfirmation: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    HStack { StudioMark(); Text("Codex").font(.headline);Spacer();StageLabel(title:request.planning ? "Blueprint":"Direct task") }
-                    Label(studio.workspaceName+" · r\(request.workspace.head.revision)",systemImage:"folder")
-                    Label(request.mac?.name ?? "Cloud worker",systemImage:request.mac == nil ? "icloud":"desktopcomputer")
+                    let target=request.mac.map{studio.shortDeviceName($0.feed)} ?? "Cloud"
+                    Text(request.planning ? "Plan on "+target : "Run a cloud task").font(.largeTitle.bold())
+                    Text(studio.projectName+" · Checkpoint \(request.workspace.head.revision)").foregroundStyle(Color.quiet)
+                    Text("Your brief").font(.title2.bold()).padding(.top,6)
+                    Text(request.summary)
+                        .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                    if let file=request.context {
+                        Divider()
+                        NavigationLink {FileDetail(space:request.workspace,entry:file)} label:{
+                            HStack {Label((file.path as NSString).lastPathComponent,systemImage:"doc");Spacer();Image(systemName:"chevron.right")}
+                                .frame(minHeight:44)
+                        }.buttonStyle(.plain)
+                    }
+                    Divider()
+                    Text("Destination").font(.title2.bold())
+                    if request.planning {
+                        ForEach(studio.devices) { mac in
+                            destination(mac,studio.shortDeviceName(mac.feed),mac.ready ? "Ready":mac.online ? "Busy":"Offline")
+                        }
+                    }
+                    destination(nil,"Cloud","")
+                    if let selected=request.mac,!studio.devices.contains(where:{$0.feed==selected.feed && $0.session==selected.session && $0.ready}) {
+                        Label("The selected Mac is unavailable. Edit the request or choose another destination.",systemImage:"exclamationmark.triangle").foregroundStyle(Color.caution)
+                    }
                     if checking {ProgressView("Checking other projects…")}
                     if let issue {Text(issue).foregroundStyle(.orange);Button("Check again"){Task{await check()}}}
                     if !conflict.isEmpty {
@@ -367,24 +468,39 @@ private struct AgentConfirmation: View {
                             Label("Other projects are active",systemImage:"exclamationmark.triangle").font(.headline)
                             ForEach(conflict) {group in
                                 Text(account.title(group.project)+(group.auto ? " · Auto mode":"")).font(.subheadline.bold())
-                                ForEach(group.runs.indices,id:\.self){n in Text(group.runs[n]["title"] as? String ?? "Running workflow").font(.callout)}
+                                ForEach(group.runs.indices,id:\.self){n in Text(group.runs[n]["title"] as? String ?? "Running task").font(.callout)}
                             }
                             Text("Running together shares this desktop’s resources. You can pause the listed work before starting.").font(.callout)
                             Button(pendingChanges ? "Waiting for this desktop…" : "Pause other work first"){Task{await pauseFirst()}}
                                 .disabled(pendingChanges || checking || issue != nil)
                         }.padding().background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:12))
                     }
-                    Text(request.prompt).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                        .padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:10))
-                    Text(request.planning ? "Codex drafts a plan for your approval before implementation." : "A direct task can edit the shared project and use provider credits immediately.").foregroundStyle(request.planning ? Color.quiet : .orange)
+                    Divider()
+                    Text("Before you send").font(.title2.bold())
+                    Text(request.planning ? "Planning can use credits. You’ll review the plan before implementation starts." : "A direct task can edit the shared project and use provider credits immediately.").foregroundStyle(request.planning ? Color.primary : .caution)
                 }.padding()
             }.background(Color.ink).navigationTitle("Review request").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Cancel"){dismiss()} }
+            .toolbar { ToolbarItem(placement:.cancellationAction) {Button("Edit"){dismiss()}.disabled(pendingChanges)} }
             .safeAreaInset(edge:.bottom) {
-                Button(!conflict.isEmpty ? "Run both projects" : request.planning ? "Start planning":"Queue cloud task",action:confirm).disabled(checking || pendingChanges || issue != nil)
+                Button(!conflict.isEmpty ? "Run both projects" : request.planning ? "Send for planning":"Queue cloud task",action:confirm).disabled(checking || pendingChanges || issue != nil || !validTarget)
                     .buttonStyle(EditorButton(primary:true)).padding().background(Color.chrome)
             }
-        }.task {await check()}.presentationDetents([.large])
+        }.task {await check()}.presentationDetents([.large]).interactiveDismissDisabled(pendingChanges)
+    }
+    private var validTarget:Bool {
+        (try? request.check(studio.space,profile:studio.profile,devices:studio.devices)) != nil
+    }
+    private func destination(_ mac:DesktopDevice?,_ name:String,_ status:String)->some View {
+        let selected=mac?.feed==request.mac?.feed
+        return Button {if !selected {changeTarget(mac)}} label:{
+            HStack(spacing:12) {
+                Image(systemName:selected ? "checkmark.circle.fill":"circle").foregroundStyle(selected ? Color.signal:.quiet)
+                Label(name,systemImage:mac==nil ? "icloud":"desktopcomputer").font(.headline)
+                Spacer()
+                Text(status).foregroundStyle(mac?.ready==true ? Color.signal:.quiet)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(pendingChanges || checking || mac?.ready==false)
+            .accessibilityAddTraits(selected ? .isSelected:[])
     }
 }
 
@@ -447,7 +563,7 @@ private struct PlanCard: View {
                     Text(tasks.count==1 ? "1 task" : "\(tasks.count) tasks · \(tasks.filter{$0.deps.isEmpty}.count) ready to start").font(.footnote).foregroundStyle(Color.quiet)
                 }
                 NavigationLink {WorkflowDetail(flow:flow)} label: {
-                    Label(flow.value.gate=="awaiting-approval" ? "Review blueprint" : flow.value.needsReview ? "Review changes" : "View workflow",systemImage:"square.stack.3d.up")
+                    Label(flow.value.gate=="awaiting-approval" ? "Review blueprint" : flow.value.needsReview ? "Review changes" : "View run",systemImage:"square.stack.3d.up")
                 }.buttonStyle(EditorButton(primary:true))
             }.padding(13)
         }.background(Color.panel).clipShape(RoundedRectangle(cornerRadius:11))

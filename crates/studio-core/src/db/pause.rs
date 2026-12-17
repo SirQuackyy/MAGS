@@ -252,6 +252,32 @@ fn park(c: &Connection, idea: &str, id: &str) -> rusqlite::Result<()> {
 }
 
 impl Db {
+    // Claim exactly once before the external RPC. Ambiguous delivery must never
+    // cause an automatic second steer, even after a process restart.
+    pub(crate) fn claim_message(&self,ticket:&str,idea:&str,task:&str,thread:&str,digest:&str)->Result<bool> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if has(&tx,ticket)? {return Ok(false)}
+        let valid=revision(&tx,idea)?==digest && !held(&tx,idea,task)? &&
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks t JOIN ideas i ON i.id=t.idea_id
+                WHERE t.idea_id=?1 AND t.task_id=?2 AND t.thread_id=?3 AND t.status='running' AND i.gate='approved'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||i.id OR key='mags-cancelled:'||i.id))",
+                params![idea,task,thread],|r|r.get::<_,bool>(0))?;
+        tx.execute("INSERT INTO meta VALUES(?,?)",params![ticket,if valid {"delivering"}else{"stale"}])?;
+        tx.commit()?;
+        Ok(valid)
+    }
+    pub(crate) fn finish_message(&self,ticket:&str,thread:&str,turn:&str,text:&str)->Result<()> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.execute("UPDATE meta SET value='started' WHERE key=? AND value='delivering'",[ticket])?==1 {
+            tx.execute("INSERT INTO thread_events(thread_id,turn_id,item_id,ts_ms,kind,title,body)
+                VALUES(?,?,?,?,'phone-message','You',?)",params![thread,turn,ticket,now_ms(),text])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn manually_paused(&self, idea: &str, task: Option<&str>) -> Result<bool> {
         self.with(|c| has(c, &key(idea, task)))
     }
@@ -993,6 +1019,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn phone_message_is_bound_to_one_running_thread_and_revision() {
+        let (_dir,db,id)=fixture();
+        db.with(|c|c.execute("UPDATE tasks SET status='running',thread_id='thread-A' WHERE idea_id=? AND task_id='t1'",[&id])).unwrap();
+        let digest=db.with(|c|revision(c,&id)).unwrap();
+        for (ticket,task,thread,stamp) in [("a","t0","thread-A",&digest[..]),("b","t1","thread-B",&digest[..]),("c","t1","thread-A","old")] {
+            assert!(!db.claim_message(ticket,&id,task,thread,stamp).unwrap());
+            assert_eq!(db.meta_get(ticket).unwrap().as_deref(),Some("stale"));
+        }
+        assert!(db.claim_message("d",&id,"t1","thread-A",&digest).unwrap());
+        assert!(!db.claim_message("d",&id,"t1","thread-A",&digest).unwrap());
+        db.finish_message("d","thread-A","turn-1","hello").unwrap();
+        db.finish_message("d","thread-A","turn-1","other").unwrap();
+        assert_eq!(db.meta_get("d").unwrap().as_deref(),Some("started"));
+        let texts:String=db.with(|c|c.query_row("SELECT group_concat(body) FROM thread_events WHERE kind='phone-message'",[],|r|r.get(0))).unwrap();
+        assert_eq!(texts,"hello");
+        db.change_pause(&id,None,true,None).unwrap();
+        let held_digest=db.with(|c|revision(c,&id)).unwrap();
+        assert!(!db.claim_message("e",&id,"t1","thread-A",&held_digest).unwrap());
+    }
     #[test]
     fn account_activity_retains_oldest_running_and_exact_pause_digests() {
         let (_dir,db,id)=fixture();

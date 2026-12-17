@@ -84,6 +84,7 @@ pub mod ui_flow;
 /// `studio-job:` backlog items queued by agents (`studio_job` MCP tool).
 mod agent_jobs;
 mod phone_merge;
+mod phone_message;
 mod merge_checks;
 mod merge_repair;
 pub use merge_repair::RepairView;
@@ -147,6 +148,7 @@ pub struct Studio {
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
+    phone_recipients: phone_message::Recipients,
     pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
     approved_repair: Mutex<HashMap<String, RepairView>>,
@@ -280,6 +282,7 @@ impl Studio {
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
+            phone_recipients: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
             approved_repair: Default::default(),
@@ -1833,7 +1836,9 @@ impl Studio {
         let publication=op=="merge";
         if self.db.meta_get(&ticket)?.is_some() { return Ok(()); }
         let result = async {
-            if op.starts_with("repair-") {
+            if op=="message-task" {
+                self.phone_message(&ticket,&idea,&revision,&prompt).await?;
+            } else if op.starts_with("repair-") {
                 self.clone().repair_command(idea,op,revision,prompt,Some(ticket.clone())).await?;
             } else if matches!(op.as_str(),"cancel-workflow"|"delete-workflow") {
                 anyhow::ensure!(prompt.is_empty(),"Unexpected task");
@@ -2433,7 +2438,9 @@ impl Studio {
         let first_turn = Arc::new(Mutex::new(true));
         let snap_wt = checked_out.then(|| wt.clone());
         let snap_thread = s.thread_id.clone();
+        let recipient = self.phone_recipients.bind(idea,task_id,&s);
         let sink: Sink = Arc::new(move |e: AgentEvent| {
+            recipient.observe(&e);
             if let (AgentEvent::TurnStarted { turn_id }, Some(id)) = (&e, cp_id) {
                 let mut f = first_turn.lock();
                 if *f {
@@ -2943,9 +2950,10 @@ impl Studio {
                     }
                 }
                 let mut runs=vec![];
+                let mut stage_report=vec![];
                 if r.conflicts.is_empty() && r.gate_violations.is_empty(){
                     if let Ok(head)=&before_checks{
-                        match self.verify_runs(idea,None,&inputs.base,head).await{
+                        match self.verify_runs_reporting(idea,None,&inputs.base,head,&mut stage_report).await{
                             Ok(raw)=>runs=raw,
                             Err(e)=>{
                                 // Mark this verifier revision so the upgrade recovery
@@ -2969,7 +2977,9 @@ impl Studio {
                 if let Err(e)=&matched {
                     if r.conflicts.is_empty() {r.gate_violations.push(format!("Could not verify revisions: {e:#}"));}
                 }
-                checks.push(if matched.is_ok(){Check::passed(Gate::Revisions)}else{Check::blocked(Gate::Revisions)});
+                let mut revisions=if matched.is_ok(){Check::passed(Gate::Revisions)}else{Check::blocked(Gate::Revisions)};
+                revisions.stages=stage_report;
+                checks.push(revisions);
                 let ok = r.conflicts.is_empty() && r.gate_violations.is_empty() && merge_checks::complete(&checks);
                 let mut msg = format!(
                     "merged {} branch(es) into {}{}{}",

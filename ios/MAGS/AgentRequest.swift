@@ -8,6 +8,7 @@ struct AgentRequest: Identifiable {
     let mac: DesktopDevice?
     let planning: Bool
     let prompt: String
+    let summary: String
     let context: Entry?
 
     init(id: UUID, workspace: Workspace, profile: Profile, mac: DesktopDevice?,
@@ -24,6 +25,7 @@ struct AgentRequest: Identifiable {
         if stripped.contains(WorkflowDraftStep.marker) {
             guard stripped.hasPrefix(WorkflowDraftStep.prefix),mac?.stepContractVersion==1 else{throw Issue.stale}
         }
+        self.summary=stripped
         self.planning = mac != nil || planning || trimmed != stripped
         var result = self.planning && mac == nil ? "feature: "+stripped : stripped
         if let context {

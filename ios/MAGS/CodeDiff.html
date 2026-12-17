@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Code changes</title>
 <style>
-:root{color-scheme:dark;--bg:#11151e;--chrome:#191e29;--line:#303848;--secondary:#a1aec2;--blue:#9fc2ff;--green:#62dfad;--red:#ff919c;--mono:ui-monospace,'SFMono-Regular',Menlo,monospace;--size:13px}
+:root{color-scheme:dark;--bg:#141517;--chrome:#1a1b1e;--line:#3b3c40;--secondary:#c2c4c8;--blue:#ffd047;--green:#62dfad;--red:#ff919c;--mono:ui-monospace,'SFMono-Regular',Menlo,monospace;--size:13px}
 *{box-sizing:border-box;min-width:0}html,body{height:100%;margin:0;background:var(--bg);color:#dde5f4;font:14px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-text-size-adjust:100%}
 body{display:flex;flex-direction:column;overflow:hidden}
 button,input{appearance:none;font:inherit;border:0;background:transparent;color:inherit}
@@ -49,6 +49,12 @@ footer{padding:4px 10px;border-top:1px solid var(--line);border-bottom:0;font-si
 #grid.split .gutter{position:static}.split .gutter b{padding-right:3px}.split .gutter i{width:13px}
 @media(max-width:480px){.split{--size:12px}.segment button{padding:0 10px}.stat{gap:6px;font-size:12px}header{gap:2px;padding-inline:7px}}
 @media(max-width:350px){.segment button{padding:0 6px}.stat{gap:3px;font-size:11px}.icon{width:34px}}
+@media(prefers-color-scheme:light){
+:root{color-scheme:light;--bg:#fff;--chrome:#f4f5f7;--line:#d5d8df;--secondary:#4e5360;--blue:#024cdd;--green:#126d41;--red:#a52535}
+body,#where,#after,.icon{color:#181a20}.gutter,#legend,.segment,.segment button,.hunk,.hunk .context{background:#edf0f5;color:#3b4658;border-color:#d5d8df}
+.add,.add .gutter{background:#def4e4;color:#154124}.del,.del .gutter{background:#ffe1e4;color:#681728}
+.kw,.type,.num,.str,.call,.note{color:#233d86}.add .edit,.del .edit{color:#fff}
+}
 </style>
 </head>
 <body>
@@ -61,7 +67,7 @@ footer{padding:4px 10px;border-top:1px solid var(--line);border-bottom:0;font-si
 <button class="icon" id="settings" aria-label="Display options" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.3"/><circle cx="15" cy="17" r="2.3"/></svg></button>
 </header>
 <div id="search" hidden><input id="needle" type="search" placeholder="Find in changes" aria-label="Search code" autocomplete="off" spellcheck="false" autocapitalize="off"><span class="digits" id="count" aria-live="polite"></span><button class="icon" id="prior" aria-label="Previous result">↑</button><button class="icon" id="next" aria-label="Next result">↓</button><button id="done">Done</button></div>
-<div id="options" hidden><button id="wrap" aria-pressed="true">Wrap lines</button><button id="surround" aria-pressed="true">Context</button><div class="spacer"></div><button id="smaller" aria-label="Smaller text">A−</button><button id="larger" aria-label="Larger text">A+</button></div>
+<div id="options" hidden><button id="wrap" hidden aria-pressed="true">Wrap lines</button><button id="surround" aria-pressed="true">Context</button><div class="spacer"></div><button id="smaller" aria-label="Smaller text">A−</button><button id="larger" aria-label="Larger text">A+</button></div>
 <div id="legend"><span id="before"></span><i>→</i><span id="after">Proposed</span></div>
 <main id="source" aria-label="Read-only code comparison"><div id="status">Preparing preview…</div><div id="grid"></div></main>
 <footer><span id="where" class="digits"></span><div class="spacer"></div><button id="prevH" aria-label="Previous hunk"><svg viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></svg></button><button id="nextH" aria-label="Next hunk"><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg></button></footer>
@@ -232,7 +238,8 @@ window.showPatch=(body,base,name)=>{
 }
 function layout(value){split=value;set('unified',!split);set('split',split);render()}
 $('unified').onclick=()=>layout(false);$('split').onclick=()=>layout(true)
-$('wrap').onclick=()=>{wrap=!wrap;set('wrap',wrap);grid.classList.toggle('free',!wrap);source.scrollLeft=0}
+window.setWrapping=value=>{wrap=!!value;set('wrap',wrap);grid.classList.toggle('free',!wrap);source.scrollLeft=0}
+$('wrap').onclick=()=>window.setWrapping(!wrap)
 $('surround').onclick=()=>{context=!context;set('surround',context);render()}
 $('prevH').onclick=()=>jump(current-1);$('nextH').onclick=()=>jump(current+1)
 $('prior').onclick=()=>selectHit(focused-1);$('next').onclick=()=>selectHit(focused+1)

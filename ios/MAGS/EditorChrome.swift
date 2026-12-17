@@ -2,24 +2,32 @@ import SwiftUI
 import ImageIO
 
 extension Color {
-    static let ink = Color(red: 30/255, green: 33/255, blue: 42/255)
-    static let panel = Color(red: 41/255, green: 45/255, blue: 56/255)
-    static let chrome = Color(red: 24/255, green: 27/255, blue: 35/255)
-    static let edge = Color(red: 56/255, green: 61/255, blue: 74/255)
-    static let blueAction = Color(red: 41/255, green: 99/255, blue: 246/255)
-    static let linkBlue = Color(red: 140/255, green: 181/255, blue: 1)
-    static let signal = Color(red: 77/255, green: 219/255, blue: 150/255)
-    static let quiet = Color(red: 174/255, green: 181/255, blue: 198/255)
+    private static func adaptive(_ light:UInt32,_ dark:UInt32) -> Color {
+        Color(uiColor:UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red:CGFloat((rgb>>16)&255)/255,green:CGFloat((rgb>>8)&255)/255,
+                           blue:CGFloat(rgb&255)/255,alpha:1)
+        })
+    }
+    static let ink = adaptive(0xFFFFFF,0x101113)
+    static let panel = adaptive(0xF0F1F5,0x292A2D)
+    static let chrome = adaptive(0xFFFFFF,0x101113)
+    static let edge = adaptive(0xDBDDE4,0x44464A)
+    static let blueAction = adaptive(0x064CDE,0xFFCA36)
+    static let actionText = adaptive(0xFFFFFF,0x101113)
+    static let linkBlue = adaptive(0x024CDD,0xFFD047)
+    static let signal = adaptive(0x197533,0x73DE83)
+    static let quiet = adaptive(0x565A66,0xBFBFC6)
+    static let caution = adaptive(0xA03C09,0xFFB163)
 }
 
 enum EditorTab: String, CaseIterable, Identifiable {
-    case agent = "Agent", workflows = "Workflows", review = "Review", tools = "Tools", files = "Files"
+    case review = "Inbox", workflows = "Runs", tools = "Tools", files = "Files"
     var id: Self { self }
     var symbol: String {
         switch self {
-        case .agent: return "sparkles"
         case .workflows: return "point.3.connected.trianglepath.dotted"
-        case .review: return "checkmark.square"
+        case .review: return "tray"
         case .tools: return "wrench"
         case .files: return "folder"
         }
@@ -27,12 +35,13 @@ enum EditorTab: String, CaseIterable, Identifiable {
 }
 
 enum EditorSheet: String, Identifiable {
-    case accounts, repository, alerts, projects, backlog, jobs, desktops, library, reports, live
+    case customize, newWork, requests, search, accounts, repository, alerts, projects, backlog, jobs, desktops, library, reports, live
     var id: Self { self }
 }
 
 @MainActor final class EditorSession: ObservableObject {
-    @Published var tab: EditorTab = .agent
+    @Published var tab = EditorTab(rawValue:UserDefaults.standard.string(forKey:PhoneView.start) ?? "") ?? .review
+    @Published var runsReset=UUID()
     @Published var sheet: EditorSheet?
     @Published var branch: String?
     @Published var draft = "" { didSet { if oldValue != draft { edited() } } }
@@ -40,7 +49,6 @@ enum EditorSheet: String, Identifiable {
     @Published var feed: String? { didSet { if oldValue != feed { edited() } } }
     @Published var planning = true { didSet { if oldValue != planning { edited() } } }
     @Published var composing = false
-    @Published var agentRoot = UUID()
     @Published var agentPage = 0
     @Published var sending = false
     @Published var receipt: DesktopDevice.Receipt?
@@ -56,9 +64,9 @@ enum EditorSheet: String, Identifiable {
         guard !sending else { return }
         if let file { attachment = file }
         if let plan { planning = plan }
-        tab = .agent
+        if plan == false { feed = nil }
         agentPage = 0
-        agentRoot = UUID()
+        sheet = .newWork
         composing = true
     }
 }
@@ -74,9 +82,9 @@ struct EditorButton: ButtonStyle {
     var primary = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white).padding(.horizontal,10)
-            .frame(maxWidth:.infinity,minHeight:44)
+        configuration.label.font(.body.weight(.semibold))
+            .foregroundStyle(primary ? Color.actionText : .primary).padding(.horizontal,12).padding(.vertical,6)
+            .frame(maxWidth:.infinity,minHeight:48)
             .background(primary ? Color.blueAction : Color.panel, in:RoundedRectangle(cornerRadius:8))
             .overlay(RoundedRectangle(cornerRadius:8).stroke(primary ? Color.clear : .edge))
             .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
@@ -102,14 +110,13 @@ struct EditorStrip: View {
         HStack(spacing:0) {
             ForEach(labels.indices,id:\.self) { i in
                 Button { index = i } label: {
-                    Text(labels[i]).font(.footnote.weight(index == i ? .semibold : .regular))
+                    Text(labels[i]).font(.subheadline.weight(index == i ? .semibold : .regular))
                         .lineLimit(2).minimumScaleFactor(0.86).multilineTextAlignment(.center)
                         .padding(.horizontal,typeSize.isAccessibilitySize ? 14:2)
-                        .foregroundStyle(index == i ? Color.white : .quiet)
+                        .foregroundStyle(index == i ? Color.primary : .quiet)
                         .frame(maxWidth:.infinity,minHeight:44)
-                        .background(index == i ? Color.panel : .clear)
                         .overlay(alignment:.bottom) {
-                            if index == i { Color.linkBlue.frame(height:2) }
+                            if index == i { Color.linkBlue.frame(height:3) }
                         }
                 }.id(i).buttonStyle(.plain).accessibilityAddTraits(i == index ? .isSelected : [])
             }
@@ -120,52 +127,21 @@ struct EditorStrip: View {
 struct EditorHeader: View {
     @EnvironmentObject var s: Studio
     @EnvironmentObject var editor: EditorSession
-    @EnvironmentObject var alerts: PhoneAlerts
-    private var trouble: Bool { s.note != nil || s.conflictID != nil || s.notes.contains { $0.conflicts(with:s.space) } }
     var body: some View {
-        HStack(spacing:3) {
-            Button { editor.sheet = .projects } label: {
-                HStack(spacing:6) {
-                    StudioMark()
-                    Text(s.projectName).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Image(systemName:"chevron.down").font(.caption2)
-                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-            }.accessibilityLabel("Switch workspace, \(s.projectName)")
-            Button { editor.sheet = .repository } label: {
-                HStack(spacing:5) {
-                    Image(systemName:"arrow.triangle.branch")
-                    if let branch=editor.branch, !branch.hasPrefix("mags/snapshots/"), branch.count<=10 {
-                        Text(branch).lineLimit(1).truncationMode(.middle)
-                    }
-                }.font(.caption.weight(.medium)).padding(.horizontal,9).padding(.vertical,7)
-                    .background(Color.panel,in:RoundedRectangle(cornerRadius:7))
-                    .frame(minWidth:44,maxWidth:70,minHeight:44,alignment:.trailing).contentShape(Rectangle())
-            }.accessibilityLabel("Repository and branches, \(editor.branch ?? "open Git")")
-            Button { editor.sheet = .desktops } label: {
-                Image(systemName:"desktopcomputer").font(.title3).frame(width:44,height:44)
-                    .overlay(alignment:.topTrailing) {
-                        if s.deviceError {dot(.orange)}
-                        else if s.deviceCheck != nil {dot(s.onlineFeeds.isEmpty ? .secondary : .signal)}
-                    }
-            }.accessibilityLabel("Computers, \(s.onlineFeeds.count) connected to this project")
-            Button { editor.sheet = .accounts } label: {
-                Image(systemName:trouble ? "exclamationmark.icloud" : s.syncing ? "arrow.triangle.2.circlepath.icloud" : "icloud")
-                    .font(.title3).frame(width:44,height:44)
-                    .overlay(alignment:.topTrailing) { dot(trouble ? .orange : s.last == nil ? .secondary : .signal) }
-            }.accessibilityLabel(trouble ? "Sync needs attention" : "Workspace and sync")
-            Button { editor.sheet = .alerts } label: {
-                Image(systemName:"bell").font(.title3).frame(width:44,height:44)
-                    .overlay(alignment:.topTrailing) { if s.reviewCount > 0 { dot(.orange) } }
-            }.accessibilityLabel("Notifications, \(s.reviewCount) pending")
-        }.buttonStyle(.plain).padding(.leading,14).padding(.trailing,5).padding(.vertical,4)
-            .background(Color.chrome).overlay(alignment:.bottom) { Divider() }
+        HStack(spacing:6) {
+            ProjectSwitcherLabel()
+            Spacer(minLength:0)
+            Button { editor.sheet = .search } label: {
+                Image(systemName:"magnifyingglass").font(.title2).frame(width:44,height:44)
+            }.accessibilityLabel("Search project")
+            ProjectMenu()
+        }.buttonStyle(.plain).foregroundStyle(.primary)
+            .padding(.leading,20).padding(.trailing,12).padding(.vertical,2)
+            .background(Color.chrome)
             .task(id:s.space?.scope) { await refreshBranch() }
             .onChange(of:editor.sheet) { old, next in
                 if old == .repository && next == nil { Task { await refreshBranch() } }
             }
-    }
-    private func dot(_ color:Color) -> some View {
-        Circle().fill(color).frame(width:8,height:8).padding(6)
     }
     private func refreshBranch() async {
         guard let scope=s.space?.scope else { return }
@@ -177,15 +153,68 @@ struct EditorHeader: View {
     }
 }
 
+struct ProjectSwitcherLabel: View {
+    @EnvironmentObject private var s:Studio
+    @EnvironmentObject private var editor:EditorSession
+    var compact = false
+    var body:some View {
+        Button {editor.sheet = .projects} label:{
+            HStack(spacing:7) {
+                if !compact {
+                    if s.projectName.localizedCaseInsensitiveContains("heartjack") {
+                        Image(systemName:"heart.fill").font(.title2)
+                            .overlay {Image(systemName:"bolt.fill").font(.footnote).blendMode(.destinationOut)}
+                            .compositingGroup()
+                    } else { StudioMark(size:23) }
+                }
+                Text(s.projectName).font(.headline).lineLimit(1).truncationMode(.middle)
+                Image(systemName:"chevron.down").font(.caption.bold())
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("Switch project, \(s.projectName)")
+    }
+}
+
+struct ProjectMenu:View {
+    @EnvironmentObject private var s:Studio
+    @EnvironmentObject private var editor:EditorSession
+    private var trouble:Bool { s.note != nil || s.conflictID != nil || s.notes.contains { $0.conflicts(with:s.space) } }
+    private func option(_ label:String,_ icon:String,_ route:EditorSheet)->some View {
+        Button {editor.sheet=route} label:{Label(label,systemImage:icon)}
+    }
+    var body:some View {
+        Menu {
+            option("Connections","desktopcomputer",.desktops)
+            option(trouble ? "Sync needs attention" : "Account & sync",trouble ? "exclamationmark.icloud":"icloud",.accounts)
+            option("Repository & branches","arrow.triangle.branch",.repository)
+            Divider()
+            option("Requests & replies","bubble.left.and.bubble.right",.requests)
+            option("Backlog","list.bullet",.backlog)
+            option("Jobs & artifacts","square.stack.3d.up",.jobs)
+            option("Project reports","doc.text",.reports)
+            Divider()
+            option("Customize","slider.horizontal.3",.customize)
+            option("Notifications","bell",.alerts)
+        } label:{
+            Image(systemName:"ellipsis.circle").font(.title2).foregroundStyle(.primary).frame(width:44,height:44)
+                .overlay(alignment:.topTrailing) {
+                    if trouble || s.deviceError {Circle().fill(Color.caution).frame(width:9,height:9).padding(5)}
+                }
+        }.accessibilityLabel(trouble ? "Project options, sync needs attention":"Project options")
+    }
+}
+
 struct EditorTabs: View {
     @EnvironmentObject var editor: EditorSession
     @EnvironmentObject var s: Studio
-    var body: some View {
+    @Environment(\.colorScheme) private var scheme
+    var body:some View {
         HStack(spacing:0) {
             ForEach(EditorTab.allCases) { tab in
-                Button { editor.tab = tab } label: {
+                let selected=editor.tab == tab
+                Button { editor.tab = tab } label:{
                     VStack(spacing:4) {
-                        Image(systemName:tab.symbol).font(.system(size:19,weight:.medium)).frame(height:24)
+                        Image(systemName:tab.symbol).symbolVariant(selected ? .fill : .none)
+                            .font(.system(size:21,weight:.medium)).frame(height:24)
                             .overlay(alignment:.topTrailing) {
                                 if tab == .workflows && s.runningTotal > 0 {
                                     Text(s.runningBadge)
@@ -193,22 +222,32 @@ struct EditorTabs: View {
                                         .foregroundStyle(Color.chrome).frame(minWidth:16,minHeight:16)
                                         .padding(.horizontal,1).background(s.confirmedDesktopCount==nil ? Color.orange:Color.signal,in:Capsule()).offset(x:13,y:-5)
                                 }
-                                if tab == .review && s.reviewCount > 0 {
-                                    Text(s.reviewCount > 99 ? "99+" : String(s.reviewCount))
+                                if tab == .review && s.reviewSummary.phone > 0 && !selected {
+                                    Text(s.reviewSummary.phone > 99 ? "99+" : String(s.reviewSummary.phone))
                                         .font(.system(size:10,weight:.bold)).monospacedDigit()
-                                        .foregroundStyle(Color.chrome).frame(minWidth:16,minHeight:16)
-                                        .padding(.horizontal,1).background(.orange,in:Capsule()).offset(x:13,y:-5)
+                                        .foregroundStyle(Color.actionText).frame(minWidth:16,minHeight:16)
+                                        .padding(.horizontal,2).background(Color.blueAction,in:Capsule()).offset(x:13,y:-6)
                                 }
                             }
-                        Text(tab.rawValue).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.78)
-                    }.foregroundStyle(editor.tab == tab ? Color.linkBlue : .quiet)
-                        .frame(maxWidth:.infinity,minHeight:52).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(editor.tab == tab ? .isSelected : [])
-                    .accessibilityValue(tab == .review ? "\(s.reviewCount) pending" : tab == .workflows ? (s.confirmedDesktopCount.map{"\($0) desktop"} ?? "Desktop status pending")+" and \(s.cloudRunning) cloud running" : "")
+                        Text(tab.rawValue).font(.caption.weight(selected ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.82)
+                    }.foregroundStyle(selected ? Color.linkBlue : .quiet)
+                        .frame(maxWidth:.infinity,minHeight:54).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityValue(tab == .review ? "\(s.reviewSummary.phone) decisions ready" : tab == .workflows ? (s.confirmedDesktopCount.map{"\($0) desktop"} ?? "Desktop status pending")+" and \(s.cloudRunning) cloud running" : "")
                     .accessibilityIdentifier("editor.tab."+tab.rawValue)
             }
-        }.padding(.top,5).padding(.bottom,2).background(Color.chrome)
-            .overlay(alignment:.top) { Divider() }
+            Divider().frame(height:32).padding(.horizontal,6)
+            Button { editor.compose() } label:{
+                Image(systemName:"plus").font(.title2.weight(.medium))
+                    .foregroundStyle(scheme == .dark ? Color.primary : Color.white)
+                    .frame(width:40,height:40)
+                    .background(scheme == .dark ? Color.clear : .blueAction,in:Circle())
+                    .overlay { if scheme == .dark { Circle().stroke(Color.primary,lineWidth:1.6) } }
+                    .frame(width:52,height:54).contentShape(Rectangle())
+            }.accessibilityLabel("New work").accessibilityIdentifier("workspace.new").disabled(editor.sending)
+        }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(.leading,4).padding(.trailing,12).padding(.vertical,4)
+            .background(Color.chrome).overlay(alignment:.top){ Divider() }
     }
 }
 
@@ -218,25 +257,30 @@ struct EditorDestination: View {
     @Environment(\.dismiss) var dismiss
     var body: some View {
         if route == .projects { WorkspaceSwitcher() }
+        else if route == .customize { CustomizePhone() }
         else {
             NavigationStack {
                 Group {
                     switch route {
+                    case .newWork: AgentHome(creating:true)
+                    case .requests: AgentHome().navigationTitle("Requests")
+                    case .search: WorkspaceSearch()
+                    case .customize: EmptyView()
                     case .accounts: Account()
                     case .repository:
                         if let space=s.space { RepositoryPanel(scope:space.scope) }
                         else { ContentUnavailableView("Waiting for sync",systemImage:"icloud") }
                     case .alerts: NotificationPreferences()
-                    case .backlog: WorkflowBoard(initial:.backlog)
+                    case .backlog: BacklogView()
                     case .jobs: Board()
-                    case .desktops: List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices")
+                    case .desktops: Connections()
                     case .library: ProjectLibrary()
                     case .reports: ProjectReports()
-                    case .live: LiveWorkflows()
+                    case .live: RunsHome()
                     case .projects: EmptyView()
                     }
                 }.navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Close") { dismiss() } } }
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button(route == .newWork ? "Cancel" : "Close") { dismiss() } } }
             }
         }
     }
@@ -256,20 +300,25 @@ struct StageLabel: View {
 struct ProjectThumbnail: View {
     let entry: Entry
     let base: Workspace
+    var owningScope:String?=nil
     @EnvironmentObject private var studio: Studio
     @State private var thumbnail: UIImage?
+    @AppStorage(PhoneView.previews) private var previews=true
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         GeometryReader { geo in
-            if let thumbnail {
+            if previews && Self.mesh(entry) {
+                MeshThumbnail(entry:entry,base:base,scope:owningScope ?? base.scope)
+            } else if previews,let thumbnail {
                 Image(uiImage:thumbnail).resizable().scaledToFill()
                     .frame(width:geo.size.width,height:geo.size.height).clipped()
             } else {
                 Image(systemName:Self.symbol(entry.path)).font(.title2).foregroundStyle(Color.linkBlue)
-                    .frame(width:geo.size.width,height:geo.size.height).background(Color.chrome)
+                    .frame(width:geo.size.width,height:geo.size.height).background(Color.panel)
             }
-        }.task(id:entry.blob?.h) {
+        }.task(id:(entry.blob?.h ?? "")+String(previews)) {
             thumbnail=nil
-            guard Self.canLoad(entry),studio.space?.scope==base.scope else {return}
+            guard previews,Self.canLoad(entry),studio.space?.scope==(owningScope ?? base.scope) else {return}
             guard let bytes=try? await studio.client().contents(entry,in:base),!Task.isCancelled else {return}
             let preview=await Task.detached(priority:.utility) { () -> CGImage? in
                 guard let src=CGImageSourceCreateWithData(bytes as CFData,nil) else {return nil}
@@ -279,8 +328,11 @@ struct ProjectThumbnail: View {
                     kCGImageSourceThumbnailMaxPixelSize:800
                 ] as CFDictionary)
             }.value
-            if !Task.isCancelled,let preview,studio.space?.scope==base.scope {thumbnail=UIImage(cgImage:preview)}
+            if !Task.isCancelled,let preview,studio.space?.scope==(owningScope ?? base.scope) {thumbnail=UIImage(cgImage:preview)}
         }.accessibilityHidden(true)
+    }
+    static func mesh(_ item:Entry)->Bool {
+        (item.blob?.size ?? Int.max)<=16*1024*1024 && ["fbx","glb","gltf","obj","stl","ply","3ds","3mf","dae"].contains((item.path as NSString).pathExtension.lowercased())
     }
     static func canLoad(_ item:Entry)->Bool {
         (item.blob?.size ?? Int.max) <= 2_097_152 && symbol(item.path)=="photo"

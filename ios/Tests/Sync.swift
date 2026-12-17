@@ -594,6 +594,11 @@ extension Reconnect {
         }
         do { try WorkspaceNote.validate(String(repeating:"é",count:131073));fatalError() } catch Issue.oversized {}
         do { try WorkspaceNote.validate("api_key=fixture");fatalError() } catch Issue.invalid {}
+        let suffix=String(repeating:"a",count:24),checkout="unity-systems-task-"+suffix
+        try WorkspaceNote.validate("Verified (worktrees/"+checkout+"), `"+checkout+".lock`.")
+        for invalid in ["sk-"+suffix,checkout+".suffix",checkout+" sk-"+suffix,checkout+".lock api_key=fixture"] {
+            do {try WorkspaceNote.validate(invalid);fatalError()} catch Issue.invalid {}
+        }
         for i in 0..<8 {
             try cleared.keep(WorkspaceNote(path:"Docs/\(i).md",original:original.digest,text:"",queued:false),replacing:nil)
         }

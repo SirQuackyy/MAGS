@@ -519,8 +519,13 @@ struct WorkspaceNote: Codable, Equatable, Identifiable {
 
     static func validate(_ text:String) throws {
         guard text.utf8.count<=262144 else { throw Issue.oversized }
-        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|sk-[a-z0-9_-]{24,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
+        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
         guard text.range(of:blocked,options:.regularExpression)==nil else { throw Issue.invalid }
+        // Only exempt a complete generated checkout or lock filename from the
+        // overlapping "sk-" check. The note itself is saved byte for byte.
+        let checkout = #"(^|[\\/"'\s`(\[{:;,=])((?:orchestrator|ideation-generalist|unity-systems|3d-modeling|animation-rigging|2d-ui-design|audio-sound|qa-telemetry)-)task-([a-f0-9]{24})(?:\.lock)?(?=\.?($|[\\/"'\s`)\]}:;,!?]))"#
+        let screened=text.replacingOccurrences(of:checkout,with:"$1$2checkout-$3",options:.regularExpression)
+        guard screened.range(of:#"(?i)sk-[a-z0-9_-]{24,}"#,options:.regularExpression)==nil else {throw Issue.invalid}
     }
 
     func conflicts(with space:Workspace?) -> Bool {
@@ -1345,13 +1350,14 @@ struct LiveIndex: Decodable {
 
     // Only matched rows can update a desktop checkpoint. The live board keeps
     // its original history while either half of a new heartbeat is in flight.
-    func currentDesktopRuns(devices:[DesktopDevice])->[LiveRun] {
+    func currentDesktopRuns(devices:[DesktopDevice],candidates:[LiveRun]?=nil)->[LiveRun] {
         guard Set(devices.map(\.feed)).count==devices.count else{return []}
+        let rows=candidates ?? runs
         let peers=Dictionary(uniqueKeysWithValues:devices.map{($0.feed,$0)})
         guard let sources else {
             // Older pages provide no session or installation proof. Retain
             // their historical fallback only for legacy desktop identities.
-            return runs.filter { row in
+            return rows.filter { row in
                 guard let feed=row.origin.feed else{return false}
                 guard let peer=peers[feed] else{return true}
                 return peer.sourceValid && peer.sourceInfo==nil
@@ -1363,7 +1369,7 @@ struct LiveIndex: Decodable {
                   row.matches(peer),row.fresh(at:observed,elapsed:0) else{return nil}
             return row.source
         })
-        return runs.filter{eligible.contains($0.source)}
+        return rows.filter{eligible.contains($0.source)}
     }
 
     func active(devices:[DesktopDevice],elapsed:TimeInterval) -> Int? {
@@ -1792,12 +1798,27 @@ struct MergeCheck:Decodable,Identifiable {
         }
     }
     enum State:String,Decodable {case passed,blocked,warning,unavailable,skipped}
+    struct Stage:Decodable,Identifiable {
+        let name:String
+        let state:State
+        let deferred:Int
+        var id:String {name}
+        var valid:Bool {
+            ["Compile","EditMode","PlayMode"].contains(name) &&
+            ((state == .warning && (1...1_000_000).contains(deferred)) ||
+             ((state == .passed || state == .blocked) && deferred==0))
+        }
+    }
     let gate:Gate
     let state:State
     let count:Int
+    var stages:[Stage]? = nil
     var id:String {gate.rawValue}
     static func valid(_ rows:[Self],ready:Bool)->Bool {
-        guard (1...16).contains(rows.count),Set(rows.map(\.id)).count==rows.count,
+        let stages=rows.flatMap{$0.stages ?? []}
+        guard stages.count<=3,Set(stages.map(\.name)).count==stages.count,
+              stages.allSatisfy({$0.valid && (!ready || $0.state != .blocked)}),
+              (1...16).contains(rows.count),Set(rows.map(\.id)).count==rows.count,
               rows.allSatisfy({ row in
                   switch row.state {
                   case .warning,.blocked:return (1...1_000_000).contains(row.count)
@@ -1838,7 +1859,7 @@ struct MergeSnapshot:Decodable,Identifiable {
         case "hooks":return "This project requires Git hooks. Complete the merge on the owning desktop."
         case "operation":return "Finish the current Git operation on the desktop, then refresh."
         case "size":return "The change set exceeds the mobile review limit or has no changes. Inspect the project diff on the desktop."
-        case "paused":return "Resume the workflow or clear the blocking check to continue."
+        case "paused":return "Resume the run or clear the blocking check to continue."
         default:return "This change includes restricted content or an unsupported Git operation. Review the files on the owning desktop."
         }
     }
@@ -2065,6 +2086,7 @@ struct Pickup:Decodable {
 struct DesktopDevice: Decodable, Identifiable {
     var phoneIntake:String? = nil
     var supportsPhoneIntake:Bool { connected && phoneIntake=="v1" }
+    var messageVersion:Int? = nil
     var pauseVersion:Int? = nil
     var stepContractVersion:Int? = nil
     static let workflowOps=["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"]
@@ -2129,11 +2151,12 @@ struct DesktopDevice: Decodable, Identifiable {
         var valid:Bool {
             UUID(uuidString:id)?.uuidString.lowercased()==id &&
             ["queued","started","stale","failed","expired"].contains(state) &&
-            (op=="start" || RepairOffer.ops.contains(op) || DesktopDecision(rawValue:op) != nil || DesktopDevice.workflowOps.contains(op)) &&
+            (op=="start" || op=="message-task" || RepairOffer.ops.contains(op) || DesktopDecision(rawValue:op) != nil || DesktopDevice.workflowOps.contains(op)) &&
             (created.map { $0>0 && $0<32503680000000 } ?? true)
         }
         var action:String {
             switch op {
+            case "message-task":return "Message agent"
             case "pause-workflow":return "Pause workflow"
             case "resume-workflow":return "Resume workflow"
             case "pause-task":return "Pause task"
@@ -2161,33 +2184,41 @@ struct DesktopDevice: Decodable, Identifiable {
             }
         }
         var message:String {
+            if op=="message-task" {
+                switch state {
+                case "started":return "Delivered to the running task"
+                case "queued":return "Waiting for the Mac to confirm delivery"
+                case "stale":return "This task changed. Open its latest activity before sending."
+                default:return "Delivery wasn’t confirmed. Check activity before trying again."
+                }
+            }
             switch state {
             case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
                 if op=="approve" {return "Desktop approved the plan. Check Workflows for registration and task progress."}
                 if verified == true {return op=="merge" ? "Merged · desktop verified the saved commit." : "\(action) · verified by the desktop."}
-                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the workflow for the result."}
+                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the run for the result."}
                 switch op {
                 case "pause-task","pause-workflow":return "Pause accepted. Active workers are saving their progress."
                 case "resume-task","resume-workflow":return "Resumed. Ready tasks will run as capacity allows."
                 case "cancel-workflow":return "Workflow cancelled. Project files are preserved."
                 case "delete-workflow":return "Workflow removed from history."
                 case "merge":return "Desktop accepted the merge. Awaiting the verified commit."
-                case "asset-accept": return "Desktop imported the asset on the agent’s branch"
-                case "asset-reject": return "Desktop rejected the asset"
-                case "asset-send-back": return "Desktop received the revision request"
-                case "revise": return "Desktop received your feedback and started revising"
-                case "reject": return "Desktop rejected this plan"
-                case "allow-tool": return "Desktop allowed this tool call once"
-                case "decline-tool": return "Desktop declined this tool call"
-                default: return "Desktop started planning"
+                case "asset-accept": return "Mac imported the asset on the agent’s branch"
+                case "asset-reject": return "Mac rejected the asset"
+                case "asset-send-back": return "Mac received the revision request"
+                case "approve": return "Mac started the approved run"
+                case "revise": return "Mac received your feedback and started revising"
+                case "reject": return "Mac rejected this plan"
+                case "allow-tool": return "Mac allowed this tool call once"
+                case "decline-tool": return "Mac declined this tool call"
+                default: return "Mac started planning"
                 }
-            case "failed": return "Couldn’t start. Check Activity on the desktop."
-            case "expired": return "No confirmation received. Check workflows before resending."
+            case "failed": return "Couldn’t start. Check Activity on the Mac."
+            case "expired": return "No confirmation received. Check Runs before resending."
             default:
-                if op=="merge" {return "The branch or checks changed. Refresh and review the latest version."}
-                if RepairOffer.ops.contains(op) {return "The comparison changed. Refresh before choosing again."}
-                if DesktopDevice.workflowOps.contains(op) {return "The workflow changed. Refresh before trying again."}
+                if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
+                if DesktopDevice.workflowOps.contains(op) {return "The run changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
                 return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
@@ -2723,7 +2754,7 @@ struct DecisionIdentity {
     }
     @MainActor func reserve(_ id:UUID,action:DesktopDecision,on device:DesktopDevice)->Bool {
         guard scope.isRef,digest.isDigest,device.feed==feed,device.ready,
-              kind=="merge" ? action == .merge : kind=="plan" && [.approve,.revise,.reject].contains(action),
+              kind=="merge" ? action == .merge : kind=="asset" ? [.importAsset,.reviseAsset,.rejectAsset].contains(action) : kind=="plan" && [.approve,.revise,.reject].contains(action),
               !pending(on:device) else{return false}
         defaults.set(id.uuidString.lowercased()+"/"+action.rawValue,forKey:key)
         return true
@@ -2826,7 +2857,7 @@ struct StudioPanel:Identifiable {
     let id,group,selection,canvas,inspector:String
     let next,tools:[String]
     var title:String {
-        let names=["anim-2d":"2D Animation","ui-flow":"UI Flow","game-ci":"Game CI","enemy-ai":"Enemy AI",
+        let names=["workflows":"Runs","anim-2d":"2D Animation","ui-flow":"UI Flow","game-ci":"Game CI","enemy-ai":"Enemy AI",
                    "forge":"Asset Forge","vfx":"VFX","devlog":"Devlog","review":"Asset Review",
                    "code-health":"Code Health","playtests":"Playtests","store-kit":"StoreKit"]
         return names[id] ?? id.replacingOccurrences(of:"-",with:" ").capitalized
@@ -3235,4 +3266,10 @@ struct DeviceInbox {
         try data.write(to:url,options:.atomic)
         #endif
     }
+}
+
+struct ChangeComment:Decodable,Identifiable {
+    let id:UUID
+    let body:String
+    let created:Int64
 }

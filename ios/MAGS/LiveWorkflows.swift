@@ -397,6 +397,119 @@ struct LiveWorkflowWindow {
     }
 }
 
+// Classify after reconciling the checkpoint and live activity. Filters are
+// exclusive, so a run cannot resurface as its original job in another tab.
+enum RunGroup: String, CaseIterable {
+    case active="Active", review="Review", issues="Issues", history="History"
+    var heading:String {
+        switch self {
+        case .active:return "In progress"
+        case .review:return "Needs review"
+        case .issues:return "Needs attention"
+        case .history:return "Finished"
+        }
+    }
+    static func classify(_ state:String)->Self {
+        let label=state.lowercased().replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
+        switch label {
+        case "merged","done","completed","complete","tasks complete","applied","discarded","cancelled","canceled","rejected","closed","reverted","merge reverted","succeeded","finished":
+            return .history
+        case "paused","pausing","uncertain","interrupted","error","stopped":
+            return .issues
+        case "awaiting approval","ready to merge","review","review assets","awaiting review","awaiting asset review","ready for review","needs approval":
+            return .review
+        default:
+            if label.contains("block") || label.contains("fail") || label=="merge needs review" {return .issues}
+            return .active
+        }
+    }
+}
+
+struct RunEntry:Identifiable {
+    enum Source {
+        case desktop(DesktopProgress, DesktopActivity.Run?)
+        case cloud(WorkspaceWorkflow)
+        case job(Job)
+        case stream(LiveRun)
+    }
+    let id:String
+    let group:RunGroup
+    let source:Source
+    let stream:LiveRun?
+    var title:String {
+        switch source {
+        case .desktop(let item,_):return item.row.title
+        case .cloud(let flow):return flow.value.blueprint.title
+        case .job(let job):return job.title
+        case .stream(let run):return run.title
+        }
+    }
+    var status:String {
+        switch source {
+        case .desktop(let item,let saved):
+            if let saved,item.row.stamp==saved.updated,saved.gate=="planning-failed",item.row.state=="failed" {return "Planning failed"}
+            return Self.readable(item.row.state)
+        case .cloud(let flow):return flow.value.stateLabel
+        case .job(let job):return job.statusLabel
+        case .stream(let run):return Self.readable(run.state)
+        }
+    }
+    private static func readable(_ value:String)->String {
+        let state=value.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
+        if state=="awaiting approval" {return "Plan ready"}
+        if state=="waiting for codex" {return "Waiting for Codex"}
+        return state.prefix(1).uppercased()+state.dropFirst()
+    }
+    func matches(_ query:String,device:String)->Bool {
+        if query.isEmpty {return true}
+        var fields=[title,status,device,id,group.rawValue]
+        switch source {
+        case .desktop(let row,_):fields.append(row.row.state)
+        case .cloud(let flow):fields.append(flow.value.gate)
+        case .job(let job):fields += [job.target?.tool ?? "",job.target?.discipline ?? "",job.target?.role ?? "",job.reason ?? ""]
+        case .stream:break
+        }
+        let text=fields.joined(separator:" ")
+        return query.split(whereSeparator:\.isWhitespace).allSatisfy{text.localizedCaseInsensitiveContains(String($0))}
+    }
+
+    static func entries(desktops:[DesktopActivity],flows:[WorkspaceWorkflow],jobs:[Job],live:[LiveRun])->[Self] {
+        var saved=[String:DesktopActivity.Run]()
+        for device in desktops {
+            for item in device.items {saved["mac-"+device.feed+"/"+item.id]=item}
+        }
+        var rows=DesktopProgress.rows(desktops,live:live).map { item in
+            Self(id:item.id,group:.classify(item.row.state),source:.desktop(item,saved[item.id]),stream:nil)
+        }
+        let streams=Dictionary(live.filter{!$0.source.hasPrefix("mac-")}.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+        var seen=Set<String>()
+        for flow in flows {
+            let id="cloud/"+flow.id
+            guard seen.insert(id).inserted else{continue}
+            let gate=flow.value.gate
+            let group:RunGroup
+            if gate=="failed" || gate=="merge-needs-review" {group = .issues}
+            else if flow.value.needsReview {group = .review}
+            else if flow.removable {group = .history}
+            else {group = .classify(gate)}
+            rows.append(Self(id:id,group:group,source:.cloud(flow),stream:streams[id]))
+        }
+        for job in jobs {
+            let id="cloud/"+job.id
+            guard seen.insert(id).inserted else{continue}
+            let group:RunGroup
+            if let recovery=job.recovery {group=recovery.pending ? .review:.history}
+            else if job.needsAttention {group = .issues}
+            else {group = .classify(job.state)}
+            rows.append(Self(id:id,group:group,source:.job(job),stream:streams[id]))
+        }
+        for run in live where !run.source.hasPrefix("mac-") && seen.insert(run.id).inserted {
+            rows.append(Self(id:run.id,group:.classify(run.state),source:.stream(run),stream:nil))
+        }
+        return rows
+    }
+}
+
 #if !ACTIVITY_REDUCER_TEST
 import SwiftUI
 
@@ -447,7 +560,7 @@ struct RunningStrip:View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if let confirmed,confirmed>runs.count-offline {
-                    NavigationLink("See all \(confirmed) running workflows") { LiveWorkflows() }.font(.caption)
+                    NavigationLink("See all \(confirmed) active runs") { RunsHome(initial:.active) }.font(.caption)
                 }
                 if offline>0 && !delayed {
                     Text("\(offline) last seen running on offline desktops").font(.caption).foregroundStyle(Color.quiet)
@@ -633,7 +746,7 @@ struct LiveRunView:View {
         return timeline.run
     }
     @State private var selected:String?
-    @State private var mode=0
+    @State private var mode=UserDefaults.standard.object(forKey:PhoneView.graph) as? Bool == false ? 1:0
     @State private var note:String?
     var body:some View {
         let graph=preview
@@ -742,6 +855,9 @@ struct LiveRunView:View {
                             if let brief=step.brief,!brief.isEmpty {Text(brief).textSelection(.enabled)}
                             Text("Attempts \(step.attempts) · Retries \(step.retries)").font(.caption)
                             DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:step)
+                            if node.status=="running", studio.workflowSources.visibility(displayedRun) == .current {
+                                TaskMessageComposer(feed:saved.feed,run:saved.workflow,node:node).id(node.id)
+                            }
                         }
                         if let text=node.summary,!text.isEmpty {TaskReport(node:node)}
                         else {Text("No result recorded yet.").foregroundStyle(.secondary)}
@@ -760,11 +876,7 @@ struct LiveRunView:View {
                     }
                 }
                 ForEach(displayed.reversed()){ item in
-                    VStack(alignment:.leading,spacing:4){
-                        Text(item.role+" · "+Date(timeIntervalSince1970:Double(item.stamp)/1000).formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)
-                        Text(item.title).font(.subheadline.bold())
-                        if mode != 1 && !item.text.isEmpty && item.text != item.title { Text(item.text).textSelection(.enabled) }
-                    }
+                    LiveEventRow(item:item,timeline:mode==1){mode=2}
                 }
             }
         }.navigationTitle(displayedRun.title).navigationBarTitleDisplayMode(.inline)
@@ -828,6 +940,7 @@ struct LiveRunView:View {
             }while !Task.isCancelled
         }
     }
+
 }
 
 extension LiveNode {
@@ -900,6 +1013,7 @@ private struct TaskExecutionCheck: View {
 }
 
 struct TaskReport: View {
+    @State private var showLog=UserDefaults.standard.bool(forKey:PhoneView.expanded)
     let node:LiveNode
     var body: some View {
         let text=node.summary ?? ""
@@ -910,12 +1024,12 @@ struct TaskReport: View {
             if prior {
                 Label(node.status=="running" ? "Retry in progress" : "Queued for another attempt",systemImage:"arrow.clockwise")
                     .font(.headline)
-                DisclosureGroup("Previous attempt") { Text(text).textSelection(.enabled) }
+                DisclosureGroup("Previous attempt",isExpanded:$showLog) { Text(text).textSelection(.enabled) }
             } else if node.isJournalConflict && ["failed","blocked"].contains(node.status) {
                 Label("Project notes need review",systemImage:"doc.on.doc").font(.headline)
                 Text("Two branches added or changed notes in the same journal. Both branches are safe. The worker stopped before starting this step.")
                 Text("The desktop checks whether it can keep both sets of notes. If it cannot, review the conflicting entries on that desktop before retrying.").foregroundStyle(.secondary)
-                DisclosureGroup("Full diagnostic") { Text(text).textSelection(.enabled) }
+                DisclosureGroup("Full diagnostic",isExpanded:$showLog) { Text(text).textSelection(.enabled) }
             } else {
                 Text(text).textSelection(.enabled)
             }
@@ -1000,7 +1114,7 @@ struct TaskGraph:View {
                 StageLabel(title:node.recovery == nil ? node.displayStatus : "On hold",tone:node.recovery == nil ? color(node.status):.orange)
                     .lineLimit(1).minimumScaleFactor(0.7)
             }.padding(.horizontal,4).frame(width:width,height:height)
-                .background(active ? Color.blueAction.opacity(0.18):Color.panel,in:RoundedRectangle(cornerRadius:8))
+                .background(active ? Color.blueAction.opacity(0.09):Color.panel,in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).stroke(active ? Color.linkBlue:Color.quiet.opacity(0.5),lineWidth:active ? 2:1))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(node.title+", "+node.role+", "+(node.recovery?.message ?? node.displayStatus))
@@ -1008,12 +1122,12 @@ struct TaskGraph:View {
     }
     var body: some View {
         let layout=WorkflowLayers(nodes)
-        let height:CGFloat=size.isAccessibilitySize ? 128:76
+        let height:CGFloat=size.isAccessibilitySize ? 158:76
         let step=height+32
         let totalHeight=CGFloat(layout.widths.count)*step
         return GeometryReader { geo in
             let count=CGFloat(max(1,layout.widths.max() ?? 1))
-            let available=max(geo.size.width, count*(size.isAccessibilitySize ? 186:101)+10)
+            let available=max(geo.size.width, count*(size.isAccessibilitySize ? 240:142)+10)
             let width=min(208,(available-10)/count-7)
             let points=layout.positions.mapValues { pos in
                 CGPoint(x:(CGFloat(pos.column)+0.5)*available/CGFloat(layout.widths[pos.row]),y:(CGFloat(pos.row)+0.5)*step)
@@ -1047,6 +1161,140 @@ struct TaskGraph:View {
                 }.frame(width:available,height:totalHeight)
             }.background(Color.chrome).clipShape(RoundedRectangle(cornerRadius:8))
         }.frame(height:min(totalHeight,480))
+    }
+}
+
+private struct LiveEventRow:View {
+    let item:LiveMessage
+    let timeline:Bool
+    let showChanges:()->Void
+    @State private var expanded=UserDefaults.standard.bool(forKey:PhoneView.expanded)
+    var body:some View {
+        if item.kind=="phone-message" && !timeline {
+            HStack {
+                Spacer(minLength:30)
+                Text(item.text.isEmpty ? item.title:item.text).textSelection(.enabled).padding(13)
+                    .background(Color.panel,in:RoundedRectangle(cornerRadius:16))
+            }.padding(.vertical,4).accessibilityLabel("You, "+item.text)
+        } else if item.kind=="file-change" {
+            Button(action:showChanges) {
+                HStack {Label(item.title,systemImage:"doc.text");Spacer();Image(systemName:"chevron.right")}
+                    .frame(minHeight:44)
+            }.buttonStyle(.plain)
+        } else {
+            VStack(alignment:.leading,spacing:8){
+                HStack(spacing:10){
+                    Image(systemName:item.kind=="tool-call" ? "wrench":"point.3.connected.trianglepath.dotted")
+                    Text(item.kind=="phone-message" ? "You":ToolListing.name(item.role)).font(.headline)
+                    Text(Date(timeIntervalSince1970:Double(item.stamp)/1000),style:.time).font(.footnote).foregroundStyle(Color.quiet)
+                }
+                if timeline {Text(item.title).font(.callout)}
+                else if ["tool-call","error","state"].contains(item.kind) && !item.text.isEmpty && item.text != item.title {
+                    DisclosureGroup(item.title,isExpanded:$expanded){Text(item.text).font(.callout.monospaced()).textSelection(.enabled)}
+                }else{
+                    Text(item.text.isEmpty ? item.title:item.text).textSelection(.enabled)
+                }
+            }.padding(.vertical,6)
+        }
+    }
+}
+
+struct TaskMessageComposer:View {
+    let feed:String
+    let run:DesktopActivity.Run
+    let node:LiveNode
+    var context:String=""
+    @EnvironmentObject private var studio:Studio
+    @State private var text=""
+    @State private var file:Entry?
+    @State private var picking=false
+    @State private var sending=false
+    @State private var ticket=UUID()
+    @State private var receipt:DesktopDevice.Receipt?
+    @State private var problem:String?
+    @State private var pinnedRevision:String?
+    @State private var pinnedSession:String?
+    @State private var filter=""
+    private var device:DesktopDevice? {studio.devices.first{$0.feed==feed}}
+    private var current:DesktopDevice.Receipt? {receipt.map{device?.confirmed($0) ?? $0}}
+    private var prompt:String {
+        var result=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !context.isEmpty {result+="\n\n"+context}
+        if let file,let hash=file.blob?.h,let path=try? JSONEncoder().encode(file.path) {
+            result+="\n\nReferenced project file "+String(decoding:path,as:UTF8.self)+" (SHA-256 "+hash+"). Inspect only if this revision is available."
+        }
+        return result
+    }
+    private var updated:Bool {
+        pinnedRevision != nil && (pinnedRevision != run.controlRevision || pinnedSession != device?.session)
+    }
+    private var valid:Bool {
+        device?.messageVersion==1 && device?.ready==true && run.controlRevision != nil &&
+        run.gate=="approved" && run.manualPause != true && !updated &&
+        run.tasks.contains{$0.id==node.id && $0.status=="running" && $0.manualPause != true} &&
+        (file==nil || studio.space?.visible.contains(where:{$0==file})==true)
+    }
+    private func changed() {
+        if text.isEmpty && file==nil {
+            pinnedRevision=nil;pinnedSession=nil
+        } else if pinnedRevision==nil {
+            pinnedRevision=run.controlRevision;pinnedSession=device?.session
+        }
+        if current?.state != "queued" && (!text.isEmpty || file != nil) {receipt=nil}
+        ticket=UUID();problem=nil
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:6) {
+            if let problem {Text(problem).foregroundStyle(Color.caution).font(.footnote)}
+            if let current {Text(current.message).font(.footnote).foregroundStyle(current.state=="started" ? Color.signal:.quiet)}
+            if updated {
+                Button("Task changed · Review latest version") {pinnedRevision=run.controlRevision;pinnedSession=device?.session;ticket=UUID()}
+            }
+            if device?.messageVersion != 1 {
+                Label(device?.online==true ? "Update the Mac and relay to message this task.":"Reconnect the owning Mac to message this task.",systemImage:"desktopcomputer").font(.footnote).foregroundStyle(Color.quiet)
+            } else {
+                if let file {
+                    Button {self.file=nil;changed()} label:{Label(file.path,systemImage:"xmark.circle.fill").lineLimit(2)}.frame(minHeight:44)
+                    if studio.space?.visible.contains(file) != true {Text("The attached file changed. Remove it and choose its latest version.").font(.footnote)}
+                }
+                HStack(spacing:6) {
+                    Button {picking=true}label:{Image(systemName:"paperclip").font(.title3).frame(width:44,height:44)}.accessibilityLabel("Reference a project file")
+                    Divider().frame(height:24)
+                    TextField("Message "+ToolListing.name(node.role),text:$text,axis:.vertical).lineLimit(1...5)
+                        .onChange(of:text){_,_ in changed()}
+                    Button {Task{await send()}} label:{
+                        Image(systemName:"arrow.up.circle.fill").font(.system(size:32)).frame(width:44,height:44)
+                    }.accessibilityLabel("Send to "+node.title)
+                        .disabled(!valid || current?.state=="queued" || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.utf8.count>4000)
+                }.padding(.horizontal,4).padding(.vertical,3).overlay(RoundedRectangle(cornerRadius:12).stroke(Color.quiet))
+                if prompt.utf8.count>4000 {Text("Shorten the message and references to 4,000 bytes.").font(.footnote).foregroundStyle(Color.caution)}
+                else if !valid && !updated {Text("Waiting for a current, running task on the Mac.").font(.footnote).foregroundStyle(Color.quiet)}
+            }
+        }.disabled(sending).padding(.horizontal,16).padding(.vertical,8).background(Color.chrome)
+            .sheet(isPresented:$picking){
+                NavigationStack {
+                    List((studio.space?.visible ?? []).filter{filter.isEmpty || $0.path.localizedCaseInsensitiveContains(filter)}){entry in
+                        Button(entry.path){file=entry;changed();picking=false}
+                    }.searchable(text:$filter).navigationTitle("Reference a file")
+                        .toolbar{Button("Cancel"){picking=false}}
+                }
+            }
+    }
+    private func send() async {
+        guard !sending,valid,current?.state != "queued",!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,let device,let base=studio.space else{return}
+        let intended=run,body=prompt,token=ticket
+        sending=true;defer{sending=false}
+        do {
+            let api=try await studio.client()
+            guard studio.space?.scope==base.scope,studio.space?.head==base.head,
+                let latest=studio.devices.first(where:{$0.feed==feed && $0.session==device.session}),
+                studio.verifiedReviews?.desktop.first(where:{$0.feed==feed})?.items.first(where:{$0.id==intended.id})?.controlRevision==intended.controlRevision else {throw Issue.stale}
+            let answer=try await api.messageTask(id:token,text:body,task:node.id,run:intended,device:latest,in:base)
+            receipt=answer
+            if ["queued","started"].contains(answer.state) {text="";file=nil;pinnedRevision=nil;ticket=UUID()}
+            await studio.pollDesktops()
+        } catch Issue.stale {problem="The task or file changed. Refresh before sending."}
+          catch {problem="Delivery unconfirmed. Check Activity or retry this unchanged message to check the same ticket."}
     }
 }
 #endif

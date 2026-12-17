@@ -531,6 +531,16 @@ impl Studio {
         base: &str,
         head: &str,
     ) -> Result<Vec<Run>> {
+        self.verify_runs_reporting(id,task,base,head,&mut Vec::new()).await
+    }
+
+    // Safe summary for the paired phone. Never forward local logs, test names,
+    // absolute paths or diagnostics. Only completed stages can report success.
+    pub(super) async fn verify_runs_reporting(
+        &self, id:&str, task:Option<&str>, base:&str, head:&str,
+        report:&mut Vec<super::merge_checks::Stage>,
+    ) -> Result<Vec<Run>> {
+        report.clear();
         let required = self.required_runs(id, task, base, head)?;
         if required.stages.is_empty() {
             return Ok(vec![]);
@@ -580,6 +590,7 @@ impl Studio {
                         "verification",
                         format!("Rechecked archived Unity evidence for {id} at {head}."),
                     );
+                    report.extend(prior.iter().filter_map(super::merge_checks::Stage::finished));
                     return Ok(prior);
                 }
             }
@@ -604,6 +615,7 @@ impl Studio {
             if !required.stages.contains(key) {
                 continue;
             }
+            report.push(super::merge_checks::Stage::waiting(stage));
             ensure!(
                 !self
                     .shutting_down
@@ -735,6 +747,8 @@ impl Studio {
                 context: compiler_context,
                 xml,
             });
+            report.pop();
+            report.extend(runs.last().and_then(super::merge_checks::Stage::finished));
         }
         if let Some(key) = key {
             self.verify_tool(id, &runs, base, head)?;

@@ -617,7 +617,7 @@ extension Transport {
         var all=[DesktopDevice](),cursor=""
         repeat {
         try Task.checkCancellation()
-        var query=["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1",
+        var query=["op":"devices","afterFeed":cursor,"messageVersion":"v1","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1",
             "repairs":"v1","repairChoices":"v1","handoff":"v1","phone":CompanionIdentity.installation]
         if profile.api==Profile.awsAccount.api {query["phoneIntake"]="v1"}
         let body=try JSONEncoder().encode(query)
@@ -692,6 +692,38 @@ extension Transport {
         let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,
             body:JSONEncoder().encode(brief.statusBody),method:"POST",trace:trace)
         return try PhoneWorkflowBrief.Status.verify(data,brief:brief)
+    }
+
+    func reviewComments(scope:String,feed:String,revision:String,change:String,adding:String?=nil,id:UUID?=nil) async throws -> [ChangeComment] {
+        guard scope.isRef,UUID(uuidString:feed) != nil,revision.isDigest,change.isDigest else {throw Issue.invalid}
+        var payload=["op":id==nil ? "comment-list":adding==nil ? "comment-delete":"comment-add","revision":revision,"change":change]
+        payload["id"]=id?.uuidString.lowercased()
+        if let adding {
+            guard id != nil,!adding.isEmpty,adding.utf8.count<=2000,!adding.contains("\0") else{throw Issue.invalid}
+            payload["body"]=adding
+        }
+        let data=try await request("desktop-requests/"+scope+"/"+feed,body:JSONEncoder().encode(payload),method:"POST")
+        struct Page:Decodable {let comments:[ChangeComment]}
+        let rows=try JSONDecoder().decode(Page.self,from:data).comments
+        guard rows.count<=40,Set(rows.map(\.id)).count==rows.count,
+              rows.allSatisfy({$0.body.utf8.count<=2000 && $0.created>0 && !$0.body.contains("\0")}) else{throw Issue.invalid}
+        return rows
+    }
+
+    func messageTask(id:UUID,text:String,task:String,run:DesktopActivity.Run,device:DesktopDevice,in space:Workspace) async throws -> DesktopDevice.Receipt {
+        let body=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard space.scope.isRef,device.ready,device.messageVersion==1,let session=device.session,
+              UUID(uuidString:session) != nil,UUID(uuidString:device.feed) != nil,
+              run.id.matches("[a-zA-Z0-9_-]{1,128}"),task.matches("[a-zA-Z0-9_-]{1,128}"),
+              run.gate=="approved",run.manualPause != true,let digest=run.controlRevision,digest.isDigest,
+              run.tasks.contains(where:{$0.id==task && $0.status=="running" && $0.manualPause != true}),
+              !body.isEmpty,!body.contains("\0"),body.utf8.count<=4000 else {throw Issue.stale}
+        let payload=["op":"message-task","id":id.uuidString.lowercased(),"session":session,"idea":run.id,
+                     "digest":digest,"task":task,"prompt":body]
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:JSONEncoder().encode(payload),method:"POST")
+        let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
+        guard receipt.valid,receipt.id==payload["id"],receipt.op=="message-task" else {throw Issue.invalid}
+        return receipt
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,

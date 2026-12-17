@@ -26,7 +26,7 @@
 
 <a id="what-is-mags"></a>
 
-## MAGS 0.5.0
+## MAGS 0.6.0
 
 On Mac or iPhone, [sign in and choose a project](docs/aws-accounts.md) to connect your devices through AWS. Projects use your own private GitHub repositories. Cloud Codex, image and material tools use the OpenAI API key you save on your account. Local model settings are independent. Legacy pairing instructions apply to earlier adapters.
 
