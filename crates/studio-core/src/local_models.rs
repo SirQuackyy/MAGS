@@ -586,7 +586,7 @@ pub fn local_route_count(cfg: &crate::config::StudioConfig) -> usize {
 
 // ----------------------------------------------------------------------- usage
 
-const LOCAL_USAGE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS local_usage (
+pub(crate) const LOCAL_USAGE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS local_usage (
     thread_id TEXT PRIMARY KEY, idea_id TEXT, task_id TEXT, role TEXT NOT NULL, model TEXT, updated_ms INTEGER NOT NULL,
     input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0
 )";

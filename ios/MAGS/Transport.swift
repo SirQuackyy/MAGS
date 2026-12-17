@@ -26,10 +26,11 @@ private actor DailyLimit {
     }
 }
 struct Transport {
+    private struct CommandConflict: Decodable { let error: String }
     let profile:Profile
     let token:String
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
-    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false) async throws -> Data {
+    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false) async throws -> Data {
         _ = try profile.checked()
         guard !token.isEmpty, let url=URL(string:profile.api+"/v1/projects/"+profile.projectID+"/"+path) else { throw Issue.invalid }
         var req=URLRequest(url:url, cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:30)
@@ -53,7 +54,17 @@ struct Transport {
             await DailyLimit.shared.record(profile.api)
             throw Issue.dailyLimit
         }
-        if res.statusCode==409 { throw Issue.conflict }
+        if res.statusCode==409 {
+            // The Worker replays an exact command receipt before validating
+            // revisions. Only its explicit stale-job rejection can be parked.
+            // A generic 409 may be a command-ID or checkpoint conflict.
+            if isDecision, data.count<=4096,
+               let problem=try? JSONDecoder().decode(CommandConflict.self,from:data),
+               problem.error=="refresh before changing a stale job" {
+                throw Issue.staleDecision
+            }
+            throw Issue.conflict
+        }
         if [401,403].contains(res.statusCode) { throw Issue.account }
         guard (200..<300).contains(res.statusCode) else { throw Issue.server(res.statusCode) }
         guard data.count<=8388608 else { throw Issue.oversized }
@@ -110,7 +121,8 @@ struct Transport {
             guard let commit=command.commit,command.input==bytes.digest else { throw Issue.invalid }
             try await upload(bytes,to:commit)
         }
-        let data=try await request("commands", body:JSONEncoder().encode(command),method:"POST")
+        let isDecision=command.revision != nil && (command.type=="approve" || command.type=="cancel")
+        let data=try await request("commands",body:JSONEncoder().encode(command),method:"POST",isDecision:isDecision)
         let event=try JSONDecoder().decode(Event.self,from:data)
         guard event.job.id==command.job,event.type==command.type,event.seq>0,event.job.valid else { throw Issue.invalid }
     }

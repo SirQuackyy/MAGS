@@ -15,13 +15,14 @@ extension String {
 }
 
 enum Issue: LocalizedError {
-    case desktopProfile, noCheckpoint, invalid, conflict, lost, account, server(Int), dailyLimit, oversized, stale, busy, full, notesFull, disabledPreview
+    case desktopProfile, noCheckpoint, invalid, conflict, staleDecision, lost, account, server(Int), dailyLimit, oversized, stale, busy, full, notesFull, disabledPreview
     var errorDescription: String? {
         switch self {
         case .desktopProfile: return "This is a desktop profile. Import a phone profile or a shared profile with a mobile client ID."
         case .noCheckpoint: return "No checkpoint yet. Check the name or create a new cloud workspace."
         case .invalid: return "The service configuration or reply failed validation."
         case .conflict: return "Another device changed this version. Your draft is still here. Refresh before trying again."
+        case .staleDecision: return "This decision is out of date. Open the latest result before deciding again."
         case .lost: return "The connection dropped. Saved commands will retry with the same receipt."
         case .account: return "Sign in again to continue syncing."
         case .dailyLimit:
@@ -323,6 +324,24 @@ struct Snapshot: Codable {
     var jobs: [String:Job] = [:]
     var recent: [String] = []
     var outbox: [Draft] = []
+    // Optional so journals saved by older builds still decode. The decision
+    // and its hold are saved atomically with the event cursor.
+    var parkedDecisionIDs: Set<String>? = nil
+
+    func decisionIsParked(_ id: String) -> Bool {
+        parkedDecisionIDs?.contains(id) == true
+    }
+
+    mutating func parkDecision(_ id: String) {
+        var ids = parkedDecisionIDs ?? []
+        ids.insert(id)
+        parkedDecisionIDs = ids
+    }
+
+    mutating func removeRequest(_ id: String) {
+        outbox.removeAll { $0.id == id }
+        parkedDecisionIDs?.remove(id)
+    }
     func applying(_ page:[Event]) throws -> Self {
         guard page.count <= 100 else { throw Issue.invalid }
         var next = self
