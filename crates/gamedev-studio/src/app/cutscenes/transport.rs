@@ -47,6 +47,7 @@ impl Transport {
     pub(super) fn park_trim(&mut self) -> Option<Self> {
         self.draft.as_ref()?;
         self.park_camera_review();
+        self.park_cue_review();
         self.mix = mix::Monitor::default();
         self.waves = waves::Waves::default();
         self.activation = None;

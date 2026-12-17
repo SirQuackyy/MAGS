@@ -12,11 +12,11 @@ const CHECKING: &str = "Checking the saved Unity camera…";
 const INTERRUPTED: &str = "Camera check interrupted. Review the source and retry.";
 const CHANGED: &str = "Unity changed. Choose Back, then Read Unity XYZ to compare again.";
 const CHANGED_AT_SAVE: &str = "Unity changed. Your draft was kept. Undo the import to read again.";
-const UNAVAILABLE: &str = "Cannot read the camera. Check the open project and the saved Timeline.";
+const UNAVAILABLE: &str = "Cannot read this track. Check the open project and the saved Timeline.";
 
 // Activation belongs to a single camera editor and window. A parked draft's
 // observer can never cancel another project's request on the same StudioApp.
-pub(super) struct Watch {
+pub(in crate::app::cutscenes::transport::trim) struct Watch {
     window: gpui::AnyWindowHandle,
     interrupted: Rc<Cell<bool>>,
     _subscription: gpui::Subscription,
@@ -154,7 +154,7 @@ impl Transport {
             .child(self.target(3))
             .when(enabled, |b| {
                 b.on_click(cx.listener(move |s, _, w, cx| {
-                    s.camera_read_click(&token, Act::ReadUnity(false), w, cx);
+                    s.timeline_read_click(&token, Act::ReadUnity(false), w, cx);
                 }))
             })
             .when(!enabled, |b| b.opacity(0.5).cursor_default())
@@ -219,7 +219,7 @@ impl Transport {
                 }))
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |s, _, w, cx| {
-                        s.camera_read_click(&token, act, w, cx);
+                        s.timeline_read_click(&token, act, w, cx);
                     }))
                 })
                 .when(!enabled, |b| b.opacity(0.45).cursor_default()),
@@ -243,13 +243,35 @@ impl Transport {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Request {
+pub(in crate::app::cutscenes::transport::trim) enum Request {
     Compare,
     Accept,
     Save,
 }
 
-fn report(error: anyhow::Error) -> String {
+#[derive(Clone, Copy)]
+enum ReadTarget {
+    Camera(usize),
+    Cue(cutscene::CueSource),
+}
+
+enum Snapshot {
+    Camera(CameraValues),
+    Cue(cutscene::CueValues),
+}
+
+impl Transport {
+    fn current_timeline_read(&self, ticket: &Arc<()>) -> bool {
+        self.current_camera(ticket)
+            || self
+                .draft
+                .as_ref()
+                .and_then(Draft::timing)
+                .is_some_and(|d| Arc::ptr_eq(&d.revision, ticket))
+    }
+}
+
+pub(in crate::app::cutscenes::transport::trim) fn report(error: anyhow::Error) -> String {
     let msg = error.to_string();
     if msg.is_empty()
         || msg.len() > 245
@@ -262,14 +284,14 @@ fn report(error: anyhow::Error) -> String {
 }
 
 impl StudioApp {
-    pub(super) fn camera_read_click(
+    pub(in crate::app::cutscenes::transport::trim) fn timeline_read_click(
         &mut self,
         token: &Arc<()>,
         action: Act,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !w.is_window_active() || !self.cutscene_ui.transport.current_camera(token) {
+        if !w.is_window_active() || !self.cutscene_ui.transport.current_timeline_read(token) {
             return;
         }
         if matches!(action, Act::ReadUnity(_) | Act::Command(Command::Save)) {
@@ -279,16 +301,16 @@ impl StudioApp {
             if ui.busy.is_some() {
                 return;
             }
-            let Some(Draft {
-                edit: Edit::Camera(c),
-                ..
-            }) = &mut ui.transport.draft
-            else {
+            let Some(draft) = &mut ui.transport.draft else {
                 return;
+            };
+            let watch = match &mut draft.edit {
+                Edit::Camera(c) => &mut c.read_watch,
+                Edit::Timing(d) => &mut d.read_watch,
             };
             let interrupted = Rc::new(Cell::new(false));
             let signal = interrupted.clone();
-            c.read_watch = Some(Watch {
+            *watch = Some(Watch {
                 window: w.window_handle(),
                 interrupted,
                 _subscription: cx.observe_window_activation(w, move |_, w, _| {
@@ -302,7 +324,7 @@ impl StudioApp {
         self.cue_action(action, cx);
     }
 
-    fn can_read_camera(&self, document: &Arc<Revision>, token: &Arc<()>, cx: &App) -> bool {
+    fn can_read_timeline(&self, document: &Arc<Revision>, token: &Arc<()>, cx: &App) -> bool {
         let ui = &self.cutscene_ui;
         self.tab == crate::app::Tab::Cutscenes
             && self.editor_visible()
@@ -314,7 +336,7 @@ impl StudioApp {
             && self.diff_review.is_none()
             && ui.current(document)
             && ui.busy.is_none()
-            && ui.transport.current_camera(token)
+            && ui.transport.current_timeline_read(token)
             && ui
                 .transport
                 .draft
@@ -358,7 +380,7 @@ impl StudioApp {
                 );
             }),
             (Request::Save, Ok(snapshot)) if c.imported() == Some(&snapshot) => {
-                self.cue_checked(Act::Command(Command::Save), Some(&snapshot), cx);
+                self.cue_checked(Act::Command(Command::Save), Some(&snapshot), None, cx);
                 return;
             }
             (Request::Save, _) => Err(anyhow::anyhow!(CHANGED_AT_SAVE)),
@@ -371,63 +393,102 @@ impl StudioApp {
 
     // While previewing, Save, Undo, pointer edits and late button events
     // cannot bypass the explicit recheck. Escape returns to the same key.
-    pub(in crate::app::cutscenes::transport::trim) fn route_camera_read(
+    pub(in crate::app::cutscenes::transport::trim) fn route_timeline_read(
         &mut self,
         action: Act,
         cx: &mut Context<Self>,
     ) -> bool {
         let ui = &mut self.cutscene_ui;
-        let Some(Draft {
-            edit: Edit::Camera(c),
-            stale,
-        }) = &mut ui.transport.draft
-        else {
+        let Some(Draft { edit, stale }) = &mut ui.transport.draft else {
             return false;
         };
-        if c.exact.is_some() {
-            return false;
-        }
-        let request = match (c.review.is_some(), action) {
-            (true, Act::ReadUnity(true)) => Request::Accept,
-            (true, _) => {
-                c.review_command(action);
-                if c.review.is_none() && !*stale {
-                    ui.transport.notice = None;
-                } else if matches!(action, Act::Command(Command::Save))
-                    && ui.transport.notice.is_none()
-                {
-                    ui.transport.notice = Some("Use the keys in a draft before saving.".into());
+        let (request, target, ticket, watch) = match edit {
+            Edit::Camera(c) => {
+                if c.exact.is_some() {
+                    return false;
                 }
-                cx.notify();
-                return true;
+                let request = match (c.review.is_some(), action) {
+                    (true, Act::ReadUnity(true)) => Request::Accept,
+                    (true, _) => {
+                        c.review_command(action);
+                        if c.review.is_none() && !*stale {
+                            ui.transport.notice = None;
+                        } else if matches!(action, Act::Command(Command::Save))
+                            && ui.transport.notice.is_none()
+                        {
+                            ui.transport.notice =
+                                Some("Use the keys in a draft before saving.".into());
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                    (false, Act::ReadUnity(false)) if !c.modified(&c.frame) => Request::Compare,
+                    (false, Act::Command(Command::Save)) if c.imported().is_some() => Request::Save,
+                    _ => return false,
+                };
+                (
+                    request,
+                    ReadTarget::Camera(c.index),
+                    c.revision.clone(),
+                    &c.read_watch,
+                )
             }
-            (false, Act::ReadUnity(false)) if !c.modified(&c.frame) => Request::Compare,
-            (false, Act::Command(Command::Save)) if c.imported().is_some() => Request::Save,
-            _ => return false,
+            Edit::Timing(d) => {
+                let request = match (d.review.is_some(), action) {
+                    (true, Act::ReadUnity(true)) => Request::Accept,
+                    (true, _) => {
+                        if matches!(action, Act::Command(Command::Cancel)) {
+                            d.review = None;
+                            d.revision = Arc::new(());
+                            if !*stale {
+                                ui.transport.notice = None;
+                            }
+                        } else if matches!(action, Act::Command(Command::Save)) && !*stale {
+                            ui.transport.notice =
+                                Some("Use the timing in a draft before saving.".into());
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                    (false, Act::ReadUnity(false)) if !d.modified() => Request::Compare,
+                    (false, Act::Command(Command::Save)) if d.frame.imported.is_some() => {
+                        Request::Save
+                    }
+                    _ => return false,
+                };
+                (
+                    request,
+                    ReadTarget::Cue(d.source.unity),
+                    d.revision.clone(),
+                    &d.read_watch,
+                )
+            }
         };
+        let camera = matches!(target, ReadTarget::Camera(_));
         let Some(doc) = ui.revision.clone() else {
             return true;
         };
         let Some(window) = cx.active_window() else {
             return true;
         };
-        let Some(watch) = c.read_watch.as_ref().filter(|watch| watch.window == window) else {
+        let Some(watch) = watch.as_ref().filter(|watch| watch.window == window) else {
             ui.transport.notice =
                 Some("Click Recheck & save in this window to verify Unity.".into());
             cx.notify();
             return true;
         };
         let interrupted = watch.interrupted.clone();
-        let ticket = c.revision.clone();
-        let index = c.index;
-        let name = c.original.name.clone();
+        let Some((_, _, plan)) = ui.transport.source.as_ref() else {
+            return true;
+        };
+        let name = plan.name.clone();
         let Some(studio) = self.cutscene_owner() else {
             self.cutscene_ui.transport.notice =
-                Some("Open the project in Unity to inspect its saved camera keys.".into());
+                Some("Open the project in Unity to inspect its saved Timeline.".into());
             cx.notify();
             return true;
         };
-        if !self.can_read_camera(&doc, &ticket, cx) {
+        if !self.can_read_timeline(&doc, &ticket, cx) {
             self.cutscene_ui.transport.notice =
                 Some("Resolve source changes or pending text before checking Unity.".into());
             cx.notify();
@@ -436,18 +497,24 @@ impl StudioApp {
         let root = studio.paths.root.clone();
         let owner = Arc::downgrade(&studio);
         let ui = &mut self.cutscene_ui;
-        let Some(job) = ui.retained.start(&root, BUSY) else {
+        let busy = if camera { BUSY } else { "reading Unity cue…" };
+        let Some(job) = ui.retained.start(&root, busy) else {
             return true;
         };
-        ui.busy = Some(BUSY);
+        ui.busy = Some(busy);
         interrupted.set(false);
-        ui.transport.notice = Some(CHECKING.into());
+        ui.transport.notice = Some(if camera { CHECKING } else { cue_read::CHECKING }.into());
         let epoch = ui.epoch.clone();
         let source = doc.clone();
-        let task = self
-            .backend
-            .rt
-            .spawn(async move { source.reviewed(&name)?.camera_values(index).await });
+        let task = self.backend.rt.spawn(async move {
+            let reviewed = source.reviewed(&name)?;
+            match target {
+                ReadTarget::Camera(index) => {
+                    reviewed.camera_values(index).await.map(Snapshot::Camera)
+                }
+                ReadTarget::Cue(selector) => reviewed.cue_values(selector).await.map(Snapshot::Cue),
+            }
+        });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task
@@ -461,10 +528,19 @@ impl StudioApp {
                     }
                     ui.busy = ui.retained.busy(ui.loaded_root.as_deref());
                     cx.notify();
-                    if !Arc::ptr_eq(&ui.epoch, &epoch) || !ui.transport.current_camera(&ticket) {
+                    if !Arc::ptr_eq(&ui.epoch, &epoch)
+                        || !ui.transport.current_timeline_read(&ticket)
+                    {
                         return false;
                     }
-                    ui.transport.notice = Some(INTERRUPTED.into());
+                    ui.transport.notice = Some(
+                        if camera {
+                            INTERRUPTED
+                        } else {
+                            "Cue check interrupted. Review the source and retry."
+                        }
+                        .into(),
+                    );
                     !interrupted.get()
                         && app
                             .cutscene_owner()
@@ -479,7 +555,7 @@ impl StudioApp {
                 let _ = this.update(cx, |app, cx| {
                     if interrupted.get()
                         || !w.is_window_active()
-                        || !app.can_read_camera(&doc, &ticket, cx)
+                        || !app.can_read_timeline(&doc, &ticket, cx)
                         || !Arc::ptr_eq(&epoch, &app.cutscene_ui.epoch)
                         || !app
                             .cutscene_owner()
@@ -487,7 +563,14 @@ impl StudioApp {
                     {
                         return;
                     }
-                    app.finish_camera_read(request, result, cx);
+                    match result {
+                        Ok(Snapshot::Camera(values)) => {
+                            app.finish_camera_read(request, Ok(values), cx)
+                        }
+                        Ok(Snapshot::Cue(values)) => app.finish_cue_read(request, Ok(values), cx),
+                        Err(e) if camera => app.finish_camera_read(request, Err(e), cx),
+                        Err(e) => app.finish_cue_read(request, Err(e), cx),
+                    }
                 });
             });
         })
