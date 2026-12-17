@@ -839,10 +839,63 @@ namespace Studio.AgentBridge
         static JObject Detail(SerializedObject so, string key, int page) =>
             PropertyRows(so, key, page, null);
 
+        // Search only displayed labels and serialized paths from the canonical
+        // page walk, including its bounded inline previews. No requested path
+        // is ever resolved, and the scan never materializes a field value.
+        sealed class FieldFind
+        {
+            readonly string query;
+            readonly int hit;
+            int count, ordinal = -1;
+            string path;
+
+            internal FieldFind(JObject request, string signature)
+            {
+                if (request == null || request.Count != 3 || request["signature"]?.Type != JTokenType.String ||
+                    (string)request["signature"] != signature || request["query"]?.Type != JTokenType.String ||
+                    request["hit"]?.Type != JTokenType.Integer)
+                    throw new CliException(Changed);
+                query = (string)request["query"];
+                hit = Page(request, "hit");
+                if (query.Length == 0 || query.Length > 96 || query.Trim() != query ||
+                    hit >= MaxRows + PreviewRows)
+                    throw new CliException("Search visible fields with up to 96 characters.");
+                foreach (char c in query) if (char.IsControl(c)) throw new CliException(Changed);
+            }
+
+            internal void Visit(SerializedProperty p, string label, int index)
+            {
+                if (p.propertyPath.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    Shorten(label ?? p.displayName, 128).IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                    return;
+                if (count++ != hit) return;
+                ordinal = index;
+                path = p.propertyPath;
+            }
+
+            internal JObject Read(SerializedObject so, string key, int page, JObject request)
+            {
+                PropertyRows(so, key, page, "", this);
+                if (ordinal < 0 && (count != 0 || hit != 0)) throw new CliException(Changed);
+                // Keep the real index and all ordinary read-only and prefab
+                // restrictions intact. The UI highlights this single result.
+                var detail = Detail(so, key, ordinal < 0 ? page : ordinal / PropertyPage);
+                int index = ordinal % PropertyPage;
+                if (ordinal >= 0 && (string)detail["properties"][index]["path"] != path)
+                    throw new CliException(Changed);
+                detail["fieldFind"] = new JObject {
+                    ["request"]=request.DeepClone(), ["count"]=count,
+                    ["index"]=ordinal < 0 ? JValue.CreateNull() : new JValue(index)
+                };
+                return detail;
+            }
+        }
+
         // A non-null checkPath runs the identical bounded page walk without
         // materializing unrelated fields or invoking prefab comparisons. An
         // empty path checks only the readback page for an enabled toggle.
-        static JObject PropertyRows(SerializedObject so, string key, int page, string checkPath)
+        static JObject PropertyRows(SerializedObject so, string key, int page, string checkPath,
+            FieldFind find = null)
         {
             if (page < 0 || page >= Pages(MaxRows + PreviewRows, PropertyPage))
                 throw new CliException("Property page is out of range.");
@@ -854,6 +907,7 @@ namespace Studio.AgentBridge
             JObject Include(SerializedProperty p, string label = null)
             {
                 int index = count++;
+                find?.Visit(p, label, index);
                 if (index < start || index >= start + PropertyPage) return null;
                 if (checkPath != null)
                 {
@@ -947,7 +1001,7 @@ namespace Studio.AgentBridge
             DescribePrefabFields(so, fields);
             bool truncated = canonical > MaxRows || omitted;
             return new JObject {
-                ["key"]=key, ["page"]=page, ["pages"]=pages, ["properties"]=fields,
+                ["key"]=key, ["page"]=page, ["pages"]=pages, ["properties"]=fields, ["fieldFindVersion"]=1,
                 ["nextPage"]=page + 1 < pages ? new JValue(page + 1) : JValue.CreateNull(),
                 ["truncated"]=truncated,
                 ["reason"]=truncated ? (canonical > MaxRows ? "Field limit reached. Open the full component in Unity."
@@ -1017,7 +1071,17 @@ namespace Studio.AgentBridge
                 };
                 slots.Write(result);
                 if (focus != 0) result["focusSlot"] = focus;
-                if (args?["nested"] != null)
+                if (args?["fieldFind"] != null)
+                {
+                    if (!target || args["nested"] != null || args["browse"] != null || args["focusSlot"] != null ||
+                        args["expectedSlots"] != null || args["propertyPage"]?.Type != JTokenType.Integer ||
+                        args["page"]?.Type != JTokenType.Integer || Array.IndexOf(components, target) / ComponentPage != page ||
+                        !(args["fieldFind"] is JObject request))
+                        throw new CliException(Changed);
+                    result["detail"] = new FieldFind(request, signature)
+                        .Read(selected, key, Page(args, "propertyPage"), request);
+                }
+                else if (args?["nested"] != null)
                 {
                     if (!target || args["focusSlot"] != null || args["expectedSlots"] != null ||
                         Array.IndexOf(components, target) / ComponentPage != page ||

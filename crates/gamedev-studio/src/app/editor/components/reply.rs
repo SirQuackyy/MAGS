@@ -74,7 +74,8 @@ fn matching_page(args: &Value, state: &Value) -> bool {
         .is_some_and(|slot| slot["hidden"] == false && slot["missing"] == false)
         && found.next().is_none()
         && detail["key"] == key
-        && detail["page"] == args["propertyPage"].as_u64().unwrap_or(0)
+        && (args["fieldFind"].is_object()
+            || detail["page"] == args["propertyPage"].as_u64().unwrap_or(0))
         && detail["properties"].is_array()
 }
 
@@ -141,6 +142,7 @@ impl Editor {
                 || state["revision"] != args["revision"]
                 || !matching_page(args, state)
                 || !panel.matches_attached_read(args, state)
+                || !panel.matches_field_read(args, state)
             {
                 return Some(Err(ChangedRead.into()));
             }

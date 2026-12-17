@@ -234,7 +234,87 @@ impl Cards<'_> {
                 ))
                 .child(label("Read only  ·  Edit nested values in Unity"));
         }
-        if let Some(pager) = self.pages(
+        let found = &detail["fieldFind"];
+        let filtering = found.is_object();
+        let find = |caption: String, cx: &mut Context<StudioApp>| {
+            self.control(
+                "property-find",
+                0,
+                caption,
+                "Find a visible field by label or serialized path",
+                json!({"op":"findField"}),
+                cx,
+            )
+        };
+        if filtering {
+            let query = text(&found["request"], "query");
+            let count = found["count"].as_u64().unwrap_or(0);
+            let position = found["request"]["hit"].as_u64().unwrap_or(0);
+            let page = detail["page"].as_u64().unwrap_or(0) + 1;
+            rows = rows.child(
+                row()
+                    .child(
+                        find(query.to_string(), cx)
+                            .min_w_0()
+                            .flex_1()
+                            .justify_start()
+                            .bg(rgb(BG)),
+                    )
+                    .child(
+                        self.control(
+                            "property-find-clear",
+                            0,
+                            format!("Page {page}  ×"),
+                            "Clear this search and show the whole page",
+                            components.field_query("", 0).unwrap_or_default(),
+                            cx,
+                        )
+                        .flex_none(),
+                    ),
+            );
+            if count > 0 {
+                let previous = position
+                    .checked_sub(1)
+                    .and_then(|i| components.field_query(query, i).ok());
+                let next = (position + 1 < count)
+                    .then(|| components.field_query(query, position + 1).ok())
+                    .flatten();
+                rows = rows.child(
+                    row()
+                        .child(
+                            self.control(
+                                "property-find-prev",
+                                0,
+                                "‹",
+                                "Previous field match",
+                                previous.unwrap_or_default(),
+                                cx,
+                            )
+                            .w(px(28.)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_center()
+                                .text_color(rgb(ACCENT))
+                                .child(format!("Match {} of {count}", position + 1)),
+                        )
+                        .child(
+                            self.control(
+                                "property-find-next",
+                                0,
+                                "›",
+                                "Next field match",
+                                next.unwrap_or_default(),
+                                cx,
+                            )
+                            .w(px(28.)),
+                        ),
+                );
+            } else {
+                rows = rows.child(label("No matching visible fields."));
+            }
+        } else if let Some(pager) = self.pages(
             detail,
             ("property-prev", "property-next"),
             |property_page| {
@@ -268,6 +348,12 @@ impl Cards<'_> {
                         .child(pager.flex_1())
                         .child(edge(false, cx)),
                 );
+            } else if components.can_find_field() {
+                rows = rows.child(
+                    row()
+                        .child(pager.flex_1())
+                        .child(find("Find field…".to_string(), cx).flex_none()),
+                );
             } else {
                 rows = rows.child(pager);
             }
@@ -287,6 +373,12 @@ impl Cards<'_> {
             return rows.child(label("No visible properties."));
         }
         for (index, p) in props.iter().enumerate() {
+            if filtering && found["index"] != index as u64 {
+                continue;
+            }
+            if filtering {
+                rows = rows.child(type_line("property-find-path", text(p, "path")));
+            }
             let title = text(p, "label");
             let path = text(p, "path");
             let name = if title.is_empty() { path } else { title };
@@ -520,7 +612,12 @@ impl Cards<'_> {
                 );
             }
             let layout = if wide { stack().gap_0() } else { row() };
-            let mut entry = stack().gap_0().child(layout.child(name_tag).child(field));
+            let mut entry = stack()
+                .gap_0()
+                .when(filtering, |d| {
+                    d.border_l_2().border_color(rgb(ACCENT)).pl_1()
+                })
+                .child(layout.child(name_tag).child(field));
             if badge.is_some() || !editable {
                 let mut note = row()
                     .id(("property-info", index))
