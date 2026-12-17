@@ -1584,3 +1584,13 @@ Branch base `917f8e571fc10acd37bd17fc8272b27f2ce68625`, tested local source `606
 - M09K · Direct tab shortcuts, wrong focus, menu, palette, layout Undo and reopen passed in a separate fresh replay after the initial run stopped on external deactivation. Both used the same local executable. No changes were made to the project. See pass100/direct-keys-bl/tabs.log · pass100/direct-keys-alone-bl/result.json · pass100/direct-keys-alone-bl.log.
 - M23 · The packaged BL build passed 280 paints. Native fixture checks covered both merge parents, stale revert, Quick Edit, Scene identity and one local LFS object. See impact54/studio100bl-paint/paint.log · combined64/studio100bl/four.log · combined64/studio100bl/scene.log · combined64/studio100bl/workspace.log.
 - M23 · 3 of 6 focused native cases passed on 606613af. Incomplete initial runs include dock-blur-bl, direct-keys-bl, tab-order-bl. Separate reruns on the same executable passed 3 of 3 initially interrupted cases. See pass100/pilot-bl.log · pass100/bl-focus-summary.
+
+## 2026-12-17 · Readable docking targets while Scene is visible
+
+The local product source was `e56b8ff00397990383ef36faa25f7722513c8e7a`. The GPUI tool dock uses translucent drop regions and fixed labels. The dragged panel title no longer follows the pointer. At 850 points the stacked layout offers Above Scene, Below Scene and Keep as tab and explains how to enable side docking.
+
+- M06 · Narrow native replay passed two vertical drops, outside cancellation and a restart with the tool and saved Scene visible. The wide native replay passed all four edge drops, a held gesture that lost pane focus, a late release at the old target and the restored placement. The disposable projects stayed unchanged. See pass100/narrow-bm/result.json and pass100/focus-loss-bm/result.json.
+- M09K · Separate native tab-order and direct-shortcut replays verified center docking, duplicates, cancel, layout Undo, named-layout restoration and a restart. The direct shortcut replay checked wrong focus and alignment with the menu and command palette. See pass100/tab-order-bm/result.json and pass100/tab-keys-bm/result.json.
+- M23 · The locked offline desktop build and 38 focused Python tests passed. The previews are native macOS captures of a saved Scene still. See pass100/bm-verified.json, pass100/bm-python.log, pass100/narrow-bm/drag.png-small.png and pass100/focus-loss-bm/drag.png-small.png.
+
+The checklist remains at 121 of 175 verified action groups. Arbitrary pane groups, physical multi-monitor recovery, and the final sustained 30 FPS check remain open.
