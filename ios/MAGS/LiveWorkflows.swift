@@ -732,6 +732,11 @@ struct LiveRunView:View {
                     Section(node.title){
                         Text(node.role+" · "+node.displayStatus)
                         if let hold=node.recovery {RecoveryNotice(hold:hold)}
+                        if let context=requestContext,context==timeline.context,
+                           let feed=initial.origin.feed, let idea=context.run.split(separator:"/").last {
+                            TaskExecutionCheck(studio:studio,context:context,feed:feed,idea:String(idea),task:node.id)
+                                .id(node.id)
+                        }
                         if !node.deps.isEmpty { Text("Depends on "+node.deps.joined(separator:", ")) }
                         if let saved=checkpoint,let step=saved.workflow.tasks.first(where:{$0.id==node.id}) {
                             if let brief=step.brief,!brief.isEmpty {Text(brief).textSelection(.enabled)}
@@ -835,6 +840,65 @@ extension LiveNode {
 
 /// A running task may still carry its last failed attempt until the worker
 /// finishes. Keep the history accessible without presenting stale instructions.
+private struct TaskExecutionCheck: View {
+    let studio: Studio
+    let context: LiveDetailContext
+    let feed: String
+    let idea: String
+    let task: String
+    @State private var request: UUID?
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Button(request == nil ? "Check execution record" : "Checking execution…") {
+                message=nil
+                request=UUID()
+            }.disabled(request != nil)
+            if let message {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of:context) {_,_ in request=nil; message=nil}
+        .task(id:request) {
+            if let id=request { await read(id,in:context) }
+        }
+    }
+
+    private struct Execution: Decodable {
+        let state: String
+        let attempt: UInt32?
+    }
+
+    private func read(_ id: UUID, in source: LiveDetailContext) async {
+        defer { if request==id { request=nil } }
+        do {
+            let row=try await studio.client().repository(scope:source.scope,
+                query:["action":"task-execution","feed":feed,"idea":idea,"task":task])
+            let record=try JSONDecoder().decode(Execution.self,from:JSONSerialization.data(withJSONObject:row))
+            try Task.checkCancellation()
+            guard request==id else { return }
+            if record.state=="unavailable" {
+                message="No cloud execution receipt is available for this task."
+                return
+            }
+            guard record.attempt != nil else { throw Issue.invalid }
+            switch record.state {
+            case "outcome-pending":
+                message="A desktop received permission to run this task. The cloud is still waiting for its outcome. Reconnect the original desktop to recover its result."
+            case "done": message="The cloud recorded a completion receipt for this task."
+            case "cancelled": message="The cloud recorded a cancellation."
+            case "unstarted": message="The cloud recorded this attempt as unstarted."
+            case "retryable": message="The cloud recorded that this attempt ended and is eligible for a retry when workflow checks clear."
+            default: throw Issue.invalid
+            }
+        } catch {
+            guard !Task.isCancelled,request==id else { return }
+            message="Couldn’t verify the execution record. Try again after refreshing the workflow."
+        }
+    }
+}
+
 struct TaskReport: View {
     let node:LiveNode
     var body: some View {
