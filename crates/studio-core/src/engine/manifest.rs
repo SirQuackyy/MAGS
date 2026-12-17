@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use worktree::git;
 
+mod inspect;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 enum Fallback {
@@ -806,6 +808,18 @@ mod tests {
         assert_eq!(fs::read_to_string(c.join(FILE))?, "class Declared {}\n");
         assert!(!c.join(EXTRA).exists());
         assert_eq!(s.task_input(&id, "core")?, original);
+        // The read-only inspector must follow the exact delivery even after
+        // another checkout owned by the same role has moved independently.
+        let report = s.inspect_task_inputs(&id, "consumer")?;
+        assert!(report.iter().any(|line| line.starts_with(&format!("core · {original} merged as "))));
+        let input_key = format!("inputs-v1:{id}:consumer");
+        let saved_input = s.db.meta_get(&input_key)?.unwrap();
+        let mut altered: Input = serde_json::from_str(&saved_input)?;
+        altered.predecessors.insert("core".into(), plan.base.clone());
+        s.db.meta_set(&input_key, &serde_json::to_string(&altered)?)?;
+        assert!(s.inspect_task_inputs(&id, "consumer").is_err());
+        s.db.meta_set(&input_key, &saved_input)?;
+        assert_eq!(s.inspect_task_inputs(&id, "consumer")?, report);
         let mut changed = use_it.clone();
         changed.deps.clear();
         assert!(s.snapshot(&id, &changed, &bp, plan.clone()).is_err());
