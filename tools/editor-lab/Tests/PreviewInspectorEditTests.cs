@@ -911,6 +911,7 @@ public class PreviewInspectorEditTests
     {
         public ChildSettings settings=new ChildSettings();
         [Selector] public Vector2Int coordinate=Vector2Int.one;
+        [Selector] public Quaternion customFacing=Quaternion.identity;
         [Min(1)] public int minimum=2;
         [UnityEngine.Range(1,4)] public float gain=2;
         [Header("Settings"),Tooltip("Shown")] public int ordinary=42;
@@ -924,13 +925,15 @@ public class PreviewInspectorEditTests
         {
             using var record=new SerializedObject(fields);
             int drawers=SelectorDrawer.Created, attributes=SelectorAttribute.Created;
+            var registry=read.Assembly.GetType("Studio.AgentBridge.EditorInspectorDrawers",true);
+            Assert.IsFalse((bool)Call(registry,"KnownCoreRotationDrawer",typeof(SelectorDrawer)));
             JObject Read(string path)
             {
                 using var field=record.FindProperty(path);
                 Assert.IsNotNull(field,path);
                 return (JObject)Call(read,"Property",field);
             }
-            foreach (string path in new[]{"binding","coordinate","settings.amount","settings.quantity"})
+            foreach (string path in new[]{"binding","coordinate","customFacing","settings.amount","settings.quantity"})
             {
                 var row=Read(path);
                 Assert.AreEqual(true,(bool?)row["unityDrawer"],path);

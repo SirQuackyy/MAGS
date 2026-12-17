@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.IO;
+using System.Security.Cryptography;
+using UnityEditor.PackageManager;
 using UnityEditor;
 using UnityEngine;
 
@@ -10,6 +13,35 @@ namespace Studio.AgentBridge
     // script object to decide if a field has specialist editing semantics.
     internal static class EditorInspectorDrawers
     {
+        // Core RP 17.5 uses an Euler view for every Quaternion. Its only
+        // constraint is finite rotation input. The typed writer additionally
+        // requires a finite, unit-length value and exact signed readback.
+        // Exempt this implementation alone, once at editor-domain startup.
+        // Unknown versions, modified files and any extra drawers still own
+        // their fields. Never instantiate or execute a drawer to identify it.
+        internal static bool KnownCoreRotationDrawer(Type drawer)
+        {
+            if (drawer==null || drawer.FullName!="UnityEditor.Rendering.QuaternionPropertyDrawer" ||
+                drawer.Assembly.GetName().Name!="Unity.RenderPipelines.Core.Editor") return false;
+            try
+            {
+                var package=UnityEditor.PackageManager.PackageInfo.FindForAssembly(drawer.Assembly);
+                if (package==null || package.name!="com.unity.render-pipelines.core" ||
+                    package.version!="17.5.0" || (package.source!=PackageSource.BuiltIn &&
+                    package.source!=PackageSource.Registry) || string.IsNullOrEmpty(package.resolvedPath))
+                    return false;
+                var file=new FileInfo(Path.Combine(package.resolvedPath,"Editor","QuaternionPropertyDrawer.cs"));
+                if (!file.Exists || file.Length!=1059 || (file.Attributes&FileAttributes.ReparsePoint)!=0)
+                    return false;
+                using var stream=file.OpenRead();
+                using var hash=SHA256.Create();
+                return string.Equals(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-",""),
+                    "8774eea6bf07218c78a8f23e3ba1d172ced3f6c0b45eaf64726899024f230db2",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return false; }
+        }
+
         sealed class Registry
         {
             readonly HashSet<Type> exact=new HashSet<Type>();
@@ -31,6 +63,7 @@ namespace Studio.AgentBridge
                         // range and minimum. A project-specific drawer on an
                         // unrelated attribute remains in force on the same field.
                         if (target==typeof(MinAttribute) || target==typeof(RangeAttribute)) continue;
+                        if (target==typeof(Quaternion) && KnownCoreRotationDrawer(drawer)) continue;
                         exact.Add(target);
                         if (args.Count>1 && args[1].Value is bool inherited && inherited)
                             children.Add(target);
