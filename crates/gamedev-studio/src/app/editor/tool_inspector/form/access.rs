@@ -377,11 +377,33 @@ impl Status {
     }
 }
 
+/// Only existing, inert settings destinations. No capability toggles, setup
+/// scans, external URLs or approval decisions belong on an access link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Help {
+    Approvals,
+    Runtime,
+    Credentials,
+    Usage,
+    Library,
+    Unity,
+    Limits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Report {
     pub grant: bool,
     pub need: Need,
     pub status: Status,
     pub reason: &'static str,
+    pub help: Option<Help>,
+}
+
+impl Report {
+    fn with_help(mut self, help: Help) -> Self {
+        self.help = Some(help);
+        self
+    }
 }
 
 pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Facts) -> Report {
@@ -394,6 +416,7 @@ pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Fa
         need,
         status,
         reason,
+        help: None,
     };
     if need == Need::Unknown || grant != listed {
         return result(
@@ -414,13 +437,15 @@ pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Fa
         return result(
             NoProject,
             "Open a project to route work. You can still prepare inputs locally.",
-        );
+        )
+        .with_help(Help::Runtime);
     }
     if facts.paused {
         return result(
             Paused,
             "New agent turns are paused by a global budget or rate limit. Check Usage.",
-        );
+        )
+        .with_help(Help::Usage);
     }
     if role == Role::QaTelemetry && facts.qa_playtest && !ai_playtest::allowed_during_session(id) {
         return result(Restricted, "QA in this project’s AI playtest can only play or observe. Other worktrees are checked separately.");
@@ -436,24 +461,26 @@ pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Fa
             return result(
                 Restricted,
                 "Online asset sources are off in Settings. Choose Local.",
-            );
+            )
+            .with_help(Help::Library);
         }
         if args["source"] != "local" {
             return result(
                 Check,
                 "Only local library sources are enabled. Check the file type and license.",
-            );
+            )
+            .with_help(Help::Library);
         }
     }
     if need == Need::Attached && !facts.attached {
-        return result(Check, "No matching Editor attached here. Open the assigned worktree in Unity. Batch is unavailable for this action.");
+        return result(Check, "No matching Editor attached here. Open the assigned worktree in Unity. Batch is unavailable for this action.").with_help(Help::Unity);
     }
     if need == Need::Unity {
         if id == "unity_live_eval" && facts.eval_cli {
             return result(Check,"An external evaluation command is configured. Check its availability and review the code first.");
         }
         if id == "unity_screenshot" && facts.attached && !facts.screenshot {
-            return result(Check, "The connected Editor does not advertise screenshots. Check AgentBridge for the assigned worktree.");
+            return result(Check, "The connected Editor does not advertise screenshots. Check AgentBridge for the assigned worktree.").with_help(Help::Unity);
         }
         if !facts.attached {
             return result(
@@ -463,11 +490,11 @@ pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Fa
                 } else {
                     "Batch is off and no Editor is attached here. Open the assigned worktree in Unity."
                 },
-            );
+            ).with_help(Help::Limits);
         }
     }
     if matches!(need, Need::Blender | Need::Queue) && facts.blender != Some(true) {
-        return result(Check, "Blender was not confirmed in the last Setup scan. Check its installation and configured path.");
+        return result(Check, "Blender was not confirmed in the last Setup scan. Check its installation and configured path.").with_help(Help::Runtime);
     }
     if facts.setup != Some(true) {
         return result(
@@ -477,13 +504,50 @@ pub(super) fn inspect(id: &str, roles: &str, role: Role, args: &Value, facts: Fa
             } else {
                 "No Setup scan available. Check the local agent runtime in Setup."
             },
-        );
+        )
+        .with_help(Help::Runtime);
     }
     match need {
-        Need::OpenAI | Need::ElevenLabs | Need::Tripo => result(Check, "Provider access and credits are unverified. No account was queried."),
-        Need::Unity | Need::Attached => result(Check, "An Editor is attached here. The assigned worker must verify its own bridge and command support."),
+        Need::OpenAI | Need::ElevenLabs | Need::Tripo => result(Check, "Provider access and credits are unverified. No account was queried.").with_help(Help::Credentials),
+        Need::Unity | Need::Attached => result(Check, "An Editor is attached here. The assigned worker must verify its own bridge and command support.").with_help(Help::Unity),
         Need::Staging | Need::Review => result(Check, "The assigned feature and destination will be checked before staging or review."),
         Need::External => result(Check, "Verify the source, access and reuse rights before importing."),
-        _ => result(Conditional, "The dispatcher still checks the assigned task, arguments and approvals."),
+        _ => result(Conditional, "The dispatcher still checks the assigned task, arguments and approvals.").with_help(Help::Approvals),
+    }
+}
+
+/// One round-trip to a trusted local settings page. Project identity is
+/// checked separately by the owning Form. A later visit cannot reuse it.
+pub(super) struct Visit {
+    pub help: Help,
+    role: Role,
+    form: std::sync::Weak<()>,
+    page: std::sync::Weak<()>,
+}
+
+impl Visit {
+    pub(super) fn new(
+        help: Help,
+        role: Role,
+        form: &std::sync::Arc<()>,
+        page: &std::sync::Arc<()>,
+    ) -> Self {
+        Self {
+            help,
+            role,
+            form: std::sync::Arc::downgrade(form),
+            page: std::sync::Arc::downgrade(page),
+        }
+    }
+
+    pub(super) fn matches(
+        &self,
+        role: Option<Role>,
+        form: &std::sync::Arc<()>,
+        page: &std::sync::Arc<()>,
+    ) -> bool {
+        role == Some(self.role)
+            && self.form.ptr_eq(&std::sync::Arc::downgrade(form))
+            && self.page.ptr_eq(&std::sync::Arc::downgrade(page))
     }
 }

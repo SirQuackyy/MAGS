@@ -360,3 +360,168 @@ fn live_only_tools_budget_stops_legacy_peers_and_qa_are_labeled_separately() {
         Status::Paused
     );
 }
+
+#[test]
+fn links_follow_the_specific_prerequisite_without_offering_to_grant_a_role() {
+    use Role::*;
+    let ready = setup();
+    let trusted = Facts {
+        auto_accept: true,
+        ..ready
+    };
+    for (tool, role, args, expected) in [
+        (
+            "ability_design",
+            IdeationGeneralist,
+            json!({"action":"save"}),
+            None,
+        ),
+        (
+            "ability_design",
+            AudioSound,
+            json!({"action":"template"}),
+            None,
+        ),
+        (
+            "ability_design",
+            UnitySystems,
+            json!({"action":"save"}),
+            Some(Help::Approvals),
+        ),
+        (
+            "image_generate",
+            IdeationGeneralist,
+            json!({"purpose":"texture"}),
+            None,
+        ),
+        (
+            "image_generate",
+            UiDesign2d,
+            json!({"purpose":"concept"}),
+            Some(Help::Credentials),
+        ),
+        (
+            "asset_library_fetch",
+            AudioSound,
+            json!({"type":"model","source":"ambientcg"}),
+            None,
+        ),
+        (
+            "asset_library_fetch",
+            UiDesign2d,
+            json!({"type":"texture","source":"ambientcg"}),
+            Some(Help::Library),
+        ),
+        ("studio_job", Orchestrator, json!({}), None),
+        ("submit_for_review", AnimationRigging, json!({}), None),
+        (
+            "unity_screenshot",
+            QaTelemetry,
+            json!({}),
+            Some(Help::Limits),
+        ),
+        (
+            "cutscene_preview",
+            AnimationRigging,
+            json!({}),
+            Some(Help::Unity),
+        ),
+        ("auto_rig", AnimationRigging, json!({}), Some(Help::Runtime)),
+    ] {
+        let before = check(tool, role, args.clone(), ready);
+        assert_eq!(before.help, expected, "{tool} {role}");
+        assert_eq!(before, check(tool, role, args, trusted));
+    }
+    let no_project = check(
+        "ability_design",
+        IdeationGeneralist,
+        json!({"action":"template"}),
+        Facts::default(),
+    );
+    assert_eq!(no_project.help, Some(Help::Runtime));
+    let paused = Facts {
+        paused: true,
+        ..ready
+    };
+    assert_eq!(
+        check("memory_append", AudioSound, json!({}), paused).help,
+        Some(Help::Usage)
+    );
+    assert_eq!(
+        check("ability_design", AudioSound, json!({}), paused).help,
+        None
+    );
+    assert_eq!(
+        check(
+            "memory_append",
+            QaTelemetry,
+            json!({}),
+            Facts {
+                qa_playtest: true,
+                ..ready
+            }
+        )
+        .help,
+        None
+    );
+    assert_eq!(
+        check(
+            "image_generate",
+            UiDesign2d,
+            json!({}),
+            Facts {
+                setup: Some(false),
+                ..ready
+            }
+        )
+        .help,
+        Some(Help::Runtime)
+    );
+    assert_eq!(
+        check(
+            "unity_screenshot",
+            QaTelemetry,
+            json!({}),
+            Facts {
+                attached: true,
+                ..ready
+            }
+        )
+        .help,
+        Some(Help::Unity)
+    );
+}
+
+#[test]
+fn returning_from_settings_requires_original_form_page_and_selected_role() {
+    use std::sync::Arc;
+    let form = Arc::new(());
+    let page = Arc::new(());
+    let role = Role::IdeationGeneralist;
+    let visit = Visit::new(Help::Approvals, role, &form, &page);
+    assert!(visit.matches(Some(role), &form, &page));
+    assert!(!visit.matches(Some(Role::UnitySystems), &form, &page));
+    assert!(!visit.matches(None, &form, &page));
+    assert!(!visit.matches(Some(role), &Arc::new(()), &page));
+    assert!(!visit.matches(Some(role), &form, &Arc::new(())));
+    drop(page);
+    assert!(!visit.matches(Some(role), &form, &Arc::new(())));
+}
+
+#[test]
+fn default_sweep_never_promotes_a_missing_role_or_offers_an_approval_without_a_project() {
+    for record in SCHEMAS.lines().skip(1) {
+        let cells: Vec<_> = record.split('\t').collect();
+        for role in ALL_ROLES {
+            let report = inspect(cells[0], cells[1], role, &Value::Null, Facts::default());
+            assert_eq!(report.help, report.grant.then_some(Help::Runtime));
+            let report = inspect(cells[0], cells[1], role, &Value::Null, setup());
+            if !report.grant {
+                assert_eq!(report.help, None);
+            }
+            if report.help == Some(Help::Approvals) {
+                assert_eq!(report.status, Status::Conditional);
+            }
+        }
+    }
+}

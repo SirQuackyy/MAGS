@@ -4,7 +4,7 @@ use super::access::{inspect, Facts, Status};
 use super::*;
 use studio_core::{ai_playtest, roles::ALL_ROLES, Role};
 
-fn facts(app: &StudioApp) -> Facts {
+pub(super) fn facts(app: &StudioApp) -> Facts {
     // Only read in-memory state from the current workspace owner. Do not
     // rescan Setup, query the vault, hit disk or connect to an Editor here.
     let Some(studio) = app
@@ -76,14 +76,7 @@ impl Form {
             }))
     }
 
-    pub(super) fn access_panel(
-        &self,
-        selected: Role,
-        spec: &Schema,
-        app: &StudioApp,
-        cx: &Context<StudioApp>,
-    ) -> Div {
-        let environment = facts(app);
+    pub(super) fn access_arguments(&self, cx: &Context<StudioApp>) -> Value {
         // Only these contract selectors affect the preflight. Never include
         // prompts, filenames, provider tokens or arbitrary JSON in the report.
         let mut args = json!({});
@@ -97,6 +90,18 @@ impl Form {
                 }
             }
         }
+        args
+    }
+
+    pub(super) fn access_panel(
+        &self,
+        selected: Role,
+        spec: &Schema,
+        app: &StudioApp,
+        cx: &Context<StudioApp>,
+    ) -> Div {
+        let environment = facts(app);
+        let args = self.access_arguments(cx);
         let mut roles = row().gap_1().flex_wrap();
         for (index, role) in ALL_ROLES.into_iter().enumerate() {
             let check = inspect(spec.id, spec.roles, role, &args, environment);
@@ -191,6 +196,9 @@ impl Form {
                 p.child(label(format!("Inputs incomplete · {why}")))
             })
             .child(label(format!("{scope}  ·  {mode}")))
+            .when_some(check.help, |panel, help| {
+                panel.child(self.settings_link(help, check, selected, app, cx))
+            })
             .child(label(
                 "The router assigns roles. File rules, budgets and review gates still apply.",
             ))

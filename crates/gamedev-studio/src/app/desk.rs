@@ -40,6 +40,11 @@ impl Sections {
             .anchor_scroll(Some(anchor))
     }
 
+    /// A settings link may refer only to a section populated on this page.
+    pub fn anchor(&self, label: &'static str) -> Option<ScrollAnchor> {
+        self.links.borrow().iter().find(|(name, _)| *name == label).map(|(_, anchor)| anchor.clone())
+    }
+
     pub fn panel(&self, label: &'static str) -> Div {
         div()
             .flex()

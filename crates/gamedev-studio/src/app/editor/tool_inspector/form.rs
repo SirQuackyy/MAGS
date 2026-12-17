@@ -2,6 +2,8 @@
 //! flow remain the only authority for execution.
 mod access;
 mod access_panel;
+mod access_settings;
+pub(super) use access_settings::back_to_form;
 mod combat;
 mod sound;
 
@@ -37,7 +39,11 @@ impl Scope {
     fn current(&self, app: &StudioApp) -> bool {
         app.tab == self.tab
             && app.editor.tool_detail == Some((self.tab, self.tool))
-            && self.root == app.output_root()
+            && self.same_project(app)
+    }
+
+    fn same_project(&self, app: &StudioApp) -> bool {
+        self.root == app.output_root()
             && match (&self.owner, app.backend.studio()) {
                 (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
                 (None, None) => true,
@@ -58,6 +64,7 @@ pub(in crate::app::editor) struct Form {
     fields: Vec<Entry>,
     show_options: bool,
     access_role: Option<studio_core::Role>,
+    access_visit: Option<Arc<access::Visit>>,
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
     sound: Option<sound::Preview>,
@@ -172,6 +179,7 @@ impl Form {
             fields,
             show_options: spec.required == "-",
             access_role: None,
+            access_visit: None,
             shown: None,
             combat: None,
             sound: None,

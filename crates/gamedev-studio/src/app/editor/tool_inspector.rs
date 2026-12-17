@@ -178,7 +178,11 @@ impl StudioApp {
             .editor
             .tool_detail
             .and_then(|(t, id)| (t == tab).then(|| schema(tab, id)).flatten());
-        if route.tools.is_empty() || (matches!(tab, Tab::Review | Tab::Home) && detail.is_none()) {
+        let back = form::back_to_form(self, cx);
+        if route.tools.is_empty() {
+            return back.map(|card| col().p_2().child(card));
+        }
+        if matches!(tab, Tab::Review | Tab::Home) && detail.is_none() {
             return None;
         }
         let origin = self.output_root();
@@ -206,6 +210,7 @@ impl StudioApp {
             .flex_col()
             .gap_2()
             .p_2()
+            .children(back)
             .child(
                 row()
                     .flex_none()
