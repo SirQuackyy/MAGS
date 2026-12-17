@@ -197,9 +197,11 @@ A delayed Knowledge response arrived after switching from Beta to Alpha and back
 
 Two disposable Studios exercised project switching and stale workflow controls. These local tests do not cover phone or account changes.
 
+The desktop now drains pending reads during teardown. The signed AV fixture exited cleanly after the second Light selection, with all 394 project files unchanged.
+
 **Acceptance**  Project switch drops stale results. Existing UI still works. No duplicate scheduler or account sign-in.
 
-**Evidence**  pass100/picker-am.log · pass100/keys-owner-am.log · pass100/events-am.log · pass100/retry-am.log · pass100/projects-af/verified.json · matrix5.log · set-workspace.log
+**Evidence**  pass100/independent-av-root.log · pass100/inspector-av/verified.json · pass100/picker-am.log · pass100/keys-owner-am.log · pass100/events-am.log · pass100/retry-am.log · pass100/projects-af/verified.json · matrix5.log · set-workspace.log
 
 ### M05K · Keyboard registry and editing
 
@@ -211,9 +213,11 @@ Menus, command search, tooltips and editor input use a shared registry. Text his
 - [x] Edit shortcut drafts, swap conflicting bindings, protect Undo, discard, save, restart and reset. Import supported Unity rows and list individual skipped rows without changing the source profile.
 - [ ] Exercise actual IMEs, non-US layouts, reserved chords, modal precedence and a second focused window on each OS.
 
+The AZ native tab cycle and direct panel keys passed. A conflicting test for remapped panel keys failed on AZ. BA checks both inherited and explicit bindings, duplicate assignments and cancellation. Native verification of BA remains open.
+
 **Acceptance**  One invocation per key, correct field history, role and OS restrictions, discoverable shortcuts and profile persistence.
 
-**Evidence**  combined64/studio68/shortcut_find.log · combined64/keyboard/second-replay.log · text1.log · profile-schema.log · test-float.log
+**Evidence**  pass100/tab-cycle-az.log · pass100/direct-keys-az.log · impact54/studio100ba-tests.log · combined64/studio68/shortcut_find.log · combined64/keyboard/second-replay.log · text1.log · profile-schema.log · test-float.log
 
 ### M06 · Docking and layouts
 
@@ -236,9 +240,11 @@ Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Sce
 
 Detached Scene and Game windows reopened at their recorded positions and independent sizes in a native Mac test with 13 states and 21 input probes. A changed project or a mismatched owner withholds detached frame paints. The lab used a saved Scene and an offline Game. Physical display loss remains open.
 
+Tools can keep the Scene visible while a saved row below holds Project and Console. The row is opt-in. Earlier tab reorder and stale layout rejection passed. In a separate cold restore, saved layout bytes matched two clean runs but focus was lost or changed before verification. Keep the restore check open.
+
 **Acceptance**  Round-trip layouts. Reset corrupt data. Restore offscreen panels. Verify keyboard flow, 1x and 2x DPI and click targets.
 
-**Evidence**  pass100/views-at/result.json · pass100/dock-tabs-at-run/result.json · pass100/dock-tabs-as-run/result.json · pass100/views-as/result.json · pass100/dock-tabs-as-run/tabs-cold-visited.png-small.png · pass100/tool-drag-aq-run/move.log · pass100/layout-wb.log · pass100/w-layout-lock-recheck.log · pass100/layout-storage-proof-x.log · pass97/layout98b.log · pass97/rail98b.log · combined64/studio66/layout_library.log · combined64/layouts64a-replay.log · dock2.log · recover3.log · scene30/input2/input.log
+**Evidence**  pass100/tab-order-az.log · pass100/layout-stale-az.log · pass100/dock-tabs-az-run.log · pass100/tabs-az-disk.json · pass100/views-at/result.json · pass100/dock-tabs-at-run/result.json · pass100/dock-tabs-as-run/result.json · pass100/views-as/result.json · pass100/dock-tabs-as-run/tabs-cold-visited.png-small.png · pass100/tool-drag-aq-run/move.log · pass100/layout-wb.log · pass100/w-layout-lock-recheck.log · pass100/layout-storage-proof-x.log · pass97/layout98b.log · pass97/rail98b.log · combined64/studio66/layout_library.log · combined64/layouts64a-replay.log · dock2.log · recover3.log · scene30/input2/input.log
 
 ### M07 · Session recovery
 
@@ -251,9 +257,11 @@ The Scene worker and direct Project and lighting panels now share an outstanding
 - [ ] Add desktop reconciliation for every timed-out operation. Disable writes until the outcome is known.
 - [ ] Repeat under package import, compilation, teardown, domain reload and interrupted migration. Validate Windows IPC and authorization.
 
+Restore review compares the original and saved files, including UTF-8 line, binary offset and mode-only differences. File order and losses-first review use the same selected restore point. A stale local journal still needs a fresh native run.
+
 **Acceptance**  Old bridge works with reduced features. Pass 50 reconnects, dropped acknowledgements, import, reload and unauthorized session tests.
 
-**Evidence**  reconnect2.log · lost-ack.log · migrate-old.log · migrate-new.log · overnight/interrupt1-check.log · overnight/final9-interrupt.result · scene30/nav-old-wire2.log · scene30/migrate11-preview.log · scene30/drag-release.log · scene30/verify15-migration.log · scene30/migrate16.log
+**Evidence**  pass100/restore-details-proof/results.log · pass100/restore-details-proof/python.log · pass100/journal-az.log · reconnect2.log · lost-ack.log · migrate-old.log · migrate-new.log · overnight/interrupt1-check.log · overnight/final9-interrupt.result · scene30/nav-old-wire2.log · scene30/migrate11-preview.log · scene30/drag-release.log · scene30/verify15-migration.log · scene30/migrate16.log
 
 ### M08 · Scene authoring
 
@@ -306,11 +314,13 @@ The same signed desktop and local Unity package passed all 393 EditMode and two 
 
 A signed, matching desktop and Unity session passed all 393 EditMode tests and two virtual-input PlayMode tests. The Inspector completed 31 steps, consumed 15 ordered replies and closed the worker before comparing the two stored Light components. Five Console phases were clean. After shutdown, 394 files matched independently. Full component and custom drawer coverage remains open.
 
+AZ exercised the UI child then Canvas review, paired URP camera and light additions, mixed group flags and prefab mask comparisons on a simulated bridge. BA adds six explicit AudioSource and filter combinations. AV live Unity classified 207 public types, offered 110, blocked 75 and accounted for 22 abstract, obsolete or hidden types. One dynamic assembly was skipped. Full Inspector parity remains open.
+
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
 In a fresh, attached North Pier scene the Inspector checks covered broken references, managed property drawers and nested component pages. The test for the two same-named lights waits for the hierarchy notification before requesting review. An edit offer still expires on a later hierarchy change. Custom drawers remain in Unity.
 
-**Evidence**  pass100/inspector-at/verified.json · pass100/inspector-at/inspector-drain.json · pass100/independent-at-root.log · pass100/inspector-as/verified.json · pass100/independent-as-root.log · pass100/inspector-as/lights.png-small.png · pass100/physics-edit-as/observations.json · pass100/independent-aq-root.log · pass100/fields-aq.log · pass100/render-edit-aq.log · pass100/rotation-aq.log · pass100/scripts-an.log · pass100/scripts-an/preview.png-small.png · pass100/scripts-an/race.png-small.png · pass100/inspector-an/verified.json · pass100/flags-ak.log · pass100/handoff-ak.log · pass100/rendering-ak.log · pass100/inspector-ak/inventory.json · pass100/native-suites-af/EditMode.json · pass100/curve-af/observations.json · pass100/north-structure-ad-clean/verified.json · pass100/north-structure-ad/EditMode.json · pass100/north-structure-ad/post-suite-readonly.json · pass100/north-toggle-aa/verified.json · pass100/layer362/separate-tests.json · pass100/gradient-z/observations.json · pass100/layer-native-z/observations.json · pass100/flags-y.log · pass100/hierarchy355/verified.json · pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/child-az.log · pass100/urp-camera-az.log · pass100/urp-light-az.log · pass100/group-flags-az.log · pass100/prefab-mask-az.log · pass100/independent-av-root.log · pass100/inspector-at/verified.json · pass100/inspector-at/inspector-drain.json · pass100/independent-at-root.log · pass100/inspector-as/verified.json · pass100/independent-as-root.log · pass100/inspector-as/lights.png-small.png · pass100/physics-edit-as/observations.json · pass100/independent-aq-root.log · pass100/fields-aq.log · pass100/render-edit-aq.log · pass100/rotation-aq.log · pass100/scripts-an.log · pass100/scripts-an/preview.png-small.png · pass100/scripts-an/race.png-small.png · pass100/inspector-an/verified.json · pass100/flags-ak.log · pass100/handoff-ak.log · pass100/rendering-ak.log · pass100/inspector-ak/inventory.json · pass100/native-suites-af/EditMode.json · pass100/curve-af/observations.json · pass100/north-structure-ad-clean/verified.json · pass100/north-structure-ad/EditMode.json · pass100/north-structure-ad/post-suite-readonly.json · pass100/north-toggle-aa/verified.json · pass100/layer362/separate-tests.json · pass100/gradient-z/observations.json · pass100/layer-native-z/observations.json · pass100/flags-y.log · pass100/hierarchy355/verified.json · pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -371,9 +381,11 @@ Native Home input exercised the project picker and three explicit pins, checked 
 
 The populated Projects dock showed the last scene, queue, setup status and distinct parent labels for same-name projects. Real mouse input returned to the Scene, Backlog and Knowledge panels. Scene, asset and diagnostic pins were checked independently with revision guards. Two disposable Studio bindings were switched directly by the fixture. The production scheduler was not started and the Switch button was not exercised on a running task.
 
+The native Resume Draft case passed on AZ after the earlier field focus failure. The handoff checks the active editor and marked text before moving focus.
+
 **Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
 
-**Evidence**  pass100/projects-af/verified.json · pass100/home-test-af/observations.json · pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
+**Evidence**  pass100/resume-av.log · pass100/resume-az.log · pass100/projects-af/verified.json · pass100/home-test-af/observations.json · pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
 
 ### M11 · Blueprint and workflow
 
@@ -410,9 +422,11 @@ Review compares a submission to the exact role checkout. Use the image divider o
 - [ ] Verify archived decisions and cloud revisions through the live review UI. Confirm a dependent worker starts exactly once after acceptance.
 - [ ] Run the recovery controls in a disposable attached Studio with a live workflow. Check Send back, revision, automatic policy and explicit acceptance separately.
 
+The native dependency-order and sync impact views passed on AZ. Both show what changes before a decision. These local cases do not establish remote acceptance.
+
 **Acceptance**  Send back one variant. Reject stale approval. Accept the corrected asset once and verify downstream work unblocks.
 
-**Evidence**  combined64/dev69e-pixels.log · combined64/dev69e-probe/input.log · sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log · review36/scoped-green.log · review36/audio38.log · review36/integrated39.log · review36/all38.log
+**Evidence**  pass100/dependency-order-az.log · pass100/sync-impact-az.log · combined64/dev69e-pixels.log · combined64/dev69e-probe/input.log · sets1.log · review2.log · media3.log · gallery7.log · thumbnail-final.log · scene30/browser35/input.log · scene30/review29-core.log · review36/integrated6.log · scene30/variants37/input.log · scene30/received37/input.log · scene30/compared37/input.log · review36/all37.log · review36/scoped-green.log · review36/audio38.log · review36/integrated39.log · review36/all38.log
 
 ### M13 · Merge and Quick Edit
 
@@ -488,9 +502,11 @@ The installed role inventory now generates input schemas for each of the 191 too
 
 An offline Ability form opened the Codex draft after insertion and passed Undo and Redo. In a separate six-click replay the local balance preview recalculated Slash damage for level 1, level 20 and an armored target. The draft stayed intact. No task, project change or external request occurred.
 
+The direct procedural sound preview shares the generator signal. BA compares Raw and Mastered using the production audio path and limits monitoring gain. The fixture checks invalid inputs and take identity. No live speaker output is claimed.
+
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  pass100/tool-form-ad/verified.json · pass100/combat-ad/verified.json · combined64/studio100ac-inventory.log · pass100/tool-form-ac/input.log · pass100/exact-b4272d9c-metadata.log · impact54/studio66-tile.log · pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
+**Evidence**  pass100/sound-az.log · pass100/master-fixture-ba3.log · impact54/studio100ba-tests.log · pass100/tool-form-ad/verified.json · pass100/combat-ad/verified.json · combined64/studio100ac-inventory.log · pass100/tool-form-ac/input.log · pass100/exact-b4272d9c-metadata.log · impact54/studio66-tile.log · pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
 
 ### M15 · Project browser and Asset Forge
 
@@ -537,9 +553,11 @@ The local GLB viewer passed 12 native observations and seven captures with synth
 
 Animation Review passed 22 native observations in a disposable two-clip GLB. The test checked the rendered pose, both scrub gestures, exact partial endpoint, paused stepping, fallback rate and rejection of old clip and model actions. These are review samples. Unity animation authoring has separate tests.
 
+The native Project row retained its selection through reopen. Sprite comparison and edge review passed on fixture assets. Provider-backed generation and physical device review remain open.
+
 **Acceptance**  Move a referenced prefab, inspect missing LFS data, send a model to staging and approve a verified variant.
 
-**Evidence**  pass100/clip-grid-at/verified.json · pass100/clip-grid-at/scrubbed.png-small.png · pass100/clip-grid-at/settle.png-small.png · pass100/maps-as/verified.json · pass100/maps-as/occlusion.png-small.png · pass100/lod-am.log · pass100/lod-am/fine.png-small.png · pass100/lod-am/coarse.png-small.png · pass100/lod-ak/verified.json · pass100/pivot-ak-visual.log · pass100/folder-drop-ak.log · pass100/asset-move-af/observations.json · pass100/asset-drift-af/observations.json · pass100/map-preview-z/verified.json · pass100/model-uv-wb/verified.json · pass100/uv-round-wb.log · impact54/dev69i-full.log · impact54/dev69i-catalog.log · combined64/dev69i-native.log · combined64/dev69c/forge.log · combined64/dev69c/forge/tile-resume.log · combined64/dev69a/project_selection.log · combined64/dev69a/forge.log · combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
+**Evidence**  pass100/asset-row-az.log · pass100/sprite-az.log · pass100/edges-az.log · pass100/clip-grid-at/verified.json · pass100/clip-grid-at/scrubbed.png-small.png · pass100/clip-grid-at/settle.png-small.png · pass100/maps-as/verified.json · pass100/maps-as/occlusion.png-small.png · pass100/lod-am.log · pass100/lod-am/fine.png-small.png · pass100/lod-am/coarse.png-small.png · pass100/lod-ak/verified.json · pass100/pivot-ak-visual.log · pass100/folder-drop-ak.log · pass100/asset-move-af/observations.json · pass100/asset-drift-af/observations.json · pass100/map-preview-z/verified.json · pass100/model-uv-wb/verified.json · pass100/uv-round-wb.log · impact54/dev69i-full.log · impact54/dev69i-catalog.log · combined64/dev69i-native.log · combined64/dev69c/forge.log · combined64/dev69c/forge/tile-resume.log · combined64/dev69a/project_selection.log · combined64/dev69a/forge.log · combined64/studio66-metal.log · impact54/studio66-blend.log · combined64/cutout2.log · pages62/RESULTS.md · impact54/maps63-pages.log · impact54/maps63-input.log · pages62/mesh/orbit2.log · pages62/mesh/unity/attached.png · retry61/RESULTS.md · impact54/retry61-input.log · retry61/report.log · catalog60/test2.log · forge59/RESULTS.md · impact54/forge59b-input.log · forge59/metal2.log · forge59/seed.log · impact54/planned-forge.log · impact54/RESULTS.md · impact54/reopened.xml · impact54/book57.log · impact54/combined-image-forge.log · thumb-ui2.log · gallery7.log · sets1.log · lower4.log · lower4-review-small.png · final9-lower.log · gallery9.log · sets5.log · scene30/browser35/input.log · project31.log · project49/RESULTS.md · project49/limits.log · project49/deep-lfs/first.log · project50/native-final.log · project50/clean/edit.xml · project50/final-console.json · forge53/RESULTS.md · forge53/approved.log · forge53/reopen-play.json
 
 ### M16 · Lighting and cutscene Timeline
 
@@ -608,11 +626,13 @@ The original AT input run passed 59 of 60 cases. An isolated repeat of the inter
 
 The first camera-height rehearsal on this candidate lost its pending drag before release during the capture hold. The verifier rejected the trace. All four saved asset and design files matched the earlier passing fixture, and no height change was committed. Keep the first failure alongside any later repeat.
 
+Native cue alignment, storyboard strip, easing, sample grid and key drag passed on AZ. The whole-path verifier rejected translated neighbours after Redo. The capture is retained for independent review. The original result remains a failure.
+
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
 North Pier produced two matched-camera preset frames. A repeated Apply made a second profile while preserving the first. The separate unsaved probe test rejected an old review, added four light probes and a reflection probe, then used one Unity Undo to restore all 47 original rows. All 95 source assets and metadata retained their hashes.
 
-**Evidence**  pass100/at-drag-repeat/result.json · pass100/key-drag-at.log · pass100/key-drag-at-review.json · pass100/ease-as/result.json · pass100/ease-as/preview.png-small.png · pass100/motion-parts-aq/verified.json · pass100/key-drag-aq.log · pass100/subtitles-aq.log · pass100/light-local.json · pass100/matched-aj/settings-matched/verified.json · pass100/matched-aj/preset-ui/verified.json · pass100/linked-j/check/verified.json · pass100/bake-study-output-ao/reconciled.json · pass100/blends-am/verified.json · pass100/blends-am/blend.png-small.png · pass100/pose-am.log · pass100/pose-am/preview.png-small.png · pass100/bake-study-al/review/verified.json · pass100/bake-study-al/native/preview.png-small.png · pass100/graph-ak.log · pass100/matched-aj/settings-matched/verified.json · pass100/matched-aj/reconciled.json · pass100/bake-study-ai/verified-before-close.log · pass100/key-filter-af/result.json · pass100/bake-read-af/verified.json · pass100/native-suites-af/compile.json · pass100/animator-timing-ad.log · pass100/music-navigation-ad/verified.json · pass100/animator-timing-ac.log · pass100/music-navigation-ac/input.log · pass100/channels-wb.log · pass100/channels-wb/input.log · pass100/animation105/test100/EditMode.json · pass100/animation105/test100/console-final.json · pass100/animation105/closed.exit · pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  pass100/cue-align-az.log · pass100/filmstrip-az.log · pass100/ease-az.log · pass100/clip-grid-az.log · pass100/whole-path-az.log · pass100/at-drag-repeat/result.json · pass100/key-drag-at.log · pass100/key-drag-at-review.json · pass100/ease-as/result.json · pass100/ease-as/preview.png-small.png · pass100/motion-parts-aq/verified.json · pass100/key-drag-aq.log · pass100/subtitles-aq.log · pass100/light-local.json · pass100/matched-aj/settings-matched/verified.json · pass100/matched-aj/preset-ui/verified.json · pass100/linked-j/check/verified.json · pass100/bake-study-output-ao/reconciled.json · pass100/blends-am/verified.json · pass100/blends-am/blend.png-small.png · pass100/pose-am.log · pass100/pose-am/preview.png-small.png · pass100/bake-study-al/review/verified.json · pass100/bake-study-al/native/preview.png-small.png · pass100/graph-ak.log · pass100/matched-aj/settings-matched/verified.json · pass100/matched-aj/reconciled.json · pass100/bake-study-ai/verified-before-close.log · pass100/key-filter-af/result.json · pass100/bake-read-af/verified.json · pass100/native-suites-af/compile.json · pass100/animator-timing-ad.log · pass100/music-navigation-ad/verified.json · pass100/animator-timing-ac.log · pass100/music-navigation-ac/input.log · pass100/channels-wb.log · pass100/channels-wb/input.log · pass100/animation105/test100/EditMode.json · pass100/animation105/test100/console-final.json · pass100/animation105/closed.exit · pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -656,11 +676,13 @@ The offline sync impact panel displayed its proposed checkpoint and refused a ch
 
 The save-point review kept confirmation in view at 1180 × 740. It refused an external same-length change, required a new review and verified the resulting Git LFS pointer and local object. Separate read-only checks displayed distinct push and pull impacts and refused conflicted or locked worktrees.
 
+Local conflict restart, both conflict choices and isolated origin pull and push passed on AZ. The journal navigation failure remains open. No service was changed.
+
 **Acceptance**  Fetch, pull, push and sync show separate receipts. A stale branch or unsaved scene prevents an incoming overwrite.
 
 With a local bare origin, the checked branch could match its cached tracking ref while the origin contained two more commits. Check again retired the old result even with unchanged local refs. The branch, working files, index and object store stayed unchanged. Remote network transfers and authenticated writes require separate verification.
 
-**Evidence**  pass100/saved-aq.log · pass100/saved-aq/input.log · pass100/origin-push-aq.log · pass100/origin-pull-aq.log · pass100/origin-lock-aq.log · pass100/origin-conflict-aq.log · pass100/sync-impact-ak.log · pass100/sync-details-ak.log · pass100/workspace-q.log · pass100/workspace-q/devices.png · pass100/origin-o/verified.json · pass100/origin-n/verified.json · pass100/partial-l/verified.json · pass100/sections-l/manual.jsonl · pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  pass100/conflict-restart-az.log · pass100/conflict-ours-az.log · pass100/conflict-theirs-az.log · pass100/origin-pull-az.log · pass100/origin-push-az.log · pass100/journal-az.log · pass100/saved-aq.log · pass100/saved-aq/input.log · pass100/origin-push-aq.log · pass100/origin-pull-aq.log · pass100/origin-lock-aq.log · pass100/origin-conflict-aq.log · pass100/sync-impact-ak.log · pass100/sync-details-ak.log · pass100/workspace-q.log · pass100/workspace-q/devices.png · pass100/origin-o/verified.json · pass100/origin-n/verified.json · pass100/partial-l/verified.json · pass100/sections-l/manual.jsonl · pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
@@ -752,9 +774,11 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 - [ ] Test every binding through actual input in a valid, disabled and wrong-focus context. Verify repeat, key-up, blur, IME, dialogs and floating windows.
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
 
+Camera key dragging passed the native control and capture runs on AZ. The first interrupted drag on AT remains recorded. BA adds six remappable shortcuts for frames, cues and keys. Cross-platform and full focus coverage remain open.
+
 **Acceptance**  No wrong-context actions. Verify blur, repeats, profiles, IME, non-US keyboards, both Undo paths and all applicable desktop targets.
 
-**Evidence**  combined64/nav69/dev69g-solo/fly.log · combined64/nav69/dev69g-solo/fly-check.log · combined64/dev69e/keys/input.log · combined64/keyboard/shortcut-audit74.md · combined64/keyboard/acceptance/input.log · shortcut-evidence.csv · scene30/audiokeys37/input.log
+**Evidence**  pass100/key-drag-az.log · pass100/drag-control-az.log · pass100/key-drag-at.log · combined64/nav69/dev69g-solo/fly.log · combined64/nav69/dev69g-solo/fly-check.log · combined64/dev69e/keys/input.log · combined64/keyboard/shortcut-audit74.md · combined64/keyboard/acceptance/input.log · shortcut-evidence.csv · scene30/audiokeys37/input.log
 
 ### M23 · End-to-end acceptance
 
@@ -786,9 +810,11 @@ The editor is opt-in. The legacy shell, still preview, reduced bridge path and i
 - [ ] Version and back up layouts and preferences. Rehearse install, upgrade, package diff, rollback and old-client compatibility without replacing custom files.
 - [ ] Require parity, performance and recovery evidence before promotion. Keep releases, deployment, publishing and spending separately authorized.
 
+The editor remains opt-in. The signed BA lab bundle and locked suites passed. BA attached Unity, native interaction and paint are separate pending checks at this checkpoint. The existing desktop installation remains unchanged.
+
 **Acceptance**  Install, upgrade and roll back locally. Keep unverified surfaces disabled. No releases, pushes or deployments without separate authorization.
 
-**Evidence**  migrate-old.log · migrate-new.log · legacy1.log
+**Evidence**  pass100/ba-check.exit · pass100/bundle-ba.exit · combined64/studio100ba-inventory.log · migrate-old.log · migrate-new.log · legacy1.log
 
 ## Design review across all 16 approved screens
 
