@@ -1,6 +1,6 @@
-# MAGS account preview
+# MAGS accounts and project sync
 
-Use **Settings → MAGS account** in the desktop app or the welcome screen in Companion. Choose **Create account**, verify your email, and set up an authenticator in the secure browser. Use the same account on each device. Existing paired workspaces remain in their earlier service and retain the earlier credentials. No profiles or secrets are imported automatically.
+Use **Settings → MAGS account** in the desktop app or the welcome screen in Companion. Choose **Create account**, verify your email and set up an authenticator in the app. Use the same account on each device. Select an existing project from the list or create a private project after connecting GitHub. Check the account and repository before binding an existing folder. The account connection does not need a pairing file.
 
 [Open the account portal](https://5nwp0td4pi.execute-api.us-east-1.amazonaws.com/login) to review devices, revoke sessions, configure encrypted provider keys, connect GitHub, create a private project repository or view jobs. A desktop browser login is a separate session from the native desktop grant. The desktop app can resume its own session from the OS credential store. On iPhone the account page also provides direct provider key entry. A stale save requires reviewing the latest change before retrying.
 
@@ -16,10 +16,12 @@ Under **Models for new jobs**, save one OpenAI API model for cloud jobs and one 
 
 Changes apply to new jobs across this account’s projects. Save each field separately. If another device saves first, refresh and review its value before trying again. The job review shows the saved model. Existing jobs keep their submitted choices. Model access and pricing depend on your provider account. An unavailable model fails without switching providers.
 
-## Preview limits
+## Migration build 68.1
 
-The account preview has its own project list. Full editor workspaces, legacy Git synchronization and push notifications have not been moved. The OpenAI API option bills the account's own key. The hosted subscription choice is disabled pending integration eligibility. The infrastructure repository contains the optional local Codex terminal helper. No provider mode silently falls back to a shared credential.
+Open a project to enter the original Companion workspace. Use **Account, models and keys** for account settings. GitHub authorization uses GitHub’s own page. Each desktop publishes on a separate feed. Select the intended desktop when responding to a prompt. A disconnected desktop must reconnect before accepting a live decision.
 
-## Migration build 67.1
+The original workflows, review, file and tool views use account-scoped requests. A listed tool can require an attached desktop, a Unity Editor, a specific provider or a cloud runtime. Check availability before submitting. A stale save requires reloading the current revision. If another device changed the project while a cloud job ran, review the retained result before merging it.
 
-This package carries the account screens on the combined build 67 desktop, helper and Companion baseline. Existing editor ownership, recovery, approval checks and notification transport remain in place. Use **Open jobs** in the account portal to inspect imported results and expand **Imported Studio history** to see the state of prior runs at the time of each copy. A running status there describes the original service. It does not launch another worker.
+The OpenAI API option bills your own key. Use local Codex on the signed-in desktop for a local session. Hosted ChatGPT subscription execution remains disabled. No provider mode silently falls back to a shared credential.
+
+The migration package is a test build. Installing the iPhone version replaces the existing Companion. A project migration hold keeps the desktop scheduler and syncing paused until the cutover. Historical runs and receipts are read-only and never launch workers.
