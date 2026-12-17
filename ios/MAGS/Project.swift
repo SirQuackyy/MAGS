@@ -962,6 +962,14 @@ struct DesktopActivity: Decodable, Identifiable {
         var displayTitle: String { originalTitle ?? title }
         var allDone: Bool { !tasks.isEmpty && tasks.allSatisfy { $0.status == "done" } }
         var mergeBlocked: Bool { allDone && mergeState == "merge blocked" }
+        var reviewUnavailable:String? = nil
+        var reviewExplanation:String {
+            switch reviewUnavailable {
+            case "capacity":return "The desktop reached its sync limit. The full plan is still saved there."
+            case "private-or-invalid":return "This plan contains restricted data or could not be validated. Review it on the owning desktop."
+            default:return "Waiting for the complete plan from the owning desktop. Approval unlocks after the graph is verified."
+            }
+        }
         var plan: DesktopCard? {
             guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
                   let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),

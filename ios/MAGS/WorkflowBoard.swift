@@ -315,7 +315,7 @@ struct WorkflowBoard: View {
                 if let scope=studio.space?.scope,let plan=run.plan {
                     DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
                 } else {
-                    Label("Open this plan on the desktop. A complete review copy isn’t available here.",systemImage:"macbook")
+                    Label(run.reviewExplanation,systemImage:"arrow.triangle.2.circlepath")
                 }
             }
             FailureReport(nodes:run.tasks.map { LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }, retryable:run.canRetry)
@@ -1033,7 +1033,14 @@ struct ReviewCenter:View {
                                     WorkflowMergeChecks(run:run,feed:feed.feed,scope:scope)
                                 }else if let plan=run.plan{
                                     DesktopReview(run:run,plan:plan,feed:feed.feed,scope:scope)
-                                }else{Label("Open this plan on the desktop for full details.",systemImage:"desktopcomputer")}
+                                }else{
+                                    VStack(alignment:.leading,spacing:10) {
+                                        Text(run.displayTitle).font(.headline)
+                                        Text(run.stateLabel).foregroundStyle(.secondary)
+                                        Label(run.reviewExplanation,systemImage:"arrow.triangle.2.circlepath")
+                                        Button("Refresh from desktop"){Task{await refresh()}}
+                                    }
+                                }
                             }.scrollContentBackground(.hidden).background(Color.ink)
                                 .navigationTitle(run.showsMergeChecks ? "Merge review":"Blueprint").navigationBarTitleDisplayMode(.inline)
                         }label:{
@@ -2243,8 +2250,9 @@ struct WorkflowMergeChecks:View {
                 Label("All tasks finished. The desktop hasn’t reported a merge result yet.",systemImage:"clock")
             }
             if let record=evidence {
+                let previous = record.state == .stale || (record.state == .blocked) != active.mergeBlocked
                 DisclosureGroup {
-                    if record.state == .stale || (record.state == .blocked) != active.mergeBlocked {
+                    if previous {
                         Label("Earlier results. Refresh to check the current revision.",systemImage:"clock.arrow.circlepath").foregroundStyle(.orange)
                     }
                     MergeCheckRows(rows:record.rows)
@@ -2254,7 +2262,7 @@ struct WorkflowMergeChecks:View {
                     if let base=record.base,let head=record.head {
                         Text("Project\n"+base+"\n\nIntegration\n"+head).font(.caption.monospaced()).textSelection(.enabled)
                     }
-                }label:{Label("Merge checks · \(record.rows.count)",systemImage:"checklist").font(.subheadline)}
+                }label:{Label(previous ? "Previous checks · \(record.rows.count)" : "Merge checks · \(record.rows.count)",systemImage:"checklist").font(.subheadline)}
             }else if loaded != version {
                 ProgressView("Reading checks…")
             }else{
