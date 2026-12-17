@@ -525,6 +525,8 @@ namespace Studio.AgentBridge
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
                     (string)req.Args["op"]=="revert" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Inspector revert requires the attached desktop.");
+                if (req.Command=="lighting_study" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Lighting comparison requires the attached desktop.");
                 if (req.Command=="cutscene_cue_read" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Cue timing readback requires the attached desktop.");
                 if (req.Command=="cutscene_camera_read" && (req.Role!="studio" || exitOnComplete))
