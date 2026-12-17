@@ -6,7 +6,7 @@ const RIGHT: &str = "ctrl-shift-alt-right";
 const LEFT: &str = "ctrl-shift-alt-left";
 const QUERY: &str = "Move active tool tab";
 
-fn menu(cx: &gpui::App) -> Option<Box<dyn gpui::Action>> {
+fn menu(cx: &gpui::App, wanted: Command) -> Option<Box<dyn gpui::Action>> {
     cx.get_menus()?
         .into_iter()
         .flat_map(|m| m.items)
@@ -21,13 +21,12 @@ fn menu(cx: &gpui::App) -> Option<Box<dyn gpui::Action>> {
                 return None;
             };
             let command = action.as_any().downcast_ref::<shortcuts::EditorAction>()?.0;
-            (command == Command::MoveToolTab(true) && name == shortcuts::label(command))
-                .then_some(action)
+            (command == wanted && name == shortcuts::label(command)).then_some(action)
         })
 }
 
 impl Session<'_> {
-    async fn input(&mut self, cx: &mut AsyncApp, step: &'static str) -> Result<()> {
+    pub(super) async fn input(&mut self, cx: &mut AsyncApp, step: &'static str) -> Result<()> {
         self.app.update(cx, |s, cx| {
             s.editor.lab_targets.borrow_mut().clear();
             cx.notify();
@@ -36,8 +35,22 @@ impl Session<'_> {
             .timer(Duration::from_millis(365))
             .await;
         cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+            let cycle = cycle::enabled(self.phase);
+            let query = if cycle { "Next saved tool tab" } else { QUERY };
+            let expected = if cycle {
+                Command::SwitchToolTab(true)
+            } else {
+                Command::MoveToolTab(true)
+            };
+            let Some((active, token)) = self.visit.seen.as_ref() else {
+                anyhow::bail!("missing visit")
+            };
+            ensure!(
+                cycle || *active == Tab::Lighting,
+                "Unexpected tool for direct keys"
+            );
             let (field, hit) = self.app.update(cx, |s, cx| -> Result<_> {
-                self.current(s, w, cx, Tab::Lighting)?;
+                self.current(s, w, cx, *active)?;
                 let scene = matches!(step, "scene-right" | "refocus-tab");
                 let text = matches!(
                     step,
@@ -45,13 +58,7 @@ impl Session<'_> {
                 );
                 let dock = &s.editor.dock;
                 ensure!(
-                    dock.scene_focus == scene
-                        && self
-                            .visit
-                            .seen
-                            .as_ref()
-                            .is_some_and(|(tab, owner)| *tab == Tab::Lighting
-                                && Arc::ptr_eq(&dock.visit_token, owner)),
+                    dock.scene_focus == scene && Arc::ptr_eq(&dock.visit_token, token),
                     "Wrong Scene focus or tab visit at {step}"
                 );
                 if text {
@@ -61,19 +68,19 @@ impl Session<'_> {
                             && !s.focus.is_focused(w)
                             && !q.composition_pending()
                             && q.focus_handle().is_focused(w)
-                            && q.text == if step == "invoke-tab" { QUERY } else { "" },
+                            && q.text == if step == "invoke-tab" { query } else { "" },
                         "Wrong text focus or query at {step}"
                     );
                     if step == "invoke-tab" {
                         let items = s.palette_matches(cx);
                         ensure!(
                             items.get(s.palette_sel).is_some_and(|h| matches!(
-                                h.item.cmd,
-                                Cmd::Editor(Command::MoveToolTab(true))
-                            )) && !items.iter().any(|h| matches!(
-                                h.item.cmd,
-                                Cmd::Editor(Command::MoveToolTab(false))
-                            )),
+                                h.item.cmd,Cmd::Editor(command) if command==expected
+                            )) && (cycle
+                                || !items.iter().any(|h| matches!(
+                                    h.item.cmd,
+                                    Cmd::Editor(Command::MoveToolTab(false))
+                                ))),
                             "Wrong command or unavailable direction in palette"
                         );
                     }
@@ -84,19 +91,39 @@ impl Session<'_> {
                     );
                 }
                 let before = s.editor.layouts.tools[0].tabs;
-                let first = before.iter().next() == Some(Tab::Lighting);
-                let pair = before.iter().count() == 2
-                    && before.has(Tab::Lighting)
-                    && before.has(Tab::Materials);
-                let reversed = matches!(step, "at-end" | "key-left");
-                ensure!(
-                    pair && first != reversed
-                        && s.tool_tab_focused(w, Command::MoveToolTab(true))
-                            == (!scene && !text && first)
-                        && s.tool_tab_focused(w, Command::MoveToolTab(false))
-                            == (!scene && !text && !first),
-                    "Direction incorrectly enabled at {step}"
-                );
+                if cycle {
+                    let order = cycle::order(self.phase);
+                    ensure!(
+                        before.iter().eq(order)
+                            && s.editor.layouts.tools[1]
+                                .tabs
+                                .iter()
+                                .eq([order[1], order[0], order[2]])
+                            && s.editor.layouts.tools[2]
+                                .tabs
+                                .iter()
+                                .eq([order[0], order[2], order[1]])
+                            && [true, false]
+                                .into_iter()
+                                .all(|next| s.tool_tab_focused(w, Command::SwitchToolTab(next))
+                                    == (!scene && !text)),
+                        "Wrong preset or saved tool focus at {step}"
+                    );
+                } else {
+                    let first = before.iter().next() == Some(Tab::Lighting);
+                    let pair = before.iter().count() == 2
+                        && before.has(Tab::Lighting)
+                        && before.has(Tab::Materials);
+                    let reversed = matches!(step, "at-end" | "key-left");
+                    ensure!(
+                        pair && first != reversed
+                            && s.tool_tab_focused(w, Command::MoveToolTab(true))
+                                == (!scene && !text && first)
+                            && s.tool_tab_focused(w, Command::MoveToolTab(false))
+                                == (!scene && !text && !first),
+                        "Direction incorrectly enabled at {step}"
+                    );
+                }
                 let target = match step {
                     "focus-scene" => Some("tool-key-scene"),
                     "refocus-tab" => Some("layout-open-lighting"),
@@ -128,13 +155,38 @@ impl Session<'_> {
             if let Some(at) = hit {
                 deliver("down", at, w, cx);
                 deliver("release", at, w, cx);
+            } else if let Some(key) = if cycle {
+                cycle::chord(self.phase, step)?
+            } else {
+                None
+            } {
+                if matches!(step, "held-right" | "ime-right") {
+                    w.dispatch_event(
+                        PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: key,
+                            is_held: step == "held-right",
+                            prefer_character_input: step == "ime-right",
+                        }),
+                        cx,
+                    );
+                } else {
+                    w.dispatch_keystroke(key, cx);
+                }
             } else {
                 match step {
                     "query-tab" => {
-                        field.update(cx, |q, cx| q.replace_text_in_range(None, QUERY, w, cx))
+                        field.update(cx, |q, cx| q.replace_text_in_range(None, query, w, cx))
                     }
-                    "menu-right" => w.dispatch_action(
-                        menu(cx).ok_or_else(|| anyhow::anyhow!("Missing Window command"))?,
+                    "menu-right" | "menu-previous" => w.dispatch_action(
+                        menu(
+                            cx,
+                            if cycle {
+                                Command::SwitchToolTab(false)
+                            } else {
+                                Command::MoveToolTab(true)
+                            },
+                        )
+                        .ok_or_else(|| anyhow::anyhow!("Missing Window command"))?,
                         cx,
                     ),
                     "held-right" | "ime-right" => {

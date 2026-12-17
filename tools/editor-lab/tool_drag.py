@@ -206,7 +206,7 @@ def launch(args, binary, out, root, phase):
                     app.kill()
                     app.wait(timeout=4)
     rows = parse(log)
-    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold"):
+    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap"):
         return rows
     saved = verify(rows, phase == "reopen")
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved

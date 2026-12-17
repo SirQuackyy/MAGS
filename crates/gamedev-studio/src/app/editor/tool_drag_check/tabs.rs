@@ -1,6 +1,7 @@
 //! Extra phases after the normal four-edge drag and cold reopen. Fresh
 //! window-local hits only, in the same disposable preset and named shelf.
 use super::*;
+mod cycle;
 mod keys;
 use crate::app::{nav, palette::Cmd};
 use gpui::{AsyncApp, EntityInputHandler, Keystroke, WeakEntity};
@@ -121,8 +122,12 @@ impl Session<'_> {
                 let (mut row, mut pos) = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, tool)?;
                     let drag = matches!(step, "activate" | "hover" | "release");
-                    self.visit
-                        .check(s, tool, matches!(step, "visited" | "returned"), drag)?;
+                    self.visit.check(
+                        s,
+                        tool,
+                        matches!(step, "visited" | "returned") || step.starts_with("cycle-"),
+                        drag,
+                    )?;
                     let measured = if edge == "tabs" { "start" } else { step };
                     self.owner.sample(s, w, &mut gesture, measured)
                 })??;
@@ -150,6 +155,12 @@ impl Session<'_> {
                 } else {
                     Value::Null
                 };
+                if cycle::enabled(self.phase) {
+                    let mut map = s.editor.lab_targets.borrow_mut();
+                    row["vfx"] =
+                        json!(["layout-open-vfx", "layout-forget-vfx"]
+                            .map(|k| map.remove(k).map(rect)));
+                }
                 row["step"] = json!(step);
                 row["phase"] = json!(self.phase);
                 row["visit"] = json!(self.visit.number);
@@ -306,7 +317,9 @@ pub(super) async fn run(
         Lighting
     };
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
-    if matches!(phase, "tabs-keys" | "tabs-keys-cold") {
+    if cycle::enabled(phase) {
+        s.cycle_tabs(cx, hold).await?;
+    } else if matches!(phase, "tabs-keys" | "tabs-keys-cold") {
         s.direct_keys(cx, hold).await?;
     } else if phase == "tabs-order" {
         for step in ["cancelled", "moved", "undone", "reordered"] {

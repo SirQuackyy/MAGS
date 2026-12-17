@@ -212,6 +212,8 @@ pub(in crate::app::editor) fn strip(
                 (Tab::Lighting, true) => Some("layout-forget-lighting"),
                 (Tab::Materials, false) => Some("layout-open-materials"),
                 (Tab::Materials, true) => Some("layout-forget-materials"),
+                (Tab::Vfx, false) => Some("layout-open-vfx"),
+                (Tab::Vfx, true) => Some("layout-forget-vfx"),
                 _ => None,
             } {
                 return button.relative().children(super::edges::mark(e, key));

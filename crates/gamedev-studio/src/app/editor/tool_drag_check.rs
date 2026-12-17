@@ -399,6 +399,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-order-cold"
             | "tabs-keys"
             | "tabs-keys-cold"
+            | "tabs-cycle"
+            | "tabs-remap"
     );
     ensure!(
         center || matches!(phase.as_str(), "move" | "reopen"),
