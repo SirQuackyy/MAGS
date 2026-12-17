@@ -30,6 +30,21 @@ impl MotionQueue {
         let (owner, delta) = self.0.lock().ok()?.take()?;
         (owner == stream && at.checked_sub(delta.sent_ms)? <= 200).then_some(delta)
     }
+    // A camera packet can be waiting on the preview socket when a key
+    // comes up. Keep its final mouse delta, but retire released movement.
+    fn release_axes(&self, stream: u64, axes: u8) {
+        let Ok(mut slot) = self.0.lock() else { return };
+        let Some((owner, next)) = slot.as_mut() else {
+            return;
+        };
+        if *owner != stream || next.gesture != CameraGesture::Look {
+            return;
+        }
+        next.fly = axes;
+        if axes & 63 == 0 && next.x == 0.0 && next.y == 0.0 {
+            *slot = None;
+        }
+    }
     fn clear(&self) {
         if let Ok(mut slot) = self.0.lock() {
             *slot = None;
@@ -47,6 +62,28 @@ pub(super) struct Drag {
     boost: bool,
 }
 impl Drag {
+    fn axes(&self) -> u8 {
+        self.keys | if self.boost && self.keys != 0 { 64 } else { 0 }
+    }
+    pub(super) fn fly_status(&self, compact: bool) -> Option<String> {
+        if self.gesture != CameraGesture::Look {
+            return None;
+        }
+        let held: String = "WASDQE"
+            .chars()
+            .enumerate()
+            .filter_map(|(n, c)| (self.keys & (1 << n) != 0).then_some(c))
+            .collect();
+        let keys = if held.is_empty() { "WASD" } else { &held };
+        let speed = f32::from(self.speed) * if self.boost { 0.12 } else { 0.04 };
+        let more = if compact {
+            ""
+        } else {
+            "   ·   Q/E height   ·   Shift boost   ·   Scroll speed"
+        };
+        Some(format!("Fly   ·   {keys}   ·   {speed:.1} m/s{more}"))
+    }
+
     pub(super) fn blocks_tool_switch(&self, command: Command) -> bool {
         self.gesture == CameraGesture::Look && matches!(command, Command::Tool(_))
     }
@@ -70,6 +107,7 @@ impl Editor {
             "e" => 32,
             _ => return false,
         };
+        let old = d.axes();
         d.boost = boost;
         if pressed {
             d.keys |= bit;
@@ -79,8 +117,70 @@ impl Editor {
         if self.lab.is_some() {
             println!("MAGS_FLY {key} {pressed} {} {boost}", d.keys);
         }
+        let axes = d.axes();
+        let stream = d.stream;
+        if old != axes {
+            if pressed {
+                // Do not wait for the next 16 ms tick before starting flight.
+                self.move_camera(stream, CameraGesture::Look, 0., 0.);
+            } else {
+                self.activity.motion.release_axes(stream, axes);
+            }
+        }
         true
     }
+    fn end_camera_button(&mut self, button: MouseButton) {
+        let Some(d) = self.camera_drag.as_ref().filter(|d| d.button == button) else {
+            return;
+        };
+        if d.gesture == CameraGesture::Look {
+            self.activity.motion.release_axes(d.stream, 0);
+        }
+        self.camera_drag = None;
+    }
+
+    // Only a press inside the painted image can start a look. Once held,
+    // continue through the letterbox and across other panes in this window.
+    pub(super) fn mouse_look(&mut self, ev: &MouseMoveEvent, active: bool) -> bool {
+        let Some(d) = self
+            .camera_drag
+            .as_mut()
+            .filter(|d| d.gesture == CameraGesture::Look)
+        else {
+            return false;
+        };
+        if !active || ev.pressed_button != Some(MouseButton::Right) {
+            self.cancel_camera();
+            return false;
+        }
+        let Some(bounds) = self.camera_bounds.get() else {
+            self.cancel_camera();
+            return false;
+        };
+        let [left, top, w, h] = shell::image_rect(bounds);
+        if !(w > 0. && h > 0.) {
+            self.cancel_camera();
+            return false;
+        }
+        let pt = (
+            (f32::from(ev.position.x) - left) / w,
+            (f32::from(ev.position.y) - top) / h,
+        );
+        let (x, y) = std::mem::replace(&mut d.last, pt);
+        let stream = d.stream;
+        d.boost = ev.modifiers.shift;
+        // GPUI Y grows down. The camera packet's look Y grows up.
+        self.move_camera(stream, CameraGesture::Look, pt.0 - x, y - pt.1);
+        true
+    }
+
+    pub(super) fn fly_axes(&self) -> Option<u8> {
+        self.camera_drag
+            .as_ref()
+            .filter(|d| d.gesture == CameraGesture::Look)
+            .map(Drag::axes)
+    }
+
     pub(super) fn fly_tick(&mut self) {
         if let Some(d) = self
             .camera_drag
@@ -117,8 +217,10 @@ impl Editor {
         // A navigation override invalidates the last lock acknowledgement.
         // Wait for normal Unity status before showing it again, including
         // when a packet is dropped or another motion supersedes this one.
-        if matches!(gesture, CameraGesture::Pan | CameraGesture::Look | CameraGesture::Reset)
-            && self.state.get("cameraFollow").is_some()
+        if matches!(
+            gesture,
+            CameraGesture::Pan | CameraGesture::Look | CameraGesture::Reset
+        ) && self.state.get("cameraFollow").is_some()
         {
             if self.state["cameraFollow"]["ack"].is_u64()
                 || self.follow_motion.is_some_and(|(s, _)| s == stream)
@@ -136,10 +238,7 @@ impl Editor {
                 x,
                 y,
                 sent_ms,
-                fly: self
-                    .camera_drag
-                    .as_ref()
-                    .map_or(0, |d| d.keys | if d.boost { 64 } else { 0 }),
+                fly: self.camera_drag.as_ref().map_or(0, Drag::axes),
                 speed: self.camera_drag.as_ref().map_or(100, |d| d.speed),
             },
         );
@@ -173,6 +272,9 @@ impl Editor {
             _ => return false,
         };
         if self.navigable(stream) {
+            if self.camera_drag.is_some() {
+                return true;
+            }
             self.camera_drag = Some(Drag {
                 button: ev.button,
                 gesture,
@@ -196,7 +298,12 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
         view = view.on_mouse_down(
             button,
             cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                if !w.is_window_active() || s.palette_open || !s.editor.navigable(stream) {
+                if !w.is_window_active()
+                    || !s.editor_unobstructed()
+                    || !s.editor.navigable(stream)
+                    || s.editor.windows.main != Some(w.window_handle())
+                    || s.editor.camera_drag.is_some()
+                {
                     return;
                 }
                 let Some(at) = s
@@ -221,11 +328,17 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
         view = view
             .on_mouse_up(
                 button,
-                cx.listener(|s, _, _, _| s.editor.camera_drag = None),
+                cx.listener(move |s, _, _, cx| {
+                    s.editor.end_camera_button(button);
+                    cx.notify();
+                }),
             )
             .on_mouse_up_out(
                 button,
-                cx.listener(|s, _, _, _| s.editor.camera_drag = None),
+                cx.listener(move |s, _, _, cx| {
+                    s.editor.end_camera_button(button);
+                    cx.notify();
+                }),
             );
     }
     view.on_modifiers_changed(cx.listener(|s, ev: &gpui::ModifiersChangedEvent, _, _| {
@@ -234,7 +347,15 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
         }
     }))
     .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
+        let active = w.is_window_active()
+            && s.editor_unobstructed()
+            && s.focus.is_focused(w)
+            && s.editor.windows.main == Some(w.window_handle());
         let e = &mut s.editor;
+        if e.mouse_look(ev, active) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(d) = &mut e.camera_drag else { return };
         if ev.pressed_button != Some(d.button)
             || stream != d.stream
@@ -249,7 +370,7 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
             .get()
             .and_then(|b| shell::pick_point(b, ev.position))
         else {
-            e.camera_drag = None;
+            e.cancel_camera();
             return;
         };
         let (x, y) = std::mem::replace(&mut d.last, pt);
@@ -305,10 +426,19 @@ fn fly_mode_blocks_all_tool_commands_but_keeps_escape_and_transport() {
     for tool in 0..6 {
         assert!(drag.blocks_tool_switch(Command::Tool(tool)));
     }
-    for cmd in [Command::Cancel, Command::Play, Command::Pause, Command::Step] {
+    for cmd in [
+        Command::Cancel,
+        Command::Play,
+        Command::Pause,
+        Command::Step,
+    ] {
         assert!(!drag.blocks_tool_switch(cmd));
     }
-    for gesture in [CameraGesture::Orbit, CameraGesture::Pan, CameraGesture::Zoom] {
+    for gesture in [
+        CameraGesture::Orbit,
+        CameraGesture::Pan,
+        CameraGesture::Zoom,
+    ] {
         drag.gesture = gesture;
         assert!(!drag.blocks_tool_switch(Command::Tool(3)));
     }
@@ -345,4 +475,65 @@ fn navigation_is_coalesced_expiring_and_bound_to_its_original_stream() {
         },
     );
     assert!(q.take(2, 1050).is_none());
+}
+
+#[test]
+fn releasing_fly_axes_stops_pending_translation_without_eating_the_last_look() {
+    let q = MotionQueue::default();
+    let movement = CameraDelta {
+        gesture: CameraGesture::Look,
+        fly: 9,
+        speed: 100,
+        x: 0.,
+        y: 0.,
+        sent_ms: 10,
+    };
+    q.push(1, movement);
+    q.release_axes(1, 0);
+    assert!(q.take(1, 11).is_none());
+    q.push(
+        1,
+        CameraDelta {
+            x: 0.2,
+            y: 0.3,
+            ..movement
+        },
+    );
+    q.push(
+        1,
+        CameraDelta {
+            sent_ms: 11,
+            ..movement
+        },
+    );
+    q.release_axes(1, 8);
+    q.release_axes(2, 0);
+    let diagonal = q.take(1, 12).unwrap();
+    assert_eq!((diagonal.fly, diagonal.x, diagonal.y), (8, 0.2, 0.3));
+    q.push(1, diagonal);
+    q.release_axes(1, 0);
+    let end = q.take(1, 13).unwrap();
+    assert_eq!((end.fly, end.x, end.y), (0, 0.2, 0.3));
+}
+
+#[test]
+fn fly_chords_display_the_same_axes_and_boost_as_the_camera_packet() {
+    let mut held = Drag {
+        button: MouseButton::Right,
+        gesture: CameraGesture::Look,
+        stream: 3,
+        last: (0., 0.),
+        keys: 9,
+        boost: true,
+        speed: 100,
+    };
+    assert_eq!(held.axes(), 73);
+    assert_eq!(
+        held.fly_status(true).as_deref(),
+        Some("Fly   ·   WD   ·   12.0 m/s")
+    );
+    held.keys = 0;
+    assert_eq!(held.axes(), 0);
+    held.gesture = CameraGesture::Zoom;
+    assert_eq!(held.fly_status(true), None);
 }

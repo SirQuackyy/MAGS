@@ -182,6 +182,10 @@ impl StudioApp {
             self.check_repository(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("flight") {
+            self.check_flight(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep") {
             self.check_sweep(cx);
             return;

@@ -2,7 +2,7 @@
 //! No synthetic events are sent to macOS or to a user's Unity window.
 use super::*;
 use gpui::{
-    point, AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
 };
 
 fn pointer(
@@ -315,11 +315,7 @@ impl StudioApp {
                     let swing = 1. - ((t * 1.5 + 1.).rem_euclid(4.) - 2.).abs();
                     let offset = swing
                         * if handles && edit {
-                            if rotating {
-                                36.
-                            } else {
-                                42.
-                            }
+                            if rotating { 36. } else { 42. }
                         } else if rotating {
                             88.
                         } else if edit {
@@ -436,6 +432,188 @@ impl StudioApp {
             }
             println!("MAGS_SWEEP_COMPLETE");
             cx.update(|cx| cx.quit());
+        }));
+    }
+}
+
+impl StudioApp {
+    // Only navigation input. No picks, transform commands, saves or project switching.
+    pub(super) fn check_flight(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.editor.lab.clone().filter(|r| {
+            r.join(".mags-disposable").is_file() && r.join("Library/MagsFly/lease.json").is_file()
+        }) else {
+            return;
+        };
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            macro_rules! wait {
+                ($n:expr) => {
+                    cx.background_executor()
+                        .timer(Duration::from_millis($n))
+                        .await
+                };
+            }
+            macro_rules! require {
+                ($cond:expr, $why:expr) => {
+                    if !$cond {
+                        println!("MAGS_FLIGHT_ABORT {}", $why);
+                        let _ = this.update(cx, |s, _| s.editor.cancel_camera());
+                        cx.update(|app| app.quit());
+                        return;
+                    }
+                };
+            }
+            for _ in 0..160 {
+                if this
+                    .update(cx, |app, _| clean(&app.editor))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                wait!(125);
+            }
+            let Some((window, prompt, tool, original, stream)) = this
+                .update(cx, |s, _| {
+                    let e = &s.editor;
+                    (e.lab.as_ref() == Some(&root) && clean(e) && s.backend.studio().is_none())
+                        .then_some((
+                            e.windows.main?,
+                            s.prompt.clone(),
+                            e.tool,
+                            e.state["selection"].clone(),
+                            e.picture.as_ref()?.stream,
+                        ))
+                })
+                .ok()
+                .flatten()
+            else {
+                println!("MAGS_FLIGHT_ABORT no live marked Scene");
+                cx.update(|app| app.quit());
+                return;
+            };
+            cx.update_window(window, |_, w, cx| {
+                cx.activate(true);
+                w.activate_window();
+            })
+            .unwrap();
+            wait!(650);
+            let bounds = this
+                .update(cx, |app, _| app.editor.camera_bounds.get())
+                .ok()
+                .flatten();
+            require!(bounds.is_some(), "Scene not painted");
+            let [left, top, width, height] = shell::image_rect(bounds.unwrap());
+            let (x, y) = (left + width * 0.5, top + height * 0.5);
+            let button = MouseButton::Right;
+            let mut held = 0u8;
+            let mut last = (x, y);
+            let started = Instant::now();
+            let mut samples = 0;
+            for (stage, mask, ms) in [
+                ("forward", 1u8, 1400u64),
+                ("diagonal", 9, 1800),
+                ("strafe", 8, 1250),
+                ("back", 4, 1200),
+                ("left", 2, 1200),
+                ("opposed", 5, 1000),
+                ("forward-again", 1, 1150),
+                ("right-up", 1, 900),
+                ("keys-up", 0, 600),
+                ("escape", 1, 650),
+                ("text", 1, 650),
+            ] {
+                let active = cx
+                    .update_window(window, |_, w, cx| {
+                        if !w.is_window_active() {
+                            return false;
+                        }
+                        if matches!(stage, "forward" | "escape" | "text") {
+                            pointer(x, y, button, "hover", false, w, cx);
+                            pointer(x, y, button, "down", false, w, cx);
+                        }
+                        if stage == "right-up" {
+                            pointer(last.0, last.1, button, "up", false, w, cx);
+                        }
+                        for (bit, k) in [(1, "w"), (2, "a"), (4, "s"), (8, "d")] {
+                            if (held ^ mask) & bit != 0 {
+                                key(k, mask & bit != 0, w, cx);
+                            }
+                        }
+                        if stage == "escape" {
+                            key("escape", true, w, cx);
+                        }
+                        if stage == "text" {
+                            w.focus(&prompt.read(cx).focus_handle(), cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                require!(active, "inactive before phase");
+                held = mask;
+                let moving = !matches!(stage, "right-up" | "keys-up" | "escape" | "text");
+                let start = Instant::now();
+                println!("MAGS_FLIGHT_BEGIN {stage} {} {mask}", now());
+                while start.elapsed().as_millis() < ms as u128 {
+                    wait!(15);
+                    if moving {
+                        let t = started.elapsed().as_secs_f32();
+                        last = (
+                            x + width * 0.066 * (t * 2.25).sin(),
+                            y - height * 0.040 * (t * 1.8).sin(),
+                        );
+                        require!(
+                            cx.update_window(window, |_, w, cx| {
+                                if !w.is_window_active() {
+                                    return false;
+                                }
+                                pointer(last.0, last.1, button, "move", false, w, cx);
+                                true
+                            })
+                            .unwrap_or(false),
+                            "lost foreground"
+                        );
+                    }
+                    samples += 1;
+                    if samples % 5 == 0 {
+                        let ok = this
+                            .update(cx, |s, _| {
+                                let e = &s.editor;
+                                let axes = e.fly_axes();
+                                let Some(p) = e.picture.as_ref() else {
+                                    return false;
+                                };
+                                println!(
+                                    "MAGS_FLIGHT_FRAME {stage} {} {} {} {} {}",
+                                    now(),
+                                    p.seq,
+                                    p.capture,
+                                    p.camera_ack.unwrap_or(0),
+                                    axes.unwrap_or(0)
+                                );
+                                e.tool == tool
+                                    && !e.capture
+                                    && e.lab.as_ref() == Some(&root)
+                                    && e.state["selection"] == original
+                                    && e.state["dirty"] == false
+                                    && e.state["playing"] == false
+                                    && p.stream == stream
+                                    && axes == moving.then_some(mask)
+                            })
+                            .unwrap_or(false);
+                        require!(ok, "changed input owner, navigation or scene");
+                    }
+                }
+                println!("MAGS_FLIGHT_END {stage} {}", now());
+                if matches!(stage, "escape" | "text") {
+                    cx.update_window(window, |_, w, cx| {
+                        pointer(x, y, button, "up", false, w, cx);
+                        key("w", false, w, cx);
+                    })
+                    .unwrap();
+                    held = 0;
+                }
+            }
+            println!("MAGS_FLIGHT_DONE");
+            cx.update(|app| app.quit());
         }));
     }
 }

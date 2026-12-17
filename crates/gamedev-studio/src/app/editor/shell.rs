@@ -1307,11 +1307,13 @@ impl StudioApp {
             };
             let quality = if frame.size == PreviewSize::Compact { " · 540p" } else { "" };
             let dropped = frame.drops + e.missed;
-            if tools_open {
+            if let Some(fly) = e.camera_drag.as_ref().and_then(|d| d.fly_status(tools_open || scene_width < 630.)) {
+                format!("{fly}{fps}")
+            } else if tools_open {
                 format!("{kind}{quality}{fps}  {age} ms  {dropped} drops")
             } else {
                 let help = if nav_active && !split && width > 1060. {
-                    "   ·   Alt-drag orbits   ·   Right drag looks"
+                    "   ·   Hold right + WASD to fly"
                 } else {
                     ""
                 };
@@ -1908,7 +1910,14 @@ impl StudioApp {
         Self::editor_pointer(root, width, height, cx)
     }
     fn editor_pointer(root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        root.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
+        root.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
+            if s.editor.windows.main == Some(w.window_handle()) && s.editor.camera_drag.is_some() {
+                let active = w.is_window_active() && s.focus.is_focused(w) && s.editor_unobstructed();
+                if s.editor.mouse_look(ev, active) {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             let e = &mut s.editor;
             if ev.pressed_button != Some(MouseButton::Left) {
                 return;
