@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import uuid
 
 from review_inputs import need
 
@@ -13,7 +14,7 @@ KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-a
         "ctrl-alt-right").split()
 
 
-def run(binary, out, capture=None):
+def run(binary, out, capture=None, sync=False):
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
@@ -34,6 +35,10 @@ def run(binary, out, capture=None):
 
     git("init", "-q", "--template=", "-b", "art/harbour")
     (root / ".mags-disposable").touch()
+    if sync:
+        env.update(MAGS_WORKSPACE_SYNC=uuid.uuid4().hex, GIT_OPTIONAL_LOCKS="0")
+        with (root/".git/mags-sync-fixture").open("x") as marker:
+            marker.write(env["MAGS_WORKSPACE_SYNC"])
     (root / "Assets").mkdir()
     (root / "Assets/Lighting.txt").write_text("day\n")
     git("add", "Assets")
@@ -44,10 +49,10 @@ def run(binary, out, capture=None):
 
     def state():
         return (git("rev-parse", "HEAD"), git("ls-files", "-s"), git("diff", "--binary"),
-                git("remote"), [(p.name, p.read_bytes()) for p in sorted((root / "Assets").iterdir())])
+                git("remote"), (root/".git/index").read_bytes() if sync else None, [(p.name, p.read_bytes()) for p in sorted((root / "Assets").iterdir())])
 
     before = state()
-    rows = []
+    rows, manual = [], []
     with (out / "stderr.log").open("x") as errors, (out / "input.jsonl").open("x") as log:
         with subprocess.Popen([binary], cwd=root, env=env, stdout=subprocess.PIPE, text=True,
                               stderr=errors) as app:
@@ -56,6 +61,14 @@ def run(binary, out, capture=None):
             deadline.start()
             try:
                 for line in app.stdout:
+                    if line.startswith("MAGS_WORKSPACE_SYNC "):
+                        need(sync, "Unexpected sync fixture in ordinary Workspace")
+                        manual.append((len(rows), json.loads(line.split(" ", 1)[1])))
+                        continue
+                    if sync:
+                        need(not line.startswith(("MAGS_RECEIPT", "MAGS_GIT_COMPARE", "MAGS_LOCAL_LFS",
+                                                  "MAGS_QUEUED", "MAGS_SYNCED", "MAGS_CONNECTED"))
+                             and env["MAGS_WORKSPACE_SYNC"] not in line, "Unexpected action or fixture identifier")
                     if not line.startswith("MAGS_WORKSPACE "):
                         continue
                     row = json.loads(line.split(" ", 1)[1])
@@ -81,8 +94,33 @@ def run(binary, out, capture=None):
                 if app.poll() is None:
                     app.kill()
     need(state() == before, "Workspace navigation changed staged or unstaged work")
+    if sync:
+        with (out/"manual.jsonl").open("x") as log:
+            for index, row in manual:
+                print(json.dumps(dict(beforeKey=index, **row)), file=log)
+        need(not any((root/path).exists() for path in (".mags-workspace.json", "ProjectSettings",
+                 ".git/index.lock", ".git/mags-save.pending")), "Unrequested project or service changes")
+        verify_manual(manual)
+        print("PASS offline Sync once panel, pending click ignored, five simulated outcomes and retained receipt")
     verify(rows, bool(capture))
     print(f"{len(rows)} focused native inputs, 4 sections, both directions, hidden Git and other tab protected")
+
+
+def verify_manual(manual):
+    expected = [
+        ("click", "idle", 0), ("repeat", "pending", 1), ("no-ack", "pending", 1),
+        ("click", "unconfirmed", 1), ("not-started", "pending", 2),
+        ("click", "not-started", 2), ("conflict", "pending", 3),
+        ("click", "conflict", 3), ("restricted", "pending", 4),
+        ("click", "restricted", 4), ("confirmed", "pending", 5),
+        ("show", "confirmed", 5), ("return", "confirmed", 5)]
+    need(len(manual) == len(expected), f"Observed {len(manual)} of {len(expected)} Sync once states")
+    for i, ((before, row), (step, status, attempts)) in enumerate(zip(manual, expected)):
+        need(before == (11 if step == "return" else 2), "Input reached the wrong Workspace panel")
+        target = dict(state=status, attempts=attempts, disabled=status == "pending",
+                      receipt=status not in ("idle", "pending"), connected=False)
+        need(row == dict(step=step, observed=target, mainFocus=True, online=False, source="simulation"),
+             f"Unexpected Sync once simulation outcome at {i} ({step})")
 
 
 def verify(rows, capture):
@@ -112,5 +150,6 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--capture-helper", type=Path)
+    parser.add_argument("--sync", action="store_true", help="Exercise simulated manual sync controls without any adapter")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper)
+    run(args.binary, args.out, args.capture_helper, args.sync)
