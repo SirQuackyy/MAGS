@@ -22,7 +22,7 @@ pub(super) fn music_navigation() -> bool {
 }
 
 impl StudioApp {
-    pub(in crate::app) fn thread_lab_window(&self, root: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
+    pub(in crate::app) fn offline_lab_window(&self, root: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
         let e=&self.editor;
         (e.lab.as_deref()==Some(root) && !e.connected && !e.busy && e.picture.is_none()
             && self.editor_visible() && self.editor_unobstructed()).then_some(e.windows.main?)
@@ -116,6 +116,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("context-pins") {
             self.check_home_pins(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks") {
+            self.check_workflow_tasks(cx);
             return;
         }
         if playtest::qa::replay::enabled() {

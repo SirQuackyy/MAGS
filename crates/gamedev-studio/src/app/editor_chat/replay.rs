@@ -242,7 +242,7 @@ impl Lab<'_> {
     ) -> Result<()> {
         check_root(&to.owner.paths.root, false)?;
         let stale = self.this.update(cx, |s, cx| -> Result<_> {
-            ensure!(s.thread_lab_window(self.hub) == Some(self.window));
+            ensure!(s.offline_lab_window(self.hub) == Some(self.window));
             if let Some(previous) = from {
                 ensure!(owns(s, previous));
             } else {
@@ -272,7 +272,7 @@ impl Lab<'_> {
         self.this.update(cx, |s, cx| -> Result<()> {
             ensure!(
                 owns(s, to)
-                    && s.thread_lab_window(self.hub) == Some(self.window)
+                    && s.offline_lab_window(self.hub) == Some(self.window)
                     && (from.is_none() || !stale.ptr_eq(&Arc::downgrade(&s.chat_ui.controls))),
                 "Stale session binding"
             );
@@ -321,7 +321,7 @@ impl Lab<'_> {
             check_root(root, false)?;
             let ui = &s.chat_ui;
             ensure!(
-                owns(s, f) && s.thread_lab_window(self.hub) == Some(self.window)
+                owns(s, f) && s.offline_lab_window(self.hub) == Some(self.window)
                     && s.chat_root().as_ref() == Some(root)
                     && ui.draft.conversation.as_deref() == Some(section)
                     && ui.draft.mode == ChatMode::Ask && ui.confirm_apply.is_some() == armed,
@@ -380,7 +380,7 @@ impl Lab<'_> {
             wait(cx, 180).await;
             if let Some(hit) = self.this.update(cx, |s, _| {
                 (owns(s, f)
-                    && s.thread_lab_window(self.hub) == Some(self.window)
+                    && s.offline_lab_window(self.hub) == Some(self.window)
                     && s.tab == Tab::Chat)
                     .then(|| s.editor.lab_targets.borrow().get(name).copied())
                     .flatten()
@@ -445,7 +445,7 @@ impl Lab<'_> {
         ensure!(self.this.update(cx, |s, _| owns(s, f)
             && s.chat_ui.input.as_ref() == Some(field)
             && s.tab == Tab::Chat
-            && s.thread_lab_window(self.hub) == Some(self.window))?);
+            && s.offline_lab_window(self.hub) == Some(self.window))?);
         cx.update_window(self.window, |_, w, cx| -> Result<()> {
             ensure!(
                 w.is_window_active()
@@ -485,7 +485,7 @@ async fn run(
             start.elapsed() < Duration::from_secs(10),
             "No offline editor window"
         );
-        if let Some(w) = this.update(cx, |s, _| s.thread_lab_window(hub))? {
+        if let Some(w) = this.update(cx, |s, _| s.offline_lab_window(hub))? {
             break w;
         }
         wait(cx, 100).await;
