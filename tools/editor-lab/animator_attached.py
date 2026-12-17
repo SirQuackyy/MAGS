@@ -32,7 +32,7 @@ def need(ok, issue):
         raise Refusal(issue)
 
 
-def development_binary(binary):
+def development_binary(binary, blends=False):
     need(binary.is_file() and os.access(binary, os.X_OK), "Expected an executable development desktop")
     with binary.open("rb") as stream:
         need(stream.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
@@ -41,6 +41,9 @@ def development_binary(binary):
             for marker in (b"MAGS_ANIMATOR_BLOCKED", b"MAGS_ANIMATOR_DONE", b".mags-animator-test",
                            b"MAGS_ANIMATOR_ATTACHED", b"MAGS_ANIMATOR_PICKER"):
                 need(data.find(marker) >= 0, "Missing opt-in attached picker driver")
+            if blends:
+                need(data.find(b"MAGS_ANIMATOR_BLENDS") >= 0 and data.find(b"cs-trigger-expanded") >= 0,
+                     "Missing opt-in blend disclosure driver")
             return hashlib.sha256(data).hexdigest()
 
 
@@ -110,7 +113,7 @@ def unique_object(items):
     return result
 
 
-def verify(output, log):
+def verify(output, log, blends=False):
     """Stream only verified receipts. Each picker acknowledgement belongs to one click."""
     lines = (line.rstrip("\r\n") for line in output if line.startswith("MAGS_"))
 
@@ -143,9 +146,11 @@ def verify(output, log):
         print("MAGS_ANIMATOR_" + tag, json.dumps(body, separators=(",", ":")), file=log, flush=True)
 
     count = 0
+    details = []
     for clicks, step, stage, cues in STEPS:
         if step == "filled":
-            clicks = ("target", "time", *PICKER)
+            clicks = (("target", "time", "lookup", "blends", "blends", "choice") if blends
+                      else ("target", "time", *PICKER))
         for target in clicks:
             click = next_event("CLICK", target)
             need(click.keys() == {"id", "x", "y", "viewport"} and click["id"] == "cs-trigger-" + target
@@ -159,6 +164,15 @@ def verify(output, log):
                  f"Click outside the viewport before {step}")
             emit("CLICK", click)
             count += 1
+            if target == "blends":
+                receipt = next_event("BLEND", target)
+                expanded = not details
+                expected = dict(expanded=expanded, painted=expanded, slot=1, ordered=True,
+                                offset="0.125", source="DestinationThenSource")
+                need(json.dumps(receipt, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                     "Wrong or unpainted Animator blend settings")
+                details.append(receipt)
+                emit("BLEND", receipt)
             if target in PICKER:
                 receipt = "MAGS_ANIMATOR_PICKER " + target
                 need(checked_line(target) == receipt, f"Missing checked picker result for {target}")
@@ -171,12 +185,16 @@ def verify(output, log):
         emit("STATE", state)
     need(checked_line("completion") == "MAGS_ANIMATOR_DONE" and next(lines, None) is None,
          "Missing completion or extra activity")
-    need(count == 11 and len(STEPS) == 12, "Unexpected replay shape")
+    need(count == (13 if blends else 11) and len(STEPS) == 12
+         and len(details) == (2 if blends else 0), "Unexpected replay shape")
     print("MAGS_ANIMATOR_DONE", file=log, flush=True)
-    return dict(clicks=count, observations=len(STEPS), shot="gate", picker=list(PICKER))
+    result = dict(clicks=count, observations=len(STEPS), shot="gate", picker=list(PICKER))
+    if blends:
+        result["blends"] = details
+    return result
 
 
-def launch(binary, out, lab, pid, preview_seconds, log):
+def launch(binary, out, lab, pid, preview_seconds, log, blends=False):
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(out),
                XDG_CONFIG_HOME=str(out / "prefs"), XDG_DATA_HOME=str(out / "data"),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
@@ -184,6 +202,8 @@ def launch(binary, out, lab, pid, preview_seconds, log):
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_EDITOR_START="storyboard",
                MAGS_CHECK_INPUT="story-animator", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ANIMATOR_ATTACHED=str(pid))
+    if blends:
+        env["MAGS_ANIMATOR_BLENDS"] = "1"
     if preview_seconds:
         env["MAGS_ANIMATOR_PREVIEW_SECONDS"] = str(preview_seconds)
     with subprocess.Popen([binary], cwd=out, env=env, stdout=subprocess.PIPE,
@@ -191,7 +211,7 @@ def launch(binary, out, lab, pid, preview_seconds, log):
         timer = threading.Timer(80, child.kill)
         timer.start()
         try:
-            result = verify(child.stdout, log)
+            result = verify(child.stdout, log, blends)
             need(child.wait() == 0, "Desktop did not exit successfully")
             return result
         finally:
@@ -200,15 +220,17 @@ def launch(binary, out, lab, pid, preview_seconds, log):
                 child.kill()
 
 
-def run(lab, pid, binary, out, preview_seconds=0):
+def run(lab, pid, binary, out, preview_seconds=0, blends=False):
+    need(type(blends) is bool, "Invalid blend mode")
     need(sys.platform == "darwin", "Use a macOS development desktop")
     need(type(preview_seconds) is int and preview_seconds in range(7), "Invalid preview duration")
     need(not lab.is_symlink() and not os.path.lexists(out), "Use a physical Lab and fresh output")
     lab, binary = lab.resolve(strict=True), binary.resolve(strict=True)
     out = out.parent.resolve(strict=True) / out.name
     need(not out.is_relative_to(lab) and not binary.is_relative_to(lab), "Keep output and binary outside Lab")
-    binary_hash = development_binary(binary)
+    binary_hash = development_binary(binary, blends)
     actor = attached(lab, pid)
+    need(actor["blends"] is blends, "Mismatch between requested replay and saved blend fixture")
     assets = source_tree(lab / "Assets")
     design = source_tree(lab / "Design")
     out.mkdir(mode=0o700)
@@ -220,7 +242,7 @@ def run(lab, pid, binary, out, preview_seconds=0):
         try:
             need(attached(lab, pid) == actor, "Changed fixture before replay")
             try:
-                result = launch(binary, out, lab, pid, preview_seconds, log)
+                result = launch(binary, out, lab, pid, preview_seconds, log, blends)
             finally:
                 need(snapshot(lab) == before, "The fixture, Assets or Design changed during replay")
                 need(attached(lab, pid) == actor, "Changed saved scene or controller")
@@ -243,6 +265,7 @@ def run(lab, pid, binary, out, preview_seconds=0):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--blends", action="store_true", help="Require the ordered blend fixture and disclosure clicks")
     parser.add_argument("--lab", required=True, type=Path)
     parser.add_argument("--pid", required=True, type=int)
     parser.add_argument("--binary", required=True, type=Path)

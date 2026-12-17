@@ -77,8 +77,8 @@ class ActorFixtureGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.verify(self.lab, self.pid)
 
-    def sample(self):
-        token = fixture.prepare(self.lab)
+    def sample(self, blends=False):
+        token = fixture.prepare(self.lab, blends)
         record = self.lab / fixture.RECORD
         (record / "issued").write_text(token)
         (self.lab / fixture.FOLDER).mkdir()
@@ -86,7 +86,7 @@ class ActorFixtureGuards(unittest.TestCase):
             (self.lab / (name + ".meta")).touch()
         for name in (fixture.SCENE, fixture.CONTROLLER):
             (self.lab / name).write_bytes(b"simulated " + name.encode())
-        ready = dict(ticket=token, pid=self.pid, scene=fixture.SCENE, target=fixture.TARGET,
+        ready = dict(ticket=token, pid=self.pid, blends=blends, scene=fixture.SCENE, target=fixture.TARGET,
                      controller=fixture.CONTROLLER, clean=True, sceneHash=fixture.digest(self.lab / fixture.SCENE),
                      controllerHash=fixture.digest(self.lab / fixture.CONTROLLER))
         (record / "ready.json").write_text(json.dumps(ready))
@@ -96,6 +96,18 @@ class ActorFixtureGuards(unittest.TestCase):
                                      projectPath=str(self.lab), utcMs=time.time_ns() // 1_000_000,
                                      isPlaying=False, isCompiling=False, isUpdating=False, busyJobId=None)))
         return hb
+
+    def test_optional_blend_mode_requires_saved_confirmation_matching_preparation(self):
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.lab, 1)
+        self.sample(True)
+        self.assertIs(fixture.verify(self.lab, self.pid)["blends"], True)
+        path = self.lab / fixture.RECORD / "ready.json"
+        result = json.loads(path.read_text())
+        for bad in [None, False, 1, "true"]:
+            path.write_text(json.dumps({**result, "blends": bad}))
+            with self.assertRaises(RuntimeError):
+                fixture.verify(self.lab, self.pid)
 
     def test_verification_only_reads_and_checks_identity_and_receipt(self):
         heartbeat = self.sample()

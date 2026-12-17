@@ -2,7 +2,7 @@
 //! explicitly rechecks a choice before changing a single text field.
 use super::*;
 use anyhow::Context as _;
-use cutscene::AnimatorInspection;
+use cutscene::{AnimatorBlend, AnimatorInspection, AnimatorInterrupt};
 use gpui::{EntityInputHandler, Subscription};
 
 const BUSY: &str = "checking Animator…";
@@ -17,6 +17,7 @@ pub(super) struct Picker {
     job: Weak<()>,
     bound: Option<Values>,
     snapshot: Option<Rc<AnimatorInspection>>,
+    show_blends: bool,
     warning: Option<String>,
     _watch: Vec<Subscription>,
 }
@@ -76,6 +77,7 @@ impl Picker {
     pub(super) fn clear(&mut self) {
         self.bound = None;
         self.snapshot = None;
+        self.show_blends = false;
         self.warning = None;
         // The project job slot remains occupied until the original request
         // finishes, even after cancellation, field edits or project changes.
@@ -88,6 +90,11 @@ impl Picker {
             self.warning.as_deref(),
             self.running(),
         )
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn lab_blends(&self) -> Option<(Rc<AnimatorInspection>, bool)> {
+        Some((self.snapshot.clone()?, self.show_blends))
     }
 
     pub(super) fn running(&self) -> bool {
@@ -146,7 +153,39 @@ fn report(error: &anyhow::Error) -> String {
     }
 }
 
-fn route_rows(option: &cutscene::AnimatorTriggerOption) -> Div {
+fn blend_note(blend: Option<&AnimatorBlend>) -> String {
+    match blend {
+        Some(AnimatorBlend::State {
+            slot,
+            source,
+            ordered,
+            offset,
+            self_transition,
+        }) => {
+            let source = match source {
+                AnimatorInterrupt::None => "None",
+                AnimatorInterrupt::Source => "Source",
+                AnimatorInterrupt::Destination => "Destination",
+                AnimatorInterrupt::SourceThenDestination => "Source, then destination",
+                AnimatorInterrupt::DestinationThenSource => "Destination, then source",
+            };
+            let order = if *ordered { "Ordered" } else { "Unordered" };
+            let restart = match self_transition {
+                Some(true) => " · Any State can restart this state",
+                Some(false) => " · Any State restart disabled",
+                None => "",
+            };
+            format!("Outgoing #{slot} · Interrupt source · {source} · {order} · Destination offset {offset} cycles{restart}")
+        }
+        Some(AnimatorBlend::Machine { slot }) => {
+            format!("Outgoing #{slot} · State machine route without a timed blend")
+        }
+        Some(AnimatorBlend::Unknown {}) => "Blend details unavailable. Check Unity.".into(),
+        None => "Update AgentBridge for blend details.".into(),
+    }
+}
+
+fn route_rows(option: &cutscene::AnimatorTriggerOption, details: bool) -> Div {
     let mut rows = div().flex_1().min_w_0().flex().flex_col().gap_1();
     if option.transitions.is_empty() {
         return rows.child(note("No transition reported", MUTED));
@@ -166,7 +205,14 @@ fn route_rows(option: &cutscene::AnimatorTriggerOption) -> Div {
                         "Timing and conditions unavailable on this bridge.".into()
                     }),
                     MUTED,
-                )),
+                ))
+                .when(details, |row| {
+                    let blend = option
+                        .transition_blends
+                        .as_ref()
+                        .and_then(|list| list.get(i));
+                    row.child(note(blend_note(blend), LILAC))
+                }),
         );
     }
     rows
@@ -203,7 +249,7 @@ impl Draft {
                         .id("cs-reviewed-routes")
                         .max_h(px(128.))
                         .overflow_y_scroll()
-                        .child(route_rows(selected)),
+                        .child(route_rows(selected, true)),
                 ),
         )
     }
@@ -291,10 +337,57 @@ impl Draft {
                 MUTED,
             )));
         }
-        body = body.child(note(
-            "Select a Trigger to recheck it in Unity and fill the field. Transitions show possible routes.",
-            MUTED,
-        ));
+        let mut instructions = div().flex().items_center().gap_2().child(
+            note(
+                "Select a Trigger to recheck and fill the field. Routes show possibilities.",
+                MUTED,
+            )
+            .flex_1()
+            .min_w_0(),
+        );
+        if snapshot.triggers.iter().any(|o| !o.transitions.is_empty()) {
+            let expanded = self.picker.show_blends;
+            let key = self.key.clone();
+            let expected = snapshot.clone();
+            let details = button(
+                "cs-trigger-blends",
+                if expanded { "Hide details" } else { "Blend details" },
+                LILAC,
+            )
+            .flex_none()
+            .tooltip(crate::app::perf::tip(
+                "Inspect outgoing order, interruption settings and destination offsets in this snapshot",
+            ));
+            #[cfg(debug_assertions)]
+            let details = check::button("cs-trigger-blends", details, cx);
+            instructions =
+                instructions.child(details.on_click(cx.listener(move |app, _, w, cx| {
+                    if !app.animator_window(w) {
+                        return;
+                    }
+                    let Some(d) = app.cutscene_ui.animator_link.as_mut().filter(|d| {
+                        Rc::ptr_eq(&d.key, &key)
+                            && d.review.is_none()
+                            && !d.picker.running()
+                            && d.picker.show_blends == expanded
+                            && d.matches_check(cx)
+                            && d.picker
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| Rc::ptr_eq(s, &expected))
+                    }) else {
+                        return;
+                    };
+                    d.picker.show_blends = !expanded;
+                    cx.notify();
+                })));
+        }
+        body = body.child(instructions).when(self.picker.show_blends, |d| {
+            d.child(note(
+                "Slots include muted routes. Ordered interruption gives higher priority routes precedence. Check Any State in Unity.",
+                MUTED,
+            ))
+        });
         let mut rows = div()
             .id("cs-trigger-options")
             .max_h(px(168.))
@@ -311,7 +404,15 @@ impl Draft {
             } else {
                 option.name.clone()
             };
-            let routes = route_rows(option);
+            let routes = route_rows(option, self.picker.show_blends);
+            #[cfg(debug_assertions)]
+            let routes = if slot == 0 && self.picker.show_blends && check::blends() {
+                routes
+                    .relative()
+                    .child(check::marker("cs-trigger-expanded", cx))
+            } else {
+                routes
+            };
             let choose = button(
                 ("cs-trigger-use", slot as u64),
                 label,
@@ -515,11 +616,13 @@ mod tests {
                     name: "Open".into(),
                     transitions: vec!["Closed → Opening".into()],
                     transition_rules: Some(vec!["No exit wait · Blend 0.25 s".into()]),
+                    transition_blends: None,
                 },
                 AnimatorTriggerOption {
                     name: "Close".into(),
                     transitions: vec![],
                     transition_rules: Some(vec![]),
+                    transition_blends: None,
                 },
             ],
             truncated: false,
@@ -573,6 +676,62 @@ mod tests {
             let mut fresh = old.clone();
             fresh.triggers[0].transition_rules = note.map(|s| vec![s.into()]);
             assert!(selected(&fresh, &old.target, None, Some((&old, 0))).is_err());
+        }
+    }
+
+    #[test]
+    fn blend_notes_preserve_priority_source_order_and_unknown_or_legacy_data() {
+        let blend = AnimatorBlend::State {
+            slot: 3,
+            source: AnimatorInterrupt::DestinationThenSource,
+            ordered: false,
+            offset: "0.125".into(),
+            self_transition: Some(true),
+        };
+        let note = blend_note(Some(&blend));
+        for part in [
+            "Outgoing #3",
+            "Destination, then source",
+            "Unordered",
+            "0.125 cycles",
+            "can restart",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+        assert!(
+            blend_note(Some(&AnimatorBlend::Machine { slot: 1 })).contains("without a timed blend")
+        );
+        assert!(blend_note(Some(&AnimatorBlend::Unknown {})).contains("unavailable"));
+        assert!(blend_note(None).contains("Update AgentBridge"));
+    }
+
+    #[test]
+    fn unchanged_names_and_rules_cannot_hide_an_interruption_or_priority_change() {
+        let mut old = snapshot();
+        let route = |case: usize| AnimatorBlend::State {
+            slot: if case == 1 { 1 } else { 2 },
+            source: if case == 2 {
+                AnimatorInterrupt::DestinationThenSource
+            } else {
+                AnimatorInterrupt::SourceThenDestination
+            },
+            ordered: case != 3,
+            offset: if case == 4 { "0.125" } else { "0.25" }.into(),
+            self_transition: match case {
+                5 => None,
+                6 => Some(true),
+                _ => Some(false),
+            },
+        };
+        old.triggers[0].transition_blends = Some(vec![route(0)]);
+        assert!(selected(&old, &old.target, None, Some((&old, 0))).is_ok());
+        for case in 1..=7 {
+            let mut fresh = old.clone();
+            fresh.triggers[0].transition_blends = (case != 7).then(|| vec![route(case)]);
+            assert!(
+                selected(&fresh, &old.target, None, Some((&old, 0))).is_err(),
+                "{case}"
+            );
         }
     }
 

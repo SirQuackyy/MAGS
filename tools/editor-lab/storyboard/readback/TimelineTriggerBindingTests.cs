@@ -316,10 +316,19 @@ public sealed class TimelineTriggerBindingTests
     }
 
     [Serializable]
+    sealed class ProbeBlend
+    {
+        public string kind = null, source = null, offset = null;
+        public int slot = 0;
+        public bool ordered = false, selfTransition = false;
+    }
+
+    [Serializable]
     sealed class ProbeTrigger
     {
         public string name = null;
         public string[] transitions = null, transitionRules = null;
+        public ProbeBlend[] transitionBlends = null;
     }
 
     [Serializable]
@@ -437,6 +446,11 @@ public sealed class TimelineTriggerBindingTests
             Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitions);
             StringAssert.Contains("No exit wait", reply.triggers.Single(t => t.name == "Open").transitionRules.Single());
             Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitionRules);
+            var openBlend = reply.triggers.Single(t => t.name == "Open").transitionBlends.Single();
+            Assert.AreEqual("state", openBlend.kind);
+            Assert.AreEqual(1, openBlend.slot);
+            Assert.IsFalse(openBlend.selfTransition);
+            Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitionBlends);
             Assert.AreSame(original, actor.runtimeAnimatorController);
             Assert.IsFalse(actor.gameObject.activeSelf);
             Assert.AreEqual(undo, Undo.GetCurrentGroup());
@@ -557,6 +571,12 @@ public sealed class TimelineTriggerBindingTests
                 "Latch › [Exit] → Idle",
             }, cycle.transitions);
             Assert.AreEqual(cycle.transitions.Length, cycle.transitionRules.Length);
+            Assert.AreEqual(cycle.transitions.Length, cycle.transitionBlends.Length);
+            string KindFor(string route) => cycle.transitionBlends[Array.IndexOf(cycle.transitions, route)].kind;
+            Assert.AreEqual("state", KindFor("Idle → Latch [state machine]"));
+            Assert.AreEqual("machine", KindFor("Latch › Entry → Latch › Bolt [state machine]"));
+            Assert.AreEqual("state", KindFor("Latch › Bolt › Locked → Latch › Bolt › [Exit]"));
+            Assert.AreEqual("machine", KindFor("Latch › [Exit] → Idle"));
             string RuleFor(string route) => cycle.transitionRules[Array.IndexOf(cycle.transitions, route)];
             StringAssert.Contains("Entry decides the next state", RuleFor("Idle → Latch [state machine]"));
             StringAssert.Contains("Enabled = false", RuleFor("Latch › Entry → Latch › Bolt [state machine]"));
@@ -583,19 +603,34 @@ public sealed class TimelineTriggerBindingTests
         controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
         var machine = controller.layers[0].stateMachine;
         var state = machine.AddState("Closing");
+        machine.anyStateTransitions.Single().canTransitionToSelf = true;
+        var muted = machine.defaultState.AddTransition(state);
+        muted.AddCondition(AnimatorConditionMode.If, 0, "Close");
+        muted.mute = true;
         foreach (bool enabled in new[] { false, true })
         {
             var t = machine.defaultState.AddTransition(state);
             t.hasExitTime = false;
             t.hasFixedDuration = false;
             t.duration = 0.25f;
+            t.interruptionSource = enabled ? TransitionInterruptionSource.DestinationThenSource :
+                TransitionInterruptionSource.SourceThenDestination;
+            t.orderedInterruption = enabled;
+            t.offset = enabled ? 0.625f : 0.125f;
             t.AddCondition(AnimatorConditionMode.If, 0, "Close");
             t.AddCondition(enabled ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0, "Enabled");
             t.AddCondition(AnimatorConditionMode.Greater, 2.5f, "Speed");
         }
         WithActiveActor((_, path) => {
             var before = Undo.GetCurrentGroup();
-            var choices = Inspect(path).triggers.Single(t => t.name == "Close");
+            var reply = Inspect(path);
+            Assert.IsTrue(reply.triggers.Single(t => t.name == "Open").transitionBlends.Single().selfTransition);
+            var choices = reply.triggers.Single(t => t.name == "Close");
+            CollectionAssert.AreEqual(new[] { 2, 3 }, choices.transitionBlends.Select(b => b.slot));
+            CollectionAssert.AreEqual(new[] { "sourceThenDestination", "destinationThenSource" },
+                choices.transitionBlends.Select(b => b.source));
+            CollectionAssert.AreEqual(new[] { false, true }, choices.transitionBlends.Select(b => b.ordered));
+            CollectionAssert.AreEqual(new[] { "0.125", "0.625" }, choices.transitionBlends.Select(b => b.offset));
             CollectionAssert.AreEqual(new[] { "Idle → Closing", "Idle → Closing" }, choices.transitions);
             Assert.AreEqual(2, choices.transitionRules.Length);
             StringAssert.Contains("Enabled = false", choices.transitionRules[0]);

@@ -38,6 +38,10 @@ fn values() -> [&'static str;3] {
     if live_pid().is_some() { LIVE_VALUES } else { VALUES }
 }
 
+pub(super) fn blends() -> bool {
+    live_pid().is_some() && std::env::var("MAGS_ANIMATOR_BLENDS").as_deref() == Ok("1")
+}
+
 fn attached(root: &Path, pid:u32) -> bool {
     let read = |name:&str| {
         let path = root.join(name);
@@ -49,6 +53,7 @@ fn attached(root: &Path, pid:u32) -> bool {
     let age = studio_core::db::now_ms().saturating_sub(h["utcMs"].as_i64().unwrap_or(0));
     root.file_name().is_some_and(|name|name=="Lab") && root.join(".mags-timeline-issued").is_file()
         && ready["pid"]==pid && ready["target"]==LIVE_VALUES[0] && ready["scene"]==LIVE_SCENE
+        && if blends() {ready["blends"]==true} else {ready["blends"].is_null() || ready["blends"]==false}
         && ready["clean"]==true && ready["controller"]=="Assets/MagsActorFixture/Beacon.controller"
         && h["protocol"]==1 && h["pid"]==pid && (-1000..5000).contains(&age)
         && h["projectPath"].as_str().is_some_and(|path| Path::new(path).canonicalize().as_deref().ok()==Some(root))
@@ -81,7 +86,7 @@ pub(in crate::app::cutscenes) fn reject_dispatch(kind: &str) -> bool {
     }
 }
 
-fn marker(name: &'static str, cx: &Context<StudioApp>) -> impl IntoElement {
+pub(super) fn marker(name: &'static str, cx: &Context<StudioApp>) -> impl IntoElement {
     let owner = cx.entity().downgrade();
     gpui::canvas(
         |_, _, _| {},
@@ -315,7 +320,7 @@ impl Replay<'_> {
                         continue;
                     }
                     cx.update_window(self.window, |_, w, cx| -> Result<()> {
-                        if timing::enabled() { ensure!(w.is_window_active(), "lost timing window before {name}"); }
+                        if timing::enabled() || blends() { ensure!(w.is_window_active(), "lost active window before {name}"); }
                         let size = w.viewport_size();
                         ensure!(
                             position.x > px(0.)
@@ -384,6 +389,78 @@ impl Replay<'_> {
         bail!("no painted control {name}")
     }
 
+    async fn preview_blends(&self, cx: &mut AsyncApp) -> Result<()> {
+        let snapshot = self.inspect(cx, |s, _| {
+            let draft = s.cutscene_ui.animator_link.as_ref().context("lost picker")?;
+            let (data, expanded) = draft.picker.lab_blends().context("missing blend snapshot")?;
+            ensure!(!expanded, "blend disclosure initially open");
+            Ok(data)
+        })?;
+        for expanded in [true, false] {
+            self.click(cx, "cs-trigger-blends").await?;
+            // Give a short or scrolled document a chance to paint the
+            // actual route. Never synthesize an extra click to get a receipt.
+            let mut visible = false;
+            for _ in 0..10 {
+                self.app.update(cx, |s, cx| {
+                    s.editor.lab_targets.borrow_mut().clear();
+                    cx.notify();
+                })?;
+                wait(cx, 120).await;
+                visible = self.inspect(cx, |s, _| {
+                    let marks = s.editor.lab_targets.borrow();
+                    let scroll = &s.nav.sections.scroll;
+                    let mask = scroll.bounds();
+                    let id = if expanded { "cs-trigger-expanded" } else { "cs-trigger-blends" };
+                    let Some(hit) = marks.get(id).or_else(|| marks.get("cs-trigger-blends")) else {
+                        return Ok(false);
+                    };
+                    if marks.contains_key(id) && hit.top() > mask.top() + px(2.)
+                        && hit.bottom() < mask.bottom() - px(2.)
+                        && hit.center().x > mask.origin.x && hit.center().x < mask.origin.x + mask.size.width
+                    {
+                        return Ok(true);
+                    }
+                    let offset = scroll.offset();
+                    let target_y = if marks.contains_key(id) { mask.center().y } else { mask.top() + px(36.) };
+                    let y = offset.y + target_y - hit.center().y;
+                    scroll.set_offset(point(offset.x, px(f32::from(y).clamp(-f32::from(scroll.max_offset().y), 0.))));
+                    Ok(false)
+                })?;
+                if visible { break; }
+            }
+            ensure!(visible, "unpainted or clipped blend details");
+            let receipt = self.inspect(cx, |s, cx| {
+                let draft = s.cutscene_ui.animator_link.as_ref().context("lost picker")?;
+                let (data, open) = draft.picker.lab_blends().context("missing blend snapshot")?;
+                let marks = s.editor.lab_targets.borrow();
+                let painted = marks.get("cs-trigger-expanded")
+                    .is_some_and(|rect| rect.size.width > px(8.) && rect.size.height > px(8.));
+                let fields = draft.fields.each_ref().map(|f| f.read(cx).text.as_str());
+                ensure!(open == expanded && painted == open
+                    && Rc::ptr_eq(&data, &snapshot) && !draft.picker.running()
+                    && draft.review.is_none() && self.field.read(cx).text == SCRIPT
+                    && fields == [LIVE_VALUES[0], "", LIVE_VALUES[2]], "blend disclosure changed its input");
+                let option = data.triggers.first().context("missing LightUp")?;
+                let Some([cutscene::AnimatorBlend::State {slot, source, ordered, offset, self_transition}]) =
+                    option.transition_blends.as_deref() else { bail!("expected one timed blend") };
+                ensure!(*slot == 1 && *source == cutscene::AnimatorInterrupt::DestinationThenSource
+                    && *ordered && offset == "0.125" && self_transition.is_none(), "wrong blend settings");
+                Ok(json!({"expanded": open, "painted":painted, "slot":slot,
+                    "source":format!("{source:?}"), "ordered":ordered, "offset":offset}))
+            })?;
+            println!("MAGS_ANIMATOR_BLEND {receipt}");
+            if expanded {
+                if let Some(seconds) = std::env::var("MAGS_ANIMATOR_PREVIEW_SECONDS").ok()
+                    .and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=6).contains(n))
+                {
+                    wait(cx, seconds * 1000).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn pick(&self,cx:&mut AsyncApp,name:&'static str,choose:bool)->Result<()> {
         self.click(cx,name).await?;
         for _ in 0..85 {
@@ -399,7 +476,8 @@ impl Replay<'_> {
                     && !data.truncated && data.triggers.len()==2 && data.triggers[0].name=="LightUp"
                     && data.triggers[0].transitions==["Idle → Lit"]
                     && data.triggers[0].transition_rules.as_ref().is_some_and(|r| r.len()==1
-                        && r[0].contains("No exit wait") && r[0].contains("Blend 0 "))
+                        && r[0].contains("No exit wait")
+                        && r[0].contains(if blends() {"Blend 0.25 s"} else {"Blend 0 "}))
                     && data.triggers[1].name=="Unused"
                     && data.triggers[1].transitions.is_empty(),"wrong controller or transition hints");
                 let fields=draft.fields.each_ref().map(|f|f.read(cx).text.as_str());
@@ -708,6 +786,7 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
     }
     if live_pid().is_some() {
         lab.pick(cx,"cs-trigger-lookup",false).await?;
+        if blends() { lab.preview_blends(cx).await?; }
         lab.pick(cx,"cs-trigger-choice",true).await?;
     }
     lab.observe(cx, "filled", SCRIPT, "form")?;

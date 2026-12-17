@@ -31,6 +31,52 @@ pub struct AnimatorTriggerOption {
     /// Aligned with the route labels. An older peer supplies names only.
     #[serde(default, rename = "transitionRules")]
     pub transition_rules: Option<Vec<String>>,
+    /// Optional for older peers. Order and timing are part of the snapshot
+    /// rechecked when a designer chooses a Trigger.
+    #[serde(default, rename = "transitionBlends")]
+    pub transition_blends: Option<Vec<AnimatorBlend>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnimatorInterrupt {
+    None,
+    Source,
+    Destination,
+    SourceThenDestination,
+    DestinationThenSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AnimatorBlend {
+    State {
+        slot: u16,
+        source: AnimatorInterrupt,
+        ordered: bool,
+        /// The exact invariant round-trip representation from Unity.
+        offset: String,
+        #[serde(rename = "selfTransition")]
+        self_transition: Option<bool>,
+    },
+    Machine {
+        slot: u16,
+    },
+    Unknown {},
+}
+
+impl AnimatorBlend {
+    fn valid(&self, partial: bool) -> bool {
+        match self {
+            Self::State { slot, offset, .. } => {
+                (1..=2048).contains(slot)
+                    && offset.len() <= 24
+                    && offset.parse::<f32>().is_ok_and(f32::is_finite)
+            }
+            Self::Machine { slot } => (1..=2048).contains(slot),
+            Self::Unknown {} => partial,
+        }
+    }
 }
 
 fn label(value: &str, max: usize) -> bool {
@@ -118,6 +164,11 @@ impl AnimatorInspection {
                             && rules
                                 .iter()
                                 .all(|s| label(s, 320) && !s.contains(['/', '\\']))
+                    })
+                    && option.transition_blends.as_ref().is_none_or(|blends| {
+                        option.transition_rules.is_some()
+                            && blends.len() == option.transitions.len()
+                            && blends.iter().all(|blend| blend.valid(self.truncated))
                     }),
                 "Invalid or ambiguous Animator parameter response."
             );
@@ -263,6 +314,63 @@ mod tests {
             row["triggers"][0]["transitionRules"] = bad;
             assert!(check(row.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn blend_settings_require_aligned_rules_and_checked_slots_offsets_and_sources() {
+        let check = |v| -> Result<AnimatorInspection> {
+            serde_json::from_value::<AnimatorInspection>(v)?.checked("a", TARGET, Some(SCENE))
+        };
+        let mut row = response();
+        assert!(check(row.clone()).unwrap().triggers[0]
+            .transition_blends
+            .is_none());
+        row["triggers"][0]["transitionBlends"] = json!([{"kind":"machine","slot":1}]);
+        assert!(check(row.clone()).is_err());
+        row["triggers"][0]["transitionRules"] = json!(["State machine route"]);
+        assert!(check(row.clone()).is_ok());
+        for bad in [
+            json!([]),
+            json!([{"kind":"machine","slot":1},{"kind":"machine","slot":2}]),
+            json!([{"kind":"machine","slot":0}]),
+            json!([{"kind":"machine","slot":2049}]),
+            json!([{"kind":"machine","slot":1,"ordered":false}]),
+            json!([{"kind":"unknown"}]),
+            json!([{"kind":"other"}]),
+        ] {
+            row["triggers"][0]["transitionBlends"] = bad;
+            assert!(check(row.clone()).is_err());
+        }
+        row["triggers"][0]["transitionRules"] = json!(["Blend 0.25 s"]);
+        for source in [
+            "none",
+            "source",
+            "destination",
+            "sourceThenDestination",
+            "destinationThenSource",
+        ] {
+            row["triggers"][0]["transitionBlends"] = json!([{
+                "kind":"state", "slot":2048, "source":source, "offset":"-0.125", "ordered":true
+            }]);
+            assert!(check(row.clone()).is_ok());
+        }
+        for (key, bad) in [
+            ("offset", json!("NaN")),
+            ("offset", json!("1E99")),
+            ("offset", json!("0".repeat(25))),
+            ("offset", json!("/tmp/foo")),
+            ("source", json!("custom")),
+            ("slot", json!(0)),
+            ("ordered", json!(1)),
+            ("selfTransition", json!("yes")),
+        ] {
+            let mut invalid = row.clone();
+            invalid["triggers"][0]["transitionBlends"][0][key] = bad;
+            assert!(check(invalid).is_err(), "{key}");
+        }
+        row["truncated"] = json!(true);
+        row["triggers"][0]["transitionBlends"] = json!([{"kind":"unknown"}]);
+        assert!(check(row).is_ok());
     }
 
     #[test]

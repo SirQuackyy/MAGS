@@ -35,6 +35,7 @@ public static class MagsActorFixture
     {
         public string ticket = null, rootHash = null, script = null;
         public string[] hashes = null;
+        public bool blends = false;
     }
 
     [Serializable]
@@ -42,7 +43,7 @@ public static class MagsActorFixture
     {
         public string ticket, scene, controller, target, sceneHash, controllerHash;
         public int pid;
-        public bool clean;
+        public bool clean, blends;
     }
 
     static void Need(bool ok, string why)
@@ -142,6 +143,14 @@ public static class MagsActorFixture
         var edge = idle.AddTransition(graph.AddState("Lit"));
         edge.hasExitTime = false;
         edge.duration = 0;
+        if (intent.blends)
+        {
+            edge.hasFixedDuration = true;
+            edge.duration = 0.25f;
+            edge.interruptionSource = TransitionInterruptionSource.DestinationThenSource;
+            edge.orderedInterruption = true;
+            edge.offset = 0.125f;
+        }
         edge.AddCondition(AnimatorConditionMode.If, 0, "LightUp");
         EditorUtility.SetDirty(controller);
         AssetDatabase.SaveAssetIfDirty(controller);
@@ -175,8 +184,13 @@ public static class MagsActorFixture
         var condition = route.conditions.Single();
         Need(first.name == "Idle" && route.destinationState.name == "Lit" && !route.hasExitTime &&
             condition.mode == AnimatorConditionMode.If && condition.parameter == "LightUp", "missing LightUp transition");
+        Need(intent.blends
+            ? route.hasFixedDuration && route.duration == 0.25f && route.orderedInterruption &&
+                route.interruptionSource == TransitionInterruptionSource.DestinationThenSource && route.offset == 0.125f
+            : route.duration == 0, "wrong saved blend settings");
         CheckInputs(intent);
         var ready = new Receipt {
+            blends = intent.blends,
             ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
             scene = ScenePath, controller = Controller, target = "Pier/Beacon", clean = true,
             sceneHash = Hash(ScenePath), controllerHash = Hash(Controller)

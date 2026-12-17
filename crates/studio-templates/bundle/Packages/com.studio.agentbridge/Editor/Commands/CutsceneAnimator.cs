@@ -22,12 +22,13 @@ namespace Studio.AgentBridge
         readonly JArray triggers = new JArray();
         readonly Dictionary<string, JArray> labels = new Dictionary<string, JArray>(StringComparer.Ordinal);
         readonly Dictionary<string, JArray> rules = new Dictionary<string, JArray>(StringComparer.Ordinal);
+        readonly Dictionary<string, JArray> blends = new Dictionary<string, JArray>(StringComparer.Ordinal);
         readonly Dictionary<string, AnimatorControllerParameterType> known =
             new Dictionary<string, AnimatorControllerParameterType>(StringComparer.Ordinal);
         readonly Dictionary<AnimatorState, string> states = new Dictionary<AnimatorState, string>();
         readonly Dictionary<AnimatorStateMachine, string> machines = new Dictionary<AnimatorStateMachine, string>();
-        readonly List<(string from, string exit, AnimatorTransitionBase[] edges)> groups =
-            new List<(string, string, AnimatorTransitionBase[])>();
+        readonly List<(string from, string exit, AnimatorTransitionBase[] edges, bool anyState)> groups =
+            new List<(string, string, AnimatorTransitionBase[], bool)>();
         int statesLeft = 1024, edgesLeft = 2048, conditionsLeft = 4096, labelsLeft = 128;
         bool truncated;
 
@@ -147,8 +148,9 @@ namespace Studio.AgentBridge
                 var list = new JArray();
                 labels.Add(p.name, list);
                 rules.Add(p.name, new JArray());
+                blends.Add(p.name, new JArray());
                 triggers.Add(new JObject { ["name"] = p.name, ["transitions"] = list,
-                    ["transitionRules"] = rules[p.name] });
+                    ["transitionRules"] = rules[p.name], ["transitionBlends"] = blends[p.name] });
             }
         }
 
@@ -216,6 +218,35 @@ namespace Studio.AgentBridge
             return timing + "  ·  Other conditions omitted. Check Unity.";
         }
 
+        // Preserve the original outgoing order, including disabled or skipped
+        // edges. A slot describes one source, not the runtime interrupt queue.
+        JObject Blend(AnimatorTransitionBase edge, int slot, bool anyState)
+        {
+            if (!(edge is AnimatorStateTransition state))
+                return new JObject { ["kind"] = "machine", ["slot"] = slot };
+            string source;
+            switch (state.interruptionSource)
+            {
+                case TransitionInterruptionSource.None: source = "none"; break;
+                case TransitionInterruptionSource.Source: source = "source"; break;
+                case TransitionInterruptionSource.Destination: source = "destination"; break;
+                case TransitionInterruptionSource.SourceThenDestination: source = "sourceThenDestination"; break;
+                case TransitionInterruptionSource.DestinationThenSource: source = "destinationThenSource"; break;
+                default: source = null; break;
+            }
+            if (source == null || float.IsNaN(state.offset) || float.IsInfinity(state.offset))
+            {
+                truncated = true;
+                return new JObject { ["kind"] = "unknown" };
+            }
+            var result = new JObject {
+                ["kind"] = "state", ["slot"] = slot, ["source"] = source,
+                ["ordered"] = state.orderedInterruption, ["offset"] = Number(state.offset)
+            };
+            if (anyState) result["selfTransition"] = state.canTransitionToSelf;
+            return result;
+        }
+
         void Transitions(AnimatorController controller)
         {
             var layers = controller.layers;
@@ -229,8 +260,9 @@ namespace Studio.AgentBridge
             foreach (var group in groups)
             {
                 bool solo = group.edges.Any(t => t && t.solo);
-                foreach (var t in group.edges)
+                for (int i = 0; i < group.edges.Length; i++)
                 {
+                    var t = group.edges[i];
                     if (!t) { truncated = true; continue; }
                     if (t.mute || (solo && !t.solo)) continue;
                     var conditions = t.conditions;
@@ -249,6 +281,7 @@ namespace Studio.AgentBridge
                         { truncated = true; continue; }
                         list.Add(text);
                         rules[condition.parameter].Add(Rule(t, conditions, condition.parameter));
+                        blends[condition.parameter].Add(Blend(t, i + 1, group.anyState));
                         labelsLeft--;
                     }
                 }
@@ -267,12 +300,12 @@ namespace Studio.AgentBridge
             return path + " [state machine]";
         }
 
-        void Group(string from, string exit, AnimatorTransitionBase[] edges)
+        void Group(string from, string exit, AnimatorTransitionBase[] edges, bool anyState = false)
         {
             if (edges.Length == 0) return;
             if (edges.Length > edgesLeft) { truncated = true; edgesLeft = 0; return; }
             edgesLeft -= edges.Length;
-            groups.Add((from, exit, edges));
+            groups.Add((from, exit, edges, anyState));
         }
 
         void Visit(AnimatorStateMachine machine, string path, int depth,
@@ -287,7 +320,7 @@ namespace Studio.AgentBridge
             // The parent owns outgoing edges of a nested machine. An Exit
             // destination on one of these edges leaves the parent, too.
             if (parent) Group(exit, parentExit, parent.GetStateMachineTransitions(machine));
-            Group(prefix + "Any State", exit, machine.anyStateTransitions);
+            Group(prefix + "Any State", exit, machine.anyStateTransitions, true);
             Group(prefix + "Entry", exit, machine.entryTransitions);
             var children = machine.states;
             if (children.Length > statesLeft) truncated = true;
