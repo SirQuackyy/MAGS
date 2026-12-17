@@ -51,6 +51,14 @@ impl StudioApp {
             self.backend.log(Level::Warn, "backlog", "Open a project first. Your request is still here.");
             return false;
         };
+        if !self.workspace_ui.owns_draft(&s) {
+            self.backend.log(Level::Warn, "backlog", "Project changed. Review the draft before queuing it.");
+            return false;
+        }
+        self.enqueue_owned(&s, text, quick, with_refs)
+    }
+
+    pub(super) fn enqueue_owned(&mut self, s: &studio_core::engine::Studio, text: String, quick: bool, with_refs: bool) -> bool {
         let text = if quick && studio_core::router::strip_quick_prefix(&text).is_none() { format!("quick: {text}") } else { text };
         let refs = if with_refs { self.attachments.as_slice() } else { &[] };
         match s.enqueue(&text, &[], refs, self.backlog_priority) {

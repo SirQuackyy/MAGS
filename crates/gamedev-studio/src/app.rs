@@ -691,6 +691,10 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
+        self.quick_edit_owned(studio, text, cx);
+    }
+
+    fn quick_edit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, cx: &mut Context<Self>) {
         self.backend.spawn("quick-edit", async move { studio.quick_edit(text).await.map(|_| ()) });
         self.nav.filter = workflow::Filter::All;
         self.tab = Tab::Workflows;
@@ -755,6 +759,10 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
+        self.submit_owned(studio, text, labels, cx);
+    }
+
+    fn submit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, labels: Vec<String>, cx: &mut Context<Self>) {
         let refs = std::mem::take(&mut self.attachments);
         self.backend.spawn("submit", async move { studio.submit_with_refs(text, labels, refs).await.map(|_| ()) });
         cx.notify();
@@ -1796,6 +1804,7 @@ impl Render for StudioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.nav.window_width = f32::from(window.viewport_size().width);
         self.nav.window_height = f32::from(window.viewport_size().height);
+        self.workspace_track_switch(cx);
         self.stop_stale_preview();
         self.track_tab_change();
         if self.palette_pending_blur {

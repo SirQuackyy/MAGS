@@ -5,6 +5,7 @@
 
 use super::{StudioApp, Tab};
 pub(super) mod sections;
+mod draft_owner;
 use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
@@ -43,9 +44,13 @@ pub struct WorkspaceUi {
     confirm_remove: Option<PathBuf>,
     /// Active project root last rendered (the views are reset when it changes).
     seen_root: Option<PathBuf>,
+    draft_owner: draft_owner::Owner<studio_core::engine::Studio>,
 }
 
 impl WorkspaceUi {
+    pub(super) fn owns_draft(&self, studio: &std::sync::Arc<studio_core::engine::Studio>) -> bool {
+        self.draft_owner.owns(Some(studio)) && self.seen_root.as_ref() == Some(&studio.paths.root)
+    }
     pub(super) fn previous_root(&self) -> Option<PathBuf> { self.seen_root.clone() }
 }
 
@@ -105,9 +110,10 @@ impl StudioApp {
     /// When the active project changed (from here, Setup or the tray), start the per-project
     /// views clean: lanes, feature cards and the stream are rebuilt from the new project's
     /// database and events.
-    fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
-        let cur = self.backend.studio().map(|s| s.paths.root.clone());
-        if cur != self.workspace_ui.seen_root {
+    pub(super) fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
+        let active = self.backend.studio();
+        if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
+            let cur = active.as_ref().map(|s| s.paths.root.clone());
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
             self.workspace_ui.loaded_ms = 0;
@@ -153,13 +159,13 @@ impl StudioApp {
             }
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;
+            self.workspace_ui.draft_owner.bind(active.as_ref());
             self.refresh_lists();
         }
     }
 
     /// Top bar: active project + quick switch to recently used / open projects.
     pub(super) fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.workspace_track_switch(cx);
         self.refresh_workspace(false, cx);
         let active = self.backend.studio().map(|s| s.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "no project".into());
         let others = quick_switch(&self.workspace_ui.statuses, usize::from(self.nav.window_width >= 1360.));

@@ -132,6 +132,9 @@ impl TextInput {
     }
 
     pub fn take(&mut self) -> String {
+        // Two projects can contain identical text. A content fingerprint
+        // alone cannot separate their Undo stacks or IME composition.
+        self.edit = Default::default();
         std::mem::take(&mut self.text)
     }
 

@@ -298,6 +298,10 @@ impl StudioApp {
                 self.go_tab(Tab::Setup);
                 self.backend.log(Level::Warn, "request", "Open a project first. Your request is saved on Home.");
             }
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if !studio.as_ref().is_some_and(|s| self.workspace_ui.owns_draft(s)) => {
+                self.backend.log(Level::Warn, "request", "Project changed. Review the restored draft before sending.");
+                cx.notify();
+            }
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if prompt_text.is_empty() => {
                 self.tab = Tab::Home;
                 self.backend.log(Level::Warn, "request", "Describe your request first.");
@@ -308,17 +312,22 @@ impl StudioApp {
             }
             Cmd::Send => {
                 let goal = self.draft_request(&prompt_text, cx);
-                self.submit_prompt(goal, cx);
+                let Some(owner) = studio else { return };
+                self.nav.filter = super::workflow::Filter::All;
+                self.tab = Tab::Workflows;
+                self.submit_owned(owner, goal, vec![], cx);
                 self.prompt.update(cx, |p, _| p.text.clear());
                 self.nav.modules = Default::default();
                 self.nav.notes.clear();
             }
             Cmd::QuickEdit => {
                 self.prompt.update(cx, |p, _| p.text.clear());
-                self.quick_edit(prompt_text, cx);
+                let Some(owner) = studio else { return };
+                self.quick_edit_owned(owner, prompt_text, cx);
             }
             Cmd::Enqueue => {
-                if self.enqueue_text(self.draft_request(&prompt_text, cx), false, true) {
+                let Some(owner) = studio else { return };
+                if self.enqueue_owned(&owner, self.draft_request(&prompt_text, cx), false, true) {
                     self.nav.modules = Default::default();
                     self.nav.notes.clear();
                     self.prompt.update(cx, |p, _| p.text.clear());
