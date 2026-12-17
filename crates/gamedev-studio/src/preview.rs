@@ -293,12 +293,29 @@ impl AssetPreview {
 
     /// Preserve the review camera or audio cue while changing the previewed version.
     pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, cx: &mut Context<Self>) {
-        if kind == AssetKind::Audio && self.switch_audio(&path, cx) { return; }
+        if self.path.as_ref() == Some(&path) {
+            return;
+        }
+        let cue = if kind == AssetKind::Audio {
+            if self.switch_audio(&path, cx) {
+                return;
+            }
+            match &self.content {
+                Content::Audio(audio) => audio.comparison_cue(),
+                Content::Loading => self.audio_session.as_ref().map_or(0., |s| s.initial_cue_s),
+                _ => 0.,
+            }
+        } else {
+            0.
+        };
         let view = match &self.content {
             Content::Mesh(m) => Some(m.params.clone()),
             _ => self.review_view.clone(),
         };
         self.load(path, kind, vec![], Value::Null, cx);
+        if let Some(session) = &mut self.audio_session {
+            session.initial_cue_s = cue;
+        }
         self.review_view = view;
     }
 

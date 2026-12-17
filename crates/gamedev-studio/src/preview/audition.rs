@@ -18,6 +18,7 @@ pub(super) struct Session {
     clips: Option<(Prepared, Option<Prepared>)>,
     matched: bool,
     looped: bool,
+    pub(super) initial_cue_s: f64,
 }
 
 impl Session {
@@ -48,7 +49,7 @@ impl Session {
             matched: self.matched && level.is_some(),
             looped: self.looped,
             seam: false,
-            cue_s: 0.,
+            cue_s: self.initial_cue_s.min(clip.stats.duration_s),
             activation: None,
             player: None,
             monitor: None,
@@ -145,6 +146,14 @@ impl AudioState {
             time % duration
         } else {
             time
+        }
+    }
+
+    pub(super) fn comparison_cue(&self) -> f64 {
+        if self.seam {
+            self.cue_s
+        } else {
+            self.position_s()
         }
     }
 
@@ -421,6 +430,7 @@ impl AssetPreview {
             clips: None,
             matched: false,
             looped: false,
+            initial_cue_s: 0.,
         });
         self.content = Content::Loading;
         cx.spawn(async move |this, cx| {
@@ -471,11 +481,7 @@ impl AssetPreview {
         }
         let mut content = session.content(path);
         if let (Content::Audio(current), Content::Audio(next)) = (&self.content, &mut content) {
-            next.seek(if current.seam {
-                current.cue_s
-            } else {
-                current.position_s()
-            });
+            next.seek(current.comparison_cue());
         }
         self.stop_audio();
         self.generation = self.generation.wrapping_add(1);
@@ -531,7 +537,28 @@ mod tests {
             clips: Some((Ok(clip(0.8)), Some(Ok(clip(0.02))))),
             matched: true,
             looped: true,
+            initial_cue_s: 0.,
         }
+    }
+
+    #[test]
+    fn independently_decoded_audio_variant_holds_the_cue_within_the_clip() {
+        let mut s = session();
+        s.peer = None;
+        s.clips.as_mut().unwrap().1 = None;
+        s.initial_cue_s = 0.12;
+        let Content::Audio(audio) = s.content(Path::new("new.wav")) else {
+            panic!()
+        };
+        assert_eq!(audio.position_s(), 0.12);
+        assert!(audio.player.is_none());
+
+        s.initial_cue_s = 1.;
+        let Content::Audio(audio) = s.content(Path::new("new.wav")) else {
+            panic!()
+        };
+        assert_eq!(audio.position_s(), 0.2);
+        assert!(audio.player.is_none());
     }
 
     #[test]
