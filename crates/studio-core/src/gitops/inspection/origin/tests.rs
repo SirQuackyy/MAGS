@@ -1,0 +1,276 @@
+use super::super::inspect_workspace;
+use super::*;
+use git2::{Signature, Time};
+use std::{fs, os::unix::fs::symlink};
+
+const BRANCH: &str = "refs/heads/pier";
+const TRACKED: &str = "refs/remotes/origin/pier";
+
+fn commit(repo: &Repository, title: &str, parents: &[Oid]) -> Oid {
+    let who = Signature::new(
+        "Workspace Lab",
+        "studio@example.invalid",
+        &Time::new(123456, 0),
+    )
+    .unwrap();
+    let mut b = repo.treebuilder(None).unwrap();
+    b.insert("Beacon.txt", repo.blob(title.as_bytes()).unwrap(), 0o100644)
+        .unwrap();
+    let tree = repo.find_tree(b.write().unwrap()).unwrap();
+    let commits: Vec<_> = parents
+        .iter()
+        .map(|oid| repo.find_commit(*oid).unwrap())
+        .collect();
+    repo.commit(
+        None,
+        &who,
+        &who,
+        title,
+        &tree,
+        &commits.iter().collect::<Vec<_>>(),
+    )
+    .unwrap()
+}
+
+struct Pair {
+    local: Repository,
+    bare: Repository,
+    root: PathBuf,
+    path: PathBuf,
+    base: Oid,
+    _tmp: tempfile::TempDir,
+}
+impl Pair {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let root = parent.join("Workspace");
+        let path = parent.join("origin.git");
+        let local = Repository::init(&root).unwrap();
+        let bare = Repository::init_bare(&path).unwrap();
+        let base = commit(&local, "Pier", &[]);
+        assert_eq!(commit(&bare, "Pier", &[]), base);
+        for repo in [&local, &bare] {
+            repo.reference(BRANCH, base, true, "fixture").unwrap();
+            repo.set_head(BRANCH).unwrap();
+        }
+        local
+            .remote("origin", &format!("file://{}", path.display()))
+            .unwrap();
+        local.reference(TRACKED, base, true, "fixture").unwrap();
+        local
+            .find_branch("pier", BranchType::Local)
+            .unwrap()
+            .set_upstream(Some("origin/pier"))
+            .unwrap();
+        fs::write(root.join("Unsaved.txt"), "Keep this draft").unwrap();
+        let mut index = local.index().unwrap();
+        index.add_path(Path::new("Unsaved.txt")).unwrap();
+        index.write().unwrap();
+        Self {
+            local,
+            bare,
+            root,
+            path,
+            base,
+            _tmp: tmp,
+        }
+    }
+
+    fn plan(&self) -> OriginReview {
+        inspect_workspace(&self.root)
+            .unwrap()
+            .details
+            .unwrap()
+            .origin
+            .unwrap()
+    }
+
+    fn advance(&self, name: &str) -> Oid {
+        let base = self.bare.find_reference(BRANCH).unwrap().target().unwrap();
+        let id = commit(&self.bare, name, &[base]);
+        self.bare.reference(BRANCH, id, true, "fixture").unwrap();
+        id
+    }
+}
+
+fn tree(path: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for e in fs::read_dir(path).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            files.extend(tree(&p));
+        } else {
+            files.insert(p.clone(), fs::read(p).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn equal_cached_branch_can_see_new_origin_commits_without_changing_either_repository() {
+    let p = Pair::new();
+    let view = inspect_workspace(&p.root).unwrap();
+    assert_eq!(view.upstream, Some((0, 0)));
+    let details = view.details.unwrap();
+    assert!(details.transfer.is_none());
+    let plan = details.origin.unwrap();
+    assert_eq!(plan.preview(&p.root).unwrap().linear_ahead, Some(0));
+    assert!(!format!("{plan:?}").contains(p.root.parent().unwrap().to_str().unwrap()));
+    let first = p.advance("Ferry");
+    let second = p.advance("Beacon");
+    assert!(!p.local.odb().unwrap().exists(second));
+    let before = tree(p.root.parent().unwrap());
+    let result = plan.preview(&p.root).unwrap();
+    assert_eq!(result.linear_ahead, Some(2));
+    assert_eq!(result.tip, second.to_string());
+    assert_eq!(
+        result.recent,
+        vec![
+            (second.to_string(), "Beacon".into()),
+            (first.to_string(), "Ferry".into())
+        ]
+    );
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+    assert!(!p.local.odb().unwrap().exists(second));
+}
+
+#[test]
+fn no_automatic_probe_and_no_pruning_or_guess_when_source_branch_is_missing() {
+    let p = Pair::new();
+    let plan = p.plan();
+    p.bare.find_reference(BRANCH).unwrap().delete().unwrap();
+    assert_eq!(p.plan(), plan);
+    assert_eq!(plan.preview(&p.root), Err(OriginIssue::Missing));
+    assert_eq!(
+        p.local.find_reference(TRACKED).unwrap().target(),
+        Some(p.base)
+    );
+    fs::rename(&p.path, p.path.with_extension("parked")).unwrap();
+    assert_eq!(p.plan(), plan);
+    assert!(plan.preview(&p.root).is_err());
+}
+
+#[test]
+fn stale_ref_or_binding_during_read_rejects_all_results() {
+    for which in 0..5 {
+        let p = Pair::new();
+        let review = p.plan();
+        let local = commit(&p.local, "Local", &[p.base]);
+        let result = review.read(&p.root, || match which {
+            0 => {
+                p.local.reference(BRANCH, local, true, "fixture").unwrap();
+            }
+            1 => {
+                p.local.reference(TRACKED, local, true, "fixture").unwrap();
+            }
+            2 => {
+                p.advance("Late update");
+            }
+            3 => {
+                p.local
+                    .remote_set_url("origin", p.path.to_str().unwrap())
+                    .unwrap();
+            }
+            _ => {
+                p.local.set_head_detached(p.base).unwrap();
+            }
+        });
+        assert_eq!(result, Err(OriginIssue::Changed), "{which}");
+    }
+}
+
+#[test]
+fn same_ref_and_basename_are_insufficient_for_project_or_replaced_bare_identity() {
+    let p = Pair::new();
+    let other = Pair::new();
+    let review = p.plan();
+    assert_eq!(review.preview(&other.root), Err(OriginIssue::Changed));
+    let result = review.read(&p.root, || {
+        fs::rename(&p.path, p.path.with_extension("retained")).unwrap();
+        fs::rename(&other.path, &p.path).unwrap();
+    });
+    assert_eq!(result, Err(OriginIssue::Changed));
+}
+
+#[test]
+fn rejects_nonlocal_ambiguous_or_custom_origin_bindings_and_redirections() {
+    let p = Pair::new();
+    for url in [
+        "https://example.invalid/repo",
+        "git@example.invalid:x",
+        "file://server/path",
+        "file:////host/a",
+        "/some/other/place.git",
+        "origin.git",
+        "../../origin",
+        "/tmp/%2e%2e",
+        "/tmp/repo.git?helper=1",
+        "ext::reject",
+        "file:///a/../b",
+    ] {
+        assert!(source(&p.root, url).is_none());
+    }
+    let original = p.path.to_str().unwrap();
+    assert_eq!(source(&p.root, original), Some(p.path.clone()));
+    let cfg = p.local.path().join("config");
+    let clean = fs::read_to_string(&cfg).unwrap();
+    for extra in [
+        "[remote \"origin\"]\nurl = OTHER\n",
+        "[remote \"origin\"]\nfetch = +refs/tags/*:refs/tags/*\n",
+        "[url \"https://example.invalid\"]\ninsteadOf = file://\n",
+        "[branch \"pier\"]\nmerge = refs/heads/other\n",
+    ] {
+        fs::write(&cfg, format!("{clean}\n{extra}")).unwrap();
+        let repo = Repository::open(&p.root).unwrap();
+        assert_eq!(prepare(&repo), None, "{extra}");
+    }
+}
+
+#[test]
+fn rejects_symbolic_remote_head_aliases_linked_paths_and_alternates() {
+    for case in 0..3 {
+        let p = Pair::new();
+        let review = p.plan();
+        match case {
+            0 => {
+                p.bare
+                    .reference("refs/heads/elsewhere", p.base, true, "fixture")
+                    .unwrap();
+                p.bare
+                    .reference_symbolic(BRANCH, "refs/heads/elsewhere", true, "fixture")
+                    .unwrap();
+            }
+            1 => {
+                let other = p.path.with_extension("original");
+                fs::rename(&p.path, &other).unwrap();
+                symlink(other, &p.path).unwrap();
+            }
+            _ => {
+                fs::write(p.path.join("objects/info/alternates"), b"../objects").unwrap();
+            }
+        }
+        assert_eq!(
+            review.preview(&p.root),
+            Err(OriginIssue::Unsupported),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn merge_or_history_limit_never_claims_a_linear_update() {
+    let p = Pair::new();
+    let review = p.plan();
+    let fork = commit(&p.bare, "Alternative", &[p.base]);
+    let tip = p.advance("Next");
+    let merge = commit(&p.bare, "Merge", &[tip, fork]);
+    p.bare.reference(BRANCH, merge, true, "fixture").unwrap();
+    assert_eq!(review.preview(&p.root).unwrap().linear_ahead, None);
+    for i in 0..33 {
+        p.advance(&format!("Commit {i}"));
+    }
+    let snapshot = review.preview(&p.root).unwrap();
+    assert_eq!(snapshot.linear_ahead, None);
+    assert_eq!(snapshot.recent.len(), 4);
+}

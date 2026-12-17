@@ -9,6 +9,7 @@ const HISTORY_LIMIT: usize = 32;
 pub struct Details {
     pub interrupted: Option<super::recovery::resolve::Interrupted>,
     pub transfer: Option<super::BranchPreview>,
+    pub origin: Option<super::OriginReview>,
     pub history: Option<Vec<Revision>>,
     pub changes: Option<(usize, Vec<Change>)>,
     pub conflicts: Option<Vec<Conflict>>,
