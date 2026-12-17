@@ -61,7 +61,165 @@ async fn wait(cx: &AsyncApp, ms: u64) {
         .await;
 }
 
+// Only two strictly read-only replays can pause between completed inputs.
+// The allowance is cumulative for the entire run, including identity pings.
+const FOCUS_BUDGET: Duration = Duration::from_secs(4);
+const FOCUS_STABLE: Duration = Duration::from_millis(150);
+
+#[derive(Default)]
+struct FocusWait {
+    interrupted: Option<Instant>,
+    active_since: Option<Instant>,
+    spent: Duration,
+    count: usize,
+    poisoned: bool,
+    dispatching: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum FocusDecision {
+    Ready,
+    Wait,
+    Verify(usize),
+    Refuse,
+}
+
+impl FocusWait {
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.interrupted
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
+    }
+
+    fn sample(
+        &mut self,
+        active: bool,
+        same_owner: bool,
+        quiet: bool,
+        now: Instant,
+    ) -> FocusDecision {
+        if !active && (self.interrupted.is_none() || self.active_since.is_some()) {
+            self.count += 1;
+            self.interrupted.get_or_insert(now);
+            self.active_since = None;
+            println!(
+                "MAGS_INSPECTOR_FOCUS interrupted={} elapsed_ms={}",
+                self.count,
+                self.elapsed(now).as_millis()
+            );
+        }
+        self.poisoned |= !same_owner
+            || !quiet
+            || self.dispatching
+            || self.spent + self.elapsed(now) >= FOCUS_BUDGET;
+        if self.poisoned {
+            return FocusDecision::Refuse;
+        }
+        if self.interrupted.is_none() {
+            return FocusDecision::Ready;
+        }
+        if active
+            && now.saturating_duration_since(*self.active_since.get_or_insert(now)) >= FOCUS_STABLE
+        {
+            return FocusDecision::Verify(self.count);
+        }
+        FocusDecision::Wait
+    }
+
+    fn verified(&mut self, generation: usize, now: Instant) -> bool {
+        if self.poisoned
+            || self.dispatching
+            || self.interrupted.is_none()
+            || self.count != generation
+            || self
+                .active_since
+                .is_none_or(|start| now.saturating_duration_since(start) < FOCUS_STABLE)
+            || self.spent + self.elapsed(now) >= FOCUS_BUDGET
+        {
+            self.poisoned = true;
+            return false;
+        }
+        let elapsed = self.elapsed(now);
+        self.spent += elapsed;
+        println!(
+            "MAGS_INSPECTOR_FOCUS verified={} wait_ms={} total_ms={}",
+            generation,
+            elapsed.as_millis(),
+            self.spent.as_millis()
+        );
+        self.interrupted = None;
+        self.active_since = None;
+        true
+    }
+}
+
+impl Drop for FocusWait {
+    fn drop(&mut self) {
+        if self.interrupted.is_some() || self.poisoned {
+            println!(
+                "MAGS_INSPECTOR_FOCUS refused={} wait_ms={}",
+                self.count,
+                self.elapsed(Instant::now()).as_millis()
+            );
+        }
+    }
+}
+
+struct ReadFocus {
+    state: std::rc::Rc<std::cell::RefCell<FocusWait>>,
+    pane: gpui::FocusHandle,
+    _activation: gpui::Subscription,
+}
+
+impl ReadFocus {
+    fn idle(s: &StudioApp) -> bool {
+        let e = &s.editor;
+        s.editor_unobstructed()
+            && e.panel == Panel::Inspector
+            && e.components.field.is_none()
+            && e.components.confirm.is_none()
+            && e.components.catalog.is_null()
+            && e.components.notice.is_empty()
+            && e.drag.is_none()
+            && e.camera_drag.is_none()
+            && e.resizing.is_none()
+            && !e.capture
+            && !e.vertex_held
+            && e.keys.load(Ordering::Acquire) == 0
+            && e.delete_review.is_none()
+    }
+
+    fn watch(test: &Replay, pane: gpui::FocusHandle, cx: &mut AsyncApp) -> Result<Self> {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(FocusWait::default()));
+        let watch = state.clone();
+        let focus = pane.clone();
+        let window = test.window;
+        let activation = cx.update_window(window, |_, w, cx| {
+            test.app.update(cx, |_, cx| {
+                cx.observe_window_activation(w, move |s, w, cx| {
+                    let owner = cx.active_window();
+                    let quiet = Self::idle(s)
+                        && focus.is_focused(w)
+                        && !w.modifiers().modified()
+                        && w.pending_input().is_none();
+                    watch.borrow_mut().sample(
+                        w.is_window_active() && owner == Some(window),
+                        owner.is_none_or(|h| h == window),
+                        quiet,
+                        Instant::now(),
+                    );
+                })
+            })
+        })??;
+        Ok(Self {
+            state,
+            pane,
+            _activation: activation,
+        })
+    }
+}
+
 struct Replay {
+    read_focus: Option<ReadFocus>,
     app: WeakEntity<StudioApp>,
     root: PathBuf,
     session: EditorSession,
@@ -98,6 +256,12 @@ impl Replay {
         target: Option<&str>,
         read: impl FnOnce(&StudioApp) -> Result<T>,
     ) -> Result<T> {
+        ensure!(
+            self.read_focus
+                .as_ref()
+                .is_none_or(|watch| !watch.state.borrow().poisoned),
+            "unsafe window activation change during Inspector input"
+        );
         self.app.update(cx, |s, _| {
             let e = &s.editor;
             let selection = &e.state["selection"];
@@ -155,6 +319,86 @@ impl Replay {
         })
     }
 
+    // Returning true requires a new paint pass. Nothing measured before a
+    // blur can be used after it, and this method never sends window input.
+    async fn stable_before_input(
+        &self,
+        cx: &mut AsyncApp,
+        ticket: &Option<Arc<()>>,
+        page: &Value,
+    ) -> Result<bool> {
+        let Some(guard) = &self.read_focus else {
+            return Ok(false);
+        };
+        let mut verified = None;
+        loop {
+            self.clean(cx, |c| {
+                ensure!(
+                    c.accepts(ticket) && !c.pending && c.data == *page,
+                    "Inspector ticket or property page changed during focus check"
+                );
+                Ok(())
+            })?;
+            let idle = self.observe(cx, |s| Ok(!s.editor.busy && ReadFocus::idle(s)))?;
+            let check = cx.update_window(self.window, |_, w, cx| {
+                let owner = cx.active_window();
+                guard.state.borrow_mut().sample(
+                    w.is_window_active() && owner == Some(self.window),
+                    owner.is_none_or(|h| h == self.window),
+                    idle && guard.pane.is_focused(w)
+                        && w.pending_input().is_none()
+                        && !w.modifiers().modified(),
+                    Instant::now(),
+                )
+            })?;
+            match check {
+                FocusDecision::Ready => return Ok(false),
+                FocusDecision::Refuse => anyhow::bail!(
+                    "Inspector focus changed, input is pending or the stabilization budget expired"
+                ),
+                FocusDecision::Wait => {
+                    ensure!(
+                        verified.is_none(),
+                        "window changed while verifying the Editor"
+                    );
+                    wait(cx, 40).await;
+                }
+                FocusDecision::Verify(generation) => {
+                    if let Some(checked) = verified {
+                        ensure!(
+                            checked == generation
+                                && guard.state.borrow_mut().verified(checked, Instant::now()),
+                            "activation changed during identity verification"
+                        );
+                        return Ok(true);
+                    }
+                    let remaining = {
+                        let state = guard.state.borrow();
+                        FOCUS_BUDGET.saturating_sub(state.spent + state.elapsed(Instant::now()))
+                    };
+                    let root = self.root.clone();
+                    let current = self
+                        .app
+                        .update(cx, |s, _| {
+                            s.backend.rt.spawn(async move {
+                                tokio::time::timeout(remaining, EditorSession::attach(&root)).await
+                            })
+                        })?
+                        .await???;
+                    ensure!(
+                        current.pid == self.session.pid
+                            && current.version == self.session.version
+                            && current.epoch == self.session.epoch
+                            && current.supports("editor_objects")
+                            && current.validate().is_ok_and(|h| !h.is_playing),
+                        "Editor changed during focus interruption"
+                    );
+                    verified = Some(generation);
+                }
+            }
+        }
+    }
+
     // Capture fresh paint geometry for each step. Scroll the Inspector only,
     // without ever clicking where a clipped control would have been.
     async fn click(&self, cx: &mut AsyncApp, name: &'static str) -> Result<()> {
@@ -178,13 +422,26 @@ impl Replay {
         mut hold_ms: u64,
         click: bool,
     ) -> Result<()> {
-        let ticket = self.clean(cx, |c| Ok(c.token.clone()))?;
+        let (ticket, page) = self.clean(cx, |c| {
+            Ok((
+                c.token.clone(),
+                self.read_focus
+                    .as_ref()
+                    .map(|_| c.data.clone())
+                    .unwrap_or_default(),
+            ))
+        })?;
         for attempt in 0..(14 + usize::from(hold_ms > 0)) {
-            self.app.update(cx, |s, cx| {
-                s.editor.lab_targets.borrow_mut().clear();
-                cx.notify();
-            })?;
-            wait(cx, 150).await;
+            loop {
+                self.app.update(cx, |s, cx| {
+                    s.editor.lab_targets.borrow_mut().clear();
+                    cx.notify();
+                })?;
+                wait(cx, 150).await;
+                if !self.stable_before_input(cx, &ticket, &page).await? {
+                    break;
+                }
+            }
             self.clean(cx, |c| {
                 ensure!(
                     c.accepts(&ticket) && !c.pending && c.field.is_none(),
@@ -240,6 +497,16 @@ impl Replay {
                             hold_visible = true;
                             return Ok(false);
                         }
+                        if let Some(guard) = &self.read_focus {
+                            ensure!(
+                                cx.active_window() == Some(self.window)
+                                    && guard.pane.is_focused(w)
+                                    && !guard.state.borrow().poisoned
+                                    && guard.state.borrow().interrupted.is_none(),
+                                "lost focus before Inspector click"
+                            );
+                            guard.state.borrow_mut().dispatching = true;
+                        }
                         println!("MAGS_COMPONENT_CLICK {name}");
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
@@ -249,6 +516,14 @@ impl Replay {
                             }),
                             cx,
                         );
+                        if let Some(guard) = &self.read_focus {
+                            ensure!(
+                                w.is_window_active()
+                                    && cx.active_window() == Some(self.window)
+                                    && !guard.state.borrow().poisoned,
+                                "interrupted Inspector click"
+                            );
+                        }
                         w.dispatch_event(
                             PlatformInput::MouseDown(MouseDownEvent {
                                 position: at,
@@ -259,6 +534,14 @@ impl Replay {
                             }),
                             cx,
                         );
+                        if let Some(guard) = &self.read_focus {
+                            ensure!(
+                                w.is_window_active()
+                                    && cx.active_window() == Some(self.window)
+                                    && !guard.state.borrow().poisoned,
+                                "interrupted Inspector click"
+                            );
+                        }
                         w.dispatch_event(
                             PlatformInput::MouseUp(MouseUpEvent {
                                 position: at,
@@ -268,6 +551,13 @@ impl Replay {
                             }),
                             cx,
                         );
+                        if let Some(guard) = &self.read_focus {
+                            guard.state.borrow_mut().dispatching = false;
+                            ensure!(
+                                !guard.state.borrow().poisoned,
+                                "interrupted Inspector click"
+                            );
+                        }
                         return Ok(true);
                     }
                     dy = (y + height * 0.5 - v).clamp(-height * 0.8, height * 0.8);
@@ -594,7 +884,8 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
             break result;
         }
     };
-    let test = Replay {
+    let mut test = Replay {
+        read_focus: None,
         app: app.clone(),
         root,
         session,
@@ -611,11 +902,18 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
-    if prefab {
-        return prefab::run(&test, cx).await;
-    }
-    if nested {
-        return nested::run(&test, cx).await;
+    if nested || prefab {
+        test.read_focus = Some(ReadFocus::watch(&test, pane.clone(), cx)?);
+        if prefab {
+            prefab::run(&test, cx).await?;
+        } else {
+            nested::run(&test, cx).await?;
+        }
+        // A blur during the last receipt or capture cannot be counted as
+        // completion without the same validation as the next input boundary.
+        let (ticket, page) = test.clean(cx, |c| Ok((c.token.clone(), c.data.clone())))?;
+        test.stable_before_input(cx, &ticket, &page).await?;
+        return Ok(());
     }
     if let Some(target) = find {
         return find::run(&test, cx, &target).await;
@@ -869,5 +1167,99 @@ impl Replay {
             }
         }
         anyhow::bail!("Undo receipt not observed, verify in Unity")
+    }
+}
+
+#[cfg(test)]
+mod read_focus_tests {
+    use super::{Duration, FocusDecision::*, FocusWait, Instant, FOCUS_BUDGET, FOCUS_STABLE};
+
+    #[test]
+    fn activation_requires_a_stable_window_and_a_matching_identity_check() {
+        let start = Instant::now();
+        let mut gate = FocusWait::default();
+        assert_eq!(gate.sample(true, true, true, start), Ready);
+        assert_eq!(gate.sample(false, true, true, start), Wait);
+        let active = start + Duration::from_millis(1800);
+        assert_eq!(gate.sample(true, true, true, active), Wait);
+        assert_eq!(
+            gate.sample(
+                true,
+                true,
+                true,
+                active + FOCUS_STABLE - Duration::from_millis(1)
+            ),
+            Wait
+        );
+        assert_eq!(
+            gate.sample(true, true, true, active + FOCUS_STABLE),
+            Verify(1)
+        );
+        assert!(gate.verified(1, active + FOCUS_STABLE));
+        assert_eq!(gate.sample(true, true, true, active + FOCUS_STABLE), Ready);
+        assert_eq!(gate.spent, Duration::from_millis(1950));
+    }
+
+    #[test]
+    fn a_second_blur_invalidates_an_outstanding_identity_ping() {
+        let start = Instant::now();
+        let mut gate = FocusWait::default();
+        gate.sample(false, true, true, start);
+        gate.sample(true, true, true, start);
+        assert_eq!(
+            gate.sample(true, true, true, start + FOCUS_STABLE),
+            Verify(1)
+        );
+        assert_eq!(gate.sample(false, true, true, start + FOCUS_STABLE), Wait);
+        gate.sample(true, true, true, start + FOCUS_STABLE);
+        assert_eq!(
+            gate.sample(true, true, true, start + FOCUS_STABLE * 2),
+            Verify(2)
+        );
+        assert!(!gate.verified(1, start + FOCUS_STABLE * 2));
+        assert_eq!(
+            gate.sample(true, true, true, start + FOCUS_STABLE * 2),
+            Refuse
+        );
+    }
+
+    #[test]
+    fn changed_window_pending_input_and_partial_click_cannot_be_resumed() {
+        for (owner, quiet, dispatching) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let start = Instant::now();
+            let mut gate = FocusWait::default();
+            gate.dispatching = dispatching;
+            assert_eq!(gate.sample(false, owner, quiet, start), Refuse);
+            gate.dispatching = false;
+            assert_eq!(gate.sample(true, true, true, start + FOCUS_STABLE), Refuse);
+            assert!(!gate.verified(1, start + FOCUS_STABLE));
+        }
+    }
+
+    #[test]
+    fn deadline_is_cumulative_and_covers_the_final_identity_ping() {
+        let start = Instant::now();
+        let mut gate = FocusWait::default();
+        gate.sample(false, true, true, start);
+        let first = start + Duration::from_secs(2);
+        gate.sample(true, true, true, first - FOCUS_STABLE);
+        assert!(gate.verified(1, first));
+        gate.sample(false, true, true, first);
+        gate.sample(true, true, true, first);
+        assert_eq!(
+            gate.sample(true, true, true, first + FOCUS_STABLE),
+            Verify(2)
+        );
+        assert!(!gate.verified(2, start + FOCUS_BUDGET));
+        let mut never_returns = FocusWait::default();
+        never_returns.sample(false, true, true, start);
+        assert_eq!(
+            never_returns.sample(false, true, true, start + FOCUS_BUDGET),
+            Refuse
+        );
     }
 }
