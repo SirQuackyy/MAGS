@@ -9,7 +9,7 @@ import unittest
 
 from lfs_partial import after_local_fetch, expected_rows, identity, verify as verify_partial
 from workspace_browser import require_transfer_input, require_transfer_intervals
-from workspace_sections import verify_manual
+from workspace_sections import CheckpointPeer, verify_contradictions, verify_manual
 from workspace_conflicts import ARCHIVE_ACTIONS, verify_saved_previews
 from workspace_transfer_peer import TransferPeer
 from workspace_transfer_risk import verify_risk
@@ -103,6 +103,82 @@ class SyncFixtureTests(unittest.TestCase):
             verify_manual(observations[:-1])
         with self.assertRaises(ValueError):
             verify_manual(observations[:-1]+[(7,observations[-1][1])])
+
+
+class ContradictorySyncTests(unittest.TestCase):
+    def setUp(self):
+        self.samples = []
+        warning = ("Sync unconfirmed. The workspace or checkpoint report changed. "
+                   "Verify the destination before syncing again.")
+        label = "Manual sync pending · waiting for confirmation"
+        for i, step in enumerate("click repeat wrong-route click repeat regression show return".split()):
+            n = 0 if not i else 1 if i <= 3 else 2
+            pending = step in ("repeat", "wrong-route", "regression")
+            state = "idle" if not n else "pending" if pending else "unconfirmed"
+            paint = None
+            if pending:
+                paint = dict(visible=True, color=0xa9b7c9, text=label)
+            elif n:
+                paint = dict(visible=True, color=0xffc577,
+                             text=f"Manual sync · {6 if step == 'return' else 1}s ago · {warning}")
+            seen = dict(state=state, attempts=n, disabled=pending, receipt=bool(n and not pending),
+                        connected=False, presentation=paint, manualHead=None,
+                        watch=dict(open=True, conflict=True, checkpoint="Checkpoint 7", route="Local first · harbor"))
+            self.samples.append((11 if i == 7 else 2, dict(mainFocus=True, source="simulation",
+                                  online=False, step=step, observed=seen)))
+
+    def test_visible_warning_is_exact_and_independent_of_the_live_watch(self):
+        verify_contradictions(self.samples)
+        with self.assertRaises(ValueError):
+            verify_contradictions(self.samples[:-1])
+        with self.assertRaises(ValueError):
+            verify_manual(self.samples)
+        for i, key, value in [
+            (2, "attempts", 2), (2, "disabled", False), (3, "state", "confirmed"),
+            (3, "presentation", None), (3, "presentation.visible", False),
+            (3, "presentation.color", 0x72e3c2), (3, "presentation.text", "Sync unconfirmed"),
+            (5, "attempts", 3), (6, "manualHead", 9), (6, "watch.checkpoint", "Checkpoint 9"),
+            (6, "watch.conflict", False), (7, "watch.route", "Cloud project · harbor"),
+            (7, "presentation.text", self.samples[6][1]["observed"]["presentation"]["text"].replace("1s", "0s")),
+        ]:
+            bad = copy.deepcopy(self.samples)
+            row = bad[i][1]["observed"]
+            for field in key.split(".")[:-1]:
+                row = row[field]
+            row[key.split(".")[-1]] = value
+            with self.subTest(i=i, key=key), self.assertRaises(ValueError):
+                verify_contradictions(bad)
+
+    def test_local_peer_only_answers_once_after_the_pending_repeat(self):
+        with tempfile.TemporaryDirectory(dir=".") as folder:
+            root = Path(folder)
+            (root/".git").mkdir()
+            (root/".mags-disposable").touch()
+            with self.assertRaises(ValueError):
+                CheckpointPeer(root)
+            (root/".git/mags-sync-fixture").write_text("a"*32)
+            peer = CheckpointPeer(root)
+            with self.assertRaises(ValueError):
+                peer.reply(*self.samples[1])
+            for n, i in [(1, 1), (2, 4)]:
+                with self.assertRaises(ValueError):
+                    peer.request(str(n), 11, self.samples[:i])
+                peer.request(str(n), 2, self.samples[:i])
+                with self.assertRaises(ValueError):
+                    peer.request(str(n), 2, self.samples[:i])
+                peer.reply(*self.samples[i])
+                with self.assertRaises(ValueError):
+                    peer.reply(*self.samples[i])
+                lines = (root/f".git/mags-sync-reply-{n}").read_text().splitlines()
+                self.assertEqual(lines[2], "MAGS_SYNCED")
+                self.assertEqual(lines[-1], ["MAGS_ROUTE cloud harbor", "MAGS_HEAD 6"][n-1])
+            peer.verify()
+            self.assertEqual([r["attempt"] for r in peer.requests], [1, 2])
+            with self.assertRaises(ValueError):
+                peer.request("3", 2, self.samples)
+            (root/".git/mags-sync-reply-2").write_text("MAGS_SYNCED\n")
+            with self.assertRaises(ValueError):
+                peer.verify()
 
 
 class PartialTransferTests(unittest.TestCase):
