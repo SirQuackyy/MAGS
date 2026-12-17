@@ -22,6 +22,7 @@ mod index;
 mod probe;
 mod presentation;
 mod repeat;
+mod seams;
 mod texels;
 #[cfg(debug_assertions)]
 mod repeat_input;
@@ -248,6 +249,7 @@ enum PixelSource {
 
 #[derive(Clone)]
 struct Photo {
+    edges: Option<[seams::Edge; 2]>,
     source: PixelSource,
     image: Arc<RenderImage>,
     width: u32,
@@ -414,6 +416,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
             }
             result.sequence.push((
                 Photo {
+                    edges: None,
                     source: PixelSource::Animation,
                     image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
                     width,
@@ -454,6 +457,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
                 alpha |= pixel.0[3] < 255
             }
             Ok(Photo {
+                edges: seams::measure(rgba.as_raw(), rgba.width() as usize, rgba.height() as usize),
                 source: PixelSource::Image,
                 image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
                 width,
@@ -1995,6 +1999,8 @@ impl StudioApp {
                 .when(matches!(p.source, PixelSource::Image), |bar| {
                     let reviewing = b.loaded.as_ref().is_some_and(|l| l.comparison.is_some());
                     bar.child(repeat::controls(b, p, if reviewing && w < 780. { 0. } else { w }, cx))
+                        .when(b.repeat_for(p) != repeat::Repeat::Single, |bar|
+                            bar.child(seams::controls(b,p,(w,h),cx)))
                 })
                 .child(div().flex_1())
                 .child(
@@ -2193,7 +2199,7 @@ impl StudioApp {
             );
         }
         let hint = if photo.is_some_and(|p| b.repeat_for(p) != repeat::Repeat::Single) {
-            "Seam check   ·   Hover for RGBA   ·   Drag to pan   ·   Scroll to zoom"
+            "Edge Δ  ·  Click to magnify  ·  * Scaled preview  ·  Drag to pan"
         } else if photo.is_some() {
             if let Some(change) = b.loaded.as_ref().and_then(|v| v.comparison.as_ref()) {
                 if change.current.is_some() {
@@ -2258,6 +2264,10 @@ impl StudioApp {
         } else {
             292.
         };
+        let controls_width = controls_width + photo.map_or(0., |p| {
+            if b.repeat_for(p) == repeat::Repeat::Single { 0. }
+            else if b.reference_photo(p).is_some() { 394. } else { 182. }
+        });
         let center = col()
             .flex_1()
             .child(heading)

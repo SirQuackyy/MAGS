@@ -248,6 +248,7 @@ mod tests {
         let buffer =
             image::RgbaImage::from_raw(2, 1, vec![0x56, 0x34, 0x12, 0, 7, 8, 9, 144]).unwrap();
         Photo {
+            edges: None,
             source: PixelSource::Image,
             image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
             name: "2x1".into(),

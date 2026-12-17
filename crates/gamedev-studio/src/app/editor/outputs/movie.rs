@@ -120,6 +120,7 @@ pub(super) fn extract(
         let rgba = image::RgbaImage::from_raw(w as u32, h as u32, pixels)
             .ok_or_else(|| anyhow::anyhow!("Invalid video frame"))?;
         let photo = Photo {
+            edges: None,
             source: super::PixelSource::MovieSample,
             image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
             width: w as u32,

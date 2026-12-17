@@ -378,6 +378,7 @@ mod tests {
             image::Rgba([211, y as u8, x as u8, if transparent { 0 } else { 181 }])
         });
         Photo {
+            edges: None,
             source: PixelSource::Image,
             width,
             height,
