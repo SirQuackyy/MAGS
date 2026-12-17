@@ -328,6 +328,16 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
         );
     for (index, target) in review.targets.as_array()?.iter().enumerate() {
         let path = e.tree.selected_path(target["id"].as_str())?;
+        // Every reviewed object belongs to this scene. Keep its name and
+        // sibling suffix visible while retaining the full path on hover.
+        let scene_path = e.state["activeScene"]
+            .as_str()?
+            .trim_start_matches("Assets/");
+        let local_path = path
+            .strip_prefix(scene_path)
+            .and_then(|rest| rest.strip_prefix("  /  "))
+            .unwrap_or(&path)
+            .to_owned();
         let slot = target["slot"].as_u64()?;
         let before = target["before"].as_bool()?;
         let from = if before { "On" } else { "Off" };
@@ -340,8 +350,8 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
             row()
                 .id(("group-boolean-target", index))
                 .min_w_0()
-                .tooltip(crate::app::perf::tip(path.clone()))
-                .child(div().min_w_0().flex_1().truncate().child(path))
+                .tooltip(crate::app::perf::tip(path))
+                .child(div().min_w_0().flex_1().truncate().child(local_path))
                 .child(label(transition)),
         );
     }
