@@ -128,7 +128,7 @@ fn legacy_splitter_repair_retains_tab_order_and_explicit_defaults() {
     let old = serde_json::to_vec(&doc).unwrap();
     fs::write(&path, &old).unwrap();
     let mut read = Layouts::load(&path);
-    assert!(matches!(read.source, Source::Current(_)));
+    assert!(matches!(read.source, Source::Current(..)));
     assert_eq!(fs::read(&path).unwrap(), old);
     let [studio, play, _] = read.tools;
     assert!(studio.leading && studio.below);
