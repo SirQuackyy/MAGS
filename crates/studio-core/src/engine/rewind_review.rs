@@ -74,9 +74,14 @@ impl Studio {
             "This workflow is busy."
         );
         let _guard = self.checkout_lock.lock();
+        self.inspect_rewind(cp)
+    }
+
+    fn inspect_rewind(&self, cp: &CheckpointRow) -> Result<Review> {
         let (role, reset, workflow) = self.rewind_context(cp)?;
         let mut preview = review::inspect(&self.paths.root, cp, role, reset, workflow)?;
         preview.integration = self.db.meta_get(&format!("merge-done:{}", cp.idea_id))?;
+        preview.read_history(&self.db)?;
         Ok(preview)
     }
 
@@ -113,10 +118,7 @@ impl Studio {
         );
         {
             let _guard = self.checkout_lock.lock();
-            let (role, reset, workflow) = self.rewind_context(&cp)?;
-            let mut current = review::inspect(&self.paths.root, &cp, role, reset, workflow)?;
-            current.integration = self.db.meta_get(&format!("merge-done:{id}"))?;
-            shown.publish(&current)?;
+            shown.publish(&self.inspect_rewind(&cp)?)?;
         }
         // The old integration receipt is no longer authoritative even if
         // the separate thread operation below cannot be acknowledged.
@@ -156,6 +158,13 @@ impl Studio {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
             }
+            // Persist only the old commit ID while resetting the task graph.
+            // A still-pending Git marker takes precedence until acknowledgement.
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                rusqlite::params![shown.history_key(), &shown.head],
+            )?;
             tx.commit()
         })?;
         for task in &shown.reset {

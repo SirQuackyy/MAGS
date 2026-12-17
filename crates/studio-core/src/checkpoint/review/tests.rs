@@ -285,3 +285,67 @@ fn restore_review_will_not_clear_a_replaced_pending_marker_even_after_correct_ch
         shown.head
     );
 }
+
+#[test]
+fn restore_review_reopens_only_the_exact_retained_commit_and_never_masks_a_pending_receipt() {
+    let (project, cp) = fixture(false);
+    let root = project.path();
+    let db = Db::open_in_memory().unwrap();
+    let plan = sample(root, &cp);
+    let repo = Repository::open(&cp.worktree).unwrap();
+    plan.publish(&sample(root, &cp)).unwrap();
+    db.meta_set(&plan.history_key(), &plan.head).unwrap();
+    plan.acknowledge().unwrap();
+    let reopen = || {
+        let mut shown = sample(root, &cp);
+        shown.read_history(&db).unwrap();
+        shown
+    };
+    let shown = reopen();
+    assert_eq!(shown.head, plan.parent);
+    assert_ne!(shown.recovery, plan.recovery);
+    assert_eq!(shown.retained.as_ref(), Some(&plan.recovery));
+    let mut other = sample(root, &cp);
+    other.checkout.push_str("-another");
+    other.read_history(&db).unwrap();
+    assert!(other.retained.is_none());
+    for invalid in [
+        "refs/heads/main",
+        &plan.snapshot,
+        &plan.parent,
+        &"f".repeat(40),
+    ] {
+        db.meta_set(&plan.history_key(), invalid).unwrap();
+        assert!(reopen().retained.is_none());
+    }
+    db.meta_set(&plan.history_key(), &plan.head).unwrap();
+    let unrelated = repo.blob(b"unknown").unwrap();
+    repo.reference(&plan.pending, unrelated, false, "fixture pending")
+        .unwrap();
+    let blocked = reopen();
+    assert!(blocked.blocked.unwrap().contains("unconfirmed"));
+    assert!(blocked.retained.is_none());
+    repo.find_reference(&plan.pending)
+        .unwrap()
+        .delete()
+        .unwrap();
+    assert_eq!(reopen().retained.as_ref(), Some(&plan.recovery));
+    repo.reference(
+        &plan.recovery,
+        plan.parent.parse().unwrap(),
+        true,
+        "replaced recovery",
+    )
+    .unwrap();
+    assert!(reopen().retained.is_none());
+    repo.find_reference(&plan.recovery)
+        .unwrap()
+        .delete()
+        .unwrap();
+    assert!(reopen().retained.is_none());
+    assert_eq!(current(&cp.worktree), plan.parent);
+    assert_eq!(
+        fs::read(cp.worktree.join(A)).unwrap(),
+        b"checkpoint bytes\n"
+    );
+}

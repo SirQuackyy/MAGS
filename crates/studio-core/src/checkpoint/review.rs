@@ -187,9 +187,21 @@ fn retained(repo: &Repository, pending: &str, checkpoint: i64, snapshot: &str) -
         return None;
     }
     let key = std::str::from_utf8(data).ok()?;
+    verified_recovery(repo, key, checkpoint, snapshot)
+}
+
+fn verified_recovery(
+    repo: &Repository,
+    key: &str,
+    checkpoint: i64,
+    snapshot: &str,
+) -> Option<String> {
     let previous = key
         .strip_prefix(&format!("refs/mags/restore/{checkpoint}/"))?
         .strip_suffix(&format!("/{snapshot}"))?;
+    if previous.len() != snapshot.len() {
+        return None;
+    }
     let tip = Oid::from_str(previous).ok()?;
     if tip.to_string() != previous
         || repo.find_reference(key).ok()?.target() != Some(tip)
@@ -198,6 +210,37 @@ fn retained(repo: &Repository, pending: &str, checkpoint: i64, snapshot: &str) -
         return None;
     }
     Some(key.to_owned())
+}
+
+impl Review {
+    // Acknowledgement removes the pending marker. HEAD then points at the
+    // checkpoint parent, so it cannot tell us which commit we retained.
+    pub(crate) fn history_key(&self) -> String {
+        format!(
+            "mags-restore-tip:{}/{}/{}/{}",
+            self.checkout, self.task, self.id, self.snapshot
+        )
+    }
+
+    pub(crate) fn read_history(&mut self, db: &crate::db::Db) -> Result<()> {
+        if self.retained.is_some() {
+            return Ok(());
+        }
+        let Some(tip) = db.meta_get(&self.history_key())? else {
+            return Ok(());
+        };
+        if tip.len() != self.snapshot.len() {
+            return Ok(());
+        }
+        let repo = Repository::open(&self.path)?;
+        // Even a damaged pending marker outranks an older receipt. Never
+        // substitute a previous restore for an unconfirmed one.
+        if missing_ref(&repo, &self.pending) {
+            let key = format!("refs/mags/restore/{}/{tip}/{}", self.id, self.snapshot);
+            self.retained = verified_recovery(&repo, &key, self.id, &self.snapshot);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn inspect(
