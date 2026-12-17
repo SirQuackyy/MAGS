@@ -102,6 +102,7 @@ impl StudioApp {
             return;
         };
         let c = &mut self.editor.components;
+        let jump = command["op"] == "jumpToChild";
         let search = command["op"] == "search";
         let attached = command["op"] == "findAttached";
         let initial = if attached {
@@ -117,7 +118,9 @@ impl StudioApp {
         let input = cx.new(|cx| {
             let mut f = TextInput::new(
                 cx,
-                if attached {
+                if jump {
+                    "Item index"
+                } else if attached {
                     "Name, type or #slot"
                 } else if search {
                     "Search installed components"
@@ -175,7 +178,9 @@ impl StudioApp {
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."
                 );
-                if request["op"] == "findAttached" {
+                if request["op"] == "jumpToChild" {
+                    request = c.jump_to_child(&text)?;
+                } else if request["op"] == "findAttached" {
                     request = c.browse_attached("all", text.trim(), 0)?;
                 } else if request["op"] == "search" {
                     ensure!(
@@ -240,6 +245,7 @@ impl StudioApp {
         if std::mem::take(&mut draft.focus) {
             w.focus(&draft.input.read(cx).focus_handle(), cx);
         }
+        let jump = draft.command["op"] == "jumpToChild";
         let search = draft.command["op"] == "search";
         let attached = draft.command["op"] == "findAttached";
         let title = if attached {
@@ -249,7 +255,9 @@ impl StudioApp {
         } else {
             draft.command["label"].as_str().unwrap_or("Edit property")
         };
-        let hint = if attached {
+        let hint = if jump {
+            "Open the page containing this index. The first item is 0."
+        } else if attached {
             "Search attached components by name, type or #slot. Leave blank for all."
         } else if search {
             "Search by name or category. Leave blank to browse all."
@@ -293,7 +301,9 @@ impl StudioApp {
                     .child(
                         button(
                             "component-field-apply",
-                            if search || attached {
+                            if jump {
+                                "Go to"
+                            } else if search || attached {
                                 "Search"
                             } else {
                                 "Apply"

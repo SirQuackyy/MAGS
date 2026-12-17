@@ -108,13 +108,77 @@ impl Cards<'_> {
     ) -> Div {
         let key = text(detail, "key");
         let mut rows = stack().p_1();
+        let components = &self.app.editor.components;
+        let nested = !detail["nested"].is_null();
+        if nested {
+            let count = detail["elementCount"].as_u64().unwrap_or_default();
+            let pages = detail["pages"].as_u64().unwrap_or_default();
+            let current = detail["page"].as_u64().unwrap_or_default();
+            let first = current.saturating_mul(12);
+            let last = first.saturating_add(11).min(count.saturating_sub(1));
+            let mut nav = row()
+                .child(
+                    self.control(
+                        "property-back",
+                        0,
+                        "‹ Back",
+                        "Return to the parent page",
+                        components.browse_parent().unwrap_or_default(),
+                        cx,
+                    )
+                    .flex_none(),
+                )
+                .child(line(format!("[{first}–{last}]  ·  {count}")).text_color(rgb(MUTED)));
+            if pages > 1 {
+                nav = nav.child(self.control("property-jump", 0, "Go to…",
+                    "Go to the page containing an item by index",
+                    json!({"op":"jumpToChild","label":format!("Go to index 0–{}",count.saturating_sub(1)),"value":first}), cx).flex_none());
+            }
+            rows = rows
+                .child(nav)
+                .child(type_line(
+                    "property-parent-path",
+                    text(detail, "parentPath"),
+                ))
+                .child(label("Read only  ·  Edit nested values in Unity"));
+        }
         if let Some(pager) = self.pages(
             detail,
             ("property-prev", "property-next"),
-            |property_page| json!({"op":"read","key":key,"page":page,"propertyPage":property_page}),
+            |property_page| {
+                if nested {
+                    components.property_read(property_page).unwrap_or_default()
+                } else {
+                    json!({"op":"read","key":key,"page":page,"propertyPage":property_page})
+                }
+            },
             cx,
         ) {
-            rows = rows.child(pager);
+            let pages = detail["pages"].as_u64().unwrap_or_default();
+            if nested && pages > 2 {
+                let edge = |first: bool, cx: &mut Context<StudioApp>| {
+                    let (tag, symbol, hint, target) = if first {
+                        ("property-first", "«", "First page", 0)
+                    } else {
+                        ("property-last", "»", "Last page", pages - 1)
+                    };
+                    let action = (detail["page"] != target)
+                        .then(|| components.property_read(target))
+                        .flatten()
+                        .unwrap_or_default();
+                    self.control(tag, 0, symbol, hint, action, cx)
+                        .w(px(25.))
+                        .flex_none()
+                };
+                rows = rows.child(
+                    row()
+                        .child(edge(true, cx))
+                        .child(pager.flex_1())
+                        .child(edge(false, cx)),
+                );
+            } else {
+                rows = rows.child(pager);
+            }
         }
         if detail["truncated"] == true || !text(detail, "reason").is_empty() {
             let why = match text(detail, "reason") {
@@ -142,7 +206,8 @@ impl Cards<'_> {
             } else {
                 value.clone()
             };
-            let editable = can_edit(key, p);
+            let editable = !nested && can_edit(key, p);
+            let browse = components.browse_child(index);
             let overridden = p["override"] == true;
             let status = if !editable {
                 "Read only"
@@ -156,7 +221,8 @@ impl Cards<'_> {
             } else {
                 format!("{name}  ·  {path}  ·  {reason}")
             };
-            let wide = matches!(kind, "vector3" | "vector4" | "color" | "reference")
+            let wide = browse.is_some()
+                || matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
                 || value.contains('\n');
             let depth = p["depth"].as_u64().unwrap_or(0).min(3);
@@ -195,7 +261,20 @@ impl Cards<'_> {
                     .text_color(rgb(MUTED))
                     .child(div().whitespace_nowrap().child(caption));
                 field = field.child(read);
-                if kind == "reference" && p["referenceStatus"] == "scene" {
+                if let Some(action) = browse {
+                    field = field.child(
+                        self.control(
+                            "property-browse",
+                            index,
+                            "Browse",
+                            format!("Browse {name} without changing the component"),
+                            action,
+                            cx,
+                        )
+                        .flex_none(),
+                    );
+                }
+                if !nested && kind == "reference" && p["referenceStatus"] == "scene" {
                     let (action, help) = match self.app.editor.component_reference(index) {
                         Ok(q) => (
                             q,
@@ -208,7 +287,11 @@ impl Cards<'_> {
                             .flex_none(),
                     );
                 }
-                if !p["value"].is_null() && !value.is_empty() && self.app.editor.lab.is_none() {
+                if p["browseChildren"] != true
+                    && !p["value"].is_null()
+                    && !value.is_empty()
+                    && self.app.editor.lab.is_none()
+                {
                     let token = self.app.editor.components.token.clone();
                     field = field.child(
                         row()

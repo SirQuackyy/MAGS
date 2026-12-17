@@ -58,7 +58,7 @@ fn has_detail(item: &Value, detail: &Value) -> bool {
 // Inspector protocol 1 sends eight ordered slots per page. Count hidden
 // components and missing scripts too. This ordinal is display-only. Every
 // read and write continues to use Unity's opaque component key.
-fn slot_number(data: &Value, index: usize) -> Option<u64> {
+pub(super) fn slot_number(data: &Value, index: usize) -> Option<u64> {
     const SIZE: u64 = 8;
     let rows = data["components"].as_array()?;
     rows.get(index)?;
@@ -236,7 +236,11 @@ impl StudioApp {
                 .filter(|s| !s.is_empty())
             {
                 request["key"] = json!(key);
-                request["propertyPage"] = json!(panel.data["detail"]["page"].as_u64().unwrap_or(0));
+                let detail = &panel.data["detail"];
+                request["propertyPage"] = json!(detail["nested"]["sourcePage"]
+                    .as_u64()
+                    .or_else(|| detail["page"].as_u64())
+                    .unwrap_or(0));
             }
             title = title
                 .child(cards.control(
@@ -489,7 +493,7 @@ impl Cards<'_> {
         }
         if let Some(enabled) = item["enabled"].as_bool().filter(|_| !passive) {
             let caption = if enabled { "On" } else { "Off" };
-            if expanded && item["toggleable"] == true {
+            if expanded && detail["nested"].is_null() && item["toggleable"] == true {
                 head = head.child(
                     self.control(
                         "component-toggle",
@@ -504,7 +508,9 @@ impl Cards<'_> {
                     .when(enabled, |d| d.bg(rgb(0x2858c9))),
                 );
             } else {
-                let hint = if item["toggleable"] == true {
+                let hint = if expanded && !detail["nested"].is_null() {
+                    "Return to the component to change it."
+                } else if item["toggleable"] == true {
                     "Expand this component to review its enable control."
                 } else {
                     "This component cannot be toggled from MAGS."
@@ -517,7 +523,7 @@ impl Cards<'_> {
                 );
             }
         }
-        if expanded && item["removable"] == true && slot.is_some() {
+        if expanded && detail["nested"].is_null() && item["removable"] == true && slot.is_some() {
             head = head.child(
                 self.control(
                     "component-remove",
@@ -531,7 +537,7 @@ impl Cards<'_> {
                 .text_color(rgb(ERR)),
             );
         }
-        if let Some(slot) = slot.filter(|_| focused) {
+        if let Some(slot) = slot.filter(|_| focused || expanded) {
             head = self.reveal_attached(head, slot, cx);
         }
         card = card.child(head);

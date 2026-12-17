@@ -42,7 +42,8 @@ impl Editor {
         let source = &self.state["selection"];
         let target = field["targetId"].as_str().unwrap_or_default();
         ensure!(
-            index < 12
+            detail["nested"].is_null()
+                && index < 12
                 && field["kind"] == "reference"
                 && field["referenceStatus"] == "scene"
                 && field["editable"] == false

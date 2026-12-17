@@ -10,6 +10,7 @@ use crate::widgets::{
 #[cfg(debug_assertions)]
 mod check;
 mod field;
+mod nested;
 mod reference;
 mod ui;
 
@@ -97,7 +98,10 @@ impl Components {
         self.confirm = None;
         self.renew();
         let Ok(state) = result else {
-            self.notice = if args["op"] == "read" && args.get("expectedSlots").is_some() {
+            self.notice = if args["op"] == "read" && args["nested"].is_object() {
+                "This field group could not be verified. Refresh the component and browse again."
+                    .into()
+            } else if args["op"] == "read" && args.get("expectedSlots").is_some() {
                 "The component list could not be verified. Refresh and search again.".into()
             } else {
                 "Change or read not confirmed. Refresh before trying again.".into()
@@ -132,8 +136,19 @@ impl Components {
             self.scroll.scroll_to_top_of_item(1);
         }
         if args["op"] != "catalog" {
+            let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object();
             self.data = state["inspector"].clone();
-            if args["op"] == "read" && args["focusSlot"] == self.data["focusSlot"] {
+            if args["op"] == "read"
+                && browsing
+                && args["key"].is_string()
+                && self.data["detail"]["key"] == args["key"]
+            {
+                let slot = self.data["components"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().position(|item| item["key"] == args["key"]))
+                    .and_then(|index| ui::slot_number(&self.data, index));
+                self.reveal_slot.set(slot);
+            } else if args["op"] == "read" && args["focusSlot"] == self.data["focusSlot"] {
                 self.reveal_slot.set(args["focusSlot"].as_u64());
             }
         }
@@ -167,6 +182,10 @@ impl Components {
                 "Unsupported Inspector action."
             );
             let detail = &self.data["detail"];
+            ensure!(
+                detail["nested"].is_null(),
+                "Return to the component before changing it."
+            );
             ensure!(
                 q["key"]
                     .as_str()
@@ -276,7 +295,10 @@ impl StudioApp {
             e.find_component_reference(q);
             return;
         }
-        if matches!(op.as_str(), "edit" | "search" | "findAttached") {
+        if matches!(
+            op.as_str(),
+            "edit" | "search" | "findAttached" | "jumpToChild"
+        ) {
             self.edit_component_field(q, cx);
             return;
         }
