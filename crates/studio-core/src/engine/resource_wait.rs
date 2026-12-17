@@ -21,6 +21,12 @@ pub(super) fn file_pressure(why: &str) -> bool {
         .any(|v| s.contains(v))
 }
 
+// A lost planning stream has no task effects. A disconnected worker
+// can have a paid operation in flight and must first reconcile it.
+pub(super) fn planning_disconnect(note: &str) -> bool {
+    note.trim().eq_ignore_ascii_case("thread event channel closed")
+        || resource(note) == Some("agent connection")
+}
 pub(super) fn resource(why: &str) -> Option<&'static str> {
     let s = why.to_ascii_lowercase();
     if [
@@ -194,7 +200,8 @@ impl Studio {
                 continue;
             }
             if self.check_declared_dependencies(idea).is_ok() && self.ensure_open_workflow(idea).is_ok()
-                && self.db.release_document(&self.paths.root,idea,item.id)?{
+                && (self.db.release_document(&self.paths.root,idea,item.id)?
+                    || self.db.release_document_dependents(&self.paths.root,idea,item.id)?) {
                 self.emit(StudioEvent::BacklogChanged);
                 tokio::spawn(self.clone().execute(idea.to_owned()));
                 return Ok(())
@@ -316,6 +323,9 @@ impl Studio {
 }
 #[test]
 fn distinguish_file_capacity_from_game_failures_and_permission_holds() {
+    assert!(planning_disconnect("thread event channel closed"));
+    assert!(!planning_disconnect("permission denied: thread event channel closed"));
+    assert_eq!(resource("thread event channel closed"),None);
     for msg in [
         "thread/start failed: Too many open files (os error 24)",
         "Failed to initialize session: EMFILE",

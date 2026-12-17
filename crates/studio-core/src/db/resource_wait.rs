@@ -121,6 +121,8 @@ impl Db {
                'merge-blocked:'||?1,'merge-done:'||?1,'main-merge:'||?1,'main-merge-undone:'||?1,'blueprint-flight:'||?1))",
             params![idea,item.id,item.note,item.finished_ms])?!=1{return Ok(false)}
         tx.execute("INSERT OR REPLACE INTO meta(key,value) SELECT 'mags-plan-retry:'||?1,value FROM meta WHERE key='mags-plan-error:'||?1",[idea])?;
+        tx.execute("INSERT INTO meta(key,value) VALUES('planner-backoff:'||?1,'1')
+            ON CONFLICT(key) DO UPDATE SET value=CAST(min(5,CAST(meta.value AS INTEGER)+1) AS TEXT)",[idea])?;
         tx.execute("DELETE FROM meta WHERE key='mags-plan-error:'||?1", [idea])?;
         tx.execute(
             "UPDATE ideas SET gate='drafting',updated_ms=?2 WHERE id=?1",

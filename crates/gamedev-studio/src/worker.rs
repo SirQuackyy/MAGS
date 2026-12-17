@@ -221,6 +221,21 @@ impl Drain {
         Ok(Some(guard))
     }
 }
+// Keep lease pulses and checkpointing independent of a slow network probe.
+// Check ownership on both sides of the await, including explicit returns.
+async fn verified_reconnect<F: std::future::Future<Output = Result<()>>>(
+    allowed: impl Fn() -> bool,
+    probe: impl Fn() -> F,
+    interval: Duration,
+) {
+    loop {
+        tokio::time::sleep(interval).await;
+        if allowed() && probe().await.is_ok() && allowed() {
+            return;
+        }
+    }
+}
+
 async fn preflight(b: &Backend, root: &Path) -> Result<()> {
     ensure!(
         b.config()
@@ -514,24 +529,21 @@ pub fn command() -> Result<bool> {
                         last_pulse = std::time::Instant::now();
                     }
                 }
-                let mut retire = publication_failed || SessionHost::identity(&root) != pinned
+                let permanent = || publication_failed || SessionHost::identity(&root) != pinned
                     || studio_core::config::account_migration_held(&root)
-                    || (supervised && !lifecycle::allowed(&f, &binding, inherited));
-                if pinned.is_some() && !retire {
-                    // SessionPool already checks the account and project. A
-                    // second blocking request here could starve lease renewal
-                    // and shrink the takeover window below one network timeout.
-                    if b.sessions.connected(&root) && s.session_ready() {
-                        verified = std::time::Instant::now();
-                    }
-                    retire = verified.elapsed() >= Duration::from_secs(120);
-                }
-                let transfer = || lifecycle::takeover_pending(&f, &token);
-                let retiring = retire
+                    || (supervised && !lifecycle::allowed(&f, &binding, inherited))
                     || std::fs::read(f.with_extension("drain")).ok().as_deref()
                         == Some(token.as_bytes());
-                if retiring || transfer() {
-                    let drain = Drain::wait_while(&b, || {
+                let transfer = || lifecycle::takeover_pending(&f, &token);
+                // The normal account poller pauses during drain. Only a
+                // transient outage may use a separate read-only verification.
+                let retiring = permanent();
+                if !retiring && b.sessions.connected(&root) && s.session_ready() {
+                    verified = std::time::Instant::now();
+                }
+                let offline = pinned.is_some() && verified.elapsed() >= Duration::from_secs(120);
+                if retiring || transfer() || offline {
+                    let waiting = Drain::wait_while(&b, || {
                         while b.rx.try_recv().is_ok() {}
                         if announced && last_pulse.elapsed() >= Duration::from_secs(5) {
                             let _ = lifecycle::write_pulse(
@@ -545,9 +557,25 @@ pub fn command() -> Result<bool> {
                             );
                             last_pulse = std::time::Instant::now();
                         }
-                        retiring || transfer()
-                    })
-                    .await;
+                        retiring || permanent() || transfer() || offline
+                    });
+                    let drain = if offline && !retiring {
+                        let reconnect = verified_reconnect(
+                            || !permanent() && !transfer(),
+                            || preflight(&b, &root),
+                            Duration::from_secs(12),
+                        );
+                        tokio::select! {
+                            biased;
+                            result = waiting => result,
+                            () = reconnect => {
+                                // Drop the uncommitted drain guard. Ordinary
+                                // session checks still gate all new admissions.
+                                verified = std::time::Instant::now();
+                                Ok(None)
+                            }
+                        }
+                    } else { waiting.await };
                     match drain {
                         Ok(Some(gate))=>{gate.commit();break;}
                         Ok(None)=>{blocked=false;}
@@ -794,6 +822,35 @@ fn supervise(inherited: bool) -> Result<bool> {
 #[cfg(test)]
 mod standby_tests {
     use super::*;
+    #[tokio::test]
+    async fn only_a_current_reconnect_can_abort_a_transient_drain() {
+        use std::cell::Cell;
+        let allowed = Cell::new(true);
+        let probes = Cell::new(0);
+        let recovery = verified_reconnect(
+            || allowed.get(),
+            || async {
+                let n = probes.get() + 1;
+                probes.set(n);
+                if n == 1 { anyhow::bail!("temporary outage"); }
+                if n == 2 { allowed.set(false); }
+                Ok(())
+            },
+            Duration::from_millis(1),
+        );
+        tokio::pin!(recovery);
+        tokio::select! {
+            () = &mut recovery => panic!("transfer won while the network call was pending"),
+            () = async { while allowed.get() { tokio::task::yield_now().await; } } => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => panic!("reconnect probe stalled"),
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(15), &mut recovery).await.is_err());
+        assert_eq!(probes.get(), 2);
+        allowed.set(true);
+        tokio::time::timeout(Duration::from_secs(2), recovery).await.unwrap();
+        assert_eq!(probes.get(), 3);
+    }
+
     #[test]
     fn connect_matches_the_canonical_binding_without_confusing_projects() -> Result<()> {
         let folder = tempfile::tempdir()?;

@@ -266,6 +266,58 @@ impl Db {
         tx.commit()?;
         Ok(true)
     }
+    /// A previously rejected owner decision cancels its entire dependent
+    /// chain. When the rechecked task finishes, wake only untouched descendants
+    /// whose own prerequisites are now complete. Never reset a failed sibling.
+    pub(crate) fn release_document_dependents(&self, root: &Path, id: &str, queue: i64) -> Result<bool> {
+        let mut c = self.conn.lock();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let decisions = {
+            let mut q = tx.prepare("SELECT o.task,o.revision,o.reference,o.document,d.evidence,o.consumed,i.blueprint
+                FROM owner_documents_v2 o JOIN decision_v2 d USING(idea,task,revision,reference)
+                JOIN ideas i ON i.id=o.idea JOIN tasks t ON t.idea_id=i.id AND t.task_id=o.task
+                JOIN backlog b ON b.idea_id=i.id
+                WHERE i.id=?1 AND b.id=?2 AND b.status='failed' AND i.gate='approved'
+                AND i.blueprint IS NOT NULL AND o.consumed IS NOT NULL
+                AND t.status='done' AND t.updated_ms>=o.consumed
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||?1,'discarded:'||?1,'mags-cancelled:'||?1,
+                  'mags-pause:'||?1,'mags-drain:'||?1,'main-merge:'||?1,'main-merge-undone:'||?1,'merge-done:'||?1,
+                  'merge-blocked:'||?1,'merge-recheck:'||?1,'merge-repair:'||?1,'service-drain-v2')
+                  OR instr(key,'mags-pause:'||?1||'/')=1 OR instr(key,'mags-drain:'||?1||'/')=1)
+                ORDER BY o.consumed")?;
+            let rows=q.query_map(params![id,queue],|r|Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?,r.get::<_,String>(6)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (owner,revision,reference,doc,digest,consumed,card) in decisions {
+            let path=root.join(&doc);
+            if hash(&card)!=revision || !path.starts_with(root)
+                || path.canonicalize().ok().as_ref()!=Some(&path)
+                || !path.metadata().is_ok_and(|m|m.is_file() && m.len()<=1_048_576) {continue;}
+            let Ok(text)=std::fs::read_to_string(&path) else {continue};
+            if hash(&text)!=digest || !text.contains(&reference) {continue;}
+            let n=tx.execute("WITH RECURSIVE affected(task) AS (
+                SELECT ?2 UNION SELECT t.task_id FROM tasks t,json_each(t.deps) d
+                JOIN affected a ON a.task=d.value WHERE t.idea_id=?1 AND t.status IN ('done','cancelled'))
+                UPDATE tasks SET status='pending',updated_ms=?4
+                WHERE idea_id=?1 AND task_id IN (SELECT task FROM affected) AND status='cancelled'
+                  AND updated_ms<?3 AND attempts=0 AND retries=0 AND thread_id IS NULL AND last_turn_id IS NULL
+                  AND summary IS NULL AND NOT EXISTS(SELECT 1 FROM json_each(tasks.deps) d
+                  WHERE NOT EXISTS (SELECT 1 FROM tasks p WHERE p.idea_id=?1 AND p.task_id=d.value AND p.status='done'))
+                  AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('output-v1:'||?1||':'||tasks.task_id,
+                      'incident:'||?1||'/'||tasks.task_id,'task-tree:'||?1||':'||tasks.task_id)
+                      OR instr(key,'effect-v1:'||?1||':'||tasks.task_id)=1)",
+                params![id,owner,consumed,now_ms()])?;
+            if n>0 {
+                tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Continuing tasks released by the verified owner decision' WHERE id=?",[queue])?;
+                tx.commit()?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn owner_evidence(&self, id: &str, task: &str) -> Result<Vec<(String, String)>> {
         let Some(raw) = self.with(|c| {
             c.query_row("SELECT blueprint FROM ideas WHERE id=?", [id], |r| {
@@ -343,6 +395,48 @@ mod tests {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         ))?;
         assert_eq!(state, ("done".into(), 1));
+        Ok(())
+    }
+
+    #[test]
+    fn owner_recovery_only_releases_unstarted_ready_descendants() -> Result<()> {
+        let db=Db::open_in_memory()?;
+        let root=tempfile::tempdir()?;
+        let canonical=root.path().canonicalize()?;
+        let path=canonical.join("approval.md");
+        let text="owner confirmation 222";
+        let revision=hash("card");
+        db.with(|c|{
+            c.execute_batch(r#"INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,created_ms,updated_ms)
+              VALUES('i',1,'x','x','x','approved','card',1,1);
+              INSERT INTO backlog(id,position,prompt,status,idea_id,created_ms) VALUES(3,1,'x','failed','i',1);
+              INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms)
+              VALUES('i','owner','programmer','x','','[]','[]','done',12),
+              ('i','sibling','programmer','x','','[]','[]','failed',2),
+              ('i','ready','programmer','x','','["owner"]','[]','cancelled',4),
+              ('i','blocked','programmer','x','','["owner","sibling"]','[]','cancelled',4),
+              ('i','unrelated','programmer','x','','[]','[]','cancelled',4),
+              ('i','recent','programmer','x','','["owner"]','[]','cancelled',11),
+              ('i','effect','programmer','x','','["owner"]','[]','cancelled',4),
+              ('i','qa','programmer','x','','["ready"]','[]','cancelled',4);
+              INSERT INTO meta VALUES('effect-v1:i:effect:1','unknown');"#)?;
+            c.execute("INSERT INTO decision_v2 VALUES('i','owner',?,'222',?,5)",params![revision,hash(text)])?;
+            c.execute("INSERT INTO owner_documents_v2 VALUES('i','owner',?,'222','approval.md','user',10)",[revision])?;
+            Ok(())
+        })?;
+        std::fs::write(&path,"changed")?;
+        assert!(!db.release_document_dependents(&canonical,"i",3)?);
+        std::fs::write(&path,text)?;
+        db.meta_set("mags-pause:i","1")?;
+        assert!(!db.release_document_dependents(&canonical,"i",3)?);
+        db.meta_delete("mags-pause:i")?;
+        assert!(db.release_document_dependents(&canonical,"i",3)?);
+        assert!(!db.release_document_dependents(&canonical,"i",3)?);
+        let status=|id:&str|db.with(|c|c.query_row("SELECT status FROM tasks WHERE task_id=?",[id],|row|row.get::<_,String>(0)));
+        assert_eq!(status("owner")?,"done");
+        assert_eq!(status("ready")?,"pending");
+        assert_eq!(status("sibling")?,"failed");
+        for id in ["effect","blocked","recent","unrelated","qa"] {assert_eq!(status(id)?,"cancelled");}
         Ok(())
     }
 

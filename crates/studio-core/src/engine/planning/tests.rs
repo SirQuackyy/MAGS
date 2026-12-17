@@ -401,3 +401,82 @@ async fn agent_bug_reports_keep_their_own_queue_identity_without_rebinding_featu
     let ambiguous=Graph::load(&s,&items).unwrap();
     assert!(ambiguous.inspect(&s,&format!("#{child}")).is_err());
 }
+
+#[tokio::test]
+async fn remote_requeue_only_reattaches_dormant_eligible_work() -> Result<()> {
+    let (_dir,s)=fixture().await;
+    let (_,id)=card(&s,"CODE-1 — dormant workflow",sample());
+    s.db.set_gate(&id,GateState::Approved)?;
+    let nodes=sample().to_dag()?.nodes().cloned().collect::<Vec<_>>();
+    s.db.upsert_tasks(&id,&nodes)?;
+    assert!(s.can_reattach(&id,&nodes)?);
+    s.executing.lock().insert(id.clone());
+    assert!(!s.can_reattach(&id,&nodes)?);
+    s.executing.lock().remove(&id);
+    for key in [format!("mags-pause:{id}"), format!("mags-cancelled:{id}"),
+        format!("merge-blocked:{id}"), "account-auto-hold".into()] {
+        s.db.meta_set(&key,"yes")?;
+        assert!(!s.can_reattach(&id,&nodes)?);
+        s.db.meta_delete(&key)?;
+    }
+    for state in [TaskStatus::Running, TaskStatus::Cancelled, TaskStatus::Done,
+                  TaskStatus::Failed,TaskStatus::Paused,TaskStatus::AwaitingReview] {
+        let mut changed=nodes.clone();
+        for t in &mut changed {t.status=state;}
+        assert!(!s.can_reattach(&id,&changed)?);
+    }
+    s.cfg.write().autopilot.enabled=false;
+    assert!(!s.can_reattach(&id,&nodes)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn own_saved_output_beats_moving_role_tip_only_with_matched_checkpoint_pair() -> Result<()> {
+    let (_dir,s)=fixture().await;
+    let (_,id)=card(&s,"SYS-1 — saved result",sample());
+    let dag=sample().to_dag()?;
+    s.db.upsert_tasks(&id,&dag.nodes().cloned().collect::<Vec<_>>())?;
+    let node=dag.get("core").unwrap();
+    s.worktrees.ensure_integration_branch(&id)?;
+    let wt=s.worktrees.ensure(node.role,&id)?.path;
+    let rev=|| worktree::git(&wt,&["rev-parse","HEAD"]).unwrap().trim().to_owned();
+    let pin=rev();
+    checkpoint::create(&s.db,&wt,&id,"core","before Solver",None,&json!({}))?;
+    let file=wt.join("Assets/_Project/Scripts/Shared/Contract.cs");
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(&file,"class Saved {}")?;
+    worktree::commit_all(&wt,"Saved task output")?;
+    assert!(s.verify_legacy_resume(&id,node,&wt,&pin,&rev()).is_err());
+    checkpoint::create(&s.db,&wt,&id,"core","after Solver",None,&json!({"status":"Completed"}))?;
+    s.verify_legacy_resume(&id,node,&wt,&pin,&rev())?;
+    std::fs::write(&file,"class Unrelated {}")?;
+    assert!(s.verify_legacy_resume(&id,node,&wt,&pin,&rev()).is_err());
+    worktree::commit_all(&wt,"Unrelated sibling")?;
+    assert!(s.verify_legacy_resume(&id,node,&wt,&pin,&rev()).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_followup_cannot_release_a_qa_hold() -> Result<()> {
+    let (_dir,s)=fixture().await;
+    let (_,id)=card(&s,"CODE-1 — QA hold",sample());
+    s.db.set_gate(&id,GateState::Approved)?;
+    let mut nodes=sample().to_dag()?.nodes().cloned().collect::<Vec<_>>();
+    for n in &mut nodes { n.status=TaskStatus::Done; }
+    s.db.upsert_tasks(&id,&nodes)?;
+    let qa=nodes.iter().find(|t|t.role==Role::QaTelemetry).unwrap();
+    s.db.with(|c|c.execute("UPDATE tasks SET summary='QA verdict: FAIL' WHERE idea_id=?1 AND task_id=?2",
+        [&id,&qa.id]))?;
+    assert!(s.checked_followup(&id).is_err());
+    let blocked=format!("merge-blocked:{id}");
+    s.db.meta_set(&blocked,"held by QA")?;
+    s.worktrees.ensure_integration_branch(&id)?;
+    let head=worktree::git(&s.paths.root,&["rev-parse","HEAD"])?;
+    let scope=json!({"idea":id,"base":"stale","head":head.trim(),
+        "findings":{},"files":{},"bindings":{},"deferred":[]});
+    assert!(s.stage_qa_followup(&id,&scope.to_string()).is_err());
+    assert!(s.checked_followup(&id).is_err());
+    assert_eq!(s.db.meta_get(&blocked)?.as_deref(),Some("held by QA"));
+    assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+    Ok(())
+}

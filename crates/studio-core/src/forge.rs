@@ -141,6 +141,7 @@ pub(crate) fn run_reviewed_queue(
             .into_iter()
             .filter(|f| !gate_allows(&guard, idea, &dirs, f))
             .filter(|f| !saved_package_copy(&wt, base, f).unwrap_or(false))
+            .filter(|f| !crate::journal_merge::inherited(&wt, base, idea, f).unwrap_or(false))
             .collect();
         if !bad.is_empty() {
             report.gate_violations.extend(bad.iter().map(|f| format!("{role}: {f}")));
