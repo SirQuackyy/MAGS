@@ -726,6 +726,14 @@ impl Editor {
         }
     }
     fn send(&mut self, op: Operation) {
+        #[cfg(debug_assertions)]
+        if self.lab.is_some()
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards")
+            && !input_check::snap_guards::allowed(&op)
+        {
+            eprintln!("MAGS_SNAP_FAILED blocked unexpected operation");
+            return;
+        }
         if self.busy || !self.connected {
             return;
         }
@@ -823,6 +831,11 @@ impl Editor {
         self.send(Operation::Objects(args))
     }
     fn preview_transform(&mut self) {
+        #[cfg(debug_assertions)]
+        if self.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards") {
+            eprintln!("MAGS_SNAP_FAILED unexpected displacement");
+            return;
+        }
         let (Some(d), Some(frame)) = (&mut self.drag, &self.picture) else {
             return;
         };
