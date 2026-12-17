@@ -13,9 +13,9 @@ from inspector_enum import EPOCH, KEY, Peer, SOURCE, run_peer, same
 from review_inputs import need
 
 
-def observations(log):
-    return [json.loads(line.removeprefix("MAGS_GRADIENT ")) for line in log.splitlines()
-            if line.startswith("MAGS_GRADIENT ")]
+def observations(log, signal="MAGS_GRADIENT"):
+    prefix = signal + " "
+    return [json.loads(line.removeprefix(prefix)) for line in log.splitlines() if line.startswith(prefix)]
 
 
 def expected():
@@ -34,9 +34,12 @@ def gradient(path, count):
 
 
 class GradientPeer(Peer):
+    signal = "MAGS_GRADIENT"
+    marker_name = ".mags-gradient-fixture"
+
     def __init__(self, out):
         super().__init__(out)
-        self.marker = self.root / ".mags-gradient-fixture"
+        self.marker = self.root / self.marker_name
         with self.marker.open("x") as file:
             file.write(self.nonce)
         self.handshake = False
@@ -44,7 +47,7 @@ class GradientPeer(Peer):
     def isolated(self):
         super().isolated()
         need(self.marker.resolve(strict=True) == self.marker and self.marker.read_text() == self.nonce,
-             "Gradient fixture challenge changed")
+             "Preview fixture challenge changed")
 
     def state(self, expanded=False, snapshot=False):
         state = super().state(snapshot=snapshot)
@@ -75,7 +78,7 @@ class GradientPeer(Peer):
         need(self.snapshots == 1, "Missing component list")
         if same(args, dict(action="status", editorEpoch=EPOCH, componentOverview=True)):
             return self.state()
-        need(not self.reads and same(observations(trace), expected()[:2]) and
+        need(not self.reads and same(observations(trace, self.signal), expected()[:2]) and
              same(args, dict(action="inspect", op="read", id=SOURCE, editorEpoch=EPOCH,
                              key=KEY, page=0, propertyPage=0, revision=1)),
              "Wrong component or any request beyond one reviewed read")
@@ -87,10 +90,10 @@ def verify(peer, log):
     peer.isolated()
     need(peer.handshake and peer.snapshots == 1 and peer.reads == [KEY] and not peer.sets,
          "Incorrect Inspector read count")
-    rows = observations(log)
+    rows = observations(log, peer.signal)
     need(same(rows, expected()) and "MAGS_ENUM_FAILED" not in log, "Incomplete paint, selection or hover proof")
-    markers = [s for s in log.splitlines() if s.startswith(("MAGS_GRADIENT", "MAGS_RECEIPT "))]
-    need(len(markers) == 8 and markers[-1] == "MAGS_GRADIENT_DONE"
+    markers = [s for s in log.splitlines() if s.startswith(("MAGS_GRADIENT", "MAGS_CURVE", "MAGS_RECEIPT "))]
+    need(len(markers) == 8 and markers[-1] == peer.signal + "_DONE"
          and re.fullmatch(r'MAGS_RECEIPT "inspect" ok=true ms=\d+', markers[2]),
          "Unexpected or reordered receipt")
     return rows

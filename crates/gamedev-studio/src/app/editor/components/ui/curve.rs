@@ -7,7 +7,7 @@ use data::Preview;
 use gpui::{point, Bounds, PathBuilder, Pixels};
 
 impl Preview {
-    pub(super) fn paint(&self, row_index: usize) -> Div {
+    pub(super) fn paint(&self, row_index: usize, _editor: &Editor) -> Div {
         let Self::Graph(graph) = self else {
             let info = self.copy_text();
             return div().child(
@@ -26,6 +26,13 @@ impl Preview {
             .windows(2)
             .map(|pair| graph.crossed_step(pair[0][0], pair[1][0]))
             .collect();
+        #[cfg(debug_assertions)]
+        let fixture = (_editor.lab.is_some()
+            && _editor.state["curveFixture"] == true
+            && std::env::var("MAGS_CURVE_VIEW").as_deref() == Ok("1"))
+        .then(|| _editor.lab_targets.clone());
+        #[cfg(debug_assertions)]
+        let painted = fixture.clone();
         let plot = canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -57,6 +64,19 @@ impl Preview {
                     }
                     if let Ok(path) = line.build() {
                         window.paint_path(path, rgb(0x6ab8ff));
+                        #[cfg(debug_assertions)]
+                        if let Some(hits) = &painted {
+                            let tag = if row_index == 0
+                                && positions.len() == 33
+                                && keys.len() == 3
+                                && gaps.iter().all(|gap| !gap)
+                            {
+                                "curve-chart"
+                            } else {
+                                "curve-unexpected"
+                            };
+                            hits.borrow_mut().insert(tag, bounds);
+                        }
                     }
                 }
                 for &k in &keys {
@@ -94,15 +114,52 @@ impl Preview {
             } else {
                 1. / (count - 1) as f32
             };
-            hits = hits.child(
-                div()
-                    .id(("curve-sample", row_index * 33 + i))
-                    .flex_none()
-                    .w(gpui::relative(fraction))
-                    .h_full()
-                    .hover(|d| d.bg(gpui::rgba(0x92c8ff44)))
-                    .tooltip(tip(graph.sample_tip(i))),
-            );
+            let tile = div()
+                .id(("curve-sample", row_index * 33 + i))
+                .flex_none()
+                .w(gpui::relative(fraction))
+                .h_full()
+                .hover(|d| d.bg(gpui::rgba(0x92c8ff44)))
+                .tooltip(tip(graph.sample_tip(i)));
+            #[cfg(debug_assertions)]
+            let tile = if let Some(targets) = &fixture {
+                let marker = match (row_index, i, graph.samples[i]) {
+                    (0, 0, [0., 1.]) => Some("curve-left"),
+                    (0, 16, [1., 4.]) => Some("curve-middle"),
+                    (0, 32, [2., 1.]) => Some("curve-right"),
+                    (0, 1..=15 | 17..=31, _) => None,
+                    _ => Some("curve-unexpected"),
+                };
+                let targets = targets.clone();
+                let hovered = targets.clone();
+                tile.on_mouse_move(move |ev, _, _| {
+                    let mut hits = hovered.borrow_mut();
+                    if let Some(bounds) = marker
+                        .and_then(|tag| hits.get(tag).copied())
+                        .filter(|bounds| bounds.center() == ev.position)
+                    {
+                        hits.insert("curve-hover", bounds);
+                    }
+                })
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, w, _| {
+                            if let Some(tag) = marker {
+                                if w.content_mask().bounds.contains(&bounds.center()) {
+                                    targets.borrow_mut().insert(tag, bounds);
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            } else {
+                tile
+            };
+            hits = hits.child(tile);
         }
         stack().w_full().gap_0().child(hits).child(
             div()

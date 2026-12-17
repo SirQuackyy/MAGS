@@ -1,5 +1,5 @@
 //! Isolated synthetic read. Use the real component foldout, then move across
-//! the painted ramp and require the malformed second row to stay text only.
+//! the painted ramp or curve and require the malformed second row to stay text only.
 use super::*;
 
 type Owner = (
@@ -8,9 +8,24 @@ type Owner = (
     async_channel::WeakSender<(Operation, Instant)>,
 );
 
-fn marked(root: &Path, nonce: &str) -> bool {
-    let marker = root.join(".mags-gradient-fixture");
-    std::env::var("MAGS_GRADIENT_VIEW").as_deref() == Ok("1")
+fn marked(root: &Path, nonce: &str, curve: bool) -> bool {
+    let (selected, other, name) = if curve {
+        (
+            "MAGS_CURVE_VIEW",
+            "MAGS_GRADIENT_VIEW",
+            ".mags-curve-fixture",
+        )
+    } else {
+        (
+            "MAGS_GRADIENT_VIEW",
+            "MAGS_CURVE_VIEW",
+            ".mags-gradient-fixture",
+        )
+    };
+    let marker = root.join(name);
+    std::env::var(selected).as_deref() == Ok("1")
+        && std::env::var_os(other).is_none()
+        && std::env::var_os("MAGS_LAYER_MASK").is_none()
         && std::env::var_os("MAGS_ATTACHED_FILTERS").is_none()
         && marker.is_file()
         && !marker.is_symlink()
@@ -25,6 +40,30 @@ pub(super) async fn run(
     (window, pane, channel): Owner,
     hold: u64,
 ) -> Result<()> {
+    let curve = std::env::var_os("MAGS_CURVE_VIEW").is_some();
+    let (signal, fixture, field, left_id, middle_id, right_id, invalid, hover) = if curve {
+        (
+            "MAGS_CURVE",
+            "curveFixture",
+            "trajectory",
+            "curve-left",
+            "curve-middle",
+            "curve-right",
+            "curve-unexpected",
+            "curve-hover",
+        )
+    } else {
+        (
+            "MAGS_GRADIENT",
+            "gradientFixture",
+            "sky",
+            "gradient-left",
+            "gradient-middle",
+            "gradient-right",
+            "gradient-unexpected",
+            "gradient-hover",
+        )
+    };
     for (i, step) in ["ctrl-3", "open", "left", "right", "middle", "finish"]
         .into_iter()
         .enumerate()
@@ -33,7 +72,7 @@ pub(super) async fn run(
         let (at, report) = loop {
             ensure!(
                 started.elapsed() < Duration::from_secs(8),
-                "No current gradient paint at {step}"
+                "No current {signal} paint at {step}"
             );
             this.update(cx, |s, cx| {
                 s.editor.lab_targets.borrow_mut().clear();
@@ -43,18 +82,18 @@ pub(super) async fn run(
             let ready=this.update(cx,|s,cx| -> Result<Option<_>> {
                 let e=&s.editor;
                 let c=&e.components;
-                ensure!(session(s,root,nonce) && marked(root,nonce) &&
+                ensure!(session(s,root,nonce) && marked(root,nonce,curve) &&
                     s.active_inspector_window(cx)==Some(window) && e.windows.main==Some(window) &&
                     channel.upgrade().is_some_and(|tx|e.link.as_ref().is_some_and(|l|tx.same_channel(&l.send)))
-                    && s.editor_unobstructed() && e.state["gradientFixture"]==true &&
+                    && s.editor_unobstructed() && e.state[fixture]==true &&
                     e.state["revision"]==1 && e.state["dirty"]==false && e.state["inspectorStamp"]=="fixture"
                     && c.field.is_none() && c.confirm.is_none() && c.catalog.is_null() &&
                     (i==0 || e.panel==Panel::Inspector),"Foreign session or edit at {step}");
                 if e.busy || c.pending {return Ok(None);}
                 let detail=&c.data["detail"];
                 let hits=e.lab_targets.borrow();
-                ensure!(!hits.contains_key("gradient-unexpected") && !hits.contains_key("property-edit")
-                    && !hits.contains_key("property-toggle"),"Malformed or editable gradient at {step}");
+                ensure!(!hits.contains_key(invalid) && !hits.contains_key("property-edit")
+                    && !hits.contains_key("property-toggle"),"Malformed or editable {signal} at {step}");
                 let mut painted=0;
                 let at=if i<2 {
                     ensure!(detail.is_null());
@@ -66,16 +105,22 @@ pub(super) async fn run(
                 } else {
                     let fields=&detail["properties"];
                     ensure!(detail["key"]==KEY && fields.as_array().is_some_and(|v|v.len()==2)
-                        && fields[0]["path"]=="sky" && fields[1]["path"]=="broken"
+                        && fields[0]["path"]==field && fields[1]["path"]=="broken"
                         && fields[0]["editable"]==false && fields[1]["editable"]==false);
-                    let (Some(a),Some(b),Some(corner))=(hits.get("gradient-left"),hits.get("gradient-middle"),hits.get("gradient-right")) else {
+                    let (Some(a),Some(b),Some(corner))=(hits.get(left_id),hits.get(middle_id),hits.get(right_id)) else {
                         c.scroll.scroll_to_top_of_item(1);
                         return Ok(None);
                     };
                     let [left,middle,right]=[a.center(),b.center(),corner.center()];
                     ensure!(left.x<middle.x && middle.x<right.x && left.y==middle.y && middle.y==right.y
                         && a.size.width>=px(2.) && b.size.height>=px(12.) && corner.size.width>=px(2.)
-                        && [left,middle,right].into_iter().all(|at|c.scroll.bounds().contains(&at)),"Clipped or disordered gradient");
+                        && [left,middle,right].into_iter().all(|at|c.scroll.bounds().contains(&at)),"Clipped or disordered {signal}");
+                    if curve {
+                        let Some(chart)=hits.get("curve-chart") else {return Ok(None)};
+                        ensure!(chart.size.height >= px(36.) &&
+                            [left,middle,right].into_iter().all(|p| chart.contains(&p)),
+                            "Hover targets outside the painted curve");
+                    }
                     painted=3;
                     match step {"left"=>Some(left),"middle"=>Some(middle),"right"=>Some(right),_=>None}
                 };
@@ -97,10 +142,10 @@ pub(super) async fn run(
                     && !w.modifiers().modified(),
                 "Focus lost before {step}"
             );
-            println!("MAGS_GRADIENT {report}");
+            println!("{signal} {report}");
             std::io::stdout().flush()?;
             if let Some(position) = at {
-                hits.borrow_mut().remove("gradient-hover");
+                hits.borrow_mut().remove(hover);
                 w.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -112,9 +157,9 @@ pub(super) async fn run(
                 if step != "open" {
                     ensure!(
                         hits.borrow()
-                            .get("gradient-hover")
+                            .get(hover)
                             .is_some_and(|hit| hit.center() == position),
-                        "Mouse move missed the painted {step} swatch"
+                        "Mouse move missed the painted {step} target"
                     );
                 } else {
                     w.dispatch_event(
@@ -146,6 +191,6 @@ pub(super) async fn run(
             wait(cx, hold.max(650)).await;
         }
     }
-    println!("MAGS_GRADIENT_DONE");
+    println!("{signal}_DONE");
     Ok(())
 }

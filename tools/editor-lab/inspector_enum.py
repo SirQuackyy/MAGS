@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False):
-    need(sum((attached, gradient, layers)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False, curve=False):
+    need(sum((attached, gradient, layers, curve)) <= 1, 'Select only one Inspector replay')
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
     out = out.resolve()
@@ -169,6 +169,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
         env["MAGS_LAYER_MASK"] = "1"
     if gradient:
         env["MAGS_GRADIENT_VIEW"] = "1"
+    if curve:
+        env["MAGS_CURVE_VIEW"] = "1"
     if attached:
         env["MAGS_ATTACHED_FILTERS"] = "1"
     for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
@@ -210,6 +212,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
     if layers:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
+    elif curve:
+        print("PASS native GPUI synthetic Inspector · curve chart · 3 hovers · one read · no edits")
     elif gradient:
         print("PASS native GPUI synthetic Inspector · gradient swatches · 3 hovers · one read · no edits")
     elif attached:
