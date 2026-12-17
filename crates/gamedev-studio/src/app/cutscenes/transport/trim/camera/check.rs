@@ -66,3 +66,16 @@ pub(in crate::app::cutscenes::transport::trim) fn observe(
     );
     Some(position)
 }
+
+pub(in crate::app::cutscenes::transport::trim) fn lane_editor(
+    c: &Session,
+) -> Option<serde_json::Value> {
+    let f = &c.frame;
+    let key = f.keys.get(f.selected)?;
+    Some(serde_json::json!({
+        "shot":c.index,"index":f.selected,"cursor":f.cursor,"offset":key.offset,
+        "undo":c.undo.len(),"redo":c.redo.len(),"dirty":c.modified(f),"custom":f.custom,
+        "review":c.review.is_some() || f.imported.is_some() || c.read_watch.is_some(),
+        "exact":c.exact.is_some(),"drag":c.drag.is_some()
+    }))
+}

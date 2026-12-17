@@ -45,6 +45,22 @@ STEPS = [
     ("discard-motion", "escape", "T", 2, 0),
     ("finish", None, "-", 0, 0),
 ]
+# Extra pre-input states for --key-lane. The second key is projected to
+# 2.984 s in the plan but must open at the exact source value, 0.5837 s.
+# All three events at 2.517 stay in ordinary dialogue/audio/signal order.
+LANE = [
+    ("lane-hit", "key-tick", 3.3, "Animation", None),
+    ("lane-preview", None, 2.984, None, 1),
+    ("lane-next", 29, 2.984, None, 1),
+    ("lane-back", 28, 3.5, None, 2),
+    ("lane-open", 8, 2.984, None, 1),
+    ("lane-editor", None, 2.984, None, 1),
+    ("lane-close", "escape", 2.984, None, 1),
+    ("lane-first", 28, 2.984, None, 1),
+    ("lane-cue", "down", 2.517, None, 0),
+    ("lane-frame", "right", 2.517, "Dialogue", None),
+    ("lane-finish", None, 76/30, None, None),
+]
 # local cue time, cap, inspected boundary, previous and next allowed keys, aligned index
 VALUES = {
     "V": (.117, None, 2.517, None, 2.984, 1),
@@ -68,20 +84,36 @@ def parse(log):
     return [json.loads(s.removeprefix(PREFIX+" ")) for s in lines[:-1]]
 
 
-def verify(rows):
-    need(len(rows) == len(STEPS), "Expected every cue and motion observation exactly once")
-    for i, (row, (step, action, state, undo, redo)) in enumerate(zip(rows, STEPS)):
+def verify(rows, key_lane=False):
+    expected = STEPS + (LANE if key_lane else [])
+    need(len(rows) == len(expected), "Expected every cue and motion observation exactly once")
+    for i, (row, (step, action, state, undo, redo)) in enumerate(zip(rows, expected)):
         need(row["before"] == step and type(row["action"]) is type(action) and row["action"] == action,
              "Wrong action order")
         need(row["scene"] is True and row["windowActive"] is True and row["shot"] == int(i > 0)
              and row["keys"] == KEYS and row["light"] == 2.517, f"Changed camera, light or Scene at {step}")
         window, xy = row["viewport"], row["xy"]
         need(vector(window, 2) and window == rows[0]["viewport"], "Changed window")
-        if type(action) is int or action in ("Audio", "Animation"):
+        if type(action) is int or action in ("Audio", "Animation", "key-tick"):
             need(vector(xy, 2) and 10 < xy[0] < window[0]-10 and 10 < xy[1] < window[1]-35,
                  f"Unreachable button at {step}")
         else:
             need(xy is None, f"Unexpected pointer event at {step}")
+        if i >= len(STEPS):
+            _, _, position, selected, slot = LANE[i-len(STEPS)]
+            key = None if slot is None else [1, slot, position, (.117, .5837, 1.1)[slot],
+                                             [slot+1, slot+2, slot+3]]
+            editor = None
+            if step in ("lane-editor", "lane-close"):
+                editor = dict(shot=1, index=1, cursor=.5837, offset=[2,3,4], undo=0, redo=0,
+                              custom=True, dirty=False, review=False, exact=False, drag=False)
+            need(row["draft"] is None and row["key"] == key and row["editor"] == editor
+                 and row["selected"] == selected and row["voice"] == row["line"] == 2.517
+                 and row["motion"] == 3.3 and row["duration"] == 1.3
+                 and math.isclose(row["position"], position, rel_tol=0., abs_tol=1e-9),
+                 f"Wrong source key, camera editor, simultaneous cue or frame at {step}")
+            continue
+        need(row.get("key") is None and row.get("editor") is None, f"Unexpected camera selection at {step}")
         voice = 2.984 if state == "K" else 2.517
         motion = 3.5 if state == "T" else 3.3
         limit = .853 if state in ("E", "S", "T") else 1.3
@@ -118,6 +150,10 @@ def run(args):
          "Use two local storyboard images, a new output path and the scoped native capture helper")
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         need(data.find(b"MAGS_CUE_ALIGN_DONE") >= 0, "Missing the disconnected cue alignment check")
+        if args.key_lane:
+            need(data.find(b"MAGS_CUE_LANE") >= 0 and data.find(b".mags-cue-lane") >= 0,
+                 "Missing the disconnected storyboard key check")
+    captures = CAPTURE + (("lane-preview", "lane-editor") if args.key_lane else ())
     originals = [revision(f) for f in inputs]
     binary, out, root, script, env = prepare(args)
     body = script.read_text()
@@ -126,17 +162,20 @@ def run(args):
     for name in (".mags-trim-test", ".mags-cue-align"):
         (root/name).touch(exist_ok=False)
     env.update(MAGS_STORY_TRIM="1", MAGS_CUE_ALIGN="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_PREVIEW_SECONDS="6")
+    if args.key_lane:
+        (root/".mags-cue-lane").touch(exist_ok=False)
+        env["MAGS_CUE_LANE"] = "1"
     log = out/"input.log"
     before, saved, frames = snapshot(root), revision(script), {}
     with log.open("x") as stream, (out/"capture.log").open("x") as screen, subprocess.Popen(
             [binary], cwd=out, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT) as app:
         try:
-            deadline = time.monotonic() + 75
+            deadline = time.monotonic() + (110 if args.key_lane else 75)
             while app.poll() is None:
                 need(time.monotonic() < deadline and revision(script) == saved,
                      "Replay timed out or the script changed during review")
-                if len(frames) < len(CAPTURE):
-                    stage = CAPTURE[len(frames)]
+                if len(frames) < len(captures):
+                    stage = captures[len(frames)]
                     lines = [s for s in log.read_text().splitlines(keepends=True)
                              if s.startswith(PREFIX+" ") and s.endswith("\n")]
                     if lines and json.loads(lines[-1].removeprefix(PREFIX+" "))["before"] == stage:
@@ -152,18 +191,19 @@ def run(args):
         finally:
             if app.poll() is None:
                 app.kill()
-    need(app.returncode == 0 and list(frames) == list(CAPTURE)
-         and len({f["sha256"] for f in frames.values()}) == 2
+    need(app.returncode == 0 and list(frames) == list(captures)
+         and len({f["sha256"] for f in frames.values()}) == len(captures)
          and len({(f["width"], f["height"]) for f in frames.values()}) == 1, "Missing native preview")
     rows = parse(log)
-    verify(rows)
+    verify(rows, args.key_lane)
     need(not any(f.is_symlink() for f in root.rglob("*")) and snapshot(root) == before
          and revision(script) == saved and originals == [revision(f) for f in inputs], "Originals or fixture changed")
     with (out/"verified.json").open("x") as proof:
         json.dump(dict(scope="Disconnected GPUI, silent script draft only", samples=rows,
                        scriptSha256=hashlib.sha256(saved[1]).hexdigest(), frames=frames,
                        sourceUnchanged=True), proof, indent=2)
-    print("PASS 22 GPUI alignment observations · voice + dialogue · animation start and limit · no saved changes")
+    print(f"PASS {len(rows)} GPUI observations · voice + dialogue · animation start and limit"
+          + (" · storyboard camera keys" if args.key_lane else "") + " · no saved changes")
 
 
 if __name__ == "__main__":
@@ -172,4 +212,5 @@ if __name__ == "__main__":
         cli.add_argument(name, type=Path)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--capture", type=Path, required=True)
+    cli.add_argument("--key-lane", action="store_true", help="Also inspect authored camera keys in the storyboard")
     run(cli.parse_args())
