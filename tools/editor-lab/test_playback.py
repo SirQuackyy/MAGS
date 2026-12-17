@@ -77,6 +77,52 @@ class Playback(unittest.TestCase):
         for name, data in self.files.items():
             self.assertEqual((self.root / name).read_bytes(), data)
 
+    def test_wait_for_exit_only_after_acknowledged_cases(self):
+        playback.prepare(self.root)
+        idle = self.heartbeat.read_text()
+        playing = json.dumps(dict(json.loads(idle), isPlaying=True))
+
+        def running(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                self.heartbeat.write_text(playing)
+            return result
+
+        self.heartbeat.write_text(playing)
+        with patch.object(playback, "call", running), patch.object(
+            playback.time, "sleep", side_effect=lambda _: self.heartbeat.write_text(idle)
+        ) as slept:
+            with self.assertRaisesRegex(RuntimeError, "Wrong Editor"):
+                playback.run(self.root, 51)
+            self.assertEqual([], self.calls)
+            self.heartbeat.write_text(idle)
+            playback.run(self.root, 51)
+            slept.assert_called_once_with(.25)
+        self.assertEqual(1, self.calls.count("run_tests"))
+
+    def test_reconcile_checks_live_identity_and_never_reissues(self):
+        playback.prepare(self.root)
+
+        def replaced(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                marker = json.loads(self.heartbeat.read_text())
+                self.heartbeat.write_text(json.dumps(dict(marker, pid=79)))
+            return result
+
+        idle = self.heartbeat.read_text()
+        with patch.object(playback, "call", replaced):
+            with self.assertRaisesRegex(RuntimeError, "Wrong Editor"):
+                playback.run(self.root, 51)
+            with self.assertRaisesRegex(RuntimeError, "Wrong Editor"):
+                playback.run(self.root, 51, reconcile=True)
+            self.heartbeat.write_text(idle)
+            playback.run(self.root, 51, reconcile=True)
+            with self.assertRaisesRegex(RuntimeError, "already reconciled"):
+                playback.run(self.root, 51, reconcile=True)
+        self.assertEqual(1, self.calls.count("run_tests"))
+        self.assertTrue((self.evidence / "result.json").is_file())
+
     def test_no_dispatch_after_terminal_uncertainty(self):
         playback.prepare(self.root)
 
@@ -91,6 +137,8 @@ class Playback(unittest.TestCase):
                 playback.run(self.root, 51)
             with self.assertRaisesRegex(RuntimeError, "already issued"):
                 playback.run(self.root, 51)
+            with self.assertRaisesRegex(RuntimeError, "Missing acknowledged"):
+                playback.run(self.root, 51, reconcile=True)
         self.assertEqual(self.calls.count("run_tests"), 1)
         self.assertFalse((self.evidence / "result.json").exists())
 

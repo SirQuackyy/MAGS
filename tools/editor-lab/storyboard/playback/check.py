@@ -44,7 +44,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def session(root, pid):
+def session(root, pid, *, returning=False):
     mailbox = checked(root, "Library/AgentBridge")
     for name in ("inbox", "outbox", "jobs"):
         checked(mailbox, name)
@@ -53,9 +53,10 @@ def session(root, pid):
         deadline = time.monotonic() + 45
         while True:
             h = json.loads(checked(mailbox, "heartbeat.json").read_text())
-            need(h["pid"] == pid and not h["isPlaying"] and Path(h["projectPath"]).resolve() == root,
+            need(h["pid"] == pid and (returning or h["isPlaying"] is False)
+                 and Path(h["projectPath"]).resolve() == root,
                  "Wrong Editor, project or mode")
-            if not any(h.get(k) for k in ("isUpdating", "isCompiling", "busyJobId")):
+            if h["isPlaying"] is False and not any(h.get(k) for k in ("isUpdating", "isCompiling", "busyJobId")):
                 break
             need(time.monotonic() < deadline, "Editor remained busy")
             time.sleep(.25)
@@ -138,7 +139,7 @@ def verify_case(row, ticket, take):
          f"Premature, late or unexpected state transition in {take}")
 
 
-def run(root, pid):
+def run(root, pid, *, reconcile=False):
     evidence = checked(root, EVIDENCE)
     prepared = json.loads(checked(evidence, "prepared.json").read_text())
     ticket = prepared["ticket"]
@@ -154,14 +155,23 @@ def run(root, pid):
              "Scratch assets remain in the clone")
 
     verify_clean()
-    need({p.name for p in evidence.iterdir()} == {"prepared.json"},
-         "Playback already issued or evidence present. Reconcile the prior run without resubmitting.")
-    send = session(root, pid)
-    with (evidence / "issued").open("x") as intent:
-        intent.write(ticket)
-    result = send("run_tests", {"mode": "PlayMode", "assemblies": [ASSEMBLY]})
-    with (evidence / "tests.json").open("x") as stream:
-        json.dump(result, stream, indent=2)
+    if reconcile:
+        # A receipt is required. Never infer success from a cleanup file or
+        # resubmit when the original acknowledgement is uncertain.
+        need(not checked(evidence, "result.json").exists(), "Playback already reconciled")
+        receipt = checked(evidence, "tests.json")
+        need(receipt.is_file() and checked(evidence, "issued").read_text() == ticket,
+             "Missing acknowledged test result for this ticket")
+        result = json.loads(receipt.read_text())
+    else:
+        need({p.name for p in evidence.iterdir()} == {"prepared.json"},
+             "Playback already issued or evidence present. Reconcile the prior run without resubmitting.")
+        send = session(root, pid)
+        with (evidence / "issued").open("x") as intent:
+            intent.write(ticket)
+        result = send("run_tests", {"mode": "PlayMode", "assemblies": [ASSEMBLY]})
+        with (evidence / "tests.json").open("x") as stream:
+            json.dump(result, stream, indent=2)
     need(result["mode"] == "PlayMode" and result["passed"] == 2
          and result["failed"] == result["skipped"] == result["inconclusive"] == 0,
          "Inspect the two PlayMode cases in Library/MagsTimelinePlayback/tests.json")
@@ -177,7 +187,7 @@ def run(root, pid):
         row = json.loads(checked(evidence, take + ".json").read_text())
         verify_case(row, ticket, take)
         cases.append(row)
-    session(root, pid)
+    session(root, pid, returning=True)
     verify_clean()
     report = dict(scope="attached Editor PlayMode", passed=2, assembly=ASSEMBLY, cases=cases,
                   originalSceneAndTimelineUnchanged=True, scratchAssetsRemoved=True,
@@ -189,7 +199,7 @@ def run(root, pid):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "run"])
+    parser.add_argument("action", choices=["prepare", "run", "reconcile"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--pid", type=int)
     args = parser.parse_args()
@@ -197,4 +207,4 @@ if __name__ == "__main__":
     if args.action == "prepare":
         prepare(root)
     else:
-        run(root, args.pid)
+        run(root, args.pid, reconcile=args.action == "reconcile")
