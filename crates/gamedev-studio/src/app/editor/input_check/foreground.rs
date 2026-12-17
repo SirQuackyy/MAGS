@@ -447,16 +447,43 @@ async fn replay(
             }
             "redone" => {
                 lab.authorize(cx, "save", revision).await?;
-                this.update(cx, |s, _| -> Result<()> {
-                    let e = lab.editor(s)?;
+                // The observer checks the exact scene and captures the window
+                // before authorizing Save. The last paint can age during that
+                // read. Wait for a new one on this stream, never repeat input.
+                let start = Instant::now();
+                loop {
                     ensure!(
-                        !e.busy
-                            && e.drag.is_none()
-                            && angle(e, 25., true)
-                            && e.state["revision"] == revision
+                        start.elapsed() < Duration::from_secs(6),
+                        "no fresh Redo paint before Save"
                     );
-                    Ok(())
-                })??;
+                    lab.dispatch(cx, None, |_, _| {})?;
+                    let fresh = this.update(cx, |s, _| -> Result<bool> {
+                        let e = &s.editor;
+                        ensure!(
+                            e.connected
+                                && e.state["revision"] == revision
+                                && e.drag.is_none()
+                                && angle(e, 25., true)
+                                && e.state["treeRevision"] == e.tree_revision
+                                && e.picture.as_ref().is_some_and(|p| p.stream == lab.stream),
+                            "Redo state or stream changed before Save"
+                        );
+                        if e.busy
+                            || !Paint::current(e, stream)
+                                .is_some_and(|current| current.follows(paint))
+                        {
+                            return Ok(false);
+                        }
+                        lab.editor(s)?;
+                        Ok(true)
+                    })??;
+                    if fresh {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(33))
+                        .await;
+                }
                 lab.dispatch(cx, Some(("save", revision)), |w, cx| {
                     w.dispatch_keystroke(Keystroke::parse("ctrl-s").unwrap(), cx);
                 })?;
@@ -493,8 +520,11 @@ async fn drag(
             .timer(Duration::from_millis(31))
             .await;
         let hit=this.update(cx,|s,_|->Result<_>{
+            let e=&s.editor;
+            ensure!(e.connected && angle(e,0.,false) && e.state["revision"]==revision && e.drag.is_none()
+                && e.picture.as_ref().is_some_and(|p| p.stream==lab.stream));
+            if !Paint::current(e,lab.stream).is_some_and(|p|p.age<=250) {return Ok(None)}
             let e=lab.editor(s)?;
-            ensure!(angle(e,0.,false) && e.state["revision"]==revision && e.drag.is_none());
             if e.busy {return Ok(None)}
             let p=e.picture.as_ref().unwrap();
             let (Some(view),Some(bounds),Some(g))=(e.align_paint.get(),e.camera_bounds.get(),e.gizmo(p)) else {return Ok(None)};
