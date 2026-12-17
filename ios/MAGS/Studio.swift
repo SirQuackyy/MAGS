@@ -667,6 +667,75 @@ struct BoardTiming {
               credentials?.subject==owner else{return nil}
         return DesktopControlStore(journal:journal,owner:owner,project:project,scope:scope,feed:feed,idea:idea,task:task)
     }
+    private var phoneWorkflowFlights=Set<String>()
+    private func phoneWorkflowStore(feed:String)->PhoneWorkflowStore? {
+        guard paired,let journal,let owner=credentials?.subject,
+              let profile,profile.api==Profile.awsAccount.api,let project=profile.project,
+              let scope=space?.scope else{return nil}
+        return PhoneWorkflowStore(journal:journal,owner:owner,project:project,scope:scope,
+            feed:feed,phone:CompanionIdentity.installation)
+    }
+    func savedPhoneWorkflow(feed:String) throws ->PhoneWorkflowStart? {
+        try phoneWorkflowStore(feed:feed)?.read()
+    }
+    func sendDesktopBrief(_ prompt:String,id:UUID,device:DesktopDevice,in base:Workspace) async throws ->DesktopDevice.Receipt {
+        guard let profile,space?.scope==base.scope,space?.head==base.head,device.ready,let session=device.session
+            else{throw Issue.stale}
+        let clock=generation
+        let feed=device.feed
+        guard phoneWorkflowFlights.insert(feed).inserted else{throw Issue.busy}
+        defer {phoneWorkflowFlights.remove(feed)}
+        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        let store=phoneWorkflowStore(feed:feed)
+        let previous=try store?.read()
+        func live(_ requiresPhone:Bool) throws {
+            guard generation==clock,self.profile==profile,space?.scope==base.scope,space?.head==base.head,
+                  devices.contains(where:{$0.feed==feed && $0.session==session && $0.ready &&
+                      (!requiresPhone || $0.supportsPhoneIntake)}) else{throw Issue.stale}
+        }
+        if let previous,previous.brief.prompt==text,let receipt=previous.receipt {
+            return receipt
+        }
+        if !device.supportsPhoneIntake && (previous==nil || previous?.confirmed != nil) {
+            let api=try await client()
+            try live(false)
+            return try await api.runOnDesktop(device,in:base,id:id,prompt:text)
+        }
+        guard let store else{throw Issue.account}
+        let route=DesktopControlIntent.Route(owner:store.owner,project:store.project,phone:store.phone,
+            scope:base.scope,feed:feed,session:session)
+        var start:PhoneWorkflowStart
+        if let previous,previous.confirmed==nil,previous.brief.route==route,previous.brief.prompt==text {
+            start=previous
+        } else {
+            // Only a persisted preparation could have been confirmed. A
+            // replaced brief still in the preparation stage cannot execute.
+            if let previous,previous.prepared != nil,previous.confirmed==nil {throw Issue.busy}
+            let brief=try PhoneWorkflowBrief(route:route,id:id,prompt:text)
+            start=PhoneWorkflowStart(brief:brief)
+            try store.replace(previous,with:start)
+        }
+        let api=try await client()
+        try live(true)
+        if start.prepared==nil {
+            let evidence=try await api.preparePhoneWorkflow(start.brief)
+            try live(true)
+            var next=start
+            next.prepared=evidence
+            try store.replace(start,with:next)
+            start=next
+        }
+        guard let prepared=start.prepared else{throw Issue.invalid}
+        try Task.checkCancellation()
+        let evidence=try await api.confirmPhoneWorkflow(start.brief,prepared:prepared)
+        // The response may arrive after a navigation or account switch. It
+        // only updates the original account's protected journal, by equality.
+        var complete=start
+        complete.confirmed=evidence
+        try store.replace(start,with:complete)
+        guard let receipt=complete.receipt else{throw Issue.invalid}
+        return receipt
+    }
     func deviceInbox(_ scope:String)->DeviceInbox? {
         journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
     }

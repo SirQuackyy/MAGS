@@ -617,7 +617,10 @@ extension Transport {
         var all=[DesktopDevice](),cursor=""
         repeat {
         try Task.checkCancellation()
-        let body=try JSONEncoder().encode(["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","repairChoices":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        var query=["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1",
+            "repairs":"v1","repairChoices":"v1","handoff":"v1","phone":CompanionIdentity.installation]
+        if profile.api==Profile.awsAccount.api {query["phoneIntake"]="v1"}
+        let body=try JSONEncoder().encode(query)
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let page=try JSONDecoder().decode(ListReply.self,from:data)
         let rows=page.devices
@@ -659,6 +662,26 @@ extension Transport {
         let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,body:JSONEncoder().encode(intent.body),method:"POST",trace:trace)
         guard case .found(let receipt)=try intent.check(data,allowAbsent:false) else{throw Issue.invalid}
         return receipt
+    }
+
+    func preparePhoneWorkflow(_ brief:PhoneWorkflowBrief) async throws ->PhoneWorkflowBrief.Prepared {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,
+            body:JSONEncoder().encode(brief.prepareBody),method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Prepared.verify(data,brief:brief)
+    }
+
+    func confirmPhoneWorkflow(_ brief:PhoneWorkflowBrief,prepared:PhoneWorkflowBrief.Prepared) async throws ->PhoneWorkflowBrief.Confirmed {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let body=try JSONSerialization.data(withJSONObject:prepared.confirmBody(brief))
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,body:body,method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Confirmed.verify(data,prepared:prepared)
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,

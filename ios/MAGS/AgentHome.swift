@@ -278,13 +278,13 @@ struct AgentHome: View {
     @MainActor private func send(_ request:AgentRequest) async {
         defer {editor.sending=false}
         do {
-            let api=try await studio.client()
             if let mac=request.mac {
                 try request.check(studio.space,profile:studio.profile,devices:studio.devices)
-                let receipt=try await api.runOnDesktop(mac,in:request.workspace,id:request.id,prompt:request.prompt)
+                let receipt=try await studio.sendDesktopBrief(request.prompt,id:request.id,device:mac,in:request.workspace)
                 guard studio.space?.scope==request.workspace.scope,studio.profile==request.profile else {return}
                 editor.receipt=receipt;editor.receiptFeed=mac.feed;editor.lastID=nil
             } else {
+                let api=try await studio.client()
                 let catalog=try await api.catalog()
                 guard catalog.contains(where:{$0.codex}) else {throw Issue.invalid}
                 try request.check(studio.space,profile:studio.profile,devices:studio.devices)
@@ -301,6 +301,7 @@ struct AgentHome: View {
             guard let mac=request.mac,studio.profile==request.profile else{return}
             editor.deliveryError=studio.conflictMessage(conflict,feed:mac.feed,ticket:request.id)
         } catch Issue.stale {editor.deliveryError="The workspace, file or desktop session changed. Check the latest version before sending."}
+          catch Issue.busy {editor.deliveryError="A brief is saved for this desktop. Open its New desktop workflow screen to retry the same brief."}
           catch {editor.deliveryError=request.mac == nil ? error.localizedDescription : "Delivery is unconfirmed. Check desktop requests before retrying the same brief."}
     }
 }

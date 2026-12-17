@@ -1480,7 +1480,17 @@ private struct DesktopBrief:View {
                         Button("Send to desktop") { Task { await send() } }
                     } message: { Text("Uses Codex on this desktop in "+studio.workspaceName+".") }
             }
+            if sending { ProgressView("Sending brief to the desktop…") }
             if let message { Text(message).foregroundStyle(.orange) }
+        }
+        .task {
+            guard studio.space?.scope==scope,prompt.isEmpty else{return}
+            do {
+                if let saved=try studio.savedPhoneWorkflow(feed:feed),saved.confirmed==nil {
+                    prompt=saved.brief.prompt
+                    message="A brief is saved for this desktop. Send the same brief to check for its confirmation."
+                }
+            } catch {message="Couldn’t open the saved brief. Reopen this workspace and try again."}
         }
         .navigationTitle("New desktop workflow")
         .navigationBarTitleDisplayMode(.inline)
@@ -1490,13 +1500,19 @@ private struct DesktopBrief:View {
         sending=true
         defer { sending=false }
         do {
-            let api=try await studio.client()
-            guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
-            receipt=try await api.runOnDesktop(selected,in:base,id:ticket,prompt:prompt)
+            receipt=try await studio.sendDesktopBrief(prompt,id:ticket,device:selected,in:base)
             message=nil
         } catch let conflict as ActionConflict {
             message=studio.conflictMessage(conflict,feed:selected.feed,ticket:ticket)
-        } catch { message="Couldn’t confirm delivery. Refresh Recent requests before sending this brief again." }
+        } catch Issue.busy {
+            if let saved=try? studio.savedPhoneWorkflow(feed:feed) {prompt=saved.brief.prompt}
+            message="A brief is already saved for this desktop. Review it and send the same brief to check for confirmation."
+        } catch Issue.conflict {
+            message="The desktop, project policy or intake slot changed. Check the desktop connection and retry the same brief."
+        } catch Issue.stale {
+            message="The workspace or desktop session changed. Refresh before checking the saved brief."
+        } catch let error as Issue { message=error.localizedDescription }
+          catch { message="Couldn’t verify delivery. Try the same brief again to check the original request." }
         await studio.pollDesktops()
     }
 }

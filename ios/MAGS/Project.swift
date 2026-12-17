@@ -2063,6 +2063,8 @@ struct Pickup:Decodable {
 }
 
 struct DesktopDevice: Decodable, Identifiable {
+    var phoneIntake:String? = nil
+    var supportsPhoneIntake:Bool { connected && phoneIntake=="v1" }
     var pauseVersion:Int? = nil
     var stepContractVersion:Int? = nil
     static let workflowOps=["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"]
@@ -2225,6 +2227,123 @@ struct DesktopDevice: Decodable, Identifiable {
     var name:String {
         guard sourceValid else{return "Unknown source"}
         return desktop?.displayName ?? WorkflowSourceInfo.legacyName(label,feed:feed)
+    }
+}
+
+// A phone can retry this exact prompt after a lost response. Preparation
+// reserves a ticket. Only explicit confirmation can queue the brief.
+struct PhoneWorkflowBrief:Codable,Equatable {
+    let route:DesktopControlIntent.Route
+    let intent,prompt:String
+
+    init(route:DesktopControlIntent.Route,id:UUID,prompt:String) throws {
+        self.route=route
+        self.intent=id.uuidString.lowercased()
+        self.prompt=prompt
+        guard valid else{throw Issue.invalid}
+    }
+    var valid:Bool {
+        route.valid && WorkflowSource.isID(intent) && !prompt.contains("\0") &&
+            !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && prompt.utf8.count<=8192
+    }
+    var digest:String { Data(prompt.utf8).digest }
+    var prepareBody:[String:String] {
+        ["op":"prepare-phone-start-v1","session":route.session,"intent":intent,"promptDigest":digest]
+    }
+    struct Prepared:Codable,Equatable {
+        let prepared:Bool
+        let policy,intent,ticket,promptDigest,scope,feed,session:String
+        let generation,confirmBy:Int64
+
+        private static let fields:Set<String>=[
+            "prepared","policy","intent","ticket","promptDigest","scope","feed","session","generation","confirmBy"
+        ]
+        func matches(_ brief:PhoneWorkflowBrief) ->Bool {
+            prepared && policy.isDigest && WorkflowSource.isID(ticket) && intent==brief.intent &&
+                promptDigest==brief.digest && scope==brief.route.scope && feed==brief.route.feed &&
+                session==brief.route.session && (1...9_007_199_254_740_991).contains(generation) &&
+                (1...32_503_680_000).contains(confirmBy)
+        }
+        static func verify(_ bytes:Data, brief:PhoneWorkflowBrief) throws ->Self {
+            let result:Self=try PhoneWorkflowBrief.read(bytes,fields:fields)
+            guard result.matches(brief) else{throw Issue.stale}
+            return result
+        }
+        func confirmBody(_ brief:PhoneWorkflowBrief) throws ->[String:Any] {
+            guard matches(brief) else{throw Issue.stale}
+            return ["op":"confirm-phone-start-v1","session":session,"intent":intent,"promptDigest":promptDigest,
+                    "policy":policy,"generation":generation,"ticket":ticket,"prompt":brief.prompt]
+        }
+    }
+    struct Confirmed:Codable,Equatable {
+        let confirmed:Bool
+        let policy,intent,ticket,scope,feed,session:String
+        let generation,deliverBy:Int64
+
+        private static let fields:Set<String>=[
+            "confirmed","policy","intent","ticket","scope","feed","session","generation","deliverBy"
+        ]
+        func matches(_ prepared:Prepared) ->Bool {
+            confirmed && policy==prepared.policy && intent==prepared.intent && ticket==prepared.ticket &&
+                scope==prepared.scope && feed==prepared.feed && session==prepared.session &&
+                generation==prepared.generation && (1...32_503_680_000).contains(deliverBy)
+        }
+        static func verify(_ bytes:Data,prepared:Prepared) throws ->Self {
+            let result:Self=try PhoneWorkflowBrief.read(bytes,fields:fields)
+            guard result.matches(prepared) else{throw Issue.stale}
+            return result
+        }
+    }
+    private static func read<T:Decodable>(_ bytes:Data,fields:Set<String>) throws ->T {
+        guard !bytes.isEmpty,bytes.count<=2048,
+              let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+              Set(object.keys)==fields else{throw Issue.invalid}
+        return try JSONDecoder().decode(T.self,from:bytes)
+    }
+}
+
+struct PhoneWorkflowStart:Codable,Equatable {
+    let brief:PhoneWorkflowBrief
+    var prepared:PhoneWorkflowBrief.Prepared?
+    var confirmed:PhoneWorkflowBrief.Confirmed?
+    var valid:Bool {
+        brief.valid && (prepared?.matches(brief) ?? true) &&
+            (confirmed.map { receipt in prepared.map { receipt.matches($0) } ?? false } ?? true)
+    }
+    var receipt:DesktopDevice.Receipt? {
+        confirmed.map { DesktopDevice.Receipt(id:$0.ticket,op:"start",state:"queued") }
+    }
+}
+
+struct PhoneWorkflowStore {
+    let journal:Journal
+    let owner,project,scope,feed,phone:String
+    private var url:URL {
+        let key=Data([owner,project,scope,feed,phone].joined(separator:"\u{0}").utf8).digest
+        return journal.file.appendingPathExtension("phone-workflow."+key)
+    }
+    private func bound(_ value:PhoneWorkflowStart)->Bool {
+        let route=value.brief.route
+        return value.valid && route.owner==owner && route.project==project &&
+            route.scope==scope && route.feed==feed && route.phone==phone
+    }
+    func read()throws ->PhoneWorkflowStart? {
+        let data:Data
+        do {data=try Data(contentsOf:url)}
+        catch CocoaError.fileReadNoSuchFile {return nil}
+        guard data.count<=65536 else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(PhoneWorkflowStart.self,from:data)
+        guard bound(value) else{throw Issue.stale}
+        return value
+    }
+    func replace(_ expected:PhoneWorkflowStart?,with value:PhoneWorkflowStart) throws {
+        guard bound(value),try read()==expected else{throw Issue.stale}
+        let data=try JSONEncoder().encode(value)
+        #if os(iOS)
+        try data.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try data.write(to:url,options:[.atomic])
+        #endif
     }
 }
 
