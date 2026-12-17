@@ -1125,10 +1125,122 @@ namespace Studio.AgentBridge
             return best;
         }
 
+#if STUDIO_HAS_CINEMACHINE3
+        static void RequireOutput(CinemachineBrain brain, Camera output)
+        {
+            if (CinemachineCore.SoloCamera != null)
+                throw new CliException("Exit Cinemachine solo mode before verifying the contact sheet.");
+            if (!brain || !brain.enabled || !output || !output.enabled ||
+                brain.ControlledObject != brain.gameObject || brain.OutputCamera != output ||
+                output.gameObject != brain.gameObject)
+                throw new CliException("Check the Cinemachine output camera. Redirected or disabled output cannot be verified.");
+            // A physical lens writes sensor, exposure and focus properties outside
+            // our pose/FOV snapshot. A lens mode override can switch it on mid-sample.
+            if (output.usePhysicalProperties || brain.LensModeOverride.Enabled)
+                throw new CliException("Verified previews do not support physical cameras or Cinemachine lens mode overrides.");
+        }
+
+        // Timeline derives overlap weights when it compiles the graph. Pin the
+        // exact participating rigs first, then check the compiled mix on each seek.
+        sealed class CameraMix
+        {
+            public Camera Output;
+            public CinemachineBrain Brain;
+            CinemachineTrack _track;
+            (TimelineClip clip, CinemachineCamera rig, AnimationTrack move, Animator mover)[] _inputs;
+
+            public static CameraMix Resolve(PlayableDirector director, string id, double time, Camera main)
+            {
+                var timeline = director.playableAsset as TimelineAsset;
+                var group = director.transform.Find(CutsceneBuilder.CamerasName);
+                if (!timeline || !group || string.IsNullOrWhiteSpace(id) || id.Contains("/") ||
+                    double.IsNaN(time) || time < 0 || time >= director.duration)
+                    throw new CliException("Invalid shot or sample time. Check the cutscene script.");
+                var tracks = timeline.GetOutputTracks().ToArray();
+                var shots = tracks.OfType<CinemachineTrack>().FirstOrDefault(t => t.name == "Shots");
+                var brain = shots ? director.GetGenericBinding(shots) as CinemachineBrain : null;
+                var active = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Cameras active");
+                if (!brain || brain.gameObject.scene != director.gameObject.scene || shots.mutedInHierarchy ||
+                    !active || active.mutedInHierarchy || director.GetGenericBinding(active) != group.gameObject)
+                    throw new CliException("Check the Cinemachine binding for shot '" + id + "' in Unity.");
+                var generated = group.Find(CutsceneBuilder.OutputCameraName);
+                var output = generated ? generated.GetComponent<Camera>() : main;
+                RequireOutput(brain, output);
+
+                // Clips are half-open. Allow only floating-point reconstruction
+                // error in start + duration at an exact millisecond cut.
+                double at = time + 1e-10;
+                var clips = shots.GetClips().Where(c => c.start <= at && at < c.end)
+                    .Take(3).OrderBy(c => c.start).ToArray();
+                if (clips.Length == 0 || clips.Length > 2 || !clips.Any(c => c.displayName == id))
+                    throw new CliException("Check the Cinemachine binding or time for shot '" + id + "' in Unity.");
+                var inputs = new (TimelineClip clip, CinemachineCamera rig, AnimationTrack move, Animator mover)[clips.Length];
+                for (int i = 0; i < clips.Length; i++)
+                {
+                    var clip = clips[i];
+                    string name = clip.displayName;
+                    var holder = group.Find("Shot_" + name);
+                    var rig = holder ? holder.Find(CutsceneBuilder.RigName) : null;
+                    var vcam = rig ? rig.GetComponent<CinemachineCamera>() : null;
+                    if (!vcam || !vcam.enabled || !(clip.asset is CinemachineShot shot) ||
+                        shot.VirtualCamera.Resolve(director) != vcam)
+                        throw new CliException("Check the Cinemachine binding for shot '" + name + "' in Unity.");
+                    var move = tracks.OfType<AnimationTrack>().FirstOrDefault(t => t.name == "Move " + name);
+                    var mover = holder.GetComponent<Animator>();
+                    if (move && (move.mutedInHierarchy || !mover || !mover.enabled || director.GetGenericBinding(move) != mover))
+                        throw new CliException("The camera move for '" + name + "' is muted, disabled or bound to another object.");
+                    inputs[i] = (clip, vcam, move, mover);
+                }
+                return new CameraMix { Output = output, Brain = brain, _track = shots, _inputs = inputs };
+            }
+
+            public void CheckLive(PlayableDirector director, double time, string id)
+            {
+                RequireOutput(Brain, Output);
+                var issue = "The evaluated camera does not match shot '" + id + "'. Check the Cinemachine blend in Unity.";
+                if (!Brain.isActiveAndEnabled || !Output.isActiveAndEnabled || !_track ||
+                    director.GetGenericBinding(_track) != Brain)
+                    throw new CliException(issue);
+                CinemachineCamera first = null, second = null;
+                float incoming = 0;
+                bool requestedLive = false;
+                foreach (var (clip, rig, move, mover) in _inputs)
+                {
+                    if (!rig || !(clip.asset is CinemachineShot shot) || shot.VirtualCamera.Resolve(director) != rig)
+                        throw new CliException(issue);
+                    float weight = clip.EvaluateMixIn(time) * clip.EvaluateMixOut(time);
+                    if (weight == 0) continue;
+                    if (!(weight > 0 && weight <= 1) || !rig.isActiveAndEnabled ||
+                        (!ReferenceEquals(move, null) && (!move || move.mutedInHierarchy || !mover ||
+                            !mover.isActiveAndEnabled || director.GetGenericBinding(move) != mover)))
+                        throw new CliException(issue);
+                    if (clip.displayName == id) requestedLive = true;
+                    if (first == null) first = rig;
+                    else { second = rig; incoming = weight; }
+                }
+                var blend = Brain.ActiveBlend;
+                // The mixer drops zero-weight inputs. At the very end of a
+                // blend, a float weight of one also collapses it to a single cam.
+                if (!first || !requestedLive) throw new CliException(issue);
+                if (!second || incoming >= 1f)
+                {
+                    if (blend != null || !ReferenceEquals(Brain.ActiveVirtualCamera, second ? second : first))
+                        throw new CliException(issue);
+                }
+                else if (blend == null || !ReferenceEquals(blend.CamA, first) || !ReferenceEquals(blend.CamB, second) ||
+                    !(Mathf.Abs(blend.BlendWeight - incoming) <= 0.0001f))
+                    throw new CliException(issue);
+            }
+        }
+#endif
+
         // Reject the whole protected sheet before evaluating the Director if
         // even one requested shot no longer resolves to its generated rig.
         static Camera RequireShot(PlayableDirector director, string id, double time)
         {
+#if STUDIO_HAS_CINEMACHINE3
+            return CameraMix.Resolve(director, id, time, CutsceneBuilder.FindMainCamera(director.gameObject.scene)).Output;
+#else
             var timeline = director.playableAsset as TimelineAsset;
             Transform group = director.transform.Find(CutsceneBuilder.CamerasName);
             if (!timeline || !group || string.IsNullOrWhiteSpace(id) || id.Contains("/") ||
@@ -1144,28 +1256,15 @@ namespace Studio.AgentBridge
             if (move && (move.mutedInHierarchy || !mover || !mover.enabled || director.GetGenericBinding(move) != mover))
                 throw new CliException("The camera move for '" + id + "' is muted, disabled or bound to another object.");
             bool Matches(TimelineClip clip) => clip.displayName == id && clip.start <= time && time < clip.end;
-#if STUDIO_HAS_CINEMACHINE3
-            var shots = tracks.OfType<CinemachineTrack>().FirstOrDefault(t => t.name == "Shots");
-            var brain = shots ? director.GetGenericBinding(shots) as CinemachineBrain : null;
-            var clip = shots ? shots.GetClips().FirstOrDefault(Matches) : null;
-            var vcam = rig.GetComponent<CinemachineCamera>();
-            var active = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Cameras active");
-            if (!brain || !brain.enabled || brain.gameObject.scene != director.gameObject.scene || shots.mutedInHierarchy ||
-                !active || active.mutedInHierarchy || director.GetGenericBinding(active) != group.gameObject ||
-                !vcam || !vcam.enabled || !(clip?.asset is CinemachineShot shot) ||
-                shot.VirtualCamera.Resolve(director) != vcam)
-                throw new CliException("Check the Cinemachine binding for shot '" + id + "' in Unity.");
-            var camera = brain.GetComponent<Camera>();
-#else
             var track = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Shot " + id);
             if (!track || track.mutedInHierarchy || director.GetGenericBinding(track) != holder.gameObject ||
                 !track.GetClips().Any(Matches))
                 throw new CliException("Check the camera activation or time for shot '" + id + "' in Unity.");
             var camera = rig.GetComponent<Camera>();
-#endif
             if (!camera || !camera.enabled)
                 throw new CliException("Missing or disabled camera for shot '" + id + "'.");
             return camera;
+#endif
         }
 
         static string ShotAt(JToken t) => (string)t["shot"] ?? "";
@@ -1199,19 +1298,20 @@ namespace Studio.AgentBridge
                     throw new CliException("Stop playback and exit animation preview in Unity before sampling the Timeline.");
                 double previousTime = director.time;
                 Camera main = CutsceneBuilder.FindMainCamera(scene);
+#if STUDIO_HAS_CINEMACHINE3
+                var mixes = planHash == null ? null : times.Select(tt =>
+                    CameraMix.Resolve(director, ShotAt(tt), JUtil.Double(tt["t"], -1), main)).ToArray();
+                if (mixes != null && StepBrain == null)
+                    throw new CliException("Verified previews need Cinemachine with per-frame manual updates. Update Cinemachine in Unity.");
+                var expected = mixes?.Select(m => m.Output).ToArray();
+                if (expected != null) main = expected[0];
+#else
                 Camera[] expected = planHash == null ? null : times.Select(tt =>
                     RequireShot(director, ShotAt(tt), JUtil.Double(tt["t"], -1))).ToArray();
-#if STUDIO_HAS_CINEMACHINE3
-                if (expected != null && StepBrain == null)
-                    throw new CliException("Verified previews need Cinemachine with per-frame manual updates. Update Cinemachine in Unity.");
-                if (expected != null) main = expected[0];
-                var expectedRigs = expected == null ? null : times.Select(tt => root.transform.Find(
-                    CutsceneBuilder.CamerasName + "/Shot_" + ShotAt(tt) + "/" + CutsceneBuilder.RigName)
-                    .GetComponent<CinemachineCamera>()).ToArray();
 #endif
                 Snapshot snap = Snapshot.Capture(director, root, main);
 #if STUDIO_HAS_CINEMACHINE3
-                CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
+                CinemachineBrain brain = mixes != null ? mixes[0].Brain : main != null ? main.GetComponent<CinemachineBrain>() : null;
                 if (brain == null) brain = root.GetComponentInChildren<CinemachineBrain>(true);
                 CinemachineBrain.UpdateMethods prevUpdate = brain != null ? brain.UpdateMethod : CinemachineBrain.UpdateMethods.SmartUpdate;
 #endif
@@ -1229,19 +1329,27 @@ namespace Studio.AgentBridge
                     foreach (JToken tt in times.Take(expected == null ? 64 : 100))
                     {
                         double t = Math.Max(0, Math.Min(director.duration, JUtil.Double(tt["t"], 0)));
+#if STUDIO_HAS_CINEMACHINE3
+                        if (mixes != null) RequireOutput(brain, expected[i]);
+#endif
                         director.time = t;
                         director.Evaluate();
                         Camera cam;
 #if STUDIO_HAS_CINEMACHINE3
+                        if (mixes != null) RequireOutput(brain, expected[i]);
                         if (brain != null)
                         {
-                            if (StepBrain != null) StepBrain.Invoke(brain, new object[] { s_frame++, -1f });
-                            else brain.ManualUpdate(); // legacy unverified preview only
+                            // Cinemachine sets this global while invoking project
+                            // callbacks. A thrown callback must not leak the override.
+                            float previousDelta = CinemachineCore.UniformDeltaTimeOverride;
+                            try
+                            {
+                                if (StepBrain != null) StepBrain.Invoke(brain, new object[] { s_frame++, -1f });
+                                else brain.ManualUpdate(); // legacy unverified preview only
+                            }
+                            finally { CinemachineCore.UniformDeltaTimeOverride = previousDelta; }
                         }
-                        if (expectedRigs != null && (!brain || !brain.isActiveAndEnabled ||
-                            !expectedRigs[i] || !expectedRigs[i].isActiveAndEnabled ||
-                            !brain.IsLiveChild(expectedRigs[i], false)))
-                            throw new CliException("The evaluated camera is not live for shot '" + ShotAt(tt) + "'. Check the Cinemachine blend in Unity.");
+                        if (mixes != null) mixes[i].CheckLive(director, t, ShotAt(tt));
                         cam = brain != null ? brain.GetComponent<Camera>() : (ActiveShotCamera(root) ?? main);
 #else
                         cam = ActiveShotCamera(root) ?? main;
