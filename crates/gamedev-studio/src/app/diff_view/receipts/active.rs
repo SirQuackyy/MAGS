@@ -26,7 +26,12 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this, cx| {
             match rx.await {
                 Ok(Ok(active)) => {
-                    if replay(this.clone(), cx, &active).await.is_err() {
+                    if let Err(error) = replay(this.clone(), cx, &active).await {
+                        // Never print repository details, raw errors, paths or ticket material.
+                        let code = error
+                            .downcast_ref::<ReplayStop>()
+                            .map_or("runtime", |v| v.0);
+                        eprintln!("MAGS_QUICK_REVIEW_STOP {code}");
                         eprintln!("MAGS_CHECK_FAILED active Quick Edit replay");
                     }
                     if let Ok(end) = this.update(cx, |app, _| {
@@ -46,6 +51,15 @@ impl StudioApp {
     }
 }
 
+#[derive(Debug)]
+struct ReplayStop(&'static str);
+impl std::fmt::Display for ReplayStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ReplayStop {}
+
 fn owned(app: &StudioApp, active: &ActiveQuickReview, window: AnyWindowHandle) -> bool {
     app.receipt_lab_window(&active.lab) == Some(window)
         && app
@@ -63,15 +77,14 @@ fn state<'a>(
     expanded: bool,
     confirm: bool,
 ) -> Result<&'a Probe> {
-    ensure!(owned(app, active, window));
-    let r = app.diff_review.as_ref().context("Review closed")?;
+    ensure!(owned(app, active, window), ReplayStop("owner"));
+    let r = app.diff_review.as_ref().context(ReplayStop("closed"))?;
     ensure!(
         r.idea == active.id
             && r.owner.ptr_eq(&Arc::downgrade(&active.studio))
             && r.quick
             && !r.busy
             && !r.rechecking
-            && !r.retryable
             && r.generation == generation
             && r.confirm_revert.is_none()
             && r.receipt_sample.is_none()
@@ -79,13 +92,23 @@ fn state<'a>(
             && r.range.is_none()
             && r.confirm_discard == confirm
             && r.discard_error.is_none()
-            && r.previous_compile.as_ref() == Some(&active.previous)
-            && matches!(&r.diff,Load::Ready(d) if **d==active.diff)
-            && matches!(&r.target,Some(Ok(t)) if *t==active.target)
             && r.inspected_run.is_some() == expanded
             && r.inspected_run
                 .as_ref()
-                .is_none_or(|s| s.index == 0 && s.available(r))
+                .is_none_or(|s| s.index == 0 && s.available(r)),
+        ReplayStop("panel")
+    );
+    ensure!(
+        matches!(&r.diff, Load::Ready(d) if **d == active.diff),
+        ReplayStop("diff")
+    );
+    ensure!(
+        !r.retryable && matches!(&r.target, Some(Ok(t)) if *t == active.target),
+        ReplayStop("target")
+    );
+    ensure!(
+        r.previous_compile.as_ref() == Some(&active.previous),
+        ReplayStop("history")
     );
     r.active_probe.as_ref().context("Missing paint evidence")
 }
@@ -106,7 +129,8 @@ fn click(
                 && position.x > px(0.)
                 && position.y > px(0.)
                 && position.x < size.width
-                && position.y < size.height
+                && position.y < size.height,
+            ReplayStop("focus")
         );
         let button = MouseButton::Left;
         println!("MAGS_ACTIVE_CLICK {step}");
@@ -210,7 +234,7 @@ async fn replay(
         let mut found = None;
         for _ in 0..90 {
             this.update(cx, |app, cx| -> Result<()> {
-                ensure!(owned(app, active, window));
+                ensure!(owned(app, active, window), ReplayStop("owner"));
                 let p = app
                     .diff_review
                     .as_ref()
@@ -242,17 +266,22 @@ async fn replay(
                         && buttons.contains_key("rv-merge") != confirm
                         && buttons.contains_key("rv-discard") != confirm
                         && buttons.contains_key("rv-discard-no") == confirm
-                        && buttons.contains_key("rv-discard-yes") == confirm
+                        && buttons.contains_key("rv-discard-yes") == confirm,
+                    ReplayStop("buttons")
                 );
                 if confirm {
-                    ensure!(labels.is_empty() && paint.is_empty());
+                    ensure!(
+                        labels.is_empty() && paint.is_empty(),
+                        ReplayStop("confirmation")
+                    );
                 } else {
                     ensure!(
                         labels.get("rv-previous").map(String::as_str)
                             == Some("Earlier failure · CS0103")
                             && labels.get("rv-receipt").map(String::as_str)
                                 == Some("Compile passed")
-                            && labels.len() == if expanded { 8 } else { 2 }
+                            && labels.len() == if expanded { 8 } else { 2 },
+                        ReplayStop("badges")
                     );
                     if expanded {
                         for (k, value) in [
@@ -263,7 +292,7 @@ async fn replay(
                             ("receipt-failed", failed),
                             ("receipt-failed-log", failed_log),
                         ] {
-                            ensure!(labels.get(k) == Some(value));
+                            ensure!(labels.get(k) == Some(value), ReplayStop("details"));
                         }
                     }
                 }
@@ -273,7 +302,7 @@ async fn replay(
                 break;
             }
         }
-        let (position, labels) = found.context("No painted control")?;
+        let (position, labels) = found.context(ReplayStop("paint"))?;
         println!(
             "MAGS_ACTIVE_REVIEW {}",
             json!({"i":i,"step":step,"generation":generation,
@@ -286,7 +315,7 @@ async fn replay(
         }
         if matches!(step, "rv-merge" | "rv-discard-yes") {
             ensure!((step == "rv-discard-yes") == active.discard);
-            active.spend_once()?;
+            active.spend_once().context(ReplayStop("spend"))?;
         }
         this.update(cx, |app, _| -> Result<()> {
             let p = state(app, active, window, generation, expanded, confirm)?;
@@ -297,7 +326,8 @@ async fn replay(
                     .get(step)
                     .or_else(|| paint.get(step))
                     .is_some_and(|h| h.center() == position)
-                    && *p.painted.borrow() == labels
+                    && *p.painted.borrow() == labels,
+                ReplayStop("moved")
             );
             Ok(())
         })??;
@@ -307,7 +337,10 @@ async fn replay(
             .await;
     }
     this.update(cx, |app, _| -> Result<()> {
-        ensure!(owned(app, active, window) && app.diff_review.is_none());
+        ensure!(
+            owned(app, active, window) && app.diff_review.is_none(),
+            ReplayStop("decision")
+        );
         Ok(())
     })??;
     let merge = studio.main_merge_commit(id);
