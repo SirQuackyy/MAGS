@@ -426,6 +426,97 @@ public sealed class TimelineOwnershipTests
         });
     }
 
+    [TestCase("playable")]
+    [TestCase("track")]
+    [TestCase("rig")]
+    public void HiddenSceneFieldCanKeepAnEditedTimelineDependency(string kind)
+    {
+        WithBuild((root, timeline, camera) => {
+            var holder = Node("Artist");
+            try
+            {
+                var receiver = holder.AddComponent<SignalReceiver>();
+                var director = holder.AddComponent<PlayableDirector>();
+                var signal = AssetDatabase.LoadAssetAtPath<SignalAsset>(folder + "/Signals/Light.signal");
+                UnityEngine.Object dependency = timeline;
+                if (kind == "track") dependency = AssetDatabase.LoadAllAssetsAtPath(path).OfType<TrackAsset>().First();
+                if (kind == "rig") dependency = root.transform.Find("Cameras");
+                Assert.IsTrue(dependency);
+                var reaction = new UnityEvent();
+                UnityEventTools.AddObjectPersistentListener<UnityEngine.Object>(reaction, director.ClearGenericBinding, dependency);
+                receiver.AddReaction(signal, reaction);
+                holder.SetActive(false);
+                string revision = Field(ReadOpening(), "revision");
+                RefusedWithoutChanges(root, () => Build(), "Another scene component references");
+                Assert.IsTrue(dependency);
+                Assert.AreEqual(revision, Field(ReadOpening(), "revision"));
+                Assert.AreSame(reaction, receiver.GetReaction(signal));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(holder); }
+        });
+    }
+
+    [Test]
+    public void CannotUseTheCurrentRigAsAnInputForItsOwnReplacement()
+    {
+        WithBuild((root, timeline, camera) => {
+            var extra = "{'name':'Open','kind':'trigger','target':'" + RootName +
+                "/Cameras','trigger':'Open','time':1.25}";
+            RefusedWithoutChanges(root, () => Build(extraSignals: extra), "targets the rig being replaced");
+            Check(root);
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void InterruptedExchangeRestoresOriginalPathGuidAndReadableRig(bool afterRetirement)
+    {
+        WithBuild((root, timeline, camera) => {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var assembly = ownedRoot.DeclaringType.Assembly;
+            var type = assembly.GetType("Studio.AgentBridge.CutsceneReplacement", true);
+            var provenance = assembly.GetType("Studio.AgentBridge.CutsceneProvenance", true);
+            string guid = AssetDatabase.AssetPathToGUID(path), bytes = Hash(path);
+            string record = AssetImporter.GetAtPath(path).userData;
+            string keys = Field(ReadOpening(), "keys");
+            string draft, draftGuid;
+            using (var swap = (IDisposable)Activator.CreateInstance(type, flags, null,
+                       new object[] { root, timeline, path }, null))
+            {
+                string Value(string field) => (string)type.GetField(field, flags).GetValue(swap);
+                draft = Value("StagingPath");
+                var candidate = Asset<TimelineAsset>(draft);
+                draftGuid = AssetDatabase.AssetPathToGUID(draft);
+                var staged = Node(Value("StagingName"));
+                Undo.RegisterCreatedObjectUndo(staged, Value("GroupName"));
+                AddDirector(staged, candidate);
+                staged.AddComponent<SignalReceiver>();
+                Node("Cameras", staged);
+                AssetDatabase.SaveAssetIfDirty(candidate);
+                type.GetMethod("Publish", flags).Invoke(swap, new object[] { staged, candidate });
+                Assert.AreEqual(draftGuid, AssetDatabase.AssetPathToGUID(path));
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(Value("RecoveryPath")));
+                if (afterRetirement)
+                {
+                    var verified = provenance.GetMethod("Record", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { candidate, path, staged, Plan });
+                    Assert.AreEqual(true, verified);
+                    type.GetMethod("Retire", flags).Invoke(swap, new object[] { true });
+                    Assert.IsFalse(root);
+                }
+                // Simulate a failed acknowledgement or scene save. No Commit.
+            }
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            Assert.AreEqual(draftGuid, AssetDatabase.AssetPathToGUID(draft));
+            Assert.AreEqual(bytes, Hash(path));
+            Assert.AreEqual(record, AssetImporter.GetAtPath(path).userData);
+            var original = scene.GetRootGameObjects().Single(go => go.name == RootName);
+            Assert.AreSame(timeline, original.GetComponent<PlayableDirector>().playableAsset);
+            Check(original);
+            Assert.AreEqual(keys, Field(ReadOpening(), "keys"));
+        });
+    }
+
     [Test]
     public void UntouchedGeneratedTimelineCanRebuildAndKeepManualReactionAndUnrelatedDirtyAsset()
     {
@@ -442,7 +533,14 @@ public sealed class TimelineOwnershipTests
             EditorUtility.SetDirty(other);
             Assert.IsTrue(EditorUtility.IsDirty(other));
             Check(root);
+            var oldGuid = AssetDatabase.AssetPathToGUID(path);
+            var oldHash = Hash(path);
             var result = Build();
+            string recovery = AssetDatabase.GUIDToAssetPath(oldGuid);
+            StringAssert.StartsWith(folder + "/MagsPrevious_", recovery);
+            Assert.AreEqual(oldHash, Hash(recovery));
+            Assert.AreNotEqual(oldGuid, AssetDatabase.AssetPathToGUID(path));
+            Assert.AreSame(timeline, AssetDatabase.LoadMainAssetAtPath(recovery));
             Assert.IsTrue(bool.Parse(Field(result, "planVerified")), Field(result, "warnings"));
             Assert.AreEqual("1", Field(result, "keptReactions"));
             Assert.IsFalse(root);
