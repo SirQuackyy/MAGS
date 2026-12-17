@@ -328,7 +328,6 @@ fn projects(me: &Value) -> Result<Vec<Project>> {
 }
 pub enum Action {
     Login(Login),
-    Unlock,
     Resume,
     Logout,
     Create(String, String, String),
@@ -348,13 +347,7 @@ static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static ACCESS: std::sync::Mutex<Option<(String, String, Instant)>> = std::sync::Mutex::new(None);
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
-    authorize_account(flow, logout, false)
-}
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> Result<(String, String)> {
-    #[cfg(target_os = "macos")]
-    let _silent = if _interactive { None } else { Some(crate::keychain::SilentAccess::begin()?) };
-    // The UI and independent project workers share one rotating Keychain
+    // The UI and independent project workers share one rotating account
     // session. Hold an OS lock across the complete read, refresh and replace.
     let dir=studio_core::config::studio_config_dir().context("configuration unavailable")?;
     std::fs::create_dir_all(&dir)?;
@@ -375,15 +368,40 @@ fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> R
     if flow.is_some() || logout {
         ACCOUNT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
+    #[cfg(target_os = "macos")]
+    let store = crate::device_session::Store::new(&dir)?;
+    #[cfg(any(windows, target_os = "linux"))]
     let key = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let shared = keyring::Entry::new("studio.mags.cloud.v2", "access-lease")?;
     let mut cache = ACCESS.lock().map_err(|_| anyhow::anyhow!("locked"))?;
-    let saved = if flow.is_none() {
-        Some(key.get_password()?)
+    #[cfg(target_os = "macos")]
+    let (saved, lease) = if flow.is_some() {
+        (None, None)
+    } else if let Some(bytes) = store.read()? {
+        let (refresh, lease): (String, Option<String>) = serde_json::from_slice(&bytes)?;
+        (Some(refresh), lease)
     } else {
-        None
+        // Only import an already authorized legacy grant. No prompts, ACL
+        // changes, browser sessions, fallback accounts or plaintext storage.
+        let _silent = crate::keychain::SilentAccess::begin()?;
+        let refresh = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?
+            .get_password().map_err(|_|anyhow::anyhow!("Sign in once to save a device-bound session on this Mac"))?;
+        let lease = keyring::Entry::new("studio.mags.cloud.v2", "access-lease")?.get_password().ok();
+        if !logout {
+            store.save(&serde_json::to_vec(&(&refresh,&lease))?)?;
+        }
+        (Some(refresh), lease)
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    let (saved, lease) = if flow.is_none() {
+        (Some(key.get_password()?), shared.get_password().ok())
+    } else { (None, None) };
     if logout {
-        key.delete_credential()?;
+        #[cfg(target_os = "macos")]
+        store.sign_out()?;
+        #[cfg(any(windows, target_os = "linux"))]
+        { key.delete_credential()?; let _=shared.delete_credential(); }
     }
     let fingerprint = |s: &str| B64.encode(Sha256::digest(s.as_bytes()));
     if let (Some((token, digest, until)), Some(refresh)) = (cache.as_ref(), saved.as_ref()) {
@@ -396,12 +414,10 @@ fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> R
         }
     }
     *cache = None;
-    let shared=keyring::Entry::new("studio.mags.cloud.v2","access-lease")?;
     let clock=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    if logout {let _=shared.delete_credential();}
     if !logout {
         if let Some(refresh)=saved.as_deref(){
-            if let Some((value,hash,until))=shared.get_password().ok().and_then(|v|serde_json::from_str::<(String,String,u64)>(&v).ok()){
+            if let Some((value,hash,until))=lease.and_then(|v|serde_json::from_str::<(String,String,u64)>(&v).ok()){
                 let ttl=until.saturating_sub(clock());
                 if hash==fingerprint(refresh) && (1..=3600).contains(&ttl){
                     *cache=Some((value.clone(),hash.clone(),Instant::now()+Duration::from_secs(ttl)));
@@ -433,6 +449,7 @@ fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> R
         .context("missing refresh")?;
     let digest = fingerprint(next);
     if !logout {
+        #[cfg(any(windows, target_os = "linux"))]
         if saved.as_deref() != Some(next) {
             key.set_password(next)?;
         }
@@ -441,7 +458,11 @@ fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> R
             .unwrap_or(120)
             .min(3600)
             .saturating_sub(75);
-        let _=shared.set_password(&serde_json::to_string(&(&token,&digest,clock()+secs))?);
+        let lease=serde_json::to_string(&(&token,&digest,clock()+secs))?;
+        #[cfg(any(windows, target_os = "linux"))]
+        let _=shared.set_password(&lease);
+        #[cfg(target_os = "macos")]
+        store.save(&serde_json::to_vec(&(next, Some(lease)))?)?;
         *cache = Some((
             token.clone(),
             digest.clone(),
@@ -454,13 +475,12 @@ fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> R
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn perform(action: Action) -> Result<Overview> {
     let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
-    let interactive = matches!(&action, Action::Login(_) | Action::Unlock | Action::Logout);
     let logout = matches!(&action, Action::Logout);
     let (flow, op) = match action {
         Action::Login(flow) => (Some(flow), Action::Resume),
         other => (None, other),
     };
-    let (token, _) = authorize_account(flow, logout, interactive)?;
+    let (token, _) = authorize(flow, logout)?;
     let access = token.as_str();
     if logout {
         call(access, "logout", Some(json!({})))?;
