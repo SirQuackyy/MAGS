@@ -94,3 +94,55 @@ fn stale_worktree_report_hash_revision_or_extra_files_block_the_entire_batch() {
         assert!(!ready(&rows, &changed, None));
     }
 }
+
+#[test]
+fn separate_sqlite_queues_do_not_interchange_their_first_pending_review() {
+    use studio_core::{db::Db, review::sha256_file};
+    let scratch = tempfile::tempdir().unwrap();
+    let relative = "_Staging/feature/sprites/lantern.png";
+    let queue = |name: &str| {
+        let root = scratch.path().join(name).join("Pier");
+        let file = root.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"offline comparison only").unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        let id = db
+            .insert_review_item(
+                "feature",
+                Some("lantern"),
+                AssetKind::Sprite,
+                Role::UiDesign2d,
+                &root,
+                relative,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                &sha256_file(&file).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(id, 1);
+        db
+    };
+    let (a, b) = (queue("Alpha"), queue("Beta"));
+    let visible = a.review_items(Some(ReviewStatus::Pending)).unwrap();
+    let foreign = b.review_items(Some(ReviewStatus::Pending)).unwrap();
+    assert_eq!((visible.len(), foreign.len()), (1, 1));
+    assert_eq!(visible[0].sha256, foreign[0].sha256);
+    assert_eq!(visible[0].revision, foreign[0].revision);
+    assert_ne!(visible[0].worktree, foreign[0].worktree);
+    let visit = Arc::new(());
+    let original = Owner::new(&a, &visit, Tab::Review);
+    assert!(original.matches(&a, Some(&a), &visit, Tab::Review));
+    assert!(!original.matches(&b, Some(&b), &visit, Tab::Review));
+    assert!(!ready(&visible, &foreign, None));
+    assert!(!ready(&foreign, &visible, Some("feature")));
+    for (db, items) in [(a, visible), (b, foreign)] {
+        assert!(ready(&items, &db.review_items(None).unwrap(), None));
+        assert_eq!(
+            db.review_item(1).unwrap().unwrap().status,
+            ReviewStatus::Pending
+        );
+    }
+}

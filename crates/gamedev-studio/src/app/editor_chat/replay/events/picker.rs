@@ -46,6 +46,7 @@ const ABSENT: &str = "absent-workflow-marker";
 const VERSION: &str = "inert-revision";
 
 struct InertReview {
+    owner: crate::app::decisions::Owner,
     controls: std::sync::Weak<()>,
     armed: std::sync::Weak<crate::app::studio::Confirmation>,
     input: Entity<TextInput>,
@@ -94,6 +95,8 @@ impl InertReview {
         s.nav.film_cloud = true;
         cx.notify();
         Ok(Self {
+            owner: crate::app::decisions::Owner::capture(s)
+                .context("Unbound local decision owner")?,
             controls: Arc::downgrade(&s.nav.workflow_controls),
             armed: Arc::downgrade(&armed),
             input,
@@ -102,6 +105,10 @@ impl InertReview {
 
     fn painted(&self, s: &StudioApp, from: &Fixture, cx: &Context<StudioApp>) -> bool {
         s.tab == Tab::Workspace
+            && self
+                .owner
+                .resolve(s)
+                .is_some_and(|active| Arc::ptr_eq(&active, &from.owner))
             && owns(s, from)
             && self
                 .controls
@@ -121,6 +128,7 @@ impl InertReview {
 
     fn retired(&self, s: &StudioApp, to: &Fixture, cx: &Context<StudioApp>) -> bool {
         owns(s, to)
+            && self.owner.resolve(s).is_none()
             && !self
                 .controls
                 .ptr_eq(&Arc::downgrade(&s.nav.workflow_controls))
