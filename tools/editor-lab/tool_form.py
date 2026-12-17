@@ -61,6 +61,8 @@ def verify_combat(log):
 
 
 def run(args):
+    rig = getattr(args, "rig", False)
+    need(not (args.combat and rig), "Select one comparison")
     out = args.out.resolve()
     binary, image = [p.resolve(strict=True) for p in (args.binary, args.capture)]
     need(binary.is_file() and image.suffix.lower() == ".png" and 0 < image.stat().st_size < 16 << 20, "Use a lab still")
@@ -74,22 +76,26 @@ def run(args):
     frame = bridge / "shots/snapshot.png"
     shutil.copyfile(image, frame)
     env = dict(PATH="/usr/bin:/bin", HOME=str(out), XDG_CONFIG_HOME=str(prefs),
-               APPDATA=str(prefs), LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_PIN_PHASE="combat" if args.combat else "form",
+               APPDATA=str(prefs), LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_PIN_PHASE="rig" if rig else "combat" if args.combat else "form",
                MAGS_EDITOR_LAB=str(lab), MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1",
                MAGS_CHECK_INPUT="favorite-tools", MAGS_EDITOR_START="lighting",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=50, check=True)
-    rows = (verify_combat if args.combat else verify)(log.read_text())
+    if rig:
+        from tool_rig import verify_rig
+        rows = verify_rig(log.read_text())
+    else:
+        rows = (verify_combat if args.combat else verify)(log.read_text())
     stored = json.loads((prefs / "gamedev-studio/editor-tools.json").read_text())
-    need(stored == dict(favorites=[], recent=["ability_design" if args.combat else "ability_build"]), "Unexpected preferences")
+    need(stored == dict(favorites=[], recent=["camera_rig" if rig else "ability_design" if args.combat else "ability_build"]), "Unexpected preferences")
     need(not list((lab / "Assets").iterdir()) and frame.read_bytes() == image.read_bytes()
          and not (lab / ".git").exists() and not (bridge / "inbox").exists(), "Unexpected project change")
     need(not any(b"LanternDash" in p.read_bytes() for p in prefs.rglob("*") if p.is_file()), "Persisted draft")
     with (out / "verified.json").open("x") as proof:
         json.dump(dict(scope="GPUI and offline draft only", observations=rows), proof, indent=2)
-    print("PASS offline ability comparison and unchanged draft" if args.combat else "PASS tool form, validation, preview, add to draft, Undo/Redo and unchanged project")
+    print("PASS camera framing, blends and unchanged draft" if rig else "PASS offline ability comparison and unchanged draft" if args.combat else "PASS tool form, validation, preview, add to draft, Undo/Redo and unchanged project")
 
 
 if __name__ == "__main__":
@@ -97,5 +103,6 @@ if __name__ == "__main__":
     parser.add_argument("capture", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--rig", action="store_true")
     parser.add_argument("--combat", action="store_true")
     run(parser.parse_args())

@@ -42,6 +42,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(950))
         .await;
+    let rig = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("rig");
     let combat = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("combat");
     let form = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("form");
     let _ = this.update(cx, |app, cx| {
@@ -65,6 +66,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         ],
         Ok("reopen") => &["Favorites", "pin", "ctrl-1", "ctrl-k", "escape", "finish"],
         Ok("recent") => &["Recent", "finish"],
+        Ok("rig") => &[
+            "ctrl-k","type","enter","rig-example","rig-aim","rig-half","rig-reverse",
+            "rig-platform","rig-tall","rig-square","rig-wide","finish",
+        ],
         Ok("combat") => &[
             "ctrl-k","type","enter","combat-example","combat-level","combat-target",
             "combat-ability","combat-all","combat-reset","finish",
@@ -103,6 +108,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                             "draft":if draft==pushed {"inserted"}else if draft=="Check the ability name" {"initial"}else{"unexpected"}});
                         println!("MAGS_FORM {trace}");
                     }
+                    if rig {
+                        let trace=json!({"step":step,"report":e.tool_form.as_ref().and_then(|f| f.rig_receipt(cx)),
+                            "click":hit.is_some(),"empty":s.prompt.read(cx).text.is_empty()});
+                        println!("MAGS_RIG {trace}");
+                    }
                     if combat {
                         let trace=json!({"step":step,"report":e.tool_form.as_ref().and_then(|f| f.comparison_state(cx)),
                             "click":hit.is_some(),"empty":s.prompt.read(cx).text.is_empty()});
@@ -124,12 +134,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         if step == "finish" {
             break;
         }
-        if matches!(step,"form-add"|"combat-all") {
+        if matches!(step,"form-add"|"combat-all"|"rig-square") {
             cx.background_executor()
                 .timer(Duration::from_millis(2400))
                 .await;
         }
-        if step.starts_with("combat-") && hit.is_none() {break;}
+        if (step.starts_with("combat-") || step.starts_with("rig-")) && hit.is_none() {break;}
         if matches!(
             step,
             "pin" | "Favorites" | "Recent" | "form-open" | "form-view" | "form-add"
@@ -138,6 +148,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             break;
         }
         let _ = cx.update_window(handle, |_, w, cx| {
+            if rig && (!w.is_window_active() || cx.active_window() != Some(handle)) {
+                eprintln!("MAGS_CHECK_FAILED Inactive camera tool window");
+                return;
+            }
             if matches!(step, "type" | "fill") {
                 if input.read(cx).focus_handle().is_focused(w) {
                     input.update(cx, |v, cx| {
@@ -145,6 +159,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                             None,
                             if step == "fill" {
                                 "LanternDash"
+                            } else if rig {
+                                "camera_rig"
                             } else if combat {
                                 "ability_design"
                             } else if form {

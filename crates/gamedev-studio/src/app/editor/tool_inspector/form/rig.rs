@@ -248,3 +248,18 @@ impl Form {
         )))
     }
 }
+
+#[cfg(debug_assertions)]
+impl Form {
+    pub(in crate::app::editor) fn rig_receipt(&self, cx: &Context<StudioApp>) -> Option<Value> {
+        let r = self.rig.as_ref()?.as_ref().ok()?;
+        let target = &r.plan.rigs[r.to];
+        let (style, seconds, weight) = r.blend();
+        Some(
+            json!({"preset":r.preset,"source":r.plan.rigs[r.from].id,"target":target.id,
+        "aspect":r.aspect,"ratio":r.ratio(),"view":camera_rig::view_size(&target.settings,r.ratio()),
+        "time":r.quarter,"weight":weight,"style":style.name(),"seconds":seconds,
+        "intact":self.payload(cx).ok()==self.shown && self.shown.as_deref()==Some(r#"{"action":"presets"}"#)}),
+        )
+    }
+}
