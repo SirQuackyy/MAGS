@@ -622,51 +622,188 @@ namespace Studio.AgentBridge
             return s.Length == 0 ? "Signal" : s;
         }
 
+        static string SignalText(JToken cue, string field) =>
+            cue is JObject && cue[field]?.Type == JTokenType.String ? (string)cue[field] : "";
+
+        // Each segment must identify one scene object. Transform.Find silently
+        // picks one of two same-name siblings, even when both own Animators.
+        static string TriggerIssue(SceneContainer container, string path, string parameter, out Animator animator)
+        {
+            animator = null;
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 256 || path.Contains("\\") ||
+                path.Split('/').Any(s => s.Length == 0 || s == "." || s == ".."))
+                return "choose an exact root-to-object hierarchy path";
+            if (string.IsNullOrWhiteSpace(parameter)) return "choose a named Trigger parameter";
+            Transform parent = null;
+            foreach (var part in path.Split('/'))
+            {
+                var nodes = parent == null ? container.Roots.Select(g => g.transform) : parent.Cast<Transform>();
+                var matches = nodes.Where(t => t.name == part).Take(2).ToArray();
+                if (matches.Length == 0) return "target not found. Check the hierarchy path";
+                if (matches.Length != 1) return "ambiguous target. Give each sibling a unique name";
+                parent = matches[0];
+            }
+            animator = parent.GetComponent<Animator>();
+            if (!animator) return "add an Animator to that exact object";
+            RuntimeAnimatorController runtime = animator.runtimeAnimatorController;
+            // Animator.parameters may be empty in Edit Mode for an uninitialized
+            // or inactive actor. Read the actual controller asset instead.
+            for (int i = 0; i < 8 && runtime is AnimatorOverrideController over; i++)
+                runtime = over.runtimeAnimatorController;
+            if (!(runtime is UnityEditor.Animations.AnimatorController controller) || !controller)
+                return "assign an Animator Controller to the target";
+            var hash = Animator.StringToHash(parameter);
+            var found = controller.parameters.Where(p => p.nameHash == hash).Take(2).ToArray();
+            if (found.Length != 1 || found[0].name != parameter)
+                return "choose a unique, case-sensitive parameter on the target controller";
+            if (found[0].type != AnimatorControllerParameterType.Trigger)
+                return "parameter is " + found[0].type + ". Choose a Trigger parameter";
+            return null;
+        }
+
+        // UnityEvent exposes the persistent method and receiver, but not its
+        // static string argument. Read that argument from the serialized
+        // receiver. Unknown layouts cannot prove that a prior link still fits.
+        static bool CompatibleReaction(SignalReceiver receiver, SignalAsset asset, UnityEvent reaction,
+            Animator animator, string parameter, out bool matched)
+        {
+            matched = false;
+            for (int i = 0; i < reaction.GetPersistentEventCount(); i++)
+            {
+                if (reaction.GetPersistentMethodName(i) != nameof(Animator.SetTrigger)) continue;
+                var target = reaction.GetPersistentTarget(i);
+                if (target && !(target is Animator)) continue; // a developer's own method
+                if (!target || target != animator) return false;
+                int index = 0;
+                while (index < receiver.Count() && receiver.GetSignalAssetAtIndex(index) != asset) index++;
+                if (index >= receiver.Count()) return false;
+                using var serialized = new SerializedObject(receiver);
+                var calls = serialized.FindProperty("m_Events.m_Events.Array.data[" + index + "].m_PersistentCalls.m_Calls");
+                if (calls == null || !calls.isArray || calls.arraySize != reaction.GetPersistentEventCount()) return false;
+                var call = calls.GetArrayElementAtIndex(i);
+                if (call.FindPropertyRelative("m_Mode")?.intValue != (int)PersistentListenerMode.String ||
+                    call.FindPropertyRelative("m_Arguments.m_StringArgument")?.stringValue != parameter) return false;
+                matched = reaction.GetPersistentListenerState(i) != UnityEventCallState.Off || matched;
+            }
+            return true;
+        }
+
         static int AddSignals(TimelineAsset timeline, PlayableDirector director, SignalReceiver receiver, SceneContainer c, JArray list, string signalsDir, JArray assets, JArray warnings, out int wired)
         {
             wired = 0;
             if (list == null || list.Count == 0) return 0;
-            SignalTrack track = timeline.CreateTrack<SignalTrack>(null, "Signals");
-            director.SetGenericBinding(track, receiver);
-            var cache = new Dictionary<string, SignalAsset>();
-            int n = 0;
-            foreach (JToken t in list)
+
+            // A SignalAsset is the key, not merely a label. Preflight the
+            // whole set before the first marker can attach a wrong listener.
+            var triggers = new Dictionary<string, (string name, string target, string parameter)>(StringComparer.OrdinalIgnoreCase);
+            var other = new Dictionary<string, (string name, string kind)>(StringComparer.OrdinalIgnoreCase);
+            var conflictingTriggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var conflictingOther = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cue in list)
             {
-                string name = (string)t["name"];
-                if (string.IsNullOrEmpty(name)) continue;
-                if (!cache.TryGetValue(name, out SignalAsset asset))
+                var name = SignalText(cue, "name");
+                if (name.Length == 0) continue;
+                var key = SignalFileName(name);
+                var kind = SignalText(cue, "kind");
+                if (kind == "trigger")
                 {
-                    string path = signalsDir + "/" + SignalFileName(name) + ".signal";
+                    var meaning = (name, SignalText(cue, "target"), SignalText(cue, "trigger"));
+                    if (triggers.TryGetValue(key, out var prior) && prior != meaning) conflictingTriggers.Add(key);
+                    triggers[key] = meaning;
+                }
+                else
+                {
+                    var meaning = (name, kind);
+                    if (other.TryGetValue(key, out var prior) && prior != meaning) conflictingOther.Add(key);
+                    other[key] = meaning;
+                }
+            }
+
+            SignalTrack track = null;
+            var cache = new Dictionary<string, SignalAsset>(StringComparer.OrdinalIgnoreCase);
+            int n = 0;
+            foreach (var cue in list)
+            {
+                string name = SignalText(cue, "name");
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    warnings.Add("Skipped unnamed signal. Give the cue a unique name.");
+                    continue;
+                }
+                string key = SignalFileName(name);
+                bool link = SignalText(cue, "kind") == "trigger";
+                if (link ? conflictingTriggers.Contains(key) || other.ContainsKey(key) : conflictingOther.Contains(key))
+                {
+                    warnings.Add("Skipped '" + name + "': conflicting signal asset names. Rename the cues or their target objects.");
+                    continue;
+                }
+                var target = SignalText(cue, "target");
+                var parameter = SignalText(cue, "trigger");
+                string label = "Trigger '" + name + "' on '" + target + "' (" + parameter + "): ";
+                Animator animator = null;
+                if (link)
+                {
+                    var issue = TriggerIssue(c, target, parameter, out animator);
+                    if (issue != null) { warnings.Add(label + issue + ". Link skipped."); continue; }
+                }
+                if (!cache.TryGetValue(key, out SignalAsset asset))
+                {
+                    string path = signalsDir + "/" + key + ".signal";
                     asset = AssetDatabase.LoadAssetAtPath<SignalAsset>(path);
-                    if (asset == null)
+                    if ((asset && AssetDatabase.GetAssetPath(asset) != path) ||
+                        (!asset && (File.Exists(path) || AssetDatabase.LoadMainAssetAtPath(path) != null)))
+                    {
+                        warnings.Add("Skipped '" + name + "': another asset occupies " + path + ". Choose a different signal name.");
+                        continue;
+                    }
+                    if (!asset)
                     {
                         asset = ScriptableObject.CreateInstance<SignalAsset>();
                         AssetDatabase.CreateAsset(asset, path);
+                        if (AssetDatabase.LoadAssetAtPath<SignalAsset>(path) != asset)
+                        {
+                            warnings.Add("Could not create " + path + ". Check the signal folder and file name.");
+                            continue;
+                        }
                     }
-                    cache[name] = asset;
+                    cache[key] = asset;
                     assets.Add(path);
                 }
-                var emitter = track.CreateMarker<SignalEmitter>(JUtil.Double(t["time"], 0));
+
+                var existing = receiver.GetReaction(asset);
+                if (existing != null && (link || triggers.ContainsKey(key)))
+                {
+                    if (!CompatibleReaction(receiver, asset, existing, animator, parameter, out bool matches))
+                    {
+                        warnings.Add("Skipped '" + name + "': existing SetTrigger reaction has a different or unverified target or argument. Review it in SignalReceiver.");
+                        continue;
+                    }
+                    if (link && !matches)
+                        warnings.Add(label + "kept the existing SignalReceiver reaction. No automatic trigger was added.");
+                }
+                else if (link)
+                {
+                    var reaction = new UnityEvent();
+                    UnityEventTools.AddStringPersistentListener(reaction, animator.SetTrigger, parameter);
+                    receiver.AddReaction(asset, reaction);
+                    if (!CompatibleReaction(receiver, asset, reaction, animator, parameter, out bool matches) || !matches)
+                    {
+                        receiver.Remove(asset);
+                        warnings.Add(label + "could not verify the persistent listener. Check SignalReceiver.");
+                        continue;
+                    }
+                    wired++;
+                }
+                if (!track)
+                {
+                    track = timeline.CreateTrack<SignalTrack>(null, "Signals");
+                    director.SetGenericBinding(track, receiver);
+                }
+                var emitter = track.CreateMarker<SignalEmitter>(JUtil.Double(cue["time"], 0));
                 emitter.asset = asset;
                 emitter.retroactive = false;
                 emitter.emitOnce = false;
                 n++;
-                if ((string)t["kind"] == "trigger" && receiver.GetReaction(asset) == null)
-                {
-                    string target = (string)t["target"];
-                    string trigger = (string)t["trigger"];
-                    GameObject go = string.IsNullOrEmpty(target) ? null : c.FindOrNull(target);
-                    Animator animator = go != null ? go.GetComponent<Animator>() : null;
-                    if (animator == null || string.IsNullOrEmpty(trigger))
-                    {
-                        warnings.Add("trigger '" + name + "': no Animator on '" + target + "' — wire the signal in the SignalReceiver yourself");
-                        continue;
-                    }
-                    var reaction = new UnityEvent();
-                    UnityEventTools.AddStringPersistentListener(reaction, animator.SetTrigger, trigger);
-                    receiver.AddReaction(asset, reaction);
-                    wired++;
-                }
             }
             return n;
         }
