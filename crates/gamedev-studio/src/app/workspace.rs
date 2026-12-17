@@ -133,6 +133,7 @@ impl StudioApp {
                 self.feedback.update(cx, |p, _| p.text.clear());
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
                 self.home = Default::default();
+                self.playtest_ui = Default::default();
                 self.issues.clear();
                 self.selected_review = None;
                 self.diff_review = None;

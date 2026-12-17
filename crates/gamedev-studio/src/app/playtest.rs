@@ -3,6 +3,8 @@
 //! into your project). Failing replays become backlog bugs.
 
 use super::StudioApp;
+use std::sync::Arc;
+use studio_core::engine::Studio;
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, SharedString};
 use serde_json::Value;
@@ -11,6 +13,7 @@ use studio_core::playtest::{self, Playtest, PlaytestSettings, ReplayReport};
 
 #[derive(Default)]
 pub struct PlaytestUi {
+    session: Arc<()>,
     list: Vec<Playtest>,
     report: Option<ReplayReport>,
     settings: PlaytestSettings,
@@ -63,19 +66,28 @@ impl StudioApp {
     }
 
     /// Called from the event pump after a merge into the project.
-    pub(super) fn playtests_after_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    pub(super) fn playtests_after_merge(&mut self, s: Arc<Studio>, cx: &mut Context<Self>) {
         if !PlaytestSettings::load(&s.paths.root).replay_after_merge || playtest::replay_running() || s.playtests().is_empty() {
             return;
         }
         self.backend.log(Level::Info, "playtest", "merged — replaying every playtest against the new build…");
-        self.replay_playtests(None, "after merge", cx);
+        self.replay_for(s, None, "after merge", cx);
     }
 
     fn replay_playtests(&mut self, only: Option<String>, trigger: &'static str, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        self.replay_for(s, only, trigger, cx);
+    }
+
+    fn replay_for(&mut self, s: Arc<Studio>, only: Option<String>, trigger: &'static str, cx: &mut Context<Self>) {
+        if !self.workspace_ui.owns_draft(&s) || !self.backend.studio().is_some_and(|current| Arc::ptr_eq(&current, &s)) {
+            return;
+        }
+        let session = Arc::downgrade(&self.playtest_ui.session);
+        let completed = session.clone();
         self.playtest_ui.busy = Some("replaying…");
-        self.run_bg("playtest", s.replay_playtests(trigger, only), cx, |app, r: ReplayReport| {
+        self.run_bg("playtest", s.replay_playtests(trigger, only), cx, move |app, r: ReplayReport| {
+            if !completed.ptr_eq(&Arc::downgrade(&app.playtest_ui.session)) { return; }
             app.playtest_ui.busy = None;
             app.playtest_ui.report = Some(r);
             app.refresh_backlog();
@@ -86,6 +98,7 @@ impl StudioApp {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             }
             let _ = this.update(cx, |app, cx| {
+                if !session.ptr_eq(&Arc::downgrade(&app.playtest_ui.session)) { return; }
                 app.playtest_ui.busy = None;
                 app.refresh_playtests(true);
                 cx.notify();
@@ -99,7 +112,9 @@ impl StudioApp {
             self.backend.log(Level::Warn, "playtest", "open a project first");
             return;
         };
+        let session = Arc::downgrade(&self.playtest_ui.session);
         self.run_bg("playtest", async move { s.playtest_record(action, None).await }, cx, move |app, v: Value| {
+            if !session.ptr_eq(&Arc::downgrade(&app.playtest_ui.session)) { return; }
             if action == "stop" {
                 app.refresh_playtests(true);
             }
