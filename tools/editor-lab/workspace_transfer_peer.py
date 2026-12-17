@@ -32,13 +32,13 @@ class TransferPeer:
 
     def reply(self, request, phase):
         ident = request['id']
-        require(request['protocol'] == 1 and ident not in self.seen and 0 <= phase <= 3,
+        require(request['protocol'] == 1 and request.get('role') == 'studio' and ident not in self.seen and 0 <= phase <= 3,
                 'Duplicate request, bad protocol or invalid preview count')
         self.seen.add(ident)
         command = request['command']
         args = request['args']
         if not self.calls:
-            require(command == 'ping' and args == {} and phase == 0, 'Expected initial identity check')
+            require(command == 'ping' and args == {} and phase == 0 and request['timeoutMs'] == 4000, 'Expected initial identity check')
             self.calls.append('ping')
             return dict(**self.identity, epoch=self.epoch, commands=['ping', 'editor_objects'])
         action = 'snapshot' if len(self.calls) == 1 else 'status'
