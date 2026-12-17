@@ -204,7 +204,7 @@ impl StudioApp {
         }
     }
 
-    fn sun_current(&self, owner: &Weak<Studio>) -> bool {
+    pub(super) fn sun_current(&self, owner: &Weak<Studio>) -> bool {
         self.backend
             .studio()
             .is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
