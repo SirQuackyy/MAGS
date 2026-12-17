@@ -184,20 +184,35 @@ public sealed class TimelineKeyframeTests
         var preview = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Studio.AgentBridge.CutscenePreview"))
             .Single(t => t != null).GetMethod("RequireShot", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(preview);
-        if (mode == "cinemachine") output.GetComponent<Camera>().enabled = true;
         double time = 3;
         Camera Check() => (Camera)preview.Invoke(null, new object[] { director, "sweep", time });
         var expected = mode == "cameras" ? Rig("sweep").GetComponent<Camera>() : output.GetComponent<Camera>();
-        Assert.AreSame(expected, Check());
-        if (change == "wrong time") time = 0.5;
-        if (change == "unbound camera")
-            director.ClearGenericBinding(timeline.GetOutputTracks().Single(t => t.name == (mode == "cameras" ? "Shot sweep" : "Shots")));
-        if (change == "redirected move")
-            director.SetGenericBinding(timeline.GetOutputTracks().Single(t => t.name == "Move sweep"),
-                Rig("anchor").parent.GetComponent<Animator>());
-        if (change == "disabled camera") expected.enabled = false;
-        var error = Assert.Throws<TargetInvocationException>(() => Check());
-        Assert.AreEqual("CliException", error.InnerException.GetType().Name);
+        var shotTrack = timeline.GetOutputTracks().Single(t => t.name == (mode == "cameras" ? "Shot sweep" : "Shots"));
+        var move = timeline.GetOutputTracks().Single(t => t.name == "Move sweep");
+        var shotBinding = director.GetGenericBinding(shotTrack);
+        var moveBinding = director.GetGenericBinding(move);
+        bool enabled = expected.enabled;
+        try
+        {
+            if (mode == "cinemachine") expected.enabled = true;
+            Assert.AreSame(expected, Check());
+            if (change == "wrong time") time = 0.5;
+            if (change == "unbound camera") director.ClearGenericBinding(shotTrack);
+            if (change == "redirected move")
+                director.SetGenericBinding(move, Rig("anchor").parent.GetComponent<Animator>());
+            if (change == "disabled camera") expected.enabled = false;
+            var error = Assert.Throws<TargetInvocationException>(() => Check());
+            Assert.AreEqual("CliException", error.InnerException.GetType().Name);
+        }
+        finally
+        {
+            // SetUp creates one real Timeline for this entire fixture.
+            director.SetGenericBinding(shotTrack, shotBinding);
+            director.SetGenericBinding(move, moveBinding);
+            expected.enabled = enabled;
+        }
+        Assert.AreSame(shotBinding, director.GetGenericBinding(shotTrack));
+        Assert.AreSame(moveBinding, director.GetGenericBinding(move));
     }
 
     static void At(Vector3 actual, Vector3 expected, double time)
