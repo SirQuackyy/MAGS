@@ -6,7 +6,7 @@ use crate::app::editor::shell::{label, row};
 use crate::app::perf::tip;
 use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELECTED, TEXT, WARN};
 use gpui::{Div, FontWeight, Stateful};
-mod attached;
+pub(super) mod attached;
 pub(super) mod catalog;
 mod coordinates;
 mod prefab;

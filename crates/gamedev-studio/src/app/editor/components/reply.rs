@@ -55,6 +55,7 @@ fn matching_page(args: &Value, state: &Value) -> bool {
     let browse = &args["browse"];
     if !browse.is_null() {
         return browse.is_object()
+            && (args["expectedSlots"].is_null() || page["signature"] == args["expectedSlots"])
             && page["browse"]["items"].is_array()
             && ["query", "filter", "page"]
                 .iter()
@@ -107,6 +108,7 @@ impl Editor {
                 || self.state["revision"] != args["revision"]
                 || state["revision"] != args["revision"]
                 || !matching_page(args, state)
+                || !panel.matches_attached_read(args, state)
             {
                 return Some(Err(ChangedRead.into()));
             }

@@ -362,7 +362,7 @@ impl StudioApp {
                 } else if request["op"] == "jumpToChild" {
                     request = c.jump_to_child(&text)?;
                 } else if request["op"] == "findAttached" {
-                    request = c.browse_attached("all", text.trim(), 0)?;
+                    request = c.search_attached(text.trim())?;
                 } else if request["op"] == "search" {
                     ensure!(
                         text.trim().encode_utf16().count() <= 96,
@@ -429,7 +429,11 @@ impl StudioApp {
         let search = draft.command["op"] == "search";
         let attached = draft.command["op"] == "findAttached";
         let title = if attached {
-            "Find on this object"
+            match draft.command["filter"].as_str() {
+                Some("disabled") => "Find disabled components",
+                Some("missing") => "Find missing scripts",
+                _ => "Find on this object",
+            }
         } else if search {
             "Add Component"
         } else {
@@ -438,7 +442,7 @@ impl StudioApp {
         let hint = if jump {
             "Open the page containing this index. The first item is 0."
         } else if attached {
-            "Search attached components by name, type or #slot. Leave blank for all."
+            "Search by name, type or #slot. Clear the text to keep only the filter."
         } else if search {
             "Search by name or category. Leave blank to browse all."
         } else {

@@ -2,7 +2,123 @@
 //! Only the original, freshly read component card can expose mutation controls.
 use super::*;
 
+// Keep a single return address, never a cached component card or edit.
+// A new read must prove the exact membership and ordered results again.
+pub(in crate::app::editor::components) struct Back {
+    request: Value,
+    results: Value,
+    slot: u64,
+}
+
 impl Components {
+    pub(in crate::app::editor::components) fn search_attached(&self, query: &str) -> Result<Value> {
+        let filter = self.data["browse"]["filter"].as_str().unwrap_or("all");
+        self.browse_attached(filter, query, 0)
+    }
+
+    fn toggle_attached_filter(&self, target: &str) -> Result<Value> {
+        let view = &self.data["browse"];
+        let next = if view["filter"] == target {
+            "all"
+        } else {
+            target
+        };
+        self.browse_attached(next, text(view, "query"), 0)
+    }
+
+    fn back_from_hit(&self, args: &Value, state: &Value) -> Option<Back> {
+        let view = &self.data["browse"];
+        let slot = args["focusSlot"].as_u64()?;
+        let items = view["items"].as_array()?;
+        let index = items.iter().position(|item| item["slot"] == slot)?;
+        let hit = reveal(&self.data, index)?;
+        let panel = &state["inspector"];
+        let row = &panel["components"][((slot - 1) % 8) as usize];
+        let page = view["page"].as_u64()?;
+        let count = view["count"].as_u64()?;
+        if self.stamp != state["inspectorStamp"]
+            || view["pages"] != count.div_ceil(8)
+            || count.checked_sub(page.checked_mul(8)?)?.min(8) != items.len() as u64
+            || panel["count"] != self.data["count"]
+            || panel["focusSlot"] != slot
+            || ["key", "page", "expectedSlots"]
+                .iter()
+                .any(|k| hit[*k] != args[*k])
+            || ["missing", "hidden", "type", "enabled"]
+                .iter()
+                .any(|k| items[index][*k] != row[*k])
+            || (hit["key"].is_null() && panel["signature"] != hit["expectedSlots"])
+        {
+            return None;
+        }
+        let request = self
+            .browse_attached(view["filter"].as_str()?, view["query"].as_str()?, page)
+            .ok()?;
+        Some(Back {
+            request,
+            results: view.clone(),
+            slot,
+        })
+    }
+
+    pub(in crate::app::editor::components) fn matches_attached_read(
+        &self,
+        args: &Value,
+        state: &Value,
+    ) -> bool {
+        if args["focusSlot"].is_u64() {
+            return self.back_from_hit(args, state).is_some();
+        }
+        // Normal searches may replace the prior query. A Back read must
+        // return exactly the same page, including passive and duplicate rows.
+        if args["expectedSlots"].is_null() || args["browse"].is_null() {
+            return true;
+        }
+        let panel = &state["inspector"];
+        if state["inspectorStamp"] != self.stamp
+            || panel["count"] != self.data["count"]
+            || panel["pages"] != self.data["pages"]
+        {
+            return false;
+        }
+        if let Some(back) = &self.attached_back {
+            return args["browse"] == back.request["browse"]
+                && args["page"] == back.request["page"]
+                && args["expectedSlots"] == back.request["expectedSlots"]
+                && panel["browse"] == back.results;
+        }
+        // Only an existing result list can request a different page with a
+        // membership signature. An expired Back is never a new search.
+        self.data["browse"].is_object()
+            && self.data["signature"] == args["expectedSlots"]
+            && self.data["page"] == args["page"]
+    }
+
+    pub(in crate::app::editor::components) fn after_attached_read(
+        &self,
+        args: &Value,
+        state: &Value,
+        previous: Option<Back>,
+    ) -> Option<Back> {
+        if args["op"] != "read" || self.stamp != state["inspectorStamp"] {
+            return None;
+        }
+        if args["focusSlot"].is_u64() {
+            return self.back_from_hit(args, state);
+        }
+        // Paging through the same component (including nested fields) is
+        // safe. A new component, a mutation or leaving the card ends the path.
+        previous.filter(|back| {
+            let panel = &state["inspector"];
+            let index = ((back.slot - 1) % 8) as usize;
+            args["key"].is_string()
+                && self.data["detail"]["key"] == args["key"]
+                && panel["detail"]["key"] == args["key"]
+                && panel["components"][index]["key"] == args["key"]
+                && slot_number(panel, index) == Some(back.slot)
+        })
+    }
+
     pub(in crate::app::editor::components) fn browse_attached(
         &self,
         filter: &str,
@@ -69,7 +185,7 @@ impl Cards<'_> {
                 0,
                 title.to_owned(),
                 "Find an attached component by name, type or #slot",
-                json!({"op":"findAttached"}),
+                json!({"op":"findAttached","filter":c.data["browse"]["filter"]}),
                 cx,
             )
             .min_w_0()
@@ -88,23 +204,59 @@ impl Cards<'_> {
             if count == 0 {
                 continue;
             }
+            let active = c.data["browse"]["filter"] == filter;
             bar = bar.child(
                 self.control(
                     "attached-filter",
                     index,
                     format!("{label} {count}"),
-                    help,
-                    c.browse_attached(filter, "", 0).unwrap_or_default(),
+                    if active {
+                        "Clear this filter and keep the search text"
+                    } else {
+                        help
+                    },
+                    c.toggle_attached_filter(filter).unwrap_or_default(),
                     cx,
                 )
                 .flex_none()
                 .when(filter == "missing", |d| d.text_color(rgb(WARN)))
-                .when(c.data["browse"]["filter"] == filter, |d| {
-                    d.bg(rgb(SELECTED))
-                }),
+                .when(active, |d| d.bg(rgb(SELECTED))),
             );
         }
-        bar
+        let Some(back) = &c.attached_back else {
+            return bar;
+        };
+        let view = &back.results;
+        let page = view["page"].as_u64().unwrap_or_default() + 1;
+        let pages = view["pages"].as_u64().unwrap_or_default();
+        let title = match text(view, "filter") {
+            "disabled" => "Disabled",
+            "missing" => "Missing",
+            _ => "Results",
+        };
+        let query = text(view, "query");
+        let suffix = if query.is_empty() {
+            String::new()
+        } else {
+            format!(" · {query}")
+        };
+        stack()
+            .child(
+                self.control(
+                    "attached-back",
+                    0,
+                    format!("← {title}  ·  {page}/{pages}{suffix}"),
+                    format!(
+                        "Return to {title} page {page} of {pages} from slot #{}{suffix}",
+                        back.slot
+                    ),
+                    back.request.clone(),
+                    cx,
+                )
+                .justify_start()
+                .w_full(),
+            )
+            .child(bar)
     }
 
     pub(super) fn attached_matches(&self, cx: &mut Context<StudioApp>) -> Div {
@@ -235,6 +387,237 @@ mod tests {
                 {"slot":19,"missing":false,"hidden":false,"key":"last","enabled":false}
             ]}
         })
+    }
+
+    fn matches(playing: bool) -> Editor {
+        let result = |slot| {
+            json!({"slot":slot, "name":"Light", "type":"UnityEngine.Light",
+            "missing":false,"hidden":false,"enabled":false,"key":format!("object.{slot}")})
+        };
+        let e = json!({"epoch":"session","selection":{"id":"object","scene":"Pier"},"playing":playing,
+            "componentInspector":1,"revision":7,"inspectorStamp":"stamp",
+            "inspector":{"page":0,"pages":3,"count":18,"signature":"membership",
+                "components":(1..=8).map(result).collect::<Vec<_>>(),
+                "slotSummary":{"missing":0,"disabled":10},
+                "browse":{"query":"Light","filter":"disabled","page":1,"pages":2,"count":10,
+                    "items":[result(17),result(18)]}}});
+        let mut editor = Editor {
+            state: e,
+            connected: true,
+            modern: true,
+            ..Default::default()
+        };
+        editor.components.update(&editor.state, true);
+        editor
+    }
+
+    fn open(editor: &Editor) -> (Value, Value) {
+        let query = reveal(&editor.components.data, 1).unwrap();
+        let mut response = editor.state.clone();
+        let panel = &mut response["inspector"];
+        panel["page"] = json!(2);
+        panel["focusSlot"] = json!(18);
+        panel["components"] = panel["browse"]["items"].clone();
+        panel["browse"] = Value::Null;
+        panel["signature"] = json!("field signature");
+        panel["detail"] = json!({"key":"object.18","page":0,"properties":[]});
+        (query, response)
+    }
+
+    fn respond(editor: &mut Editor, mut request: Value, state: Value) {
+        request["id"] = editor.state["selection"]["id"].clone();
+        request["action"] = json!("inspect");
+        request["revision"] = editor.state["revision"].clone();
+        editor.components.pending = true;
+        editor.busy = true;
+        editor.received(Reply::Result(
+            Operation::Objects(request),
+            Ok(state),
+            Instant::now(),
+        ));
+        editor.components.update(&editor.state, editor.connected);
+        assert!(!editor.busy && !editor.components.pending);
+    }
+
+    #[test]
+    fn search_and_filters_compose_and_start_at_the_first_result_page() {
+        let editor = matches(false);
+        let c = &editor.components;
+        let typed = c.search_attached("#18").unwrap();
+        assert_eq!(
+            typed["browse"],
+            json!({"query":"#18","filter":"disabled","page":0})
+        );
+        assert_eq!(typed["expectedSlots"], "membership");
+        let missing = c.toggle_attached_filter("missing").unwrap();
+        assert_eq!(
+            missing["browse"],
+            json!({"query":"Light","filter":"missing","page":0})
+        );
+        let clear = c.toggle_attached_filter("disabled").unwrap();
+        assert_eq!(
+            clear["browse"],
+            json!({"query":"Light","filter":"all","page":0})
+        );
+        assert_eq!(
+            c.search_attached("").unwrap()["browse"]["filter"],
+            "disabled"
+        );
+        assert!(c.toggle_attached_filter("remove").is_err());
+    }
+
+    #[test]
+    fn duplicate_on_second_result_page_returns_after_paging_the_same_component() {
+        for playing in [false, true] {
+            let mut e = matches(playing);
+            let initial = e.state.clone();
+            let (hit, response) = open(&e);
+            let original = e.components.token.clone();
+            respond(&mut e, hit, response);
+            assert!(!e.components.accepts(&original));
+            let mut detail = e.state.clone();
+            detail["inspector"]["focusSlot"] = Value::Null;
+            detail["inspector"]["detail"]["page"] = json!(3);
+            respond(
+                &mut e,
+                json!({"op":"read","page":2,"key":"object.18","propertyPage":3}),
+                detail,
+            );
+            let saved = e.components.attached_back.as_ref().unwrap();
+            assert_eq!(saved.slot, 18);
+            let back = saved.request.clone();
+            assert_eq!(
+                back,
+                json!({"op":"read","page":0,"expectedSlots":"membership",
+                "browse":{"query":"Light","filter":"disabled","page":1}})
+            );
+            let old = e.components.token.clone();
+            respond(&mut e, back, initial.clone());
+            assert_eq!(e.components.data, initial["inspector"]);
+            assert!(!e.components.accepts(&old));
+            assert!(e.components.attached_back.is_none());
+        }
+    }
+
+    #[test]
+    fn back_after_a_passive_hit_never_sends_a_component_edit_key() {
+        for missing in [true, false] {
+            let mut e = matches(false);
+            let item = &mut e.state["inspector"]["browse"]["items"][1];
+            item["key"] = json!("");
+            item["missing"] = json!(missing);
+            item["hidden"] = json!(!missing);
+            if missing {
+                item["enabled"] = Value::Null;
+                item["type"] = json!("");
+                item["name"] = json!("Missing script");
+            }
+            let panel = &mut e.state["inspector"];
+            panel["browse"]["filter"] = json!("all");
+            panel["browse"]["query"] = json!("");
+            panel["browse"]["page"] = json!(2);
+            panel["browse"]["pages"] = json!(3);
+            panel["browse"]["count"] = json!(18);
+            panel["slotSummary"]["missing"] = json!(u8::from(missing));
+            e.components.data = e.state["inspector"].clone();
+            let (hit, mut response) = open(&e);
+            assert!(hit["key"].is_null());
+            response["inspector"]["components"][1]["key"] =
+                json!(if missing { "missing.17" } else { "hidden" });
+            response["inspector"]["signature"] = json!("membership");
+            response["inspector"]["detail"] = Value::Null;
+            respond(&mut e, hit, response);
+            let back = &e.components.attached_back.as_ref().unwrap().request;
+            assert!(back["key"].is_null() && back["op"] == "read");
+        }
+    }
+
+    #[test]
+    fn a_changed_membership_or_reordered_return_page_never_rehydrates_old_cards() {
+        for race in [
+            "reorder",
+            "stamp",
+            "signature",
+            "slot",
+            "field",
+            "epoch",
+            "count",
+            "expired",
+        ] {
+            let mut e = matches(false);
+            let mut original = e.state.clone();
+            let (hit, response) = open(&e);
+            respond(&mut e, hit, response);
+            let back = e.components.attached_back.as_ref().unwrap().request.clone();
+            let page = &mut original["inspector"];
+            match race {
+                "reorder" => page["browse"]["items"].as_array_mut().unwrap().reverse(),
+                "stamp" => original["inspectorStamp"] = json!("new"),
+                "signature" => page["signature"] = json!("changed"),
+                "slot" => page["browse"]["items"][1]["slot"] = json!(15),
+                "field" => page["browse"]["items"][1]["key"] = json!("same-name"),
+                "epoch" => original["epoch"] = json!("another"),
+                "count" => page["count"] = json!(19),
+                "expired" => e.components.attached_back = None,
+                _ => unreachable!(),
+            }
+            respond(&mut e, back, original);
+            assert!(
+                e.components.attached_back.is_none() && e.components.data.is_null(),
+                "{race}"
+            );
+            assert_eq!(e.components.notice, reply::CHANGED);
+        }
+    }
+
+    #[test]
+    fn paging_from_results_still_accepts_a_different_page_on_the_same_object() {
+        let mut e = matches(false);
+        let request = e
+            .components
+            .browse_attached("disabled", "Light", 0)
+            .unwrap();
+        let mut response = e.state.clone();
+        let panel = &mut response["inspector"];
+        panel["browse"]["items"] = panel["components"].clone();
+        panel["browse"]["page"] = json!(0);
+        respond(&mut e, request, response.clone());
+        assert_eq!(e.components.data, response["inspector"]);
+        assert!(e.components.attached_back.is_none());
+    }
+
+    #[test]
+    fn a_mutation_revision_change_or_new_slot_drops_the_return_address() {
+        for race in ["mutation", "revision", "new slot", "disconnect"] {
+            let mut e = matches(false);
+            let (hit, response) = open(&e);
+            respond(&mut e, hit, response);
+            assert!(e.components.attached_back.is_some());
+            let mut state = e.state.clone();
+            match race {
+                "mutation" => {
+                    state["componentEdited"] = json!(true);
+                    state["revision"] = json!(8);
+                    respond(&mut e, json!({"op":"toggle","key":"object.18"}), state);
+                }
+                "new slot" => {
+                    state["inspector"]["focusSlot"] = Value::Null;
+                    state["inspector"]["detail"]["key"] = json!("object.17");
+                    respond(
+                        &mut e,
+                        json!({"op":"read","page":2,"key":"object.17"}),
+                        state,
+                    );
+                }
+                "revision" => {
+                    state["revision"] = json!(8);
+                    e.components.update(&state, true);
+                }
+                "disconnect" => e.components.update(&state, false),
+                _ => unreachable!(),
+            }
+            assert!(e.components.attached_back.is_none(), "{race}");
+        }
     }
 
     #[test]

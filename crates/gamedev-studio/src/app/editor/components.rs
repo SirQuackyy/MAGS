@@ -35,6 +35,7 @@ pub(super) struct Components {
     stamp: Value,
     field: Option<field::Draft>,
     picker: ui::catalog::Picker,
+    attached_back: Option<ui::attached::Back>,
     reveal_slot: std::rc::Rc<std::cell::Cell<Option<u64>>>,
 }
 fn identity(state: &Value) -> Value {
@@ -105,6 +106,7 @@ impl Components {
             self.protection = issue.clone();
             self.confirm = None;
             self.picker = Default::default();
+            self.attached_back = None;
             self.catalog = Value::Null;
             self.data = Value::Null;
             self.notice.clear();
@@ -119,6 +121,7 @@ impl Components {
         let stamp = &state["inspectorStamp"];
         if let Some(reason) = state["inspectorError"].as_str() {
             self.notice = reason.to_owned();
+            self.attached_back = None;
             self.data = Value::Null;
             self.catalog = Value::Null;
             self.confirm = None;
@@ -128,6 +131,7 @@ impl Components {
             && state["inspector"]["components"].is_array()
         {
             let stale = !self.data.is_null();
+            self.attached_back = None;
             self.data = state["inspector"].clone();
             self.stamp = stamp.clone();
             self.catalog = Value::Null;
@@ -139,6 +143,7 @@ impl Components {
         }
     }
     pub(super) fn receipt(&mut self, args: &Value, result: &Result<Value>) {
+        let previous = self.attached_back.take();
         self.pending = false;
         self.confirm = None;
         self.renew();
@@ -184,6 +189,7 @@ impl Components {
         if state["componentEdited"] == true {
             self.edit_revision = edit_revision(state);
         }
+        self.attached_back = self.after_attached_read(args, state, previous);
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
         if args["op"] == "catalog"
