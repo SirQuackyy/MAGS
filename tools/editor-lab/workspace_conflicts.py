@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
@@ -28,7 +29,51 @@ NEW_INCOMING = b"Updated incoming document"
 MERGED = b"Notes from the local branch\nNotes from the incoming branch\nJoint lighting decision\n"
 
 
-def run(desktop, out, recovery=None, paired=False, resolve=None):
+DAMAGED = b"Tampered private result"
+ARCHIVE_ACTIONS = ("recovery-history down down down hold-damage recovery-recheck up up up "
+                   "down down down escape finish").split()
+
+
+def damage_archived_result(root, log, merged_id):
+    # This path is only reachable in a freshly created, disconnected, marked
+    # --archive lab. Never follow a link or select a filename from the receipt.
+    require(all((root / flag).is_file() for flag in (
+        ".mags-disposable", ".git/mags-conflict-fixture", ".git/mags-archive-fixture"))
+        and not (root / "ProjectSettings").exists() and not (root / ".git").is_symlink(),
+        "Not the disposable recovery lab")
+    folders = list((root / ".git").glob("mags-recovery-*"))
+    require(len(folders) == 1 and not folders[0].is_symlink() and folders[0].is_dir()
+            and folders[0].stat().st_mode & 0o777 == 0o700, "Expected one private recovery folder")
+    folder = folders[0]
+    raw = (folder / "manifest.json").read_bytes()
+    journal = json.loads((folder / "resolution.json").read_bytes())
+    digest = hashlib.sha256(MERGED).hexdigest()
+    require(journal["version"] == 2 and journal["work"] == digest and journal["blob"] == merged_id
+            and journal["folder"] == folder.name and journal["manifest"] == hashlib.sha256(raw).hexdigest()
+            and journal["candidate"] == hashlib.sha256((root / ".git/index").read_bytes()).hexdigest(),
+            "Unverified archived result")
+    rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in log.read_text().splitlines()
+            if s.startswith("MAGS_CONFLICT ")]
+    require(len(rows) == 16 and rows[-1]["step"] == "hold-damage"
+            and rows[-1]["archive"] == [4, 3, 0, 0]
+            and rows[-1]["savedPreview"] == ["merged", merged_id, digest],
+            "No verified fourth preview before damage")
+    path = folder / "reviewed-merge.txt"
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_mode & 0o777 == 0o600
+                and info.st_size == len(MERGED) and stream.read() == MERGED,
+                "Missing, linked or altered result file")
+        stream.seek(0)
+        stream.write(DAMAGED)
+        stream.truncate()
+        stream.flush()
+        os.fsync(stream.fileno())
+    (root / ".git/mags-copy-damaged").touch(exist_ok=False)
+
+
+def run(desktop, out, recovery=None, paired=False, resolve=None, archive=False):
+    require(not archive or resolve == "merge", "Use --archive only with --resolve merge")
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
     require(sys.platform == "darwin", "Use a development Mac desktop")
@@ -90,6 +135,9 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
     if resolve:
         env["MAGS_CONFLICT_RESOLVE"] = resolve
         (root / ".git/mags-resolve-fixture").touch()
+        if archive:
+            env["MAGS_CONFLICT_MERGED_ARCHIVE"] = "1"
+            (root / ".git/mags-archive-fixture").touch(exist_ok=False)
         stages.pop("Assets/A-Sky.txt")
         stages = {document.name: (b"Prior guidance", b"Notes from the local branch",
                                   b"Notes from the incoming branch"), **stages}
@@ -158,6 +206,13 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
                         require(len(git("ls-files", "-u").splitlines()) == 14,
                                 "The new fixture conflict did not shift row order")
                     (root / ".git/mags-stage-reviewed").touch(exist_ok=False)
+                    if archive:
+                        while '"step":"hold-damage"' not in log.read_text():
+                            require(app.poll() is None and time.monotonic() < deadline,
+                                    "Archived result was not reached")
+                            time.sleep(0.05)
+                        staged_snapshot = snapshot()
+                        damage_archived_result(root, log, merged_id)
                 if recovery == "stale":
                     deadline = time.monotonic() + 45
                     while '"step":"hold-review"' not in log.read_text():
@@ -194,13 +249,15 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
                     app.terminate()
                     app.wait(timeout=10)
     after = snapshot()
+    if archive:
+        require(after == staged_snapshot, "Archived preview or recheck changed Git or working files")
     if not resolve or resolve in ("stale", "reopen"):
         require(after == before, "Comparison changed index, HEAD, artist edits or working files")
     trace = log.read_text()
     require(not any(s in trace for s in ("MAGS_RECEIPT", "Sky layer", "Soft shadows", "worktree decoy",
                                          "Original import", "Artist.txt", "A-Sky.txt", "A-Notes.txt",
                                          "Independent edit during review", "Notes from the", "Prior guidance", "Joint lighting decision",
-                                         NEW_BASE.decode(), NEW_INCOMING.decode(), "Unrelated earlier row")),
+                                         NEW_BASE.decode(), NEW_INCOMING.decode(), DAMAGED.decode(), "Unrelated earlier row")),
             "Unexpected action or leaked index or working content")
     rows = [json.loads(s.removeprefix("MAGS_CONFLICT ")) for s in trace.splitlines()
             if s.startswith("MAGS_CONFLICT ")]
@@ -210,7 +267,7 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
                 "Unexpected re-comparison or retry")
         if resolve == "merge":
             require(git("cat-file", "blob", merged_id) == MERGED, "Published text differs from reviewed document")
-        verify_resolution(resolve, root, folders, rows, stages, before, after, merged_id)
+        verify_resolution(resolve, root, folders, rows, stages, before, after, merged_id, archive)
         return
     if recovery:
         verify_recovery(recovery, root, folders, rows, stages, before)
@@ -245,7 +302,7 @@ def run(desktop, out, recovery=None, paired=False, resolve=None):
     print("PASS 21 GPUI observations, 5 conflicts, 13 index stages, unchanged index, HEAD and working files")
 
 
-def verify_resolution(mode, root, folders, rows, stages, before, after, merged_id=None):
+def verify_resolution(mode, root, folders, rows, stages, before, after, merged_id=None, archive=False):
     steps = ("ctrl-0 right right ctrl-alt-i resolve-review resolve-cancel resolve-review "
              "hold-stage resolve-confirm finish").split()
     side = "theirs" if mode == "theirs" else "ours"
@@ -254,6 +311,9 @@ def verify_resolution(mode, root, folders, rows, stages, before, after, merged_i
         steps = ("ctrl-0 right right ctrl-alt-i resolve-review resolve-merge resolve-cancel "
                  "resolve-review resolve-merge hold-stage resolve-confirm finish").split()
         phases = ["idle"] * 5 + ["different", "merged", "idle", "different", "merged", "merged", "idle"]
+        if archive:
+            steps[-1:] = ARCHIVE_ACTIONS
+            phases.extend(["idle"] * (len(ARCHIVE_ACTIONS) - 1))
         side = "merged text"
         require(merged_id and before[3][Path("A-Notes.txt")] == hashlib.sha256(MERGED).hexdigest(),
                 "Missing merge evidence")
@@ -264,13 +324,13 @@ def verify_resolution(mode, root, folders, rows, stages, before, after, merged_i
     require([r["resolution"] for r in rows] == phases, "Wrong side, missed cancel or stale check")
     require(all(r["tab"] == "Workspace" and r["view"] == 2 and r["index"] == (1 if mode == "reopen" and i >= 10 else 0)
             for i, r in enumerate(rows) if i >= 3), "Wrong conflict selected")
-    require(all(r["recovery"][0] == "idle" and r["archive"] is None for r in rows),
+    require(all(r["recovery"][0] == "idle" and (archive or r["archive"] is None) for r in rows),
             "Unrelated recovery action")
     confirming = steps.index("resolve-confirm")
     require(all(not r["receipt"] for r in rows[:4]) and all(r["receipt"] and r["pair"] is None
             and r["reviewed"] == [3, 0] and r["stages"] == ["text"] * 3 for r in rows[4:confirming + 1]),
             "Wrong review identity or missing comparison")
-    require(all(r["staged"] is None for r in rows[:-1]) and all(r["conflicts"] == 5 for r in rows[1:confirming + 1]),
+    require(all(r["staged"] is None for r in (rows[:11] if archive else rows[:-1])) and all(r["conflicts"] == 5 for r in rows[1:confirming + 1]),
             "Receipt or index mutation before confirmation")
     require(not any(os.path.lexists(root / ".git" / name) for name in ("index.lock", "mags-resolve.pending")),
             "Unexpected lock or recovery journal")
@@ -353,12 +413,38 @@ def verify_resolution(mode, root, folders, rows, stages, before, after, merged_i
             "Stored index digests differ from Git")
     journal = json.loads((folder / "resolution.json").read_bytes())
     if mode == "merge":
-        require((folder / "reviewed-merge.txt").read_bytes() == MERGED, "Missing fourth reviewed copy")
+        require((folder / "reviewed-merge.txt").read_bytes() == (DAMAGED if archive else MERGED),
+                "Unexpected result bytes or automatic repair")
     require(journal == dict(version=2 if mode == "merge" else 1, branch="scene/lighting", head=manifest["head"], merge=None,
             path=name, folder=folder.name, manifest=digest(raw), blob=chosen, work=before[3][Path(name)],
             original=before[3][index], candidate=after[3][index]), "Wrong resolution journal")
     require(final["staged"] == [chosen, after[3][index], digest(raw)], "Reported staging differs from Git")
-    print(f"PASS explicit Stage {side.title()}, {len(rows)} GPUI observations, one backed-up index change, no worktree edit")
+    if archive:
+        previews = [[label, ids[n], digest(stages[name][n - 1])]
+                    for n, label in enumerate(["base", "ours", "theirs"], 1)]
+        previews.append(["merged", chosen, digest(MERGED)])
+        verify_saved_previews(rows, previews, final["staged"])
+        print("PASS 25 GPUI observations, four saved identities, altered result withheld, three originals still verified")
+    else:
+        print(f"PASS explicit Stage {side.title()}, {len(rows)} GPUI observations, one backed-up index change, no worktree edit")
+
+
+def verify_saved_previews(rows, previews, receipt):
+    selected = [0, 1, 2, 3, 3, 3, 2, 1, 0, 1, 2, 3]
+    require(len(rows) == 25 and [r["step"] for r in rows[11:]] == ARCHIVE_ACTIONS,
+            "Incomplete archived preview sequence")
+    for i, row in enumerate(rows):
+        if i >= 11:
+            require(row["staged"] == receipt and row["conflicts"] == 4 and not row["receipt"],
+                    "Backup verification hid staging, repeated it or revived the conflict")
+        if not 12 <= i <= 23:
+            require(row["archive"] is None and row["savedPreview"] is None, "Unexpected archive")
+            continue
+        position = selected[i - 12]
+        altered = i >= 17
+        proof = None if altered and position == 3 else previews[position]
+        require(row["archive"] == [4, position, 0, int(altered)] and row["savedPreview"] == proof,
+                "Wrong saved identity, altered result displayed or valid original hidden")
 
 
 def verify_pair(rows):
@@ -465,7 +551,10 @@ if __name__ == "__main__":
     parser.add_argument("--pair", action="store_true", help="Inspect paired PNG and metadata in both directions")
     parser.add_argument("--resolve", choices=["ours", "theirs", "stale", "reopen", "merge"],
                         help="Review, cancel, recheck and explicitly stage one matching text document")
+    parser.add_argument("--archive", action="store_true", help="After --resolve merge, inspect and damage the saved result")
     args = parser.parse_args()
+    if args.archive and args.resolve != "merge":
+        parser.error("--archive requires --resolve merge")
     if sum(map(bool, [args.pair, args.recovery, args.resolve])) > 1:
         parser.error("Each scenario needs a fresh output folder")
-    run(args.desktop, args.out, args.recovery, args.pair, args.resolve)
+    run(args.desktop, args.out, args.recovery, args.pair, args.resolve, args.archive)
