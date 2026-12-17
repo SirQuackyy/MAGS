@@ -231,6 +231,13 @@ impl Form {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn distance_readout(&self, p: Option<&Preview>) -> Option<(bool, Option<String>)> {
+        let timing = self.timing.as_ref()?;
+        let label = p.filter(|_| timing.by_distance).map(|p| timing.summary(p));
+        Some((timing.by_distance, label))
+    }
+
     pub(super) fn retiming(&self) -> bool {
         self.timing.is_some()
     }
@@ -350,9 +357,11 @@ impl Transport {
         };
         #[cfg(debug_assertions)]
         let slot = if entry == Entry::Retime
-            && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("retime")
-        {
-            // Only this disconnected mode mounts the Retime target here.
+            && matches!(
+                std::env::var("MAGS_CAMERA_EXACT").as_deref(),
+                Ok("retime" | "distance")
+            ) {
+            // Only the disconnected timing replays mount the Retime target here.
             Some(4)
         } else {
             slot

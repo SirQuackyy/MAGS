@@ -72,7 +72,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     }
     let duplicate = std::env::var_os("MAGS_CAMERA_DUPLICATE");
     if std::env::var_os("MAGS_CAMERA_EXACT").is_some() || duplicate.is_some() {
-        if matches!(std::env::var("MAGS_CAMERA_EXACT").as_deref(), Ok("path" | "retime")) {
+        if matches!(std::env::var("MAGS_CAMERA_EXACT").as_deref(), Ok("path" | "retime" | "distance")) {
             if camera_mode && ["MAGS_CAMERA_CURVES", "MAGS_CAMERA_DUPLICATE",
                 "MAGS_CAMERA_FRAME_CHECK", "MAGS_CAMERA_KEY_FILTER", "MAGS_CAMERA_GRAPH"]
                 .iter().all(|key| std::env::var_os(key).is_none())

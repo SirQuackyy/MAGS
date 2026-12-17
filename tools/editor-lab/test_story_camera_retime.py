@@ -12,11 +12,12 @@ import story_camera_path as path
 import story_camera_retime as timing
 
 
-def trace():
+def trace(*, distance=False):
     events = []
-    for name in timing.STEPS:
-        row = timing.expected(name, name in ("close", "discard"))
-        row["path"]["hit"] = [117., 54.] if name in timing.HITS else None
+    hits = timing.DISTANCE_HITS if distance else timing.HITS
+    for name in timing.DISTANCE_STEPS if distance else timing.STEPS:
+        row = timing.expected(name, name in ("close", "discard"), distance=distance)
+        row["path"]["hit"] = [117., 54.] if name in hits else None
         events.append(row)
     return events
 
@@ -81,14 +82,75 @@ class RetimeTests(unittest.TestCase):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 exact.run(SimpleNamespace(retime=True, **{flag: True}))
 
+    def test_by_distance_requires_its_own_mode(self):
+        for flag in ("duplicate", "whole_path", "retime"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                exact.run(SimpleNamespace(by_distance=True, **{flag: True}))
+        with self.assertRaises(ValueError):
+            timing.verify_distance(trace())
+        with self.assertRaises(ValueError):
+            timing.verify(trace(distance=True))
+
+    def test_by_distance_measurements_hold_both_endpoints_and_use_projected_not_authored_time(self):
+        rows = trace(distance=True)
+        timing.verify_distance(rows)
+        data = {r["before"]: r for r in rows}
+        self.assertEqual(len(rows), 33)
+        self.assertEqual([k["t"] for k in data["revert"]["path"]["projected"]], [0., 0.8, 2.4])
+        self.assertEqual(data["mark"]["keys"], data["balance"]["keys"])
+        self.assertFalse(data["mark"]["applyEnabled"])
+        view = data["preview"]
+        self.assertEqual(view["timing"]["cursor"], 0.7003333333333333)
+        self.assertEqual([k["t"] for k in view["path"]["projected"]], [0., 0.3, 0.7, 1.501, 2.4])
+        self.assertEqual(view["distance"]["speed"], "Projected 12.974–12.990 local u/s  ·  Draft only")
+        self.assertEqual(view["path"]["keys"], data["undo"]["keys"])
+        self.assertEqual(view["path"]["projected"], data["undo"]["planKeys"])
+        self.assertEqual(view["keys"], data["redo"]["keys"])
+        self.assertFalse(data["alter"]["applyEnabled"])
+        self.assertEqual(data["edit-race"]["keys"], data["undo"]["keys"])
+        self.assertEqual(data["finish"]["planKeys"], data["open"]["planKeys"])
+
+    def test_by_distance_refuses_inaccurate_speed_toggle_clock_and_cancel_or_wrong_focus(self):
+        for step, field, bad in [
+            ("balance", ("path", "hit"), None),
+            ("revert", ("distance", "active"), False),
+            ("invalid", ("distance", "active"), True),
+            ("compose-click", ("marked",), False),
+            ("pace", ("focus",), 0),
+            ("block", ("applyEnabled",), True),
+            ("preview", ("distance", "speed"), "Projected 12.980 local u/s  ·  Draft only"),
+            ("preview", ("path", "keys", 1, "t"), 0.7),
+            ("apply", ("path", "projected", 2, "t"), 0.7003333333333333),
+            ("undo", ("keys", 2, "offset", 0), 9.0),
+            ("redo", ("undo",), 1),
+            ("alter", ("applyEnabled",), True),
+            ("cancel", ("distance", "active"), False),
+            ("edit-race", ("keys", 1, "t"), 0.7),
+            ("race", ("distance", "speed"), None),
+            ("close", ("stale",), False),
+        ]:
+            with self.subTest(step=step, field=field), self.assertRaises(ValueError):
+                rows = trace(distance=True)
+                changed = rows[timing.DISTANCE_STEPS.index(step)]
+                for key in field[:-1]:
+                    changed = changed[key]
+                changed[field[-1]] = bad
+                timing.verify_distance(rows)
+
     def test_simulated_disconnected_run_replaces_only_the_marker_text_and_never_saves(self):
+        self._simulate(distance=False)
+
+    def test_distance_replay_requires_own_marker_and_preserves_replaced_source(self):
+        self._simulate(distance=True)
+
+    def _simulate(self, distance):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp).resolve() / "run"
             source = Path(__file__).parent / "storyboard/pier-lights.toml"
-            args = SimpleNamespace(output=out, approach=source, beacon=source, retime=True)
+            args = SimpleNamespace(output=out, approach=source, beacon=source, retime=not distance, by_distance=distance)
             root = out / "Project"
             script = root / exact.SCRIPT
-            rows = iter(trace())
+            rows = iter(trace(distance=distance))
 
             def prepare(_):
                 script.parent.mkdir(parents=True)
@@ -99,7 +161,8 @@ class RetimeTests(unittest.TestCase):
             def start(argv, *, env, cwd, stdout, stderr):
                 self.assertEqual(argv, ["fixture"])
                 self.assertEqual(env, dict(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1",
-                                           MAGS_CAMERA_EXACT="retime", MAGS_CHECK_DRAW="1"))
+                                           MAGS_CAMERA_EXACT="distance" if distance else "retime", MAGS_CHECK_DRAW="1"))
+                self.assertEqual((root / ".mags-camera-distance").is_file(), distance)
                 self.assertTrue((root / ".mags-camera-path").is_file())
                 self.assertTrue((root / ".mags-camera-retime").is_file())
                 body = script.read_bytes()
@@ -125,7 +188,12 @@ class RetimeTests(unittest.TestCase):
                 exact.run(args)
             report = json.loads((out / "result.json").read_text())
             self.assertEqual((report["observations"], report["retimedKeys"], report["observedSaves"]),
-                             (27, 3, 0))
+                             (33 if distance else 27, 3, 0))
+            if distance:
+                self.assertTrue(report["byDistance"])
+                self.assertEqual(report["projectedKeys"], 5)
+                self.assertIn("12.974–12.990", report["projectedSpeed"])
+                self.assertNotIn("keyRate", report)
             self.assertTrue(report["rejectedCollision"])
             self.assertTrue(report["externalEditPreserved"] and report["rejectedUnchangedApply"])
 

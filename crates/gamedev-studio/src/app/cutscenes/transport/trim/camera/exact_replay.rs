@@ -28,9 +28,11 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
     whole_path: bool,
 ) {
     use Event::*;
-    let retime = whole_path && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("retime");
+    let mode = std::env::var("MAGS_CAMERA_EXACT").ok();
+    let distance = whole_path && mode.as_deref() == Some("distance");
+    let retime = distance || (whole_path && mode.as_deref() == Some("retime"));
     let steps = if retime {
-        vec![
+        let mut steps = vec![
             ("open", Click(8)),
             ("next", Click(23)),
             ("retime", Click(4)),
@@ -43,7 +45,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             ("focus-end", Key("tab")),
             ("narrow", Type(1, "0.301")),
             ("block", Click(1)),
-            ("end", Type(1, "1.5")),
+            ("end", Type(1, if distance { "1.501" } else { "1.5" })),
             ("preview", Observe),
             ("apply", Click(1)),
             ("undo", Key("ctrl-z")),
@@ -58,7 +60,23 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             ("close", Click(2)),
             ("discard", Key("escape")),
             ("finish", Observe),
-        ]
+        ];
+        if distance {
+            // Names are unique. Insert before the same action in the ordinary
+            // replay, exercising both scopes without changing its receipts.
+            for (before, action) in [
+                ("mark", "balance"),
+                ("mark", "revert"),
+                ("invalid", "compose-click"),
+                ("narrow", "pace"),
+                ("alter", "balance-again"),
+                ("change", "pace-race"),
+            ] {
+                let i = steps.iter().position(|(step, _)| *step == before).unwrap();
+                steps.insert(i, (action, Click(6)));
+            }
+        }
+        steps
     } else if whole_path {
         vec![
             ("open", Click(8)),
@@ -178,6 +196,11 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             if !root.join(".mags-camera-exact").is_file() || !root.join(".mags-camera-test").is_file()
                 || rel != "Design/cutscenes/pier-lights.toml" || t.shot()!=0 || plan.shots.first()?.id!="approach" {return None}
             if duplicate || whole_path {
+                if distance {
+                    s.story_lab_window(".mags-camera-distance")?;
+                    let marker=root.join(".mags-camera-distance").symlink_metadata().ok()?;
+                    if !marker.is_file() || marker.len()!=0 {return None}
+                }
                 if retime {
                     s.story_lab_window(".mags-camera-retime")?;
                     let marker=root.join(".mags-camera-retime").symlink_metadata().ok()?;
@@ -251,6 +274,13 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             }
             if retime {
                 let preview = form.filter(|_| can_apply == Some(true)).and_then(|f| f.preview(c?,cx).ok());
+                if distance {
+                    let pace = form.and_then(|f| f.distance_readout(preview.as_ref()));
+                    state["distance"] = serde_json::json!({
+                        "active":pace.as_ref().map(|p| p.0),
+                        "speed":pace.and_then(|p| p.1),
+                    });
+                }
                 state["timing"] = serde_json::json!({
                     "open":form.is_some_and(|f| f.retiming()),
                     "selected":preview.as_ref().map(|p|p.frame.selected),
@@ -285,7 +315,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 abort(step, "camera lab window lost activation");
                 return false;
             }
-            if receipt["marked"] != matches!(step, "ime-enter" | "invalid") {
+            if receipt["marked"] != matches!(step, "ime-enter" | "compose-click" | "invalid") {
                 abort(step, "unexpected IME composition state");
                 return false;
             }
