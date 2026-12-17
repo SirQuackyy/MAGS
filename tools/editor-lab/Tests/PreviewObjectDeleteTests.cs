@@ -254,6 +254,80 @@ public class PreviewObjectDeleteTests
         if (dirty) Assert.IsTrue(scene.isDirty);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeHierarchyEyeAndPickingLockProtectTheExactSelectedLeaf(bool picking)
+    {
+        var visibility=SceneVisibilityManager.instance;
+        var leaf=lamp;
+        var selected=Selection.objects;
+        bool Hidden(GameObject go) => visibility.IsHidden(go);
+        bool Locked(GameObject go) => visibility.IsPickingDisabled(go);
+        var hidden=Hidden(leaf);
+        var locked=Locked(leaf);
+        var twinHidden=Hidden(twin);
+        var twinLocked=Locked(twin);
+        if (hidden || locked) Assert.Ignore("The scratch hierarchy already has inherited protection.");
+        void Protect(bool value)
+        {
+            if (picking)
+            {
+                if (value) visibility.DisablePicking(leaf,false);
+                else visibility.EnablePicking(leaf,false);
+            }
+            else
+            {
+                if (value) visibility.Hide(leaf,false);
+                else visibility.Show(leaf,false);
+            }
+            // A failure due to selection loss is not evidence of a visibility guard.
+            Selection.activeGameObject=leaf;
+            Assert.AreSame(leaf,Selection.activeGameObject);
+            Assert.AreEqual(1,Selection.objects.Length);
+            Assert.AreEqual(!picking && value,Hidden(leaf));
+            Assert.AreEqual(picking && value,Locked(leaf));
+            Assert.AreEqual(twinHidden,Hidden(twin));
+            Assert.AreEqual(twinLocked,Locked(twin));
+        }
+        try
+        {
+            Protect(true);
+            // Require a read-only refusal first. Never ask a bridge that
+            // accepts a protected selection to delete that selection here.
+            Reject(()=>Review());
+            Protect(false);
+            var token=Review();
+            Protect(true);
+            var group=Undo.GetCurrentGroup();
+            var dirty=scene.isDirty;
+            Reject(()=>Confirm(token));
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty,scene.isDirty);
+            Assert.IsTrue(leaf && twin);
+            Assert.AreSame(leaf,Selection.activeGameObject);
+            Protect(false);
+            Reject(()=>Confirm(token));
+            Assert.IsTrue(leaf && twin);
+        }
+        finally
+        {
+            // Restore only the synthetic leaf. Global ShowAll/EnableAll or
+            // an Undo here could change another object's visibility state.
+            if (leaf)
+            {
+                if (Hidden(leaf)!=hidden) visibility.Show(leaf,false);
+                if (Locked(leaf)!=locked) visibility.EnablePicking(leaf,false);
+            }
+            Selection.objects=selected;
+            Assert.IsTrue(leaf && twin);
+            Assert.AreEqual(hidden,Hidden(leaf));
+            Assert.AreEqual(locked,Locked(leaf));
+            Assert.AreEqual(twinHidden,Hidden(twin));
+            Assert.AreEqual(twinLocked,Locked(twin));
+            Assert.AreSame(leaf,Selection.activeGameObject);
+        }
+    }
+
     [Test]
     public void PrefabDescendantAndAnAddedLeafUnderTheInstanceAreProtected()
     {
