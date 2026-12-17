@@ -1,0 +1,168 @@
+"""Offline safety and evidence checks for the standalone PlayMode comparison."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from storyboard.playback import check as playback
+
+
+def observed(ticket, take):
+    trigger = take == "Triggered"
+    return dict(ticket=ticket, take=take, links=int(trigger), deliveries=1, frames=76,
+                deliveredFrame=32, transitionFrame=33 if trigger else -1, marker=.5,
+                deliveredTime=.503, maximumTime=1.24, lampHeight=1.5 if trigger else .25,
+                otherHeight=.25, dimmed=trigger, otherIdle=True)
+
+
+class Playback(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve() / "Lab"
+        self.evidence = self.root / playback.EVIDENCE
+        self.calls = []
+        self.heartbeat = self.root / "Library/AgentBridge/heartbeat.json"
+        self.heartbeat.parent.mkdir(parents=True)
+        self.heartbeat.write_text(json.dumps(dict(pid=51, isPlaying=False, projectPath=str(self.root))))
+        self.files = {
+            ".mags-disposable": b"", playback.STAMP: playback.PLAN_DIGEST.encode(),
+            "Assets/Editor/PierLab.cs": b"fixture",
+            playback.SCENE: b"scene", playback.SCENE + ".meta": b"scene metadata",
+            playback.TIMELINE: b"timeline", playback.TIMELINE + ".meta": b"timeline metadata",
+            "Design/cutscenes/MagsPierCues.toml": b"script",
+            "Assets/MagsPierCues/Bell.wav": b"bell", "Assets/MagsPierCues/Reply.wav": b"reply",
+            playback.BRIDGE: (playback.HERE.parents[3] / "crates/studio-templates/bundle"
+                              / playback.BRIDGE).read_bytes(),
+        }
+        for name, data in self.files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        silence = patch("builtins.print")
+        silence.start()
+        self.addCleanup(silence.stop)
+
+    def fake_call(self, root, name, args, timeout):
+        self.assertEqual(self.root, root)
+        self.calls.append(name)
+        if name == "ping":
+            return dict(pid=51, epoch="epoch", isPlaying=False, unityVersion="6000.5.10f1",
+                        projectPath=str(root), commands=["cutscene_build", "editor_objects", "run_tests"])
+        if name == "editor_objects":
+            self.assertEqual(args, dict(action="snapshot", editorEpoch="epoch"))
+            names = ["Player", "Pier Lantern", "Pier Lantern", "Cutscene_MagsPierCues"]
+            return dict(activeScene=playback.SCENE, dirty=False, rows=[dict(name=n) for n in names])
+        self.assertEqual(name, "run_tests")
+        self.assertEqual(args, dict(mode="PlayMode", assemblies=["Pier.Timeline.Playback.Tests"]))
+        ticket = (self.evidence / "issued").read_text()
+        for stamp in ["started", "ready", "cleaned"]:
+            (self.evidence / stamp).write_text(ticket)
+        for case in ["Triggered", "Control"]:
+            (self.evidence / (case + ".json")).write_text(json.dumps(observed(ticket, case)))
+        return dict(mode="PlayMode", passed=2, failed=0, skipped=0, inconclusive=0)
+
+    def test_fixture_sources_and_original_assets_survive_one_submission(self):
+        playback.prepare(self.root)
+        with patch.object(playback, "call", self.fake_call):
+            playback.run(self.root, 51)
+            with self.assertRaisesRegex(RuntimeError, "already issued"):
+                playback.run(self.root, 51)
+        self.assertEqual(self.calls, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
+        report = json.loads((self.evidence / "result.json").read_text())
+        self.assertTrue(report["scratchAssetsRemoved"])
+        self.assertEqual([case["dimmed"] for case in report["cases"]], [True, False])
+        for name, data in self.files.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_no_dispatch_after_terminal_uncertainty(self):
+        playback.prepare(self.root)
+
+        def lost(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                raise TimeoutError("lost acknowledgement")
+            return result
+
+        with patch.object(playback, "call", lost):
+            with self.assertRaises(TimeoutError):
+                playback.run(self.root, 51)
+            with self.assertRaisesRegex(RuntimeError, "already issued"):
+                playback.run(self.root, 51)
+        self.assertEqual(self.calls.count("run_tests"), 1)
+        self.assertFalse((self.evidence / "result.json").exists())
+
+    def test_wrong_editor_pid_or_modified_fixture_never_dispatches(self):
+        playback.prepare(self.root)
+        with patch.object(playback, "call", self.fake_call):
+            with self.assertRaisesRegex(RuntimeError, "Wrong Editor"):
+                playback.run(self.root, 52)
+            (self.root / playback.SCENE).write_bytes(b"drift")
+            with self.assertRaisesRegex(RuntimeError, "Original scene"):
+                playback.run(self.root, 51)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.evidence / "issued").exists())
+
+    def test_no_installation_in_open_linked_or_reused_lab(self):
+        lock = self.root / "Temp/UnityLockfile"
+        lock.parent.mkdir()
+        lock.touch()
+        with self.assertRaisesRegex(RuntimeError, "Close the lab"):
+            playback.prepare(self.root)
+        lock.unlink()
+        destination = self.root / playback.DEST
+        destination.symlink_to(self.root.parent, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "Linked"):
+            playback.prepare(self.root)
+        destination.unlink()
+        playback.prepare(self.root)
+        with self.assertRaisesRegex(RuntimeError, "fresh clone"):
+            playback.prepare(self.root)
+
+    def test_real_delivery_count_time_link_and_state_are_all_required(self):
+        for take in ("Triggered", "Control"):
+            playback.verify_case(observed("id", take), "id", take)
+            changes = [
+                ("ticket", "another"), ("links", int(take == "Control")), ("deliveries", 2),
+                ("deliveries", 0), ("frames", True), ("marker", .6), ("maximumTime", .499),
+                ("deliveredTime", .3), ("deliveredTime", float("nan")), ("otherIdle", False),
+                ("otherHeight", 1.5), ("dimmed", take == "Control"), ("lampHeight", .75),
+                ("transitionFrame", 1),
+            ]
+            for key, bad in changes:
+                row = observed("id", take)
+                row[key] = bad
+                with self.subTest(take=take, key=key), self.assertRaises(RuntimeError):
+                    playback.verify_case(row, "id", take)
+
+    def test_missing_control_and_leftovers_cannot_be_verified(self):
+        playback.prepare(self.root)
+
+        def leftover(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                ticket = (self.evidence / "issued").read_text()
+                (root / ("Assets/MagsPlayback_" + ticket)).mkdir()
+            return result
+
+        with patch.object(playback, "call", leftover), self.assertRaisesRegex(RuntimeError, "Scratch assets"):
+            playback.run(self.root, 51)
+        self.assertFalse((self.evidence / "result.json").exists())
+
+    def test_missing_case_fails_even_when_runner_count_passes(self):
+        playback.prepare(self.root)
+
+        def missing(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                (self.evidence / "Control.json").unlink()
+            return result
+
+        with patch.object(playback, "call", missing), self.assertRaises(FileNotFoundError):
+            playback.run(self.root, 51)
+        self.assertFalse((self.evidence / "result.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
