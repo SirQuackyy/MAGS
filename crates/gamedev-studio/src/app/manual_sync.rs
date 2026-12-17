@@ -6,8 +6,14 @@ pub(super) mod check;
 #[cfg(debug_assertions)]
 #[path = "manual_sync/inspect_check.rs"]
 mod inspect_check;
+#[cfg(debug_assertions)]
+#[path = "manual_sync/impact_check.rs"]
+mod impact_check;
 #[path = "manual_sync/checkpoint.rs"]
 mod checkpoint;
+#[path = "manual_sync/impact.rs"]
+pub(super) mod impact;
+use studio_core::gitops::inspection::{SyncBlock, SyncImpact};
 #[path = "manual_sync/receipt.rs"]
 mod receipt;
 #[path = "manual_sync/inspector.rs"]
@@ -28,6 +34,7 @@ pub(super) struct Ledger {
     receipt: Option<receipt::Receipt>,
     detail_open: bool,
     scenes: Option<SceneCheck>,
+    local_issue: Option<SyncBlock>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -59,6 +66,7 @@ pub(super) struct Scope {
     route: String,
     head: String,
     flags: [bool; 4],
+    pub(super) review: Option<Arc<SyncImpact>>,
 }
 
 impl Scope {
@@ -67,6 +75,7 @@ impl Scope {
             version: view.manual.version.clone(),
             route: view.route.clone(),
             head: view.head.clone(),
+            review: None,
             flags: [
                 view.connected,
                 view.watch_open,
@@ -99,6 +108,7 @@ pub(super) struct Attempt {
     incomplete: bool,
     checkpoint: Option<checkpoint::Checkpoint>,
     scenes: Option<SceneCheck>,
+    local_issue: Option<SyncBlock>,
 }
 
 impl Attempt {
@@ -222,6 +232,7 @@ impl Attempt {
         });
         view.manual.last = Some((result, Instant::now()));
         view.manual.scenes = self.scenes;
+        view.manual.local_issue = self.local_issue;
         let description = view.manual.description(result);
         // Preserve any more specific typed reason from this adapter.
         if result == Outcome::Confirmed
@@ -257,6 +268,7 @@ impl Connection {
         self.manual.receipt = None;
         self.manual.reported_head = None;
         self.manual.scenes = None;
+        self.manual.local_issue = None;
         self.manual.running = Some(ticket.clone());
         Some(Attempt {
             ticket,
@@ -268,6 +280,7 @@ impl Connection {
             incomplete: false,
             checkpoint: None,
             scenes: None,
+            local_issue: None,
         })
     }
 }
@@ -311,9 +324,11 @@ impl Ledger {
         self.receipt = None;
         self.reported_head = None;
         self.scenes = None;
+        self.local_issue = None;
     }
 
     fn description(&self, result: Outcome) -> &'static str {
+        if let Some(issue) = self.local_issue { return impact::explanation(issue); }
         match self.scenes {
             Some(Err(issue)) => issue.message(),
             _ => result.description(),

@@ -27,7 +27,7 @@ pub(super) struct Paint {
     card: Rc<RefCell<Option<(Stamp, serde_json::Value)>>>,
 }
 
-fn visible(b: Bounds<Pixels>, window: &gpui::Window) -> bool {
+pub(super) fn visible(b: Bounds<Pixels>, window: &gpui::Window) -> bool {
     let mask = window.content_mask().bounds;
     let size = window.viewport_size();
     b.size.width > gpui::px(16.)

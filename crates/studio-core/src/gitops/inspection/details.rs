@@ -119,7 +119,7 @@ fn describe(flags: Status, index: bool) -> &'static str {
         .map_or("—", |(_, text)| text)
 }
 
-pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
+pub(super) fn status_rows(repo: &Repository) -> Option<git2::Statuses<'_>> {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .include_unreadable(true)
@@ -128,7 +128,14 @@ pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
         .exclude_submodules(true)
         .update_index(false)
         .no_refresh(true);
-    let rows = repo.statuses(Some(&mut opts)).ok()?;
+    repo.statuses(Some(&mut opts)).ok()
+}
+
+pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
+    Some(change_labels(&status_rows(repo)?))
+}
+
+pub(super) fn change_labels(rows: &git2::Statuses<'_>) -> (usize, Vec<Change>) {
     let shown = rows
         .iter()
         .take(ROW_LIMIT)
@@ -141,7 +148,7 @@ pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
             }
         })
         .collect();
-    Some((rows.len(), shown))
+    (rows.len(), shown)
 }
 
 fn stage(entry: IndexEntry) -> Stage {

@@ -169,3 +169,110 @@ fn late_pointer_is_outside_the_first_scan_and_must_remain_unknown() {
     );
     assert!(status.details.unwrap().pointers.is_empty());
 }
+
+#[test]
+fn sync_once_binds_the_same_folder_branch_head_and_index_before_an_adapter() {
+    use super::sync_once::{SyncBlock::*, SyncImpact};
+    for case in [
+        "branch",
+        "head",
+        "index",
+        "switch-detached",
+        "lock",
+        "content-status",
+        "binding",
+    ] {
+        let (tmp, head, other) = fixture();
+        let root = tmp.path();
+        let repo = Repository::open(root).unwrap();
+        let index_before = fs::read(root.join(".git/index")).unwrap();
+        let review = SyncImpact::inspect(root).unwrap();
+        assert_eq!(review.branch(), Some("pier"));
+        assert_eq!(review.head(), Some(head.to_string()));
+        assert_eq!(review.changes().unwrap().0, 0);
+        assert!(!review.has_binding());
+        assert_eq!(review.recheck(root), Ok(()));
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index_before);
+        match case {
+            "branch" => {
+                repo.reference("refs/heads/equal", head, false, "fixture")
+                    .unwrap();
+                repo.set_head("refs/heads/equal").unwrap();
+            }
+            "head" => {
+                repo.reference("refs/heads/pier", other, true, "fixture")
+                    .unwrap();
+            }
+            "index" => {
+                let temp = root.join(".git/replace");
+                fs::write(&temp, index_before).unwrap();
+                fs::rename(temp, root.join(".git/index")).unwrap();
+            }
+            "switch-detached" => repo.set_head_detached(head).unwrap(),
+            "lock" => fs::write(root.join(".git/index.lock"), "keep").unwrap(),
+            "content-status" => fs::write(root.join("Lantern.txt"), "post review edit").unwrap(),
+            "binding" => fs::write(root.join(".mags-workspace.json"), "private").unwrap(),
+            _ => unreachable!(),
+        }
+        let expected = if case == "lock" { Busy } else { Changed };
+        assert_eq!(review.recheck(root), Err(expected), "{case}");
+        if case == "lock" {
+            assert_eq!(fs::read(root.join(".git/index.lock")).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn sync_once_checks_rows_after_the_visible_limit_and_never_stages() {
+    use super::sync_once::{SyncBlock::*, SyncImpact};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    for n in 0..105 {
+        fs::write(root.join(format!("light{n:03}")), "x").unwrap();
+    }
+    let plan = SyncImpact::inspect(root).unwrap();
+    let (count, rows) = plan.changes().unwrap();
+    assert_eq!((count, rows.len()), (105, 100));
+    assert!(rows.iter().all(|r| r.working == "Untracked"));
+    fs::rename(root.join("light104"), root.join("light105")).unwrap();
+    let later = SyncImpact::inspect(root).unwrap();
+    assert_eq!(later.changes(), plan.changes());
+    assert_eq!(plan.recheck(root), Err(Changed));
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn sync_once_preserves_non_git_folders_and_rejects_replaced_or_damaged_bindings() {
+    use super::sync_once::{SyncBlock::*, SyncImpact};
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Lab");
+    fs::create_dir(&root).unwrap();
+    let binding = root.join(".mags-workspace.json");
+    fs::write(&binding, b"first").unwrap();
+    let plan = SyncImpact::inspect(&root).unwrap();
+    assert!(plan.has_binding() && plan.changes().is_none());
+    assert_eq!(plan.recheck(&root), Ok(()));
+    fs::write(&binding, b"other").unwrap();
+    assert_eq!(plan.recheck(&root), Err(Changed));
+    fs::write(&binding, vec![0; 65537]).unwrap();
+    assert!(matches!(SyncImpact::inspect(&root), Err(Binding)));
+    fs::rename(&root, parent.path().join("Previous")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(&binding, b"first").unwrap();
+    assert_eq!(plan.recheck(&root), Err(Changed));
+    fs::write(root.join(".git"), "invalid mark").unwrap();
+    assert!(matches!(SyncImpact::inspect(&root), Err(Unknown)));
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_once_refuses_linked_binding_without_changing_its_target() {
+    use super::sync_once::{SyncBlock::*, SyncImpact};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    let target = root.join("Lantern.txt");
+    std::os::unix::fs::symlink(&target, root.join(".mags-workspace.json")).unwrap();
+    assert!(matches!(SyncImpact::inspect(root), Err(Binding)));
+    assert_eq!(fs::read(target).unwrap(), b"initial");
+}

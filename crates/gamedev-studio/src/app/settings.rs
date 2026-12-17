@@ -192,6 +192,7 @@ pub struct SettingsForm {
     cloud_confirmation: Option<(std::path::PathBuf,String,String)>,
     cloud_action: Entity<TextInput>,
     cloud_request: Entity<TextInput>,
+    sync_review: Option<manual_sync::impact::Review>,
     job_review: Option<std::sync::Arc<job_review::Review>>,
     job_notice: Option<&'static str>,
     connections: Connections,
@@ -222,8 +223,12 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
-        cx.observe_self(|app, _| app.retire_job_review()).detach();
+        cx.observe_self(|app, _| {
+            app.retire_job_review();
+            app.retire_sync_review();
+        }).detach();
         Self {
+            sync_review: None,
             job_review: None,
             job_notice: None,
             synced: crate::backend::preferences::values(cfg),
@@ -406,6 +411,8 @@ impl StudioApp {
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
         let sync_scene = if action=="sync" { self.manual_sync_scene(&root) } else { None };
         let scene_gate = if action=="sync" { self.manual_sync_gate() } else { None };
+        let impact = sync_scope.and_then(|v| v.review.clone());
+        if action=="sync" && self.editor_visible() && impact.is_none() { return; }
         let mut once = None;
         let mut report = {
             let mut map = state.lock().unwrap();
@@ -473,6 +480,11 @@ impl StudioApp {
                             && request.current(v, &report, &studio, b.studio().as_ref()) && request.ready(v));
                         anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
                         if !request.check_scenes(gate, &root).await { return Ok(()); }
+                    }
+                    if let Some(plan)=impact {
+                        // Recheck local refs and the binding outside every UI
+                        // lock. A slow check may also expire the Unity guard.
+                        if !request.recheck_files(plan,&root).await {return Ok(());}
                     }
                     // Serialize the final check with both project activation and
                     // binding changes. No lock crosses an await or child wait.
@@ -884,6 +896,8 @@ impl StudioApp {
         let view = self.settings.connections.lock().unwrap().get(&root).filter(|v|v.reports_for(&studio)).cloned().unwrap_or_default();
         let live = view.queue_live(&studio);
         let sync_scope_at_render=manual_sync::Scope::new(&view);
+        let rendered_tab=self.tab;
+        let review_mode=self.editor_visible();
         let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
             let path = root.clone();
             let action_owner=studio.clone();
@@ -894,6 +908,10 @@ impl StudioApp {
                 if let Some(scope)=&sync_scope {
                     // A stale attached button must never take the offline route.
                     if shown_gate != this.manual_sync_gate() { cx.notify(); return; }
+                    if review_mode {
+                        this.review_sync(&action_owner,rendered_tab,scope,cx);
+                        return;
+                    }
                     this.start_checked_session(&path,"sync",None,false,None,None,Some(scope));
                     cx.notify();
                     return;
@@ -1010,9 +1028,12 @@ impl StudioApp {
                 .child(action("sync-local","Pair local first","pair-local",cx))
                 .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
                 .child(action("sync-start","Reconnect","watch",cx))
-                .child(view.manual.control(view.checkpoint.rejected.is_some() || sync_scene.is_some_and(|(_,block)|block),
-                    ||action("sync-once","Sync once","sync",cx)))
+                .when(!review_mode || self.settings.sync_review.is_none(), |d|d.child(view.manual.control(
+                    view.checkpoint.rejected.is_some() || sync_scene.is_some_and(|(_,block)|block)
+                        || (review_mode && view.pending_pair.is_some()),
+                    ||action("sync-once",if review_mode {"Review sync once…"} else {"Sync once"},"sync",cx))))
                 .child(action("sync-stop","Disconnect","stop",cx)))
+            .children(self.sync_impact_panel(cx))
             .children(self.manual_receipt(&studio, &view, in_workspace, cx))
             .when_some(sync_scene, |p,(message,block)|p.child(div().text_xs().text_color(rgb(if block {WARN} else {MUTED})).child(message)))
             .when_some(view.pending_pair.clone(), |panel, (verb, name)| {

@@ -8,6 +8,7 @@ import subprocess
 import uuid
 
 from review_inputs import need
+from sync_impact import ScopeMove
 
 PREVIEWS = {1: "repository", 2: "devices", 5: "jobs", 7: "projects"}
 KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-alt-right "
@@ -57,9 +58,9 @@ class CheckpointPeer:
                  "Local response changed")
 
 
-def run(binary, out, capture=None, sync=False, contradictions=False, details=False):
-    need(not (details and contradictions), "Choose a single offline sync peer")
-    sync = sync or contradictions or details
+def run(binary, out, capture=None, sync=False, contradictions=False, details=False, impact=False):
+    need(sum((details, contradictions, impact)) <= 1, "Choose a single offline sync peer")
+    sync = sync or contradictions or details or impact
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
@@ -97,6 +98,10 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
     (root / "Assets/Storyboard.txt").write_text("staged separately\n")
     git("add", "Assets/Storyboard.txt")
 
+    move = ScopeMove(root, git, env["MAGS_WORKSPACE_SYNC"]) if impact else None
+    if impact:
+        env["MAGS_SYNC_IMPACT"] = "1"
+
     def state():
         return (git("rev-parse", "HEAD"), git("ls-files", "-s"), git("diff", "--binary"),
                 git("remote"), (root/".git/index").read_bytes() if sync else None, [(p.name, p.read_bytes()) for p in sorted((root / "Assets").iterdir())])
@@ -121,6 +126,13 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
                         need(sync, "Unexpected sync fixture in ordinary Workspace")
                         record = json.loads(line.split(" ", 1)[1])
                         manual.append((len(rows), record))
+                        if move:
+                            def capture_preview():
+                                path = out / "sync-preview.png"
+                                subprocess.run([capture, str(app.pid), path], timeout=3, check=True)
+                                need(path.is_file() and not path.is_symlink() and path.stat().st_size > 24
+                                     and path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing sync impact preview")
+                            move.observe(len(rows), record, capture_preview if capture else None)
                         if peer:
                             peer.reply(len(rows), record)
                         continue
@@ -168,6 +180,9 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
                 json.dump(peer.requests, output, indent=2)
             verify_contradictions(manual)
             print("PASS offline Sync once. Two requests, two ignored repeats, two visible warnings, watch retained")
+        elif move:
+            move.verify()
+            print("PASS local review, cancel, stale same-commit branch refusal and return. No adapter started")
         elif details:
             verify_details(manual)
             print("PASS offline Sync once. One manual acknowledgement, independent watch, inspected twice, no repeat")
@@ -292,5 +307,7 @@ if __name__ == "__main__":
                         help="Use a disposable local peer to test warnings for conflicting route and checkpoint reports")
     parser.add_argument("--sync-details", action="store_true",
                         help="Inspect one simulated confirmation while the independent watch advances")
+    parser.add_argument("--sync-impact", action="store_true",
+                        help="Review local edits, cancel, and refuse a same-commit branch change before sync")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details)
+    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details, args.sync_impact)

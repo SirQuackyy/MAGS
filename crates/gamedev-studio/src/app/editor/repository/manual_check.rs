@@ -43,7 +43,8 @@ pub(super) async fn run(
 ) -> Result<()> {
     let peer = std::env::var("MAGS_SYNC_PEER").as_deref() == Ok("1");
     let details = std::env::var("MAGS_SYNC_DETAILS").as_deref() == Ok("1");
-    ensure!(!(peer && details), "Ambiguous manual sync fixture");
+    let impact = std::env::var("MAGS_SYNC_IMPACT").as_deref() == Ok("1");
+    ensure!((peer as u8) + (details as u8) + (impact as u8) <= 1, "Ambiguous manual sync fixture");
     if (peer || details) && !returning {
         ensure!(
             this.update(cx, |app, _| app.lab_sync_seed_watch())?,
@@ -58,6 +59,8 @@ pub(super) async fn run(
     })?;
     let steps: &[&str] = if returning {
         &["return"]
+    } else if impact {
+        &["review", "cancel", "review", "move", "confirm", "blocked", "restored"]
     } else if details {
         &["click", "repeat", "checkpoint", "inspect", "advance", "hide", "inspect-again", "show"]
     } else if peer {
@@ -118,6 +121,17 @@ pub(super) async fn run(
                     {
                         return Ok(None);
                     }
+                    // The helper owns both same-commit branch changes. Do not
+                    // press Confirm until the real secondary ref is active.
+                    if impact && matches!(step,"confirm"|"restored") {
+                        let wanted = if step=="confirm" {b"ref: refs/heads/art/other\n".as_slice()}
+                            else {b"ref: refs/heads/art/harbour\n".as_slice()};
+                        if !app.manual_fixture_git().is_some_and(|git| {
+                            let file=git.join("HEAD");
+                            file.symlink_metadata().is_ok_and(|m| m.is_file() && m.len()==wanted.len() as u64)
+                                && std::fs::read(file).is_ok_and(|v|v==wanted)
+                        }) { return Ok(None); }
+                    }
                     Ok(app.lab_sync_observation())
                 })??;
                 let Some((bounds, state)) = sample else {
@@ -137,12 +151,12 @@ pub(super) async fn run(
                     json!({"step":step,"observed":state,
                     "mainFocus":true,"online":false,"source":"simulation"})
                 );
-                if peer {
+                if peer || impact {
                     use std::io::Write;
                     std::io::stdout().flush()?;
                 }
                 match step {
-                    "click" | "repeat" | "inspect" | "hide" | "inspect-again" => {
+                    "click" | "repeat" | "inspect" | "hide" | "inspect-again" | "review" | "cancel" | "confirm" => {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
@@ -172,7 +186,7 @@ pub(super) async fn run(
                             cx,
                         );
                     }
-                    "show" | "return" => {}
+                    "show" | "return" | "move" | "blocked" | "restored" => {}
                     "advance" => ensure!(
                         this.update(cx, |app, cx| app.lab_sync_advance_watch(cx))?,
                         "Watch moved before inspection"
@@ -182,7 +196,7 @@ pub(super) async fn run(
                         "Missing manual attempt at {step}"
                     ),
                 }
-                if peer || details {
+                if peer || details || impact {
                     // A disabled control need not invalidate itself. Require
                     // a newly visible paint before reading the peer reply.
                     this.update(cx, |_, cx| cx.notify())?;

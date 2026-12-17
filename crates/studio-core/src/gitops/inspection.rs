@@ -8,6 +8,7 @@ pub use compare::recovery;
 pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};
 mod details;
 mod snapshot;
+pub use snapshot::sync_once::{SyncBlock, SyncImpact};
 pub use snapshot::{inspect_workspace_checked, WorkspaceIssue};
 mod transfer;
 mod origin;

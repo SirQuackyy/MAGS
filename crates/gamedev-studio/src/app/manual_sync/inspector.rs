@@ -116,7 +116,9 @@ pub(super) fn receipt_panel(
                 .text_color(rgb(TEXT))
                 .child(summary.observation.clone()),
         );
-    if let Some(Err(issue)) = view.manual.scenes {
+    if let Some(issue) = view.manual.local_issue {
+        panel = panel.child(div().text_color(rgb(WARN)).child(impact::explanation(issue)));
+    } else if let Some(Err(issue)) = view.manual.scenes {
         panel = panel.child(div().text_color(rgb(WARN)).child(issue.message()));
     } else if summary.caution {
         panel = panel.child(div().text_color(rgb(WARN)).child(summary.next));
