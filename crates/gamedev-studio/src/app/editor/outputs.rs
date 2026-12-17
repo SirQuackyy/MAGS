@@ -2191,11 +2191,15 @@ impl StudioApp {
                 .overflow_y_scroll()
                 .p_2()
                 .bg(rgb(LINE))
-                .child(report.view(|app, request, cx| {
+                .child(report.view(&self.nav.workflow_controls, |app, request, cx| {
                     let root = app.output_root();
                     if app.tab != Tab::Review || !app.editor_visible() || !app.editor_unobstructed() {
                         return;
                     }
+                    if app.editor.lab.is_none() && !app.backend.studio().is_some_and(|studio| {
+                        app.workspace_ui.owns_draft(&studio)
+                            && app.backend.engines.active().is_some_and(|active| Arc::ptr_eq(&studio, &active))
+                    }) { return; }
                     let panel = &mut app.editor.outputs;
                     if root.is_none() || panel.root != root || panel.scan || panel.loading
                         || panel.confirm || panel.pending.is_some() || panel.chosen.is_none() {

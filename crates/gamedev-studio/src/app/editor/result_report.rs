@@ -288,6 +288,21 @@ pub(in crate::app) struct Request {
     action: Action,
 }
 
+// A document can stay cached while another panel is open. Retire only the
+// painted click when the page changes, leaving the user's place intact.
+struct Painted {
+    page: Weak<()>,
+    request: Request,
+}
+
+impl Painted {
+    fn current(&self, page: &Arc<()>) -> Option<&Request> {
+        self.page
+            .ptr_eq(&Arc::downgrade(page))
+            .then_some(&self.request)
+    }
+}
+
 pub(in crate::app) struct Document {
     tree: Value,
     path: Vec<usize>,
@@ -385,6 +400,13 @@ impl Document {
         Request {
             stamp: Arc::downgrade(&self.stamp),
             action,
+        }
+    }
+
+    fn painted(&self, action: Action, page: &Arc<()>) -> Painted {
+        Painted {
+            page: Arc::downgrade(page),
+            request: self.request(action),
         }
     }
 

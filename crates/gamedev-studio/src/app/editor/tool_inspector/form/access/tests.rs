@@ -525,3 +525,19 @@ fn default_sweep_never_promotes_a_missing_role_or_offers_an_approval_without_a_p
         }
     }
 }
+
+#[test]
+fn access_click_cannot_follow_a_form_across_visits_or_reopened_roles() {
+    use std::sync::Arc;
+    let page = Arc::new(());
+    let dock = Arc::new(());
+    let disclosure = Arc::new(());
+    let old = AccessClick::new(&page, &dock, &disclosure);
+    assert!(old.matches(&page, &dock, &disclosure));
+    assert!(!old.matches(&Arc::new(()), &dock, &disclosure));
+    assert!(!old.matches(&page, &Arc::new(()), &disclosure));
+    drop(disclosure);
+    let reopened = Arc::new(());
+    assert!(!old.matches(&page, &dock, &reopened));
+    assert!(AccessClick::new(&page, &dock, &reopened).matches(&page, &dock, &reopened));
+}

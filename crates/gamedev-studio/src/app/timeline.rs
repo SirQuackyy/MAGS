@@ -7,7 +7,6 @@
 use super::StudioApp;
 use crate::widgets::{button, chip, fmt_tokens, primary, section, theme::*, ts_label, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studio_core::events::Level;
@@ -20,48 +19,40 @@ const BUCKETS: usize = 120;
 
 mod bookmark;
 mod saved_result;
+mod visibility;
 pub(super) use bookmark::Bookmark;
 use bookmark::ForkDrafts;
 
 pub struct TimelineUi {
-    pub open: bool,
+    view: visibility::Visibility,
     idea: String,
     thread: Option<String>,
     threads: Vec<ThreadInfo>,
     events: Arc<Vec<TimelineEvent>>,
     loaded: Option<Instant>,
     recorded_by: std::sync::Weak<studio_core::engine::Studio>,
-    hidden: HashSet<EventKind>,
-    /// Selected event id.
-    sel: Option<i64>,
     saved_result: Option<saved_result::Recorded>,
     fork_input: Entity<TextInput>,
     fork_turn: Option<String>,
     drafts: ForkDrafts,
-    controls: Arc<()>,
     requested_task: Option<(String, String)>,
     task_anchor: Option<gpui::ScrollAnchor>,
 }
 
 impl TimelineUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
-        let mut hidden = HashSet::new();
-        hidden.insert(EventKind::Usage);
         Self {
-            open: false,
+            view: Default::default(),
             idea: String::new(),
             thread: None,
             threads: vec![],
             events: Arc::new(vec![]),
             loaded: None,
             recorded_by: std::sync::Weak::new(),
-            hidden,
-            sel: None,
             saved_result: None,
             fork_input: cx.new(|cx| TextInput::new(cx, "What should the fork do differently from here?", true)),
             fork_turn: None,
             drafts: Default::default(),
-            controls: Arc::new(()),
             requested_task: None,
             task_anchor: None,
         }
@@ -69,7 +60,7 @@ impl TimelineUi {
 
     #[cfg(debug_assertions)]
     pub(super) fn at_workflow_task(&self, idea: &str, task: &str, thread: &str) -> bool {
-        self.open && self.idea == idea && self.thread.as_deref() == Some(thread)
+        self.view.open && self.idea == idea && self.thread.as_deref() == Some(thread)
             && self.requested_task.as_ref().is_some_and(|(t,id)| t==task && id==thread)
             && bookmark::task_thread(&self.threads, idea, task, thread, Some(thread)).is_some()
             && self.fork_turn.is_none()
@@ -80,26 +71,26 @@ impl TimelineUi {
             let text = self.fork_input.update(cx, |t, _| t.take());
             self.drafts.remember(&self.idea, thread, turn, text);
         }
-        self.controls = Arc::new(());
+        self.view.retire();
     }
 
     pub(super) fn park(&mut self, cx: &mut Context<StudioApp>) -> Bookmark {
         self.close_fork(cx);
         let old = std::mem::replace(self, Self::new(cx));
         Bookmark {
-            open: old.open,
+            open: old.view.open,
             idea: old.idea,
             thread: old.thread,
-            sel: old.sel,
+            sel: old.view.selected,
             drafts: old.drafts,
         }
     }
 
     pub(super) fn resume(&mut self, saved: Bookmark) {
-        self.open = saved.open;
+        self.view.disclose(saved.open);
         self.idea = saved.idea;
         self.thread = saved.thread;
-        self.sel = saved.sel;
+        self.view.select(saved.sel);
         self.drafts = saved.drafts;
         self.loaded = None;
     }
@@ -190,15 +181,35 @@ impl StudioApp {
         }
         let ui = &mut self.timeline_ui;
         ui.close_fork(cx);
-        ui.open = true;
+        ui.view.disclose(true);
         ui.idea = idea.to_owned();
-        ui.sel = None;
+        ui.view.select(None);
         ui.requested_task = Some((task.to_owned(), thread.to_owned()));
         ui.loaded = None;
         if let Some(anchor) = &ui.task_anchor {
             anchor.scroll_to(w, cx);
         }
         self.timeline_reload(idea, true, cx);
+    }
+
+    // Every interaction also needs the original active workspace, page and
+    // confirmation ticket. A project root can recur with a different Studio.
+    fn timeline_click<F>(
+        &self,
+        cx: &Context<Self>,
+        apply: F,
+    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<F>
+    where
+        F: Fn(&mut Self, Arc<studio_core::engine::Studio>, &mut Context<Self>) + 'static,
+    {
+        let ticket = self.timeline_ui.view.ticket();
+        let idea = self.model.selected_idea.clone();
+        self.workflow_click(cx, move |app, owner, cx| {
+            if app.tab == super::Tab::Blueprint && app.model.selected_idea == idea
+                && app.timeline_ui.view.current(&ticket) {
+                apply(app, owner, cx);
+            }
+        })
     }
 
     fn timeline_reload(&mut self, idea: &str, force: bool, cx: &mut Context<Self>) {
@@ -211,7 +222,7 @@ impl StudioApp {
             t.idea = idea.to_owned();
             t.requested_task = None;
             t.thread = None;
-            t.sel = None;
+            t.view.select(None);
             t.fork_turn = None;
         } else if !stale && !force {
             return;
@@ -226,10 +237,15 @@ impl StudioApp {
         };
         if next != t.thread {
             t.close_fork(cx);
-            t.sel = None;
+            t.view.select(None);
             t.thread = next;
         }
         let next = t.thread.as_deref().map(|th| s.timeline_events(th).unwrap_or_default()).unwrap_or_default();
+        if !same_owner || t.view.selected.is_some_and(|id| {
+            t.events.iter().find(|event| event.id == id) != next.iter().find(|event| event.id == id)
+        }) {
+            t.view.retire();
+        }
         if let Some(report) = &t.saved_result {
             if !same_owner || !report.retained(&t.events, &next) {
                 t.saved_result = None;
@@ -242,7 +258,10 @@ impl StudioApp {
 
     /// The TIMELINE section of a feature / Quick Edit card.
     pub(super) fn timeline_section(&mut self, idea: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let open = self.timeline_ui.open && self.timeline_ui.idea == idea;
+        let open = self.timeline_ui.view.open && self.timeline_ui.idea == idea;
+        if open {
+            self.timeline_reload(idea, false, cx);
+        }
         let anchor = gpui::ScrollAnchor::for_handle(self.nav.sections.scroll.clone());
         self.timeline_ui.task_anchor = Some(anchor.clone());
         let head = div().id("workflow-timeline-anchor").anchor_scroll(Some(anchor))
@@ -252,9 +271,9 @@ impl StudioApp {
             .child(section("TIMELINE"))
             .child(button("tl-toggle", if open { "▾ Hide" } else { "▸ Show agent run timeline" }, ACCENT).on_click({
                 let i = idea.to_owned();
-                cx.listener(move |this, _, _, cx| {
-                    let now = !(this.timeline_ui.open && this.timeline_ui.idea == i);
-                    this.timeline_ui.open = now;
+                self.timeline_click(cx, move |this, _, cx| {
+                    let now = !(this.timeline_ui.view.open && this.timeline_ui.idea == i);
+                    this.timeline_ui.view.disclose(now);
                     this.timeline_ui.requested_task = None;
                     if now {
                         this.timeline_reload(&i, true, cx);
@@ -265,8 +284,13 @@ impl StudioApp {
         if !open {
             return div().flex().flex_col().child(head);
         }
-        self.timeline_reload(idea, false, cx);
         let t = &self.timeline_ui;
+        if !self.backend.studio().is_some_and(|s| {
+            t.recorded_by.ptr_eq(&Arc::downgrade(&s)) && self.workspace_ui.owns_draft(&s)
+                && self.backend.engines.active().is_some_and(|active| Arc::ptr_eq(&active, &s))
+        }) {
+            return div().flex().flex_col().child(head).child("This project's history is unavailable.");
+        }
         if t.requested_task.is_some() && t.thread.is_none() {
             return div().flex().flex_col().child(head).child(div().text_xs().text_color(rgb(WARN))
                 .child("The selected task’s thread changed or is unavailable. Reopen it from the task list."));
@@ -277,9 +301,9 @@ impl StudioApp {
         let events = t.events.clone();
         let current = t.thread.clone();
         let threads = t.threads.clone();
-        let hidden = t.hidden.clone();
+        let hidden = t.view.hidden.clone();
         let filtered: Vec<usize> = events.iter().enumerate().filter(|(_, e)| !hidden.contains(&e.kind)).map(|(i, _)| i).collect();
-        let sel_pos = t.sel.and_then(|id| filtered.iter().position(|&i| events[i].id == id));
+        let sel_pos = t.view.selected.and_then(|id| filtered.iter().position(|&i| events[i].id == id));
 
         // threads
         let thread_row = div().flex().flex_wrap().gap_1().children(threads.iter().map(|th| {
@@ -293,12 +317,12 @@ impl StudioApp {
                 if th.retired { " · handed off" } else { "" },
                 if th.handoff_from.is_some() && !th.retired { " · continued" } else { "" }
             );
-            button(SharedString::from(format!("tl-th-{id}")), label, if on { th.role.color() } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+            button(SharedString::from(format!("tl-th-{id}")), label, if on { th.role.color() } else { MUTED }).on_click(self.timeline_click(cx, move |this, _, cx| {
                 if !this.timeline_ui.threads.iter().any(|thread|thread.thread_id==id) {return;}
                 this.timeline_ui.close_fork(cx);
                 this.timeline_ui.requested_task = None;
                 this.timeline_ui.thread = Some(id.clone());
-                this.timeline_ui.sel = None;
+                this.timeline_ui.view.select(None);
                 this.timeline_ui.fork_turn = None;
                 let i = this.timeline_ui.idea.clone();
                 this.timeline_reload(&i, true, cx);
@@ -313,11 +337,8 @@ impl StudioApp {
         }
         let filters = div().flex().flex_wrap().gap_1().children(counts.into_iter().map(|(k, n)| {
             let on = !hidden.contains(&k);
-            button(SharedString::from(format!("tl-f-{}", k.as_str())), format!("{} {} {n}", k.icon(), k.label()), if on { kind_color(k) } else { BORDER }).on_click(cx.listener(move |this, _, _, cx| {
-                let h = &mut this.timeline_ui.hidden;
-                if !h.remove(&k) {
-                    h.insert(k);
-                }
+            button(SharedString::from(format!("tl-f-{}", k.as_str())), format!("{} {} {n}", k.icon(), k.label()), if on { kind_color(k) } else { BORDER }).on_click(self.timeline_click(cx, move |this, _, cx| {
+                this.timeline_ui.view.toggle(k);
                 cx.notify();
             }))
         }));
@@ -339,20 +360,20 @@ impl StudioApp {
                 .bg(rgb(kind_color(top)))
                 .when(has_sel, |d| d.border_2().border_color(rgb(TEXT)))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.timeline_ui.sel = Some(first);
+                .on_click(self.timeline_click(cx, move |this, _, cx| {
+                    this.timeline_ui.view.select(Some(first));
                     cx.notify();
                 }))
         }));
         let step = |id: &'static str, label: &'static str, delta: isize, cx: &mut Context<Self>| {
             let ids: Vec<i64> = filtered.iter().map(|&i| events[i].id).collect();
-            button(id, label, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+            button(id, label, MUTED).on_click(self.timeline_click(cx, move |this, _, cx| {
                 if ids.is_empty() {
                     return;
                 }
-                let pos = this.timeline_ui.sel.and_then(|s| ids.iter().position(|&x| x == s)).map(|p| p as isize).unwrap_or(ids.len() as isize);
+                let pos = this.timeline_ui.view.selected.and_then(|s| ids.iter().position(|&x| x == s)).map(|p| p as isize).unwrap_or(ids.len() as isize);
                 let next = if delta == isize::MAX { ids.len() as isize - 1 } else { (pos + delta).clamp(0, ids.len() as isize - 1) };
-                this.timeline_ui.sel = Some(ids[next as usize]);
+                this.timeline_ui.view.select(Some(ids[next as usize]));
                 cx.notify();
             }))
         };
@@ -363,7 +384,7 @@ impl StudioApp {
             .child(step("tl-prev", "◀ Prev", -1, cx))
             .child(step("tl-next", "Next ▶", 1, cx))
             .child(step("tl-last", "Latest ⇥", isize::MAX, cx))
-            .child(button("tl-reload", "⟳", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("tl-reload", "⟳", MUTED).on_click(self.timeline_click(cx, |this, _, cx| {
                 let i = this.timeline_ui.idea.clone();
                 this.timeline_reload(&i, true, cx);
                 cx.notify();
@@ -377,7 +398,7 @@ impl StudioApp {
         let t0 = events.first().map(|e| e.ts_ms).unwrap_or(0);
         let list = div().flex().flex_col().children(window.into_iter().map(|i| {
             let e = &events[i];
-            let on = Some(e.id) == self.timeline_ui.sel;
+            let on = Some(e.id) == self.timeline_ui.view.selected;
             let id = e.id;
             div()
                 .id(SharedString::from(format!("tl-e-{id}")))
@@ -387,8 +408,8 @@ impl StudioApp {
                 .rounded_sm()
                 .when(on, |d| d.bg(rgb(PANEL2)))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.timeline_ui.sel = Some(id);
+                .on_click(self.timeline_click(cx, move |this, _, cx| {
+                    this.timeline_ui.view.select(Some(id));
                     cx.notify();
                 }))
                 .text_xs()
@@ -399,7 +420,8 @@ impl StudioApp {
                 .when_some(e.status.clone().filter(|s| s != "completed" && s != "inProgress"), |d, st| d.child(div().flex_none().text_color(rgb(WARN)).child(st)))
         }));
 
-        let detail = self.timeline_ui.sel.and_then(|id| events.iter().find(|e| e.id == id)).cloned().map(|e| self.timeline_detail(&e, &threads, &events, cx));
+        let detail = sel_pos.map(|pos| &events[filtered[pos]])
+            .map(|e| self.timeline_detail(e, &threads, &events, cx));
 
         div()
             .flex()
@@ -434,7 +456,7 @@ impl StudioApp {
             e.tokens.map(|t| format!(" · {} tokens", fmt_tokens(t))).unwrap_or_default(),
         );
         let (thread, turn) = (e.thread_id.clone(), e.turn_id.clone());
-        let reviewed = Arc::downgrade(&self.timeline_ui.controls);
+        let reviewed = self.timeline_ui.view.ticket();
         let arm = reviewed.clone();
         let diff = reviewed.clone();
         let selected = e.id;
@@ -467,8 +489,8 @@ impl StudioApp {
                     .when_some(diff_range, |d, (base, head)| {
                         let title = format!("turn {}", turn_no.unwrap_or(0));
                         let key = format!("turn:{}", turn.clone().unwrap_or_default());
-                        d.child(button("tl-diff", "🔍 Open turn diff", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                            if !diff.ptr_eq(&Arc::downgrade(&this.timeline_ui.controls)) || this.timeline_ui.sel!=Some(selected)
+                        d.child(button("tl-diff", "🔍 Open turn diff", ACCENT).on_click(self.timeline_click(cx, move |this, _, cx| {
+                            if !this.timeline_ui.view.current(&diff) || this.timeline_ui.view.selected!=Some(selected)
                                 || !this.backend.studio().is_some_and(|s|this.workspace_ui.owns_draft(&s)) {return;}
                             this.open_range_review(key.clone(), title.clone(), base.clone(), head.clone(), cx);
                         })))
@@ -476,11 +498,11 @@ impl StudioApp {
                     .when(can_fork && !forking, |d| {
                         let t = turn.clone();
                         let th = thread.clone();
-                        d.child(button("tl-fork", "⑂ Fork from here", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                        d.child(button("tl-fork", "⑂ Fork from here", WARN).on_click(self.timeline_click(cx, move |this, _, cx| {
                             let Some(turn)=t.as_ref() else {return};
                             let ui=&mut this.timeline_ui;
-                            if !arm.ptr_eq(&Arc::downgrade(&ui.controls)) || ui.thread.as_ref()!=Some(&th)
-                                || ui.sel!=Some(selected) || !this.backend.studio().is_some_and(|s|this.workspace_ui.owns_draft(&s)) {return;}
+                            if !ui.view.current(&arm) || ui.thread.as_ref()!=Some(&th)
+                                || ui.view.selected!=Some(selected) || !this.backend.studio().is_some_and(|s|this.workspace_ui.owns_draft(&s)) {return;}
                             ui.close_fork(cx);
                             let text=ui.drafts.take(&ui.idea,&th,turn);
                             ui.fork_input.update(cx,|f,_|f.text=text);
@@ -499,11 +521,11 @@ impl StudioApp {
                     div()
                         .flex()
                         .gap_1()
-                        .child(primary("tl-fork-go", "⑂ Start fork", OK).on_click(cx.listener(move |this, _, _, cx| {
-                            let (Some(s), Some(turn)) = (this.backend.studio(), turn.clone()) else { return };
+                        .child(primary("tl-fork-go", "⑂ Start fork", OK).on_click(self.timeline_click(cx, move |this, s, cx| {
+                            let Some(turn) = turn.clone() else { return };
                             let ui=&this.timeline_ui;
-                            if !this.workspace_ui.owns_draft(&s) || !reviewed.ptr_eq(&Arc::downgrade(&ui.controls))
-                                || ui.idea!=idea || ui.thread.as_ref()!=Some(&thread) || ui.sel!=Some(selected)
+                            if !this.workspace_ui.owns_draft(&s) || !ui.view.current(&reviewed)
+                                || ui.idea!=idea || ui.thread.as_ref()!=Some(&thread) || ui.view.selected!=Some(selected)
                                 || ui.fork_turn.as_ref()!=Some(&turn) || ui.fork_input.read(cx).composition_pending() {return;}
                             let text = this.timeline_ui.fork_input.update(cx, |t, _| t.take());
                             if text.trim().is_empty() {
@@ -511,12 +533,12 @@ impl StudioApp {
                                 return;
                             }
                             this.timeline_ui.fork_turn = None;
-                            this.timeline_ui.controls=Arc::new(());
+                            this.timeline_ui.view.retire();
                             let thread = thread.clone();
                             this.backend.spawn("fork", async move { s.fork_from_turn(thread, turn, text).await.map(|_| ()) });
                             cx.notify();
                         })))
-                        .child(button("tl-fork-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("tl-fork-cancel", "Cancel", MUTED).on_click(self.timeline_click(cx, |this, _, cx| {
                             this.timeline_ui.close_fork(cx);
                             cx.notify();
                         }))),

@@ -551,3 +551,36 @@ impl Visit {
             && self.page.ptr_eq(&std::sync::Arc::downgrade(page))
     }
 }
+
+/// The same form can survive leaving a tool, and a role can be picked again.
+/// Each painted control belongs to one disclosure in one particular view.
+pub(super) struct AccessClick {
+    page: std::sync::Weak<()>,
+    dock: std::sync::Weak<()>,
+    disclosure: std::sync::Weak<()>,
+}
+impl AccessClick {
+    pub(super) fn new(
+        page: &std::sync::Arc<()>,
+        dock: &std::sync::Arc<()>,
+        disclosure: &std::sync::Arc<()>,
+    ) -> Self {
+        Self {
+            page: std::sync::Arc::downgrade(page),
+            dock: std::sync::Arc::downgrade(dock),
+            disclosure: std::sync::Arc::downgrade(disclosure),
+        }
+    }
+    pub(super) fn matches(
+        &self,
+        page: &std::sync::Arc<()>,
+        dock: &std::sync::Arc<()>,
+        disclosure: &std::sync::Arc<()>,
+    ) -> bool {
+        self.page.ptr_eq(&std::sync::Arc::downgrade(page))
+            && self.dock.ptr_eq(&std::sync::Arc::downgrade(dock))
+            && self
+                .disclosure
+                .ptr_eq(&std::sync::Arc::downgrade(disclosure))
+    }
+}

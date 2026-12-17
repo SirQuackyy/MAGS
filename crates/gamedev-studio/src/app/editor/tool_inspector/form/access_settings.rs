@@ -110,7 +110,7 @@ impl Form {
         cx: &Context<StudioApp>,
     ) -> impl IntoElement {
         let key = Arc::downgrade(&self.key);
-        let page = Arc::downgrade(&source.editor.dock.visit_token);
+        let click = self.access_click(source);
         let args = self.access_arguments(cx);
         let button = button(
             "tool-access-settings",
@@ -124,14 +124,13 @@ impl Form {
                 "Inspect this setting and return to the same inputs. No permissions are changed.",
             ))
             .on_click(cx.listener(move |app, _, w, cx| {
-                let Some(form) = Self::current(app, &key) else {
+                let Some(form) = Self::access_current(app, &key, &click) else {
                     return;
                 };
                 let Some(spec) = schema(app.tab, form.scope.tool) else {
                     return;
                 };
                 if !can_leave(app, w)
-                    || !page.ptr_eq(&Arc::downgrade(&app.editor.dock.visit_token))
                     || form.access_role != Some(role)
                     || form
                         .fields
@@ -158,6 +157,7 @@ impl Form {
                     &app.editor.dock.visit_token,
                 ));
                 let stamp = Arc::downgrade(&visit);
+                form.access_controls = Arc::new(());
                 form.access_visit = Some(visit);
                 w.focus(&app.pane_focus(w), cx);
                 cx.on_next_frame(w, move |app, w, cx| reveal(app, w, cx, stamp, true));

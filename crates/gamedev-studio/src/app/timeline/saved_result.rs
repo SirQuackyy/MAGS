@@ -21,11 +21,10 @@ impl Recorded {
 
     fn current(&self, app: &StudioApp) -> bool {
         let t = &app.timeline_ui;
-        t.open
-            && t.sel == Some(self.id)
-            && !t.hidden.contains(&EventKind::ToolCall)
+        app.tab == crate::app::Tab::Blueprint
+            && t.view.shows(self.id, EventKind::ToolCall)
             && t.thread.as_deref() == Some(self.thread.as_str())
-            && self.controls.ptr_eq(&Arc::downgrade(&t.controls))
+            && t.view.current(&self.controls)
             && app.model.selected_idea.as_deref() == Some(t.idea.as_str())
             && t.threads.iter().any(|th| {
                 th.thread_id == self.thread
@@ -33,7 +32,13 @@ impl Recorded {
                     && th.idea.as_ref() == Some(&t.idea)
             })
             && app.backend.studio().is_some_and(|s| {
-                app.workspace_ui.owns_draft(&s) && self.project.ptr_eq(&Arc::downgrade(&s))
+                app.workspace_ui.owns_draft(&s)
+                    && self.project.ptr_eq(&Arc::downgrade(&s))
+                    && app
+                        .backend
+                        .engines
+                        .active()
+                        .is_some_and(|active| Arc::ptr_eq(&s, &active))
             })
     }
 }
@@ -77,18 +82,22 @@ impl StudioApp {
     ) -> gpui::Div {
         let t = &self.timeline_ui;
         let Some(project) = self.backend.studio().filter(|s| {
-            self.workspace_ui.owns_draft(s) && t.recorded_by.ptr_eq(&Arc::downgrade(s))
+            self.workspace_ui.owns_draft(s)
+                && t.recorded_by.ptr_eq(&Arc::downgrade(s))
+                && self
+                    .backend
+                    .engines
+                    .active()
+                    .is_some_and(|active| Arc::ptr_eq(s, &active))
         }) else {
             return note("Reopen this project to inspect its recorded result.");
         };
         let Some(thread) = thread.filter(|th| {
-            t.open
-                && t.sel == Some(e.id)
+            t.view.shows(e.id, EventKind::ToolCall)
                 && th.thread_id == e.thread_id
                 && t.thread.as_ref() == Some(&e.thread_id)
                 && th.idea.as_ref() == Some(&t.idea)
                 && self.model.selected_idea.as_ref() == Some(&t.idea)
-                && !t.hidden.contains(&EventKind::ToolCall)
         }) else {
             return note("Select the original tool event to inspect its recorded result.");
         };
@@ -103,7 +112,7 @@ impl StudioApp {
                 }));
             self.timeline_ui.saved_result = Some(Recorded {
                 project: Arc::downgrade(&project),
-                controls: Arc::downgrade(&t.controls),
+                controls: t.view.ticket(),
                 thread: e.thread_id.clone(),
                 id: e.id,
                 role: thread.role,
@@ -111,7 +120,7 @@ impl StudioApp {
             });
         }
         match &self.timeline_ui.saved_result.as_ref().unwrap().report {
-            Ok(document) => document.view(browse, cx),
+            Ok(document) => document.view(&self.nav.workflow_controls, browse, cx),
             Err(message) => note(message.clone()),
         }
     }

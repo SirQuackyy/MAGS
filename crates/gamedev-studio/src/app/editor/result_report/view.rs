@@ -8,7 +8,24 @@ use gpui::{div, prelude::*, rgb, Context, Div};
 type Dispatch = fn(&mut StudioApp, &Request, &mut Context<StudioApp>);
 
 impl Document {
-    pub(in crate::app) fn view(&self, dispatch: Dispatch, cx: &Context<StudioApp>) -> Div {
+    pub(in crate::app) fn view(
+        &self,
+        visit: &Arc<()>,
+        dispatch: Dispatch,
+        cx: &Context<StudioApp>,
+    ) -> Div {
+        let listen = |action| {
+            let pressed = self.painted(action, visit);
+            cx.listener(move |s, _: &gpui::ClickEvent, w, cx| {
+                let Some(request) = pressed.current(&s.nav.workflow_controls) else {
+                    return;
+                };
+                if w.pending_input().is_some() || (s.editor_visible() && !s.editor_unobstructed()) {
+                    return;
+                }
+                dispatch(s, request, cx);
+            })
+        };
         let (value, path) = self.current();
         let count = length(value);
         let pages = self.pages();
@@ -34,9 +51,8 @@ impl Document {
             if !visible {
                 continue;
             }
-            let request = self.request(action);
-            let control = button(("result-navigation", index), title, MUTED)
-                .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx)));
+            let control =
+                button(("result-navigation", index), title, MUTED).on_click(listen(action));
             #[cfg(debug_assertions)]
             let control = input::measure(control, action, cx);
             controls = controls.child(control);
@@ -103,7 +119,6 @@ impl Document {
                 let Some((key, child)) = entry(value, i) else {
                     continue;
                 };
-                let request = self.request(Action::Open(i));
                 let detail = summary(child);
                 let field = div()
                     .id(("result-field", i))
@@ -131,7 +146,7 @@ impl Document {
                             .child("›"),
                     )
                     .child(div().truncate().child(detail))
-                    .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx)));
+                    .on_click(listen(Action::Open(i)));
                 #[cfg(debug_assertions)]
                 let field = input::measure(field, Action::Open(i), cx);
                 card = card.child(field);

@@ -279,3 +279,22 @@ fn changing_the_saved_result_item_or_thread_drops_the_old_cursor() {
         assert!(!retained(original, &[next], 11, "t"));
     }
 }
+
+#[test]
+fn cached_document_remembers_its_place_but_an_earlier_visit_cannot_navigate_it() {
+    let mut report = local(json!({"rows": [1,2,3,4,5,6,7,8]}));
+    assert!(act(&mut report, Action::Open(0)));
+    assert!(act(&mut report, Action::Next));
+    let old = Arc::new(());
+    let previous = report.painted(Action::Open(6), &old);
+    let back = report.painted(Action::Up, &old);
+    assert!(previous.current(&old).is_some());
+    let returned = Arc::new(());
+    assert!(previous.current(&returned).is_none() && back.current(&returned).is_none());
+    assert_eq!(report.page, 1);
+    assert_eq!(report.current().1, "Root › rows");
+    let fresh = report.painted(Action::Open(6), &returned);
+    assert!(report.apply(fresh.current(&returned).unwrap()));
+    assert_eq!(report.current().0, &json!(7));
+    assert!(!report.apply(fresh.current(&returned).unwrap()));
+}

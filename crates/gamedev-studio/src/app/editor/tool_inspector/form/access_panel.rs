@@ -1,6 +1,6 @@
 //! Access inspection is independent of the tool's local previews and of
 //! Add to draft. Selecting a role here does not assign a task or change policy.
-use super::access::{inspect, Facts, Status};
+use super::access::{inspect, AccessClick, Facts, Status};
 use super::*;
 use studio_core::{ai_playtest, roles::ALL_ROLES, Role};
 
@@ -41,7 +41,46 @@ pub(super) fn facts(app: &StudioApp) -> Facts {
 }
 
 impl Form {
-    pub(super) fn access_button(&self, cx: &Context<StudioApp>) -> impl IntoElement {
+    pub(super) fn access_click(&self, app: &StudioApp) -> AccessClick {
+        AccessClick::new(
+            &app.nav.workflow_controls,
+            &app.editor.dock.visit_token,
+            &self.access_controls,
+        )
+    }
+
+    pub(super) fn access_current<'a>(
+        app: &'a StudioApp,
+        key: &Weak<()>,
+        click: &AccessClick,
+    ) -> Option<&'a Self> {
+        let form = Self::current(app, key)?;
+        (app.editor_visible()
+            && app.editor_unobstructed()
+            && app.editor.dock.context == tool_dock::ContextTab::Inputs
+            && form.access_visit.is_none()
+            && click.matches(
+                &app.nav.workflow_controls,
+                &app.editor.dock.visit_token,
+                &form.access_controls,
+            )
+            && app.backend.studio().is_none_or(|s| {
+                app.workspace_ui.owns_draft(&s)
+                    && app
+                        .backend
+                        .engines
+                        .active()
+                        .is_some_and(|active| Arc::ptr_eq(&s, &active))
+            }))
+        .then_some(form)
+    }
+
+    pub(super) fn access_button(
+        &self,
+        app: &StudioApp,
+        cx: &Context<StudioApp>,
+    ) -> impl IntoElement {
+        let click = self.access_click(app);
         let grants: Vec<_> = ALL_ROLES
             .into_iter()
             .filter(|r| r.may_call(self.scope.tool))
@@ -66,9 +105,10 @@ impl Form {
                 "Inspect all eight role grants, action limits and setup requirements",
             ))
             .on_click(cx.listener(move |app, _, w, cx| {
-                if Self::current(app, &key).is_some_and(|f| f.access_role == open) {
+                if Self::access_current(app, &key, &click).is_some_and(|f| f.access_role == open) {
                     if let Some(f) = app.editor.tool_form.as_mut() {
                         f.access_role = next;
+                        f.access_controls = Arc::new(());
                     }
                     w.focus(&app.pane_focus(w), cx);
                     cx.notify();
@@ -113,6 +153,7 @@ impl Form {
                 "+"
             };
             let key = Arc::downgrade(&self.key);
+            let click = self.access_click(app);
             let control = button(
                 ("tool-role", index),
                 format!("{sign} {}", role.badge()),
@@ -128,10 +169,12 @@ impl Form {
                         check.reason
                     )))
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        if Self::current(app, &key).is_some_and(|f| f.access_role == Some(selected))
+                        if Self::access_current(app, &key, &click)
+                            .is_some_and(|f| f.access_role == Some(selected))
                         {
                             if let Some(f) = app.editor.tool_form.as_mut() {
                                 f.access_role = Some(role);
+                                f.access_controls = Arc::new(());
                             }
                             w.focus(&app.pane_focus(w), cx);
                             cx.notify();

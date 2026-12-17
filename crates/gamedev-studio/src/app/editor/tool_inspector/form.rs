@@ -66,6 +66,7 @@ pub(in crate::app::editor) struct Form {
     show_options: bool,
     access_role: Option<studio_core::Role>,
     access_visit: Option<Arc<access::Visit>>,
+    access_controls: Arc<()>,
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
     sound: Option<sound::Preview>,
@@ -181,6 +182,7 @@ impl Form {
             show_options: spec.required == "-",
             access_role: None,
             access_visit: None,
+            access_controls: Arc::new(()),
             shown: None,
             combat: None,
             sound: None,
@@ -304,7 +306,7 @@ impl Form {
                     .flex_wrap()
                     .gap_1()
                     .child(label("Input draft").flex_1())
-                    .child(self.access_button(cx))
+                    .child(self.access_button(app, cx))
                     .child(
                         button("tool-form-clear", "Clear", MUTED).on_click(cx.listener(
                             move |app, _, w, cx| {
