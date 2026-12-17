@@ -16,6 +16,8 @@ CHANGED = "Unity changed. Choose Back, then Read Unity XYZ to compare again."
 BASE = [(0., [0., 2., 10.]), (1.2, [2., 6., 7.]), (2.4, [4., 2., 5.])]
 RAW = [(0., [5., 2., 10.]), (1.5, [2., -2., 7.]), (2.4, [4., 2., 12.])]
 STALE = [(0., [9., 2., 10.]), *RAW[1:]]
+KEY_RAW = [*RAW[:2], (2.4, [4., 4., 12.])]
+KEY_STALE = [*RAW[:2], (2.4, [4., 6., 12.])]
 ALL = "XYZTC"
 SEED = '''id = "approach"
 camera_interpolation = "linear"
@@ -51,6 +53,34 @@ STEPS = [
 ]
 
 
+# Same film, with a second Y edit for the last key. A skipped key must
+# remain in the comparison pager while its original pose stays on the graph.
+# The final column contains zero-based indices excluded from the draft.
+KEY_STEPS = [
+    ("open", None, None, False, ()),
+    ("seed", None, None, False, ()),
+    ("omit-curve", ALL, 0, True, ()),
+    ("skip-key", "XYZT", 0, True, ()),
+    ("obsolete-key", "XYZT", 0, True, (0,)),
+    ("next-key", "XYZT", 0, False, (0,)),
+    ("only-key", "XYZT", 1, True, (0,)),
+    ("last-key", "XYZT", 1, True, (0, 2)),
+    ("omit-time", "XYZT", 1, False, (0, 2)),
+    ("key-preview", "XYZ", 1, True, (0, 2)),
+    ("next", "XYZ", 1, False, (0, 2)),
+    ("include-again", "XYZ", 2, True, (0, 2)),
+    ("all-keys", "XYZ", 2, True, (0,)),
+    ("all-keys-disabled", "XYZ", 2, True, ()),
+    ("prev-key", "XYZ", 2, False, ()),
+    ("keep-middle", "XYZ", 1, True, ()),
+    ("mismatch", "XYZ", 1, True, (0, 2)),
+    ("blocked", "XYZ", 1, True, (0, 2)),
+    ("back", "XYZ", 1, False, (0, 2)),
+    ("discard", None, None, True, ()),
+    ("finish", None, None, True, ()),
+]
+
+
 def keys(values):
     return [dict(t=t, offset=offset) for t, offset in values]
 
@@ -67,26 +97,30 @@ def same(value, expected):
     return value == expected
 
 
-def preview(mask, selected):
+def preview(mask, selected, raw=RAW, omitted=()):
     mixed = [(b if "T" in mask else a,
               [y if k in mask else x for k, x, y in zip("XYZ", pos, incoming)])
-             for (a, pos), (b, incoming) in zip(BASE, RAW)]
+             for (a, pos), (b, incoming) in zip(BASE, raw)]
     changes = [i for i, (before, after) in enumerate(zip(BASE, mixed)) if before != after]
+    for i in omitted:
+        mixed[i] = BASE[i]
     fraction = 0. if "C" in mask else .6 / mixed[1][0]
     return dict(keys=keys(mixed), clip=keys(mixed), curve="hold" if "C" in mask else "linear",
-                raw=keys(RAW), partial=mask != ALL, changes=changes,
+                raw=keys(raw), partial=mask != ALL or bool(omitted), changes=changes,
                 at=changes.index(selected) if changes else 0, selected=selected, cursor=mixed[selected][0],
                 sample=[a + fraction * (b-a) for a, b in zip(mixed[0][1], mixed[1][1])])
 
 
-def verify(trace):
-    need(len(trace) == len(STEPS), "Incomplete channel trace")
-    for row, (step, mask, selected, replaced) in zip(trace, STEPS):
+def verify(trace, key_filter=False):
+    steps = KEY_STEPS if key_filter else [(*step, ()) for step in STEPS]
+    raw, stale = (KEY_RAW, KEY_STALE) if key_filter else (RAW, STALE)
+    need(len(trace) == len(steps), "Incomplete channel trace")
+    for row, (step, mask, selected, replaced, omitted) in zip(trace, steps):
         expected = dict(before=step, scene=True, shot="approach", plan=keys(BASE), replaced=replaced,
                         notice=CHANGED if step in ("blocked", "back") else None,
                         draft=None if step in ("open", "finish") else keys(BASE),
-                        reply={"seed": keys(RAW), "mismatch": keys(STALE)}.get(step),
-                        preview=preview(mask, selected) if mask else None)
+                        reply={"seed": keys(raw), "mismatch": keys(stale)}.get(step),
+                        preview=preview(mask, selected, raw, omitted) if mask else None)
         need(type(row) is dict and row.keys() == expected.keys(), f"Incomplete state before {step}")
         for name, value in expected.items():
             need(same(row[name], value), f"Incorrect {name} before {step}")
@@ -116,6 +150,8 @@ def run(args):
         (root/marker).touch(exist_ok=False)
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_CUES="channels",
                MAGS_CAMERA_PREVIEW_SECONDS=str(args.hold_seconds))
+    if args.keys:
+        env["MAGS_CAMERA_KEY_FILTER"] = "1"
     before, saved = snapshot(root), revision(script)
     log = out/"input.log"
     with log.open("x") as stream:
@@ -137,13 +173,17 @@ def run(args):
                     app.kill()
                     app.wait(timeout=4)
     trace = parse(log)
-    verify(trace)
+    verify(trace, args.keys)
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before
          and saved == revision(script) and originals == [revision(p) for p in inputs], "Unexpected project write")
     report = dict(scope="native disconnected GPUI, simulated Unity replies and delayed callback",
-                  observations=len(trace), shot="approach", captureStep="partial-preview",
-                  included=["Y", "Z"], retained=["X", "Timing", "Curve"], staleExcludedAxisRejected=True,
-                  observedSaves=0, sourcesUnchanged=True)
+                  observations=len(trace), shot="approach", observedSaves=0, sourcesUnchanged=True)
+    if args.keys:
+        report.update(captureStep="key-preview", includedKeys=[2], retainedKeys=[1, 3],
+                      retained=["Timing", "Curve"], staleExcludedKeyRejected=True)
+    else:
+        report.update(captureStep="partial-preview", included=["Y", "Z"], retained=["X", "Timing", "Curve"],
+                      staleExcludedAxisRejected=True)
     with (out/"result.json").open("x") as f:
         print(json.dumps(report, indent=2), file=f)
     print(f"Passed {len(trace)} disconnected camera channel observations using simulated Unity replies")
@@ -154,5 +194,6 @@ if __name__ == "__main__":
     for name in ("approach", "beacon", "output"):
         cli.add_argument(name, type=Path)
     cli.add_argument("--binary", type=Path, required=True)
+    cli.add_argument("--keys", action="store_true", help="Exercise individual camera key selection")
     cli.add_argument("--hold-seconds", type=int, default=3)
     run(cli.parse_args())
