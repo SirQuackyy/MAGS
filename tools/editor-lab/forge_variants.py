@@ -200,6 +200,8 @@ def run(args):
                            stdout=stream, stderr=subprocess.STDOUT)
             if task == "catalog-replace" or task.startswith("catalog-restore-"):
                 command["env"]["XDG_CONFIG_HOME"] = str(out / "prefs-second")
+            if task == "audio-cue":
+                command["env"]["MAGS_CHECK_AUDIO_CUE"] = "1"
             if task == "mip-preview" and args.mip_capture:
                 capture = args.mip_capture.resolve(strict=True)
                 with subprocess.Popen([binary], **command) as app:
@@ -371,6 +373,24 @@ def run(args):
                    "releases": releases, "commit": head(), "still_staged": len(remaining)}
         (out / "rapid-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print("PASS", len(releases), "same-frame releases, one discard, one import, two staged")
+        return
+
+    if args.audio_cue_only:
+        rows = replay("audio-cue", 6)
+        cue, compare, other, back = rows[2:]
+        need([r["step"] for r in rows] == ["audio", "open", "cue", "compare", "compare", "finish"],
+             "Unexpected audio cue steps")
+        need(cue["cue"] == 0 and cue["take"] == compare["take"] == back["take"] == "Original"
+             and other["take"] != "Original" and other["sha"] != back["sha"], "Wrong audio versions")
+        expected = cue["view"][1] * 0.4
+        for row in (compare, other, back):
+            expected = min(expected, row["view"][1])
+            need(row["view"][0] == "audio" and row["view"][2] == 0
+                 and abs(row["cue"] - expected) < 0.03 and not row["pending"],
+                 "Cue reset, unexpected playback or preview staged")
+        need(head() == base, "Preview changed the branch")
+        (out / "audio-cue-result.json").write_text(json.dumps(rows, indent=2) + "\n")
+        print("PASS native Forge waveform cue across two variant switches with no device or writes")
         return
 
     if args.mip_only:
@@ -772,6 +792,7 @@ if __name__ == "__main__":
     mode.add_argument("--texture-only", action="store_true")
     mode.add_argument("--tile-only", action="store_true")
     mode.add_argument("--mip-only", action="store_true")
+    mode.add_argument("--audio-cue-only", action="store_true")
     parser.add_argument("--mip-capture", type=Path, help="Capture the enlarged mip preview")
     mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")

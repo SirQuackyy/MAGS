@@ -410,6 +410,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "variant-confirm",
             "finish",
         ],
+        "audio-cue" => &["audio", "open", "cue", "compare", "compare", "finish"],
         "audio" => &[
             "audio",
             "open",
@@ -445,7 +446,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 let e = &app.editor;
                 let v = &e.variants;
                 let painted = matches!(step, "forge" | "open" | "image" | "audio" | "finish")
-                    || e.lab_targets.borrow().contains_key(k);
+                    || if step == "cue" {
+                        v.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).cue_point(0.4).is_some())
+                    } else {
+                        e.lab_targets.borrow().contains_key(k)
+                    };
                 v.error
                     || (painted
                         && (task != "catalog-restore" || step != "finish"
@@ -538,7 +543,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .and_then(|s| s.to_str());
             let expected = match task.as_str() {
                 "live" | "live-recheck" | "impact-import" | "impact-inspect" | "impact-replace" => Path::new(live_source()).file_name()?.to_str()?,
-                "audio" | "archive-audio" => "04  Pier chime.wav",
+                "audio" | "audio-cue" | "archive-audio" => "04  Pier chime.wav",
                 "archive-image" | "approve-image" | "image" | "channel-preview" | "mip-preview" | "tile-preview" | "tile-resume" | "tile-receipt" => "01  Pier before.png",
                 _ => "03  Lantern.glb",
             };
@@ -571,6 +576,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "ready":v.ready(cx),"scene":e.cached.is_some(), "fill":v.fill, "approve":targets.contains_key("variant-approve")
             });
             trace["plane"] = json!(format!("{:?}",v.plane));
+            if task == "audio-cue" {
+                trace["cue"] = json!(view.map(|viewer| viewer.review_playhead()));
+            }
             if task == "mip-preview" {
                 trace["mip"] = json!(t.and_then(|take| take.mips.as_ref()).map(|mips| {
                     let level = mips.level(v.mip);
@@ -628,6 +636,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "open" => point(px(767.), px(702.)),
                 "image" => point(px(280.), px(592.)),
                 "audio" => point(px(280.), px(665.)),
+                "cue" if app.tab == Tab::Forge => view?.cue_point(0.4)?,
                 "finish" => return None,
                 "play" => {
                     let b = hit?;
