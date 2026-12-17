@@ -300,6 +300,7 @@ impl Cards<'_> {
             } else {
                 value.clone()
             };
+            let missing = kind == "reference" && p["referenceStatus"] == "missing";
             let editable = !nested && can_edit(key, p);
             let browse = components.browse_child(index);
             let badge = prefab::property(p);
@@ -352,7 +353,7 @@ impl Cards<'_> {
                     .max_h(px(75.))
                     .overflow_scroll()
                     .py_1()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(if missing { WARN } else { MUTED }))
                     .child(match &preview {
                         Some(display) => display.paint(),
                         None => div().whitespace_nowrap().child(caption),
@@ -511,7 +512,22 @@ impl Cards<'_> {
                     note =
                         note.child(self.probe_prefab_label(path, status, line(status.to_owned())));
                 }
-                if p["unityDrawer"] == true {
+                if missing {
+                    note = note.child(
+                        self.control(
+                            "missing-reference-unity",
+                            index,
+                            "Unity ↗",
+                            "Open this project in Unity to repair the missing reference",
+                            self.app
+                                .editor
+                                .missing_handoff("reference", index)
+                                .unwrap_or_default(),
+                            cx,
+                        )
+                        .flex_none(),
+                    );
+                } else if p["unityDrawer"] == true {
                     note = note.child(
                         self.control(
                             "property-drawer-unity",
