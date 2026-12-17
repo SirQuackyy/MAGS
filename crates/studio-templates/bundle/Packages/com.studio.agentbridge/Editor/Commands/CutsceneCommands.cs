@@ -173,6 +173,14 @@ namespace Studio.AgentBridge
         static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times,
             Func<int, float> value, AnimationUtility.TangentMode mode = AnimationUtility.TangentMode.ClampedAuto)
         {
+            clip.SetCurve(path, type, prop, MakeCurve(times, value, mode));
+        }
+
+        // Shared with camera readback. Compare against what Build would
+        // actually generate, including two-key Auto and padded boundary holds.
+        internal static AnimationCurve MakeCurve(IList<float> times, Func<int, float> value,
+            AnimationUtility.TangentMode mode)
+        {
             var curve = new AnimationCurve();
             for (int i = 0; i < times.Count; i++) curve.AddKey(new Keyframe(times[i], value(i)));
             // Keep the original ease in/out for two Auto keys. Linear and
@@ -187,7 +195,7 @@ namespace Studio.AgentBridge
                     AnimationUtility.SetKeyRightTangentMode(curve, i, mode);
                 }
             }
-            clip.SetCurve(path, type, prop, curve);
+            return curve;
         }
 
         public static JObject Build(JObject args, bool requireCurves = false)

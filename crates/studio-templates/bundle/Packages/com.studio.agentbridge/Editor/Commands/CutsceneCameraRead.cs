@@ -75,6 +75,36 @@ namespace Studio.AgentBridge
             return n;
         }
 
+        // Classify only curves the script can reproduce exactly. A matching
+        // first/last point, or just one linear XYZ axis, proves nothing about
+        // the transition between keys. Do not sample the Director or modify
+        // imported curves to infer the artist's intent.
+        static string PositionCurve(AnimationCurve[] axes)
+        {
+            var times = axes[0].keys.Select(k => k.time).ToArray();
+            bool Matches(AnimationCurve curve, AnimationUtility.TangentMode mode)
+            {
+                var expected = CutsceneBuilder.MakeCurve(times, i => curve[i].value, mode);
+                if (curve.length != expected.length) return false;
+                for (int i = 0; i < curve.length; i++)
+                {
+                    var key = curve[i];
+                    if (key.weightedMode != WeightedMode.None) return false;
+                    if (i != 0 && (key.inTangent != expected[i].inTangent ||
+                        AnimationUtility.GetKeyLeftTangentMode(curve, i) != AnimationUtility.GetKeyLeftTangentMode(expected, i)))
+                        return false;
+                    if (i + 1 != curve.length && (key.outTangent != expected[i].outTangent ||
+                        AnimationUtility.GetKeyRightTangentMode(curve, i) != AnimationUtility.GetKeyRightTangentMode(expected, i)))
+                        return false;
+                }
+                return true;
+            }
+            if (axes.All(c => Matches(c, AnimationUtility.TangentMode.Linear))) return "linear";
+            if (axes.All(c => Matches(c, AnimationUtility.TangentMode.Constant))) return "hold";
+            if (axes.All(c => Matches(c, AnimationUtility.TangentMode.ClampedAuto))) return "auto";
+            return "custom";
+        }
+
         internal static JObject Inspect(Scene scene, JObject args)
         {
             string plan = CutsceneProvenance.Plan(args, required: true);
@@ -173,8 +203,12 @@ namespace Studio.AgentBridge
                 yaw.ToString("R", CultureInfo.InvariantCulture));
             using var sha = SHA256.Create();
             string revision = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(proof))).Replace("-", "").ToLowerInvariant();
-            return new JObject { ["epoch"] = Bridge.Epoch, ["scenePath"] = scene.path, ["shot"] = id,
+            var receipt = new JObject { ["epoch"] = Bridge.Epoch, ["scenePath"] = scene.path, ["shot"] = id,
                 ["planSha256"] = plan, ["revision"] = revision, ["keys"] = result };
+            // Older desktops deserialize the exact original set of fields.
+            if (args["readInterpolation"]?.Type == JTokenType.Boolean && (bool)args["readInterpolation"])
+                receipt["positionCurve"] = PositionCurve(axes);
+            return receipt;
         }
     }
 }

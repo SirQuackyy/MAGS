@@ -2,12 +2,39 @@
 //! source keys and holds before importing XYZ or synchronized interior times.
 //! Never approximate times, move a cut or discard extra artist keys.
 use super::*;
-use crate::cutscene::{editable_camera_keys, keyframes, round3, CameraKey, ShotPlan};
+use crate::cutscene::{
+    editable_camera_keys, keyframes, round3, CameraInterpolation, CameraKey, ShotPlan,
+};
 use crate::editor_session::EditorSession;
 use serde::Deserialize;
 
 const UNSUPPORTED: &str =
     "Keep the clip endpoints, boundary holds and key count unchanged. Use whole milliseconds for XYZ times.";
+
+/// Read-only classification of all saved position channels. Unavailable
+/// is reserved for legacy replies. Unknown future values fail closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraCurveRead {
+    #[default]
+    #[serde(skip)]
+    Unavailable,
+    Auto,
+    Linear,
+    Hold,
+    Custom,
+}
+
+impl CameraCurveRead {
+    pub fn interpolation(self) -> Option<CameraInterpolation> {
+        match self {
+            Self::Auto => Some(CameraInterpolation::Auto),
+            Self::Linear => Some(CameraInterpolation::Linear),
+            Self::Hold => Some(CameraInterpolation::Hold),
+            Self::Custom | Self::Unavailable => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,6 +44,8 @@ pub struct CameraValues {
     pub scene_path: String,
     pub plan_sha256: String,
     pub shot: String,
+    #[serde(default)]
+    pub position_curve: CameraCurveRead,
     /// Shot-local values with changed times translated from the blend clock.
     /// Untouched keys retain exact source precision. Generated holds are omitted.
     pub keys: Vec<CameraKey>,
@@ -129,7 +158,7 @@ impl ReviewedCutscene {
                 json!({
                     "scenePath": self.plan.scene, "root": self.plan.root_name,
                     "timelinePath": self.plan.timeline_path, "planSha256": plan_digest(&self.plan)?,
-                    "shot": shot, "readKeyTimes": true
+                    "shot": shot, "readKeyTimes": true, "readInterpolation": true
                 }),
             )
             .await?;
@@ -268,5 +297,36 @@ camera_interpolation="linear"
         );
         let last = &p.shots[1];
         assert!(restore(text, last, &last.camera.keys).is_err());
+    }
+
+    #[test]
+    fn uniform_curve_receipts_are_distinct_from_custom_and_legacy_replies() {
+        let (_dir, r, origin) = fixture();
+        let legacy = r.verify_camera_values(1, "editor", origin.clone()).unwrap();
+        assert_eq!(legacy.position_curve, CameraCurveRead::Unavailable);
+        for (wire, expected) in [
+            ("hold", Some(CameraInterpolation::Hold)),
+            ("linear", Some(CameraInterpolation::Linear)),
+            ("auto", Some(CameraInterpolation::Auto)),
+            ("custom", None),
+        ] {
+            let mut receipt = origin.clone();
+            receipt["positionCurve"] = json!(wire);
+            let candidate = r.verify_camera_values(1, "editor", receipt).unwrap();
+            assert_eq!(candidate.keys, legacy.keys);
+            assert_eq!(candidate.position_curve.interpolation(), expected);
+            assert_ne!(candidate, legacy);
+        }
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!("unavailable"),
+            json!("Linear"),
+            json!(["hold"]),
+        ] {
+            let mut bad = origin.clone();
+            bad["positionCurve"] = invalid;
+            assert!(r.verify_camera_values(1, "editor", bad).is_err());
+        }
     }
 }
