@@ -11,6 +11,8 @@ use studio_core::blueprint::AssetKind;
 #[cfg(debug_assertions)]
 mod audio_levels;
 #[cfg(debug_assertions)]
+mod audio_keys;
+#[cfg(debug_assertions)]
 mod model_uv_input;
 mod comparison;
 mod file_report;
@@ -2310,8 +2312,22 @@ impl StudioApp {
                 ("model",65.,306.,0.),("orbit",440.,312.,112.),("audio",65.,360.,0.),("text",65.,414.,0.),
                 ("return",0.,0.,0.),("finish",0.,0.,0.)
             ] };
+            let mut owner = None;
             for &(step,x,y,dx) in steps {
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
+                if audio_keys && step == "open" {
+                    owner = audio_keys::Guard::observe(&this, cx).await;
+                    if owner.is_none() {
+                        eprintln!("MAGS_AUDIO_GUARD step=open reason=unavailable-owner");
+                        cx.update(|app|app.quit());return;
+                    }
+                }
+                if let Some(g) = owner.as_mut() {
+                    if let Err(e) = g.before(&this, cx, step) {
+                        eprintln!("MAGS_AUDIO_GUARD step={step} reason={e}");
+                        cx.update(|app|app.quit());return;
+                    }
+                }
                 let handle=this.update(cx,|s,app|{
                     let b=&s.editor.outputs;
                     if variants {
@@ -2346,11 +2362,14 @@ impl StudioApp {
                     println!("MAGS_OUTPUT before={step} tab={:?} list={} selected={:?} ready={} A={} split={:.2} zoom={:.2} pan={:.1} review={:?}",s.tab,b.files.len(),b.chosen.as_ref().map(Item::name),b.loaded.is_some(),b.reference.is_some(),b.split,b.zoom,b.offset.0,b.chosen.as_ref().and_then(Item::id));
                     s.editor.windows.main.unwrap()
                 }).unwrap();
-                if step=="finish" {cx.update(|app|app.quit());return}
+                if step=="finish" {drop(owner);cx.update(|app|app.quit());return}
                 cx.update_window(handle,|_,w,cx|{
                     if audio_keys && matches!(step,"first-left"|"first-right"|"play-key"|"pause-key"|"resume-key"|"swap-left"|"swap-right"|"outside") {
                         let key=if step.ends_with("left"){"left"}else if step.ends_with("right"){"right"}else{"space"};
-                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                        let consumed = w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                        if matches!(step, "play-key" | "pause-key" | "resume-key") {
+                            audio_keys::immediate(&this, cx, step, consumed);
+                        }
                     } else if step=="hold" {
                         // Observe the same paused decoder on the next sample.
                     } else if step=="zoom" {

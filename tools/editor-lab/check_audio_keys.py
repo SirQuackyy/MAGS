@@ -10,9 +10,40 @@ def require(condition, message):
         raise ValueError(message)
 
 
+ORDER = ('open first-left first-right sound play-key pause-key hold resume-key '
+         'swap-left swap-right return outside finish').split()
+
+
+def check_owner(trace):
+    """Validate an uninterrupted active window and exactly one transition per Space."""
+    rows = []
+    last = 'startup'
+    for line in trace.splitlines():
+        if line == 'MAGS_AUDIO_BLUR':
+            raise ValueError(f'Review window lost focus after {last}. Playback must stop on blur.')
+        if line.startswith('MAGS_AUDIO_GUARD '):
+            raise ValueError(line)
+        if line.startswith('MAGS_AUDIO unavailable'):
+            raise ValueError('Audio output unavailable')
+        if line.startswith('MAGS_AUDIO_OWNER '):
+            last = line.split('step=', 1)[-1].split(' ', 1)[0]
+        if line.startswith(('MAGS_AUDIO_OWNER ', 'MAGS_AUDIO_ACTION ')):
+            rows.append(line)
+        if line.startswith('MAGS_PLAYHEAD before='):
+            rows.append(line.split(' position=', 1)[0])
+    expected = []
+    for step in ORDER:
+        expected.append(f'MAGS_AUDIO_OWNER step={step} active=true focused=true')
+        expected.append(f'MAGS_PLAYHEAD before={step}')
+        if step in ('play-key', 'pause-key', 'resume-key'):
+            state = 2 if step == 'pause-key' else 1
+            expected.append(f'MAGS_AUDIO_ACTION step={step} consumed=true kind=audio state={state}')
+    require(rows == expected, 'Missing, duplicated or misrouted audio action or foreground evidence')
+
+
 def check(trace):
-    order = ('open first-left first-right sound play-key pause-key hold resume-key '
-             'swap-left swap-right return outside finish').split()
+    order = ORDER
+    check_owner(trace)
 
     def read(prefix):
         rows = re.findall(r'^MAGS_' + prefix + r' before=([\w-]+) (.+)$', trace, re.M)
