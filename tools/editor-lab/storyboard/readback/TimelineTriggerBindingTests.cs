@@ -263,6 +263,35 @@ public sealed class TimelineTriggerBindingTests
     }
 
     [Test]
+    public void RemovingALinkAndReusingItsNameCannotTriggerThePreviousActor()
+    {
+        var prior = Build(Trigger()).Single();
+        var reaction = receiver.GetReaction(prior.asset);
+        var remaining = Build("{'name':'Gate.Open','kind':'signal','time':0.5}", Ordinary).Single();
+        Assert.AreEqual(0, wired);
+        Assert.AreEqual(folder + "/Light.signal", AssetDatabase.GetAssetPath(remaining.asset));
+        Assert.AreSame(reaction, receiver.GetReaction(prior.asset));
+        Assert.AreSame(left, reaction.GetPersistentTarget(0));
+        StringAssert.Contains("SetTrigger", warnings);
+    }
+
+    [Test]
+    public void AnOrdinarySignalRetainsAnUnrelatedManualAction()
+    {
+        var prior = Build(Ordinary).Single();
+        var reaction = new UnityEvent();
+        UnityEventTools.AddBoolPersistentListener(reaction, right.gameObject.SetActive, false);
+        receiver.AddReaction(prior.asset, reaction);
+        var marker = Build(Ordinary).Single();
+        Assert.AreSame(prior.asset, marker.asset);
+        Assert.AreSame(reaction, receiver.GetReaction(marker.asset));
+        Assert.AreEqual(0, wired);
+        Assert.IsTrue(right.gameObject.activeSelf);
+        Notify(marker);
+        Assert.IsFalse(right.gameObject.activeSelf);
+    }
+
+    [Test]
     public void DeveloperWiredReactionWinsWithoutCountingAnAutomaticTrigger()
     {
         var asset = ScriptableObject.CreateInstance<SignalAsset>();

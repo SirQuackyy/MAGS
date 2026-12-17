@@ -804,11 +804,16 @@ namespace Studio.AgentBridge
                 }
 
                 var existing = receiver.GetReaction(asset);
-                if (existing != null && (link || triggers.ContainsKey(key)))
+                // A former trigger's asset can reappear as an ordinary signal
+                // or dialogue marker. Never fire the old Animator by accident.
+                // Keep the serialized reaction for the designer to inspect.
+                if (existing != null)
                 {
                     if (!CompatibleReaction(receiver, asset, existing, animator, parameter, out bool matches))
                     {
-                        warnings.Add("Skipped '" + name + "': existing SetTrigger reaction has a different or unverified target or argument. Review it in SignalReceiver.");
+                        warnings.Add(link
+                            ? "Skipped '" + name + "': existing SetTrigger reaction has a different or unverified target or argument. Review it in SignalReceiver."
+                            : "Skipped '" + name + "': SignalReceiver still has a SetTrigger link. Use a different signal name or review the existing reaction in Unity.");
                         continue;
                     }
                     if (link && !matches)
