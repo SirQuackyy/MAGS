@@ -1415,8 +1415,9 @@ impl StudioApp {
                     .bg(rgb(0x14171c))
                     .border_l_1()
                     .border_color(rgb(SEAM));
-                if let Some(frame) = &e.game {
-                    let age = now().saturating_sub(frame.capture);
+                let status = e.game_status(now());
+                game = game.child(pane(status.title));
+                if let Some(frame) = status.frame {
                     let seq = frame.seq;
                     let capture = frame.capture;
                     let trace = e.lab.is_some();
@@ -1424,20 +1425,13 @@ impl StudioApp {
                     let painted_bounds = e.game_bounds.clone();
                     let hit_bounds = painted_bounds.clone();
                     game = game
-                        .child(pane(if paused {
-                            "Game · paused"
-                        } else if age > 1000 {
-                            "Game · stale"
-                        } else {
-                            "Game · final frame"
-                        }))
                         .child(
                             div()
                                 .id("game-screen")
                                 .min_h_0()
                                 .flex_1()
                                 .relative()
-                                .cursor_pointer()
+                                .when(e.game_ready() && !e.capture, |d| d.cursor_pointer())
                                 .child(
                                     img(frame.image.clone())
                                         .size_full()
@@ -1496,27 +1490,11 @@ impl StudioApp {
                         )
                         .child(
                             row().flex_none().h(px(23.)).px_2().bg(rgb(SURFACE)).child(
-                                label(format!(
-                                    "{age} ms   {}",
-                                    if e.capture {
-                                        "WASD · Esc releases"
-                                    } else if e.game_ready() {
-                                        "Click to capture WASD"
-                                    } else {
-                                        "Use Unity Game"
-                                    }
-                                ))
-                                .truncate(),
+                                label(status.detail).min_w_0().truncate(),
                             ),
                         );
                 } else {
-                    game = game
-                        .child(pane("Game"))
-                        .child(div().p_3().child(label(if playing {
-                            "Waiting for end of frame · show Unity Game"
-                        } else {
-                            "Enter Play to capture Game"
-                        })));
+                    game = game.child(div().p_3().child(label(status.detail)));
                 }
                 #[cfg(debug_assertions)]
                 let game = input_check::fallback::surface(game, e, None);

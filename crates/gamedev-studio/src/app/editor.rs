@@ -16,6 +16,7 @@ mod camera;
 mod cached_still;
 mod components;
 mod floating;
+mod game_status;
 mod gizmo;
 mod hierarchy;
 mod rename;
@@ -389,7 +390,13 @@ async fn work(
                 break;
             }
         });
+    } else {
+        // A closed Game receiver distinguishes an unsupported/disabled
+        // preview from a running producer waiting on Unity's Game view.
+        drop(game);
     }
+    #[cfg(not(unix))]
+    drop(game);
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -680,6 +687,7 @@ pub(super) struct Editor {
     camera_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     game: Option<Picture>,
+    game_after_ms: u64,
     keys: Arc<AtomicU8>,
     activity: Arc<activity::Activity>,
     capture: bool,
@@ -739,6 +747,9 @@ impl Editor {
         );
     }
     fn game_ready(&self) -> bool {
+        self.game_ready_at(now())
+    }
+    fn game_ready_at(&self, stamp: u64) -> bool {
         self.connected
             && self.state["playing"] == true
             && self.state["paused"] == false
@@ -746,7 +757,7 @@ impl Editor {
             && self
                 .game
                 .as_ref()
-                .is_some_and(|p| p.input && now().saturating_sub(p.capture) < 1000)
+                .is_some_and(|p| p.input && stamp.saturating_sub(p.capture) < 1000)
     }
 
     pub(super) fn new() -> Self {
@@ -985,6 +996,8 @@ impl Editor {
 
     fn received(&mut self, update: Reply) {
         self.diagnostics.received(&update);
+        let was_stopped = self.state["playing"] == false;
+        let was_paused = self.state["paused"] == true;
         match update {
             Reply::Connected(peer) => {
                 self.version = peer.version.clone();
@@ -1288,6 +1301,14 @@ impl Editor {
                     }
                 }
             }
+        }
+        // Play can also change in Unity, without a new MAGS connection.
+        // Do not advertise an in-flight frame from the previous run or
+        // a held Pause image as the result of Resume.
+        if self.state["playing"] == true
+            && (was_stopped || (was_paused && self.state["paused"] == false))
+        {
+            self.game_after_ms = now();
         }
     }
 }
