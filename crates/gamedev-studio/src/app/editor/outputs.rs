@@ -10,6 +10,8 @@ use std::path::{Component, Path};
 use studio_core::blueprint::AssetKind;
 #[cfg(debug_assertions)]
 mod audio_levels;
+#[cfg(debug_assertions)]
+mod model_uv_input;
 mod comparison;
 mod file_report;
 mod index;
@@ -2252,6 +2254,10 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_MODEL_UV").is_some() {
+            self.check_model_uv(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_AUDIO_LEVELS").as_deref() == Ok("1") {
             self.check_audio_levels(cx);
             return;
