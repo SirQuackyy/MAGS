@@ -7,6 +7,7 @@ mod find;
 mod nested;
 mod prefab;
 mod revert;
+mod structure;
 mod toggle;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
@@ -27,6 +28,7 @@ fn marked(root: &Path) -> bool {
         && (std::env::var_os("MAGS_COMPONENT_PREFAB").is_none() || prefab::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_REVERT").is_none() || revert::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_TOGGLE").is_none() || toggle::marked(root))
+        && (std::env::var_os("MAGS_COMPONENT_STRUCTURE").is_none() || structure::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -237,6 +239,8 @@ struct Replay {
     stamp: Value,
     // Set only after the one-shot prefab fixture has received its own edit.
     reviewing_override: bool,
+    // Only within the armed structure run, between Add and its two Undos.
+    reviewing_structure: bool,
 }
 
 fn trigger(data: &Value) -> Option<&Value> {
@@ -316,7 +320,8 @@ impl Replay {
                 e.panel == Panel::Inspector
                     && e.state["revision"] == self.revision
                     && e.state["treeRevision"] == self.tree
-                    && e.state["dirty"] == self.reviewing_override
+                    && e.state["dirty"] == (self.reviewing_override || self.reviewing_structure)
+                    && (!self.reviewing_structure || structure::marked(&self.root))
                     && (!self.reviewing_override || revert::marked(&self.root))
                     && e.components.stamp == self.stamp
                     && e.components.origin == identity(&e.state)
@@ -482,6 +487,29 @@ impl Replay {
                                 .upgrade()
                                 .is_some_and(|app| app.read(cx).focus.is_focused(w)),
                         "lost focus before Inspector input"
+                    );
+                }
+                if std::env::var_os("MAGS_COMPONENT_STRUCTURE").is_some() {
+                    let valid = self.app.upgrade().is_some_and(|app| {
+                        let s = app.read(cx);
+                        let c = &s.editor.components;
+                        let spot = if name == "component-add-rigidbody" {
+                            Some(Spot::Row(0))
+                        } else if c.confirm.as_ref().is_some_and(|a| a["op"] == "add") {
+                            Some(Spot::Review)
+                        } else {
+                            None
+                        };
+                        spot.and_then(|v| c.picker.mounted(v))
+                            .is_some_and(|h| h.is_focused(w))
+                            || s.focus.is_focused(w)
+                    });
+                    ensure!(
+                        valid
+                            && cx.active_window() == Some(self.window)
+                            && w.pending_input().is_none()
+                            && !w.modifiers().modified(),
+                        "Lost focus before structural Inspector input"
                     );
                 }
                 let screen = w.viewport_size();
@@ -797,7 +825,20 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
     let prefab = std::env::var_os("MAGS_COMPONENT_PREFAB").is_some();
     let revert = std::env::var_os("MAGS_COMPONENT_REVERT").is_some();
     let toggle = std::env::var_os("MAGS_COMPONENT_TOGGLE").is_some();
-    let source_name = if toggle {
+    let structure = std::env::var_os("MAGS_COMPONENT_STRUCTURE").is_some();
+    let source_name = if structure {
+        ensure!(
+            !toggle
+                && !write
+                && !keys
+                && !prefab
+                && !revert
+                && !nested
+                && find.is_none()
+                && structure::marked(&root)
+        );
+        "Bell"
+    } else if toggle {
         ensure!(
             !write
                 && !keys
@@ -937,12 +978,16 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         tree,
         stamp,
         reviewing_override: false,
+        reviewing_structure: false,
     };
     test.observe(cx, |_| Ok(()))?;
     cx.update_window(window, |_, w, cx| {
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if structure {
+        return structure::run(&mut test, cx).await;
+    }
     if toggle {
         return toggle::run(&mut test, cx).await;
     }
