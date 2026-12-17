@@ -1,0 +1,221 @@
+//! Local panel drags never carry a tool request, asset path or command.
+//! The current Studio, tab visit, window and saved geometry must still match.
+use super::*;
+use gpui::{AppContext, Div, Stateful};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
+
+struct Drag {
+    window: gpui::AnyWindowHandle,
+    visit: Weak<()>,
+    owner: Option<Weak<Studio>>,
+    mode: Mode,
+    tab: Tab,
+    from: Placement,
+    expanded: bool,
+    size: gpui::Size<gpui::Pixels>,
+}
+
+impl Drag {
+    fn current(&self, app: &StudioApp, w: &Window) -> bool {
+        let e = &app.editor;
+        w.is_window_active()
+            && self.window == w.window_handle()
+            && w.viewport_size() == self.size
+            && app.editor_unobstructed()
+            && !e.dock.scene_focus
+            && app.tab == self.tab
+            && self.mode == e.mode
+            && self.from == e.layouts.tools[e.mode as usize]
+            && self.expanded == e.dock.expanded
+            && self.visit.ptr_eq(&Arc::downgrade(&e.dock.visit_token))
+            && match (&self.owner, app.backend.studio()) {
+                (None, None) => true,
+                (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
+                _ => false,
+            }
+    }
+}
+
+struct Badge(&'static str);
+impl gpui::Render for Badge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(0x2858c9))
+            .text_color(rgb(0xffffff))
+            .text_xs()
+            .child(self.0)
+    }
+}
+
+pub(in crate::app::editor) fn mark(_e: &Editor, _key: &'static str) -> Option<gpui::AnyElement> {
+    #[cfg(debug_assertions)]
+    if _e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag") {
+        let hits = _e.lab_targets.clone();
+        return Some(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    hits.borrow_mut().insert(_key, bounds);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        );
+    }
+    None
+}
+
+pub(in crate::app::editor) fn grip(
+    e: &Editor,
+    tab: Tab,
+    owner: Option<Arc<Studio>>,
+    w: &Window,
+    cx: &Context<StudioApp>,
+) -> Stateful<Div> {
+    let title = routes::title(tab);
+    let app = cx.weak_entity();
+    let drag = Drag {
+        window: w.window_handle(),
+        visit: Arc::downgrade(&e.dock.visit_token),
+        owner: owner.as_ref().map(Arc::downgrade),
+        mode: e.mode,
+        tab,
+        from: e.layouts.tools[e.mode as usize],
+        expanded: e.dock.expanded,
+        size: w.viewport_size(),
+    };
+    div()
+        .id("tool-drag-title")
+        .relative()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .px_2()
+        .gap_1()
+        .text_color(rgb(0x91b5ff))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(div().text_color(rgb(0x8794a7)).child("⠿"))
+        .child(div().truncate().child(title))
+        .children(mark(e, "tool-drag-title"))
+        .tooltip(crate::app::perf::tip(
+            "Drag to a Scene edge or use Manage layouts",
+        ))
+        .on_drag(drag, move |source, _, w, cx| {
+            let app = app.clone();
+            let token = Arc::new(());
+            let _ = app.update(cx, |s, cx| {
+                if s.tab != tab || !s.editor_unobstructed() {
+                    return;
+                }
+                s.editor.dock.scene_focus = false;
+                if source.current(s, w) {
+                    s.editor.release();
+                    s.editor.dock.moving = Some(token.clone());
+                    cx.notify();
+                }
+            });
+            cx.new(move |cx| {
+                cx.on_release(move |_, cx| {
+                    let _ = app.update(cx, |s, cx| {
+                        if s.editor
+                            .dock
+                            .moving
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &token))
+                        {
+                            s.editor.dock.moving = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                Badge(title)
+            })
+        })
+}
+
+pub(in crate::app::editor) fn overlay(
+    e: &Editor,
+    wide: bool,
+    cx: &Context<StudioApp>,
+) -> Option<Div> {
+    let token = e.dock.moving.clone()?;
+    let edge = |id: &'static str, title: &'static str, below: bool, leading: bool| {
+        let token = token.clone();
+        div()
+            .id(id)
+            .min_h_0()
+            .flex_1()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x597dbb))
+            .bg(gpui::rgba(0x162a49ed))
+            .text_color(rgb(0xdceaff))
+            .text_xs()
+            .child(title)
+            .children(mark(e, id))
+            .drag_over::<Drag>(|style, _, _, _| style.bg(rgb(0x2858c9)).border_color(rgb(0x9cc1ff)))
+            .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
+                if !source.current(app, w)
+                    || !app
+                        .editor
+                        .dock
+                        .moving
+                        .as_ref()
+                        .is_some_and(|v| Arc::ptr_eq(v, &token))
+                {
+                    return;
+                }
+                let editor = &mut app.editor;
+                editor.dock.moving = None;
+                let slot = &mut editor.layouts.tools[editor.mode as usize];
+                if (slot.below, slot.leading) != (below, leading) {
+                    slot.below = below;
+                    slot.leading = leading;
+                    editor.save_layout();
+                }
+                w.focus(&app.pane_focus(w), cx);
+                cx.notify();
+            }))
+    };
+    let mut middle = shell::row().items_stretch().flex_1().min_h_0().gap_1();
+    if wide {
+        middle = middle.child(edge("tool-edge-left", "← Left", false, true));
+    }
+    middle = middle.child(
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .text_color(rgb(0xb3bed0))
+            .child("Keep here"),
+    );
+    if wide {
+        middle = middle.child(edge("tool-edge-right", "Right →", false, false));
+    }
+    Some(
+        shell::col()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .gap_1()
+            .p_2()
+            .bg(gpui::rgba(0x111722bf))
+            .child(edge("tool-edge-top", "↑ Above Scene", true, true))
+            .child(middle)
+            .child(edge("tool-edge-bottom", "↓ Below Scene", true, false)),
+    )
+}

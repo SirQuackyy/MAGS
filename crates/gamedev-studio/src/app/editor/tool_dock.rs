@@ -1,18 +1,27 @@
 //! One workspace, two independently sized surfaces. Only the split and its
 //! orientation are saved. Reopening a project never restores a tool operation.
 use super::*;
+pub(super) mod edges;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Placement {
     pub below: bool,
+    /// Left for a side-by-side panel or above for a vertical stack. Omitting
+    /// the default preserves the serialized bytes of older named layouts.
+    #[serde(default, skip_serializing_if = "is_trailing")]
+    pub leading: bool,
     pub side_fraction: f32,
     pub lower_fraction: f32,
+}
+fn is_trailing(v: &bool) -> bool {
+    !*v
 }
 impl Default for Placement {
     fn default() -> Self {
         Self {
             below: false,
+            leading: false,
             side_fraction: 0.50,
             lower_fraction: 0.48,
         }
@@ -21,6 +30,23 @@ impl Default for Placement {
 impl Placement {
     pub(super) fn valid(self) -> bool {
         (0.30..=0.72).contains(&self.side_fraction) && (0.28..=0.68).contains(&self.lower_fraction)
+    }
+    pub(super) fn resize(&mut self, vertical: bool, pos: f32, total: f32, start: f32) {
+        if !pos.is_finite() || !total.is_finite() || total < 1. || !start.is_finite() {
+            return;
+        }
+        let size = if self.leading {
+            pos - start
+        } else if vertical {
+            total - pos - 25.
+        } else {
+            total - pos
+        };
+        if vertical {
+            self.lower_fraction = (size / total).clamp(0.28, 0.68);
+        } else {
+            self.side_fraction = (size / total).clamp(0.30, 0.72);
+        }
     }
     pub(super) fn measure(self, width: f32, height: f32, rail: f32) -> Geometry {
         let space = (width - rail - 5.).max(1.);
@@ -49,6 +75,10 @@ impl Placement {
 
 pub(super) struct Geometry {
     pub below: bool,
+    /// Left for a side-by-side panel or above for a vertical stack. Omitting
+    /// the default preserves the serialized bytes of older named layouts.
+    #[serde(default, skip_serializing_if = "is_trailing")]
+    pub leading: bool,
     pub context: f32,
     pub tool_width: f32,
     pub scene_width: f32,
@@ -78,6 +108,8 @@ pub(super) enum ContextTab {
 #[derive(Default)]
 pub(super) struct Dock {
     pub history: Vec<Tab>,
+    pub visit_token: std::sync::Arc<()>,
+    pub moving: Option<std::sync::Arc<()>>,
     pub context: ContextTab,
     pub tree: bool,
     pub scene_focus: bool,
@@ -89,6 +121,8 @@ impl Dock {
         if self.history.first() == Some(&tab) {
             return;
         }
+        self.visit_token = std::sync::Arc::new(());
+        self.moving = None;
         self.history.retain(|old| *old != tab);
         self.history.insert(0, tab);
         self.history.truncate(5);
@@ -138,5 +172,56 @@ mod tests {
         assert!(!d.scene_focus);
         d.visit(Tab::Lighting);
         assert_eq!(d.history, vec![Tab::Lighting, Tab::Materials]);
+    }
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    #[test]
+    fn old_named_placements_stay_byte_compatible_and_new_ones_roundtrip() {
+        let raw = r#"{"below":false,"side_fraction":0.5,"lower_fraction":0.48}"#;
+        let mut p: Placement = serde_json::from_str(raw).unwrap();
+        assert_eq!(p, Placement::default());
+        assert_eq!(serde_json::to_string(&p).unwrap(), raw);
+        p.leading = true;
+        for vertical in [false, true] {
+            p.below = vertical;
+            assert_eq!(
+                serde_json::from_str::<Placement>(&serde_json::to_string(&p).unwrap()).unwrap(),
+                p
+            );
+        }
+    }
+
+    #[test]
+    fn leading_and_trailing_resizes_use_the_same_tool_size() {
+        for vertical in [false, true] {
+            let mut left = Placement {
+                leading: true,
+                ..Default::default()
+            };
+            let mut right = Placement::default();
+            let start = if vertical { 67. } else { 240. };
+            left.resize(vertical, 430. + start, 1000., start);
+            right.resize(vertical, if vertical { 545. } else { 570. }, 1000., start);
+            assert_eq!(left.side_fraction, right.side_fraction);
+            assert_eq!(left.lower_fraction, right.lower_fraction);
+            let before = left;
+            left.resize(vertical, f32::NAN, 1000., start);
+            assert_eq!(left, before);
+        }
+    }
+
+    #[test]
+    fn navigation_retires_a_tool_drag_even_on_return_to_the_same_tab() {
+        let mut d = Dock::default();
+        d.visit(Tab::Materials);
+        let visit = d.visit_token.clone();
+        d.moving = Some(std::sync::Arc::new(()));
+        d.visit(Tab::Lighting);
+        d.visit(Tab::Materials);
+        assert!(d.moving.is_none() && !std::sync::Arc::ptr_eq(&visit, &d.visit_token));
     }
 }
