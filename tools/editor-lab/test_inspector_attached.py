@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from inspector_attached import AttachedPeer, CLICKS, EPOCH, READS, SIGNATURE, STEPS, expected_request, run, verify
+from inspector_attached import (ASSEMBLY, FIRST, SECOND, AttachedPeer, ScriptPeer, CLICKS, EPOCH,
+                                READS, SCRIPT_CLICKS, SCRIPT_READS, SIGNATURE, expected_request, run, verify)
 
 
 class Attached(unittest.TestCase):
@@ -26,24 +27,76 @@ class Attached(unittest.TestCase):
         return self.peer.request(req, "\n".join(self.lines))
 
     def play(self, stop=None):
-        for i, step in enumerate(STEPS):
+        scripts = self.peer.scripts
+        clicks = SCRIPT_CLICKS if scripts else CLICKS
+        for i, step in enumerate(self.peer.steps):
             panel = self.state["inspector"]
             view = panel.get("browse", {})
             field = step in ("type", "submit")
             obs = dict(i=i, step=step, revision=self.state["revision"], dirty=self.state["dirty"],
-                       click=step in CLICKS, focus="field" if field else "pane",
-                       text={"type": "", "submit": "Lamp"}.get(step), back="detail" in panel,
+                       click=step in clicks, focus="field" if field else "pane",
+                       text={"type": "", "submit": ASSEMBLY if scripts else "Lamp"}.get(step), back="detail" in panel,
                        page=panel["page"], key=panel.get("detail", {}).get("key"), slot=panel.get("focusSlot"),
                        slots=[r["slot"] for r in view["items"]] if view else None,
                        query=view.get("query"), filter=view.get("filter"),
                        resultsPage=view.get("page"), count=view.get("count"))
+            if scripts:
+                obs.update(assemblies=[r.get("scriptAssembly") for r in view["items"]] if view else None,
+                           assembly=panel["components"][1]["scriptAssembly"] if "detail" in panel else None,
+                           refused=step == "finish")
             self.lines.append("MAGS_ATTACHED " + json.dumps(obs))
             if step == stop:
                 return
-            if step in READS:
-                self.state = self.send(expected_request(step))
-                self.lines.append('MAGS_RECEIPT "inspect" ok=true ms=14')
+            if step in self.peer.expected_reads:
+                self.state = self.send(expected_request(step, scripts))
+                if step == "race":
+                    self.assertEqual(self.state["inspector"]["components"][1]["scriptAssembly"], FIRST)
+                    self.lines.append('MAGS_RECEIPT "inspect" ok=false ms=14')
+                    self.state = self.send(dict(action="status", editorEpoch=EPOCH, componentOverview=True))
+                else:
+                    self.lines.append('MAGS_RECEIPT "inspect" ok=true ms=14')
         self.lines.append("MAGS_ATTACHED_DONE")
+
+    def scripts(self):
+        root = self.root / "scripts"
+        root.mkdir()
+        self.peer = ScriptPeer(root)
+        self.state = self.send(dict(action="snapshot", editorEpoch=EPOCH))
+
+    def test_scripts_identity_rejection_and_recovery_after_identical_reads(self):
+        self.scripts()
+        self.play()
+        trace = "\n".join(self.lines)
+        rows = {r["step"]: r for r in verify(self.peer, trace)}
+        self.assertEqual(self.peer.reads, SCRIPT_READS)
+        self.assertEqual(sum(r["click"] for r in rows.values()), 8)
+        self.assertEqual(rows["missing"]["filter"], "disabled")
+        self.assertEqual(rows["scripts"]["slots"], [2])
+        self.assertEqual(rows["scripts"]["assemblies"], [None])
+        self.assertEqual(rows["target"]["assemblies"], [FIRST, SECOND])
+        self.assertEqual(rows["back"]["assembly"], SECOND)
+        self.assertEqual(rows["race"]["slots"], [17, 18])
+        self.assertTrue(rows["finish"]["refused"])
+        self.assertEqual(expected_request("target", True), expected_request("race", True))
+        self.assertFalse(self.peer.sets)
+        for wrong in (trace.replace("ok=false", "ok=true"), trace.replace("ok=true", "ok=false", 1),
+                      trace.replace('"refused": true', '"refused": false'), trace.replace(SECOND, FIRST),
+                      trace.replace('"slots": [17, 18]', '"slots": [18, 17]')):
+            with self.assertRaises(ValueError):
+                verify(self.peer, wrong)
+
+    def test_scripts_must_keep_the_exact_query_membership_and_challenge(self):
+        self.scripts()
+        self.play("submit")
+        request = expected_request("submit", True)
+        for browse in (dict(filter="all", query=ASSEMBLY, page=0), dict(filter="scripts", query="Lamp", page=0),
+                       dict(filter="scripts", query=ASSEMBLY, page=1)):
+            with self.assertRaises(ValueError):
+                self.send(dict(request, browse=browse))
+        self.assertEqual(self.peer.reads, ["off", "missing", "scripts"])
+        self.peer.challenge.write_text("changed")
+        with self.assertRaises(ValueError):
+            self.send(request)
 
     def test_complete_trace_chooses_second_duplicate_and_returns_to_same_order(self):
         self.play()
