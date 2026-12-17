@@ -26,8 +26,8 @@ def run(binary, out, capture=None):
         "version": 1, "presetRevision": 2, "active": "Studio",
         "ratios": [
             dict(left=.19, right=.265, bottom=.30),
-            dict(left=.205, right=.26, bottom=.255),
-            dict(left=.21, right=.29, bottom=.30),
+            dict(left=.205, right=.21, bottom=.31),
+            dict(left=.16, right=.29, bottom=.36),
         ],
         "windows": [[None]*3 for _ in range(3)],
     }

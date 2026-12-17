@@ -1568,6 +1568,23 @@ impl StudioApp {
             cx.notify();
         }
     }
+    fn project_layout_root(editor: &Editor, studio: Option<&Arc<studio_core::engine::Studio>>) -> Option<PathBuf> {
+        if editor.lab.is_none() {
+            return studio.map(|s| s.paths.root.clone());
+        }
+        #[cfg(debug_assertions)]
+        if let Some(lab) = editor.lab.as_ref().filter(|lab| {
+            std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("layout-library")
+                && lab.join(".mags-layout-scope").is_file()
+                && lab.join(".mags-disposable").is_file()
+                && !lab.join("ProjectSettings").exists()
+                && studio.is_none()
+        }) {
+            return Some(lab.clone());
+        }
+        None
+    }
+
     fn editor_tick(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         let studio = self.backend.studio();
@@ -1581,7 +1598,9 @@ impl StudioApp {
         let e = &mut self.editor;
         // A hidden editor can retain a journal even after releasing its link.
         let owner_changed = !e.journal.belongs_to(e.lab.as_deref(), studio.as_ref());
-        let reset = owner_changed || e
+        let initial_layout_bind = visible && e.link.is_none() && e.layout_root.is_none()
+            && Self::project_layout_root(e, studio.as_ref()).is_some();
+        let reset = initial_layout_bind || owner_changed || e
             .link
             .as_ref()
             .is_some_and(|l| Some(&l.root) != root.as_ref())
@@ -1610,18 +1629,8 @@ impl StudioApp {
                 next.panel = e.panel;
             }
             next.legacy = e.legacy;
-            next.layout_root = studio.as_ref().filter(|_| next.lab.is_none()).map(|s| s.paths.root.clone());
-            #[cfg(debug_assertions)]
-            if let Some(lab) = next.lab.as_ref().filter(|lab| {
-                std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("layout-library")
-                    && lab.join(".mags-layout-scope").is_file()
-                    && lab.join(".mags-disposable").is_file()
-                    && !lab.join("ProjectSettings").exists()
-                    && studio.is_none()
-            }) {
-                next.layout_root = Some(lab.clone());
-            }
-            next.layout_root = next.layout_root.map(|root| root.canonicalize().unwrap_or(root));
+            next.layout_root = Self::project_layout_root(&next, studio.as_ref())
+                .map(|root| root.canonicalize().unwrap_or(root));
             let same_layout_owner = next.layout_root == e.layout_root;
             next.windows = std::mem::take(&mut e.windows);
             if same_layout_owner {

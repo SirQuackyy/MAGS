@@ -124,7 +124,8 @@ fn project_preferences_path(base: &Path, root: &Path) -> PathBuf {
     let mut hash = Sha256::new();
     hash.update(b"mags-project-layout-v1\0");
     hash.update(root.as_os_str().as_encoded_bytes());
-    base.join("project-layouts").join(format!("{:x}", hash.finalize()))
+    let key: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    base.join("project-layouts").join(key)
 }
 
 fn inherited_layout(project: &Path, template: &Path) -> Layouts {
