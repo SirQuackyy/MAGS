@@ -248,8 +248,17 @@ namespace Studio.AgentBridge
                 PrefabOrigin(c) != "source" || PrefabUtility.GetNearestPrefabInstanceRoot(c) !=
                     PrefabUtility.GetOutermostPrefabInstanceRoot(c)) return null;
             var current = Property(p);
+            JArray layers = null;
             switch (EditKind(current))
             {
+                case "LayerMask":
+                    // Only independent, explicitly granted project masks. A
+                    // paired physics override needs its own sibling review.
+                    layers = current["layerTable"] as JArray;
+                    if ((int?)current["layerMaskEdit"] != 1 || current["physicsOverride"] != null ||
+                        p.propertyType != SerializedPropertyType.LayerMask || layers == null || layers.Count != 32)
+                        return null;
+                    break;
                 case "bool": case "int": case "float": case "enum": case "string":
                 case "vector2": case "vector3": case "vector4": case "color":
                 case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
@@ -293,13 +302,26 @@ namespace Studio.AgentBridge
             writer.Write(asset);
             writer.Write(AssetDatabase.GetAssetDependencyHash(asset).ToString());
             writer.Write(field.contentHash.ToString());
+            // A layer rename does not alter either serialized property.
+            // Seal every slot, even unnamed or currently unselected ones.
+            if (layers != null)
+            {
+                writer.Write("LayerMask/1");
+                writer.Write(p.intValue);
+                writer.Write(field.intValue);
+                foreach (var name in layers) writer.Write((string)name);
+            }
             writer.Flush();
             stream.Position = 0;
             using var sha = SHA256.Create();
-            return new JObject {
+            var preview = new JObject {
                 ["proof"] = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant(),
                 ["source"] = Shorten(Path.GetFileName(asset), 128), ["value"] = EditValue(original)
             };
+            if (layers != null)
+                preview["layerReview"] = new JObject { ["version"]=1, ["previousMask"]=p.intValue,
+                    ["sourceMask"]=field.intValue, ["layerTable"]=layers.DeepClone() };
+            return preview;
         }
 
         static bool Overridden(Component c, SerializedObject selected, string origin)

@@ -257,11 +257,12 @@ public class PreviewInspectorEditTests
     {
         const string path="m_CullingMask";
         var request=(JObject)Request(component,"set");
-        int slot=Array.IndexOf(go.GetComponents<Component>(),component);
+        var target=component.gameObject;
+        int slot=Array.IndexOf(target.GetComponents<Component>(),component);
         int page=slot/8;
         for (int n=0;;n++)
         {
-            var panel=(JObject)Call(read,"Read",go,new JObject {
+            var panel=(JObject)Call(read,"Read",target,new JObject {
                 ["page"]=page, ["key"]=Key(component), ["propertyPage"]=n
             });
             var detail=panel["detail"];
@@ -1017,6 +1018,106 @@ public class PreviewInspectorEditTests
         Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",body));
         Rejected(()=>Apply(Request(body,"remove")));
         Assert.IsTrue(joint && body && go.transform);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void PrefabCullingMaskReviewRequiresExactLayerTableAndOneUndo(bool highBit)
+    {
+        if (!File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/North Pier.unity"))
+            Assert.Ignore("North Pier lab required.");
+        const string prefab="Assets/Lantern.prefab";
+        var bytes=File.ReadAllBytes(prefab);
+        var asset=AssetDatabase.LoadAssetAtPath<GameObject>(prefab);
+        Assert.IsTrue(asset);
+        var instance=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
+        var light=instance.GetComponent<Light>();
+        var original=asset.GetComponent<Light>().cullingMask;
+        int modified=highBit ? unchecked((int)0x80000001u) : 0;
+        if (modified==original) modified^=1;
+        var intensity=light.intensity;
+        try
+        {
+            // An independently edited sibling must survive the revert and
+            // its Undo. Neither operation may touch the saved prefab.
+            Apply(Set(light,"m_Intensity",(intensity+.75f).ToString("R",CultureInfo.InvariantCulture)),instance);
+            var change=MaskRequest(light,modified);
+            Apply(change,instance);
+            Assert.AreEqual(modified,light.cullingMask);
+            JObject Mask()
+            {
+                var panel=(JObject)Call(read,"Read",instance,new JObject {
+                    ["key"]=Key(light), ["page"]=change["page"].DeepClone(),
+                    ["propertyPage"]=change["propertyPage"].DeepClone()
+                });
+                return panel["detail"]["properties"].OfType<JObject>()
+                    .Single(x=>(string)x["path"]=="m_CullingMask");
+            }
+            var row=Mask();
+            Assert.AreEqual("override",(string)row["prefabOrigin"]);
+            var preview=row["revert"];
+            Assert.IsNotNull(preview);
+            Assert.AreEqual("Lantern.prefab",(string)preview["source"]);
+            Assert.AreEqual(original,(int)preview["value"][0]);
+            var pair=preview["layerReview"];
+            Assert.AreEqual(1,(int)pair["version"]);
+            Assert.AreEqual(modified,(int)pair["previousMask"]);
+            Assert.AreEqual(original,(int)pair["sourceMask"]);
+            Assert.IsTrue(JToken.DeepEquals(change["layerTable"],pair["layerTable"]));
+            var request=(JObject)Request(light,"revert");
+            foreach (var name in new[]{"page","propertyPage","path"}) request[name]=change[name].DeepClone();
+            request["proof"]=preview["proof"].DeepClone();
+            request["layerReview"]=pair.DeepClone();
+            int group=Undo.GetCurrentGroup();
+            void Reject(Action<JObject> alter)
+            {
+                var wrong=(JObject)request.DeepClone();
+                alter(wrong);
+                Rejected(()=>Apply(wrong,instance));
+                Assert.AreEqual(group,Undo.GetCurrentGroup());
+                Assert.AreEqual(modified,light.cullingMask);
+                Assert.AreEqual(intensity+.75f,light.intensity);
+            }
+            Reject(x=>x.Remove("layerReview"));
+            Reject(x=>x.Remove("propertyPage"));
+            Reject(x=>x["layerReview"]["sourceMask"]=modified);
+            Reject(x=>x["layerReview"]["previousMask"]=original);
+            Reject(x=>x["layerReview"]["layerTable"][12]="Renamed "+(string)pair["layerTable"][12]);
+            Reject(x=>x["renderingReview"]=new JObject());
+            Reject(x=>x["value"]=original);
+            Reject(x=>x["proof"]=new string('x',64));
+            // A validation callback can run after the first check, as
+            // Unity opens the Undo group. Recheck the reviewed slots then.
+            var changed=(JObject)request.DeepClone();
+            int callbacks=0;
+            void Invalidate()
+            {
+                callbacks++;
+                changed["layerReview"]["layerTable"][12]="Late "+(string)pair["layerTable"][12];
+            }
+            Rejected(()=>Call(edit,"ApplyGuarded",instance,changed,(Action)Invalidate));
+            Assert.AreEqual(1,callbacks);
+            Assert.AreEqual(modified,light.cullingMask);
+            Assert.AreEqual(intensity+.75f,light.intensity);
+            Apply(request,instance);
+            Assert.AreEqual(original,light.cullingMask);
+            Assert.AreEqual(intensity+.75f,light.intensity);
+            Assert.AreEqual("inherited",(string)Mask()["prefabOrigin"]);
+            Assert.IsNull(Mask()["revert"]);
+            Rejected(()=>Apply(request,instance));
+            Undo.PerformUndo();
+            Assert.AreEqual(modified,light.cullingMask);
+            Assert.AreEqual(intensity+.75f,light.intensity);
+            Assert.AreEqual("override",(string)Mask()["prefabOrigin"]);
+            Undo.PerformUndo();
+            Assert.AreEqual(original,light.cullingMask);
+            Assert.AreEqual(intensity+.75f,light.intensity);
+            Undo.PerformUndo();
+            Assert.AreEqual(intensity,light.intensity);
+            Assert.AreEqual(original,asset.GetComponent<Light>().cullingMask);
+            CollectionAssert.AreEqual(bytes,File.ReadAllBytes(prefab));
+        }
+        finally { Undo.ClearUndo(light); }
     }
 
     [Test]

@@ -158,32 +158,44 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
     {
         return None;
     }
-    let mut saved = p.clone();
     let special = summary_edit(p);
-    saved[if p["coordinateEdit"].is_string() {
-        "displayValues"
+    let (before, after) = if special == Some(layers::KIND) {
+        layers::prefab_values(p)?
     } else {
-        "value"
-    }] = preview["value"].clone();
-    if !can_edit(key, &saved) {
-        return None;
-    }
-    // Quote strings so empty, multiline and padded text stays distinguishable.
-    let display = |field: &Value| {
-        if let Some(preview) = coordinates::read(field) {
-            preview.copy_text().replace('\n', "  ·  ")
-        } else if field["kind"] == "string" {
-            field["value"].to_string()
-        } else {
-            formatted(field)
+        if preview.get("layerReview").is_some()
+            || matches!(special, Some(flags::KIND | render_mask::KIND))
+        {
+            return None;
         }
+        let mut saved = p.clone();
+        saved[if p["coordinateEdit"].is_string() {
+            "displayValues"
+        } else {
+            "value"
+        }] = preview["value"].clone();
+        if !can_edit(key, &saved) {
+            return None;
+        }
+        // Quote strings so empty, multiline and padded text stays distinguishable.
+        let display = |field: &Value| {
+            if let Some(preview) = coordinates::read(field) {
+                preview.copy_text().replace('\n', "  ·  ")
+            } else if field["kind"] == "string" {
+                field["value"].to_string()
+            } else {
+                formatted(field)
+            }
+        };
+        (display(p), display(&saved))
     };
-    Some(
-        json!({"op":"revert","key":key,"path":path,"label":item["name"],"field":p["label"],
+    let mut review = json!({"op":"revert","key":key,"path":path,"label":item["name"],"field":p["label"],
         "slot":slot,"type":item["type"],"kind":special.unwrap_or_else(|| text(p,"kind")),"source":source,"proof":proof,
-        "before":display(p),"after":display(&saved),"signature":data["signature"],
-        "page":data["page"].as_u64()?,"propertyPage":detail["page"].as_u64()?}),
-    )
+        "before":before,"after":after,"signature":data["signature"],
+        "page":data["page"].as_u64()?,"propertyPage":detail["page"].as_u64()?});
+    if special == Some(layers::KIND) {
+        review["layerReview"] = preview["layerReview"].clone();
+    }
+    Some(review)
 }
 
 fn swatch(p: &Value) -> Option<color::Swatch> {

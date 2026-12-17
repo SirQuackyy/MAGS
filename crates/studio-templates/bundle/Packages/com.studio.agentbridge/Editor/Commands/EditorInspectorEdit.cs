@@ -690,6 +690,24 @@ namespace Studio.AgentBridge
             var preview=EditorInspector.RevertPreview(field);
             if (preview==null || field.propertyPath!=path || (string)preview["proof"]!=proof)
                 throw new CliException("Prefab or instance changed. Refresh and review this override again.");
+            // The proof authenticates the property pair. The additional
+            // receipt confirms that this client actually reviewed both masks
+            // against the exact Unity project layer table.
+            var layers=preview["layerReview"] as JObject;
+            void CheckReview()
+            {
+                if (layers==null)
+                {
+                    if (args["layerReview"]!=null) throw new CliException("This field has no layer comparison.");
+                    return;
+                }
+                if (args["page"]?.Type!=JTokenType.Integer || args["propertyPage"]?.Type!=JTokenType.Integer ||
+                    !JToken.DeepEquals(layers,args["layerReview"]) || args["physicsOverride"]!=null ||
+                    args["renderingReview"]!=null || args["value"]!=null || args["flagEdit"]!=null ||
+                    args["layerTable"]!=null || args["previousMask"]!=null)
+                    throw new CliException("Review the prefab and instance layer masks again.");
+            }
+            CheckReview();
             var siblings=OtherFields(so,path);
             var go=c.gameObject;
             string key=EditorInspector.Key(c), slots=EditorInspector.Signature(go,"");
@@ -697,6 +715,7 @@ namespace Studio.AgentBridge
             {
                 if (!c || c.gameObject!=go || EditorInspector.Key(c)!=key || EditorInspector.Signature(go,"")!=slots)
                     throw new CliException("The component list changed while reverting.");
+                if (layers!=null) EditorInspectorLayers.CheckTable(layers);
                 using var updated=new SerializedObject(c);
                 using var check=updated.FindProperty(path);
                 if (check==null || check.prefabOverride ||
@@ -718,6 +737,7 @@ namespace Studio.AgentBridge
                 guard();
                 using var current=new SerializedObject(c);
                 using var source=current.FindProperty(path);
+                CheckReview();
                 var latest=EditorInspector.RevertPreview(source);
                 if (latest==null || (string)latest["proof"]!=proof)
                     throw new CliException("Prefab or instance changed. Refresh and review this override again.");
@@ -736,6 +756,8 @@ namespace Studio.AgentBridge
                 if (args["fieldFind"] != null) throw new CliException("Field search is read only.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);
+                if (op!="revert" && args["layerReview"]!=null)
+                    throw new CliException("A prefab layer comparison can only revert its own override.");
                 var key=op=="add" ? "" : Text(args,"key",1024);
                 if (op=="add" && args["key"]!=null && (args["key"].Type!=JTokenType.String || (string)args["key"]!=""))
                     throw new CliException("Refresh the component list before adding.");
