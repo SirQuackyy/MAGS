@@ -56,15 +56,10 @@ public sealed class PreviewGroupLightTests
         Selection.objects=new Object[]{first,second};
         State();
         map=new[]{first,second,third}.ToDictionary(Id);
-        // Let Unity deliver selection and hierarchy events from fixture setup
-        // before testing an offer that must survive an Inspector refresh.
-        yield return null;
-        yield return null;
+        foreach (var step in Refresh("fixture setup")) yield return step;
         beforeReview=scene.isDirty;
         armed=Review();
-        yield return null;
-        yield return null;
-        AssertReady(armed);
+        foreach (var step in Refresh("review",armed)) yield return step;
     }
 
     [TearDown]
@@ -106,10 +101,55 @@ public sealed class PreviewGroupLightTests
         request["stage"]="apply";
         return request;
     }
-    void AssertReady(JObject request)
+    // An EditMode runner yield is not an Inspector refresh. Especially when
+    // the Editor is in the background, many runner ticks can precede a single
+    // delayCall. Observe the actual event used by the production guard.
+    // Never arm a pending offer, create a replacement, or replay a command.
+    IEnumerable Refresh(string phase,JObject request=null)
     {
-        Assert.IsTrue((bool)commands.GetMethod("Ready",Static)
-            .Invoke(null,new object[]{(string)request["token"]}),"Expected a settled review");
+        int selection=0,hierarchy=0,undo=0,refreshes=0;
+        void Selected() => selection++;
+        void Changed() => hierarchy++;
+        void Undone() => undo++;
+        void Refreshed() => refreshes++;
+        Selection.selectionChanged+=Selected;
+        EditorApplication.hierarchyChanged+=Changed;
+        Undo.undoRedoPerformed+=Undone;
+        double start=EditorApplication.timeSinceStartup;
+        string Diagnostic() =>
+            $"{phase}: refreshes={refreshes}, selection events={selection}, hierarchy events={hierarchy}, "+
+            $"Undo events={undo}, selected={Selection.count}, active twin={Selection.activeObject==first || Selection.activeObject==second}, "+
+            $"pending={commands.GetField("pending",Static).GetValue(null)!=null}, "+
+            $"elapsed={EditorApplication.timeSinceStartup-start:F3}s";
+        try
+        {
+            // Drain setup's own native notifications, then observe one quiet
+            // refresh. During review the production callback precedes ours
+            // on the same delayCall list. Any invalidation remains a failure.
+            int events;
+            do
+            {
+                events=selection+hierarchy+undo;
+                int before=refreshes;
+                EditorApplication.delayCall+=Refreshed;
+                while (refreshes==before)
+                {
+                    if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
+                    yield return null;
+                }
+                if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
+            } while (request==null && (refreshes<2 || selection+hierarchy+undo!=events));
+            if (request!=null)
+                Assert.IsTrue((bool)commands.GetMethod("Ready",Static)
+                    .Invoke(null,new object[]{(string)request["token"]}),Diagnostic());
+        }
+        finally
+        {
+            EditorApplication.delayCall-=Refreshed;
+            Selection.selectionChanged-=Selected;
+            EditorApplication.hierarchyChanged-=Changed;
+            Undo.undoRedoPerformed-=Undone;
+        }
     }
     void Reject(JObject request)
     {
@@ -151,12 +191,9 @@ public sealed class PreviewGroupLightTests
         Undo.FlushUndoRecordObjects();
         Undo.IncrementCurrentGroup();
         Assert.IsTrue(Overridden(b));
-        yield return null;
-        yield return null;
+        foreach (var step in Refresh("mixed setup")) yield return step;
         var request=Review(1);
-        yield return null;
-        yield return null;
-        AssertReady(request);
+        foreach (var step in Refresh("mixed review",request)) yield return step;
         Assert.AreEqual(1,(int)Run(request)["changed"]);
         Assert.IsTrue(!a.enabled && !b.enabled);
         Undo.PerformUndo();
@@ -169,11 +206,9 @@ public sealed class PreviewGroupLightTests
     public IEnumerator SettledOfferCannotSurviveExternalSelectionAwayAndBack()
     {
         Selection.objects=new Object[]{first,third};
-        yield return null;
-        yield return null;
+        foreach (var step in Refresh("competing selection")) yield return step;
         Selection.objects=new Object[]{first,second};
-        yield return null;
-        yield return null;
+        foreach (var step in Refresh("restored selection")) yield return step;
         Reject(armed);
         Assert.IsTrue(a.enabled && b.enabled && !Overridden(a) && !Overridden(b));
     }
