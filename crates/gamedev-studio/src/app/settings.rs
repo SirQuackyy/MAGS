@@ -1013,7 +1013,7 @@ impl StudioApp {
                 .child(view.manual.control(view.checkpoint.rejected.is_some() || sync_scene.is_some_and(|(_,block)|block),
                     ||action("sync-once","Sync once","sync",cx)))
                 .child(action("sync-stop","Disconnect","stop",cx)))
-            .children(view.manual.line())
+            .children(self.manual_receipt(&studio, &view, in_workspace, cx))
             .when_some(sync_scene, |p,(message,block)|p.child(div().text_xs().text_color(rgb(if block {WARN} else {MUTED})).child(message)))
             .when_some(view.pending_pair.clone(), |panel, (verb, name)| {
                 let folder = root.clone();

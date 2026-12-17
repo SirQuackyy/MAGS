@@ -53,6 +53,16 @@ impl Connection {
         true
     }
 
+    /// Opening a watch does not make a previously displayed manual checkpoint
+    /// a watch report. Only compare explicitly observed automatic revisions.
+    pub(super) fn last_watch_checkpoint(&self) -> Option<u64> {
+        if self.checkpoint.automatic && self.checkpoint.rejected.is_none() && self.checkpoint_at.is_some() {
+            self.checkpoint.floor
+        } else {
+            None
+        }
+    }
+
     pub(super) fn checkpoint_line(&self, live: bool) -> (String, u32) {
         let Some(revision) = self.checkpoint.floor else {
             return ("Adapter checkpoint   ·   Unknown".into(), MUTED);
