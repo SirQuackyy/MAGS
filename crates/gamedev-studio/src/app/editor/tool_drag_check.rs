@@ -90,6 +90,7 @@ struct Owner {
     root: PathBuf,
     window: gpui::AnyWindowHandle,
     keys: Arc<AtomicU8>,
+    narrow: bool,
     lost: Rc<Cell<bool>>,
     _watch: gpui::Subscription,
 }
@@ -218,7 +219,14 @@ impl Owner {
         let scene = scene.ok_or_else(|| anyhow::anyhow!("saved Scene was not painted"))?;
         let overlay = [left, right, top, bottom];
         let shown = overlay.iter().filter(|b| b.is_some()).count();
-        ensure!(shown == 0 || shown == 4, "partial overlay");
+        let expected_edges = if self.narrow { 2 } else { 4 };
+        ensure!(shown == 0 || shown == expected_edges, "partial overlay");
+        if self.narrow && shown != 0 {
+            ensure!(
+                left.is_none() && right.is_none(),
+                "narrow side targets should be unavailable"
+            );
+        }
         let slot = EDGES.iter().position(|d| *d == gesture.edge);
         let center = map.remove("tool-edge-center");
         let kept = map.remove("tool-edge-kept");
@@ -263,11 +271,11 @@ impl Owner {
                 Some(at)
             }
             "activate" => {
-                ensure!(shown == 4, "grip did not activate overlay");
+                ensure!(shown == expected_edges, "grip did not activate overlay");
                 Some(scene.center())
             }
             "hover" => {
-                ensure!(shown == 4, "no measured drop overlay");
+                ensure!(shown == expected_edges, "no measured drop overlay");
                 let at = if gesture.edge == "cancel" {
                     let p = gesture.start.unwrap();
                     ensure!(
@@ -389,6 +397,7 @@ fn deliver(step: &str, at: Point<Pixels>, w: &mut Window, cx: &mut gpui::App) {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
     let phase = std::env::var("MAGS_TOOL_DRAG_PHASE")?;
+    let narrow = matches!(phase.as_str(), "move-narrow" | "reopen-narrow");
     let center = matches!(
         phase.as_str(),
         "tabs"
@@ -402,7 +411,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-remap"
     );
     ensure!(
-        center || matches!(phase.as_str(), "move" | "move-blur" | "reopen"),
+        narrow || center || matches!(phase.as_str(), "move" | "move-blur" | "reopen"),
         "phase"
     );
     let hold = std::env::var("MAGS_TOOL_DRAG_HOLD")
@@ -478,7 +487,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             if foreground != 1 || !w.is_window_active() || cx.active_window() != Some(window) {
                 return None;
             }
-            w.resize(gpui::size(px(1310.), px(860.)));
+            w.resize(gpui::size(px(if narrow { 850. } else { 1310. }), px(860.)));
             this.update(cx, |_, cx| {
                 cx.observe_window_activation(w, move |_, w, cx| {
                     if !w.is_window_active() || cx.active_window() != Some(window) {
@@ -499,6 +508,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
         root,
         window,
         keys,
+        narrow,
         lost,
         _watch: watch,
     };
@@ -508,7 +518,15 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     let typed = Rc::new(Cell::new(false));
     let flag = typed.clone();
     let _keyboard = cx.update(|app| app.observe_keystrokes(move |_, _, _| flag.set(true)));
-    let trials: &[(&str, &[&str])] = if matches!(phase.as_str(), "move" | "move-blur") {
+    let drag = &["down", "grip", "activate", "hover", "release", "placed"];
+    let trials: &[(&str, &[&str])] = if phase == "move-narrow" {
+        &[
+            ("bottom", &["start"]),
+            ("cancel", drag),
+            ("top", drag),
+            ("bottom", drag),
+        ]
+    } else if matches!(phase.as_str(), "move" | "move-blur") {
         &[
             ("right", &["start"]),
             (
@@ -545,7 +563,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
         for &step in steps {
             let delay = if matches!(step, "start" | "reopened") {
                 1300
-            } else if edge == "left" && step == "release" {
+            } else if (edge == "left" || narrow && edge == "top") && step == "release" {
                 hold * 1000
             } else {
                 410

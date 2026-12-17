@@ -37,18 +37,25 @@ impl Drag {
     }
 }
 
-struct Badge(&'static str);
-impl gpui::Render for Badge {
+// GPUI needs a drag view for its typed drop lifecycle. The grip and the
+// destination already identify the move, so the pointer needs no title badge.
+struct Preview;
+impl gpui::Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(0x2858c9))
-            .text_color(rgb(0xffffff))
-            .text_xs()
-            .child(self.0)
+        div().size(px(0.))
     }
+}
+
+fn destination_label(title: &'static str) -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(rgb(0x192a43))
+        .text_color(rgb(0xe4eeff))
+        .text_xs()
+        .whitespace_nowrap()
+        .child(title)
 }
 
 pub(in crate::app::editor) fn mark(_e: &Editor, _key: &'static str) -> Option<gpui::AnyElement> {
@@ -141,7 +148,7 @@ pub(in crate::app::editor) fn grip(
                     });
                 })
                 .detach();
-                Badge(title)
+                Preview
             })
         })
 }
@@ -172,12 +179,10 @@ pub(in crate::app::editor) fn overlay(
             .rounded_md()
             .border_1()
             .border_color(rgb(0x597dbb))
-            .bg(gpui::rgba(0x162a49ed))
-            .text_color(rgb(0xdceaff))
-            .text_xs()
-            .child(title)
+            .bg(gpui::rgba(0x19315022))
+            .child(destination_label(title))
             .children(mark(e, id))
-            .drag_over::<Drag>(|style, _, _, _| style.bg(rgb(0x2858c9)).border_color(rgb(0x9cc1ff)))
+            .drag_over::<Drag>(|style, _, _, _| style.bg(gpui::rgba(0x2858c94d)).border_color(rgb(0x9cc1ff)))
             .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
                 if !app.pane_focus(w).is_focused(w) || !source.current(app, w)
                     || !app
@@ -229,11 +234,12 @@ pub(in crate::app::editor) fn overlay(
         let ticket = token.clone();
         middle.child(
             center
-                .bg(rgb(0x20314c))
-                .text_color(rgb(0xb8d6ff))
-                .child("Keep as tab")
+                .border_1()
+                .border_color(rgb(0x597dbb))
+                .bg(gpui::rgba(0x19315022))
+                .child(destination_label("Keep as tab"))
                 .drag_over::<Drag>(|style, _, _, _| {
-                    style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
+                    style.bg(gpui::rgba(0x2858c94d)).border_color(rgb(0x9cc1ff))
                 })
                 .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
                     if !app.pane_focus(w).is_focused(w) || !source.current(app, w)
@@ -257,13 +263,13 @@ pub(in crate::app::editor) fn overlay(
                 })),
         )
     } else {
-        middle.child(center.text_color(rgb(0xb3bed0)).child(if saved.has(tab) {
+        middle.child(center.child(destination_label(if saved.has(tab) {
             "Tab kept"
         } else if matches!(tab, Tab::Home | Tab::Lane(_)) {
             "Keep here"
         } else {
             "Six tabs open"
-        }))
+        })))
     };
     if wide {
         middle = middle.child(edge("tool-edge-right", "Right →", false, false));
@@ -275,9 +281,18 @@ pub(in crate::app::editor) fn overlay(
             .occlude()
             .gap_1()
             .p_2()
-            .bg(gpui::rgba(0x111722bf))
+            .bg(gpui::rgba(0x11172218))
             .child(edge("tool-edge-top", "↑ Above Scene", true, true))
             .child(middle)
-            .child(edge("tool-edge-bottom", "↓ Below Scene", true, false)),
+            .child(edge("tool-edge-bottom", "↓ Below Scene", true, false))
+            .when(!wide, |overlay| {
+                overlay.child(
+                    div()
+                        .flex_none()
+                        .text_center()
+                        .text_xs()
+                        .child(destination_label("Widen to dock left or right")),
+                )
+            }),
     )
 }

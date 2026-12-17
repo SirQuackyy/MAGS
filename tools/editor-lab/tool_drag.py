@@ -17,6 +17,7 @@ ORDERS = ("left", "right", "top", "bottom")
 STEPS = [("right", "start")] + [(edge, step)
     for edge in ("cancel", "left", "top", "right", "bottom")
     for step in ("down", "grip", "activate", "hover", "release", "placed")]
+NARROW_STEPS = [("bottom", "start")] + [s for s in STEPS[1:] if s[0] not in ("left", "right")]
 REOPEN = [("bottom", "reopened")]
 PREFS = Path("Library/Preferences/gamedev-studio")
 ACTIVE = PREFS/"editor-layouts.json"
@@ -41,13 +42,13 @@ def valid_box(b, w, h, min_w, min_h):
             and b[2]-b[0] >= min_w and b[3]-b[1] >= min_h)
 
 
-def check_paint(row, placement, where, tool="Lighting"):
+def check_paint(row, placement, where, tool="Lighting", narrow=False):
     label = row["still"]
     need(row["active"] is True and row["tool"] == tool and isinstance(label, str)
          and all(s in label for s in ("Saved capture", "Offline", "Read-only")), f"Missing saved Scene at {where}")
     need(geometry(row["viewport"], 2), f"Invalid viewport at {where}")
     w, h = row["viewport"]
-    need(1024 <= w <= 1600 and 600 <= h <= 1000, f"Insufficient room at {where}")
+    need((800 <= w <= 880 if narrow else 1024 <= w <= 1600) and 600 <= h <= 1000, f"Insufficient room at {where}")
     panel, scene, title = row["panel"], row["scene"], row["title"]
     need(valid_box(panel, w, h, 120, 90) and valid_box(scene, w, h, 120, 72),
          f"Tool or saved Scene hidden at {where}")
@@ -62,8 +63,12 @@ def check_paint(row, placement, where, tool="Lighting"):
     edges = row["overlay"]
     need(isinstance(edges, list) and len(edges) == 4, f"Missing overlay measurements at {where}")
     active = sum(e is not None for e in edges)
-    need(active in (0, 4), f"Partial overlay at {where}")
-    if active:
+    need(active in (0, 2 if narrow else 4), f"Partial overlay at {where}")
+    if active and narrow:
+        left, right, top, bottom = edges
+        need(left is None and right is None and all(valid_box(e, w, h, 12, 10) for e in (top, bottom))
+             and top[3] <= bottom[1], f"Invalid stacked drop targets at {where}")
+    elif active:
         need(all(valid_box(e, w, h, 12, 10) for e in edges), f"Bad drop geometry at {where}")
         left, right, top, bottom = edges
         need(left[2] <= right[0]+1 and top[3] <= min(left[1], right[1])+1
@@ -86,19 +91,21 @@ def check_layout(layout, placement, where):
     return normalized
 
 
-def verify(rows, resumed=False):
-    expected = REOPEN if resumed else STEPS
+def verify(rows, resumed=False, narrow=False):
+    expected = REOPEN if resumed else NARROW_STEPS if narrow else STEPS
+    edge_count = 2 if narrow else 4
     need(len(rows) == len(expected), "Missing or repeated tool drag event")
-    placement = "bottom" if resumed else "right"
+    placement = "bottom" if resumed or narrow else "right"
     initial = prior = pointer = None
+    saved_placement = "bottom" if resumed else "right"
     for row, (edge, step) in zip(rows, expected):
         where = f"{edge} {step}"
         need((row["edge"], row["step"]) == (edge, step), f"Expected {where}")
         dropped = step == "placed" and edge != "cancel"
         if dropped:
-            placement = edge
-        visible = check_paint(row, placement, where)
-        current = check_layout(row["layout"], placement, where)
+            placement = saved_placement = edge
+        visible = check_paint(row, placement, where, narrow=narrow)
+        current = check_layout(row["layout"], saved_placement, where)
         if initial is None:
             initial = current
         need(initial == current, f"Unrelated layout, splitter or workspace changed at {where}")
@@ -107,7 +114,7 @@ def verify(rows, resumed=False):
             need(saved[0] == row["layout"] and isinstance(saved[1], str) and saved[1].isdigit(),
                  f"Persisted layout does not match display at {where}")
         else:
-            need(saved[1] is None and not resumed and placement == "right" and not dropped,
+            need(saved[1] is None and not resumed and saved_placement == "right" and not dropped,
                  f"Missing saved layout at {where}")
         if prior is not None:
             need((prior != saved) == dropped, f"Unexpected or missing preference write at {where}")
@@ -124,10 +131,10 @@ def verify(rows, resumed=False):
             target = [pointer[0]+8, pointer[1]]
             need(not visible and inside(row["title"], target), "Unexpected drag origin")
         elif step == "activate":
-            need(visible == 4, f"No overlay after dragging the grip at {where}")
+            need(visible == edge_count, f"No overlay after dragging the grip at {where}")
             target = center(row["scene"])
         else:
-            need(visible == 4 or step == "release" and edge == "cancel", f"Overlay absent at {where}")
+            need(visible == edge_count or step == "release" and edge == "cancel", f"Overlay absent at {where}")
             if edge == "cancel":
                 target = pointer
                 need(not inside(row["scene"], point)
@@ -232,7 +239,7 @@ def launch(args, binary, out, root, phase):
         probe = [json.loads(line.removeprefix("MAGS_DOCK_FOCUS ")) for line in log.read_text().splitlines()
                  if line.startswith("MAGS_DOCK_FOCUS ")]
         verify_focus(rows, probe)
-    saved = verify(rows, phase == "reopen")
+    saved = verify(rows, phase.startswith("reopen"), phase.endswith("narrow"))
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved
          and not os.path.lexists(root/PREFS/"editor-named-layouts.json"), "Final layout or shelf mismatch")
     return rows
@@ -267,13 +274,15 @@ def run(args):
     before = files(root)
     exe = digest(binary)
     blur = getattr(args, "focus_loss", False)
-    moved = launch(args, binary, out, root, "move-blur" if blur else "move")
+    narrow = getattr(args, "narrow", False)
+    need(not narrow or not (blur or args.tabs), "Use a separate narrow replay")
+    moved = launch(args, binary, out, root, "move-narrow" if narrow else "move-blur" if blur else "move")
     need(before == files(root) and exe == digest(binary), "Project or binary changed while dragging")
     pref = root/ACTIVE
     prior = (pref.stat().st_mtime_ns, digest(pref))
     with (out/"moves.json").open("x") as receipt:
-        json.dump(dict(moves=4, canceled=1, observed=len(moved), saved="bottom", activeSHA256=prior[1]), receipt)
-    again = launch(args, binary, out, root, "reopen")
+        json.dump(dict(moves=2 if narrow else 4, canceled=1, observed=len(moved), saved="bottom", activeSHA256=prior[1]), receipt)
+    again = launch(args, binary, out, root, "reopen-narrow" if narrow else "reopen")
     need(again[0]["saved"] == moved[-1]["saved"] and prior == (pref.stat().st_mtime_ns, digest(pref))
          and files(root) == before and digest(binary) == exe and digest(root/STILL) == digest(args.still),
          "Relaunch did not restore the same project, layout and build")
@@ -283,9 +292,9 @@ def run(args):
         extra["center"] = tool_tabs.run(args, binary, out, root, again[0], exe, before)
     with (out/"result.json").open("x") as receipt:
         json.dump(dict(scope="disconnected Lighting with saved Scene", inputSteps=len(moved), freshProcess=True,
-                       canceledOutside=True, drops=["left", "top", "right", "bottom"], reopened="bottom",
+                       canceledOutside=True, drops=["top", "bottom"] if narrow else ["left", "top", "right", "bottom"], reopened="bottom",
                        sameToolAndScene=True, unchangedProject=True, binary=exe, activeSHA256=digest(pref), **extra), receipt, indent=2)
-    print("Passed four Lighting drops, outside cancellation, saved Scene visibility and a cold restart")
+    print(f"Passed {2 if narrow else 4} Lighting drops, outside cancellation, saved Scene visibility and a cold restart")
 
 
 if __name__ == "__main__":
@@ -297,6 +306,7 @@ if __name__ == "__main__":
     cli.add_argument("--focus-loss", action="store_true",
                      help="Blur and refocus a held panel before releasing over a former drop target")
     cli.add_argument("--tabs", action="store_true", help="Also rehearse center drops, saved tabs and named restore")
+    cli.add_argument("--narrow", action="store_true", help="Use the 850-point stacked layout")
     cli.add_argument("--tab-keys", action="store_true", help="Include --tabs then exercise direct tab shortcuts, wrong focus, menu, Undo and restart")
     cli.add_argument("--tab-order", action="store_true", help="Include --tabs then move a tab, cancel, undo, reopen and restore")
     run(cli.parse_args())
