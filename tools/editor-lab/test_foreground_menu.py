@@ -14,12 +14,12 @@ def record(prefix, **data):
     return prefix + " " + json.dumps(data)
 
 
-def events():
+def events(stream=71):
     def event(i):
         step, angle, dirty = fg.STATES[i]
         return record("MAGS_FOREGROUND", step=step, angle=angle, dirty=dirty, revision=20+i,
-                      id=fg.TARGET, active=True, stream=71)
-    return [event(0), record("MAGS_FOREGROUND_RING", seq=14, age=80, axis=1, stream=71, projection=2, x=420, y=305),
+                      id=fg.TARGET, active=True, stream=stream)
+    return [event(0), record("MAGS_FOREGROUND_RING", seq=14, age=80, axis=1, stream=stream, projection=2, x=420, y=305),
             'MAGS_RECEIPT "begin" ok=true ms=4',
             *[f"MAGS_PROPOSAL 2 1 {120+i}" for i in range(50)],
             record("MAGS_FOREGROUND_RELEASE", moves=50, axis=1, active=True, value=25., preview=True, revision=20),
@@ -51,6 +51,25 @@ class ForegroundTests(unittest.TestCase):
                 verify(lines[:i]+lines[i+1:])
             with self.subTest(duplicate=i), self.assertRaises(ValueError):
                 verify(lines[:i]+[lines[i]]+lines[i:])
+
+    def test_camera_generation_zero_through_u64_max(self):
+        for generation in (0, 1, 2**64 - 1):
+            result = verify(events(generation))
+            self.assertEqual(result["ring"]["stream"], generation)
+            self.assertEqual([r["stream"] for r in result["records"]], [generation] * len(fg.STATES))
+
+    def test_every_camera_generation_must_be_the_same_u64(self):
+        for bad in (False, True, 0.0, 1.0, -1, 2**64, "0", None):
+            with self.subTest(all_records=bad), self.assertRaises(ValueError):
+                verify(events(bad))
+        for i, line in enumerate(events(0)):
+            if '"stream": 0' not in line:
+                continue
+            for replacement in ('1', 'false', '0.0', '-1', str(2**64), 'null'):
+                lines = events(0)
+                lines[i] = line.replace('"stream": 0', '"stream": ' + replacement)
+                with self.subTest(changed=i, replacement=replacement), self.assertRaises(ValueError):
+                    verify(lines)
 
     def test_focus_stream_target_and_revision(self):
         for index, old, new in [

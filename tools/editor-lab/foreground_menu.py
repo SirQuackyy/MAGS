@@ -182,6 +182,15 @@ class Trace:
         self.states, self.events, self.receipts = [], [], []
         self.moves, self.stream, self.ring, self.release = 0, None, None, None
 
+    def check_stream(self, row, *, initial=False):
+        # Camera generation zero is the first authenticated GPUI connection.
+        # A reconnect increments it, invalidating the entire in-flight proof.
+        stream = row.get("stream")
+        need(type(stream) is int and 0 <= stream < 2**64, "Expected a u64 camera generation")
+        if initial:
+            self.stream = stream
+        need(stream == self.stream, "Camera generation changed during replay")
+
     def accept(self, line):
         need(not line.startswith(("MAGS_FOREGROUND_FAILED", "MAGS_INPUT_TIMEOUT")), "Native replay rejected a guard")
         if line.startswith("MAGS_RECEIPT "):
@@ -193,7 +202,8 @@ class Trace:
             self.events.append(match[1])
         elif line.startswith("MAGS_FOREGROUND_RING "):
             self.ring = row = json.loads(line.split(" ", 1)[1])
-            need(row["stream"] == self.stream and row["seq"] > 0 and row["projection"] > 0
+            self.check_stream(row)
+            need(row["seq"] > 0 and row["projection"] > 0
                  and row["axis"] == 1 and 0 <= row["age"] <= 250
                  and all(math.isfinite(row[k]) for k in ("x", "y")), "Wrong or stale painted handle")
             self.events.append("ring")
@@ -211,10 +221,8 @@ class Trace:
             row = json.loads(line.split(" ", 1)[1])
             need(len(self.states) < len(STATES), "Extra history state")
             step, degrees, dirty = STATES[len(self.states)]
-            if not self.states:
-                self.stream = row["stream"]
+            self.check_stream(row, initial=not self.states)
             need(row["step"] == step and row["id"] == TARGET and row["active"] is True
-                 and row["stream"] == self.stream and self.stream > 0
                  and row["angle"] == degrees and row["dirty"] is dirty
                  and type(row["revision"]) is int and row["revision"] > (self.states[-1]["revision"] if self.states else 0),
                  "Changed selection, stream, foreground, revision or pose")
