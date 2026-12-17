@@ -1,6 +1,7 @@
 //! Accept one Workspace read only if the same checkout, branch, cached
 //! tracking ref, push binding and Git index still describe it. There is no
 //! lookup of a remote or cloud archive, and no writer lock or implicit retry.
+pub(super) mod sync_once;
 use super::{details, open, read, transfer, PushScope, RepositoryStatus};
 use git2::{BranchType, Oid, Repository};
 use same_file::Handle;
