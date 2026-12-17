@@ -8,6 +8,7 @@ mod flag_input;
 mod gradient;
 pub(in crate::app::editor::components) mod handoff_input;
 mod layer_mask;
+mod physics_input;
 mod render_input;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
@@ -172,6 +173,11 @@ async fn replay(
             }
         }
     };
+    let physics = std::env::var_os("MAGS_PHYSICS_EDIT").is_some();
+    ensure!(
+        !physics || physics_input::marked(root, nonce),
+        "Wrong collider override fixture"
+    );
     let renderer = std::env::var_os("MAGS_RENDERING_EDIT").is_some();
     ensure!(
         !renderer || render_input::marked(root, nonce),
@@ -189,7 +195,7 @@ async fn replay(
         return handoff_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
     let layers = std::env::var_os("MAGS_LAYER_MASK").is_some();
-    let mask = layers || script_flags || renderer;
+    let mask = layers || script_flags || renderer || physics;
     ensure!(
         !layers || layer_mask::marked(root, nonce),
         "Wrong layer fixture"
@@ -255,7 +261,10 @@ async fn replay(
                 ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
                     "Unexpected active window or overlay before {step}");
                 let command = c.field.as_ref().map(|d| &d.command);
-                if renderer {
+                if physics {
+                    ensure!(physics_input::marked(root, nonce) && e.state["physicsEditFixture"] == true
+                        && physics_input::picker(i, command), "Wrong collider override draft before {step}");
+                } else if renderer {
                     ensure!(render_input::marked(root, nonce) && e.state["renderEditFixture"] == true
                         && render_input::picker(i, command), "Wrong Renderer mask draft before {step}");
                 } else if script_flags {
@@ -292,7 +301,9 @@ async fn replay(
                 let detail = &c.data["detail"];
                 let fields = &detail["properties"];
                 let expanded = matches!(i, 2..=9 | 13..=16);
-                if expanded && renderer {
+                if expanded && physics {
+                    ensure!(physics_input::detail(i, &c.data), "Wrong collider override page before {step}");
+                } else if expanded && renderer {
                     ensure!(render_input::detail(i, detail), "Wrong Renderer mask page before {step}");
                 } else if expanded && script_flags {
                     ensure!(flag_input::detail(i, detail), "Wrong script flags page before {step}");
@@ -331,7 +342,10 @@ async fn replay(
                     "stale":invalidated,"refused":blocked,"click":at.is_some(),"expanded":expanded,
                     "value":fields[0]["value"],"options":fields[0]["options"],
                     "confirmed":c.notice == "Applied in Unity · Undo available"});
-                if renderer {
+                if physics {
+                    sample["value"] = fields[0]["displayValues"][0].clone();
+                    sample["options"] = fields[0]["physicsOverride"].clone();
+                } else if renderer {
                     sample["value"] = fields[0]["renderingMaskPreview"]["mask"].clone();
                     sample["options"] = fields[0]["renderingMaskPreview"]["slots"][5].clone();
                 } else if script_flags {

@@ -386,8 +386,11 @@ impl Cards<'_> {
             let path = text(p, "path");
             let name = if title.is_empty() { path } else { title };
             let kind = summary_edit(p).unwrap_or_else(|| text(p, "kind"));
+            let incomplete = kind == layers::KIND && !layers::matching_pair(&components.data,p);
             let reason =
-                if kind == "enum" && p["editable"] == true && p["enumChoice"].as_u64() != Some(1) {
+                if incomplete {
+                    "Refresh to compare both physics masks and their priority."
+                } else if kind == "enum" && p["editable"] == true && p["enumChoice"].as_u64() != Some(1) {
                     "Update AgentBridge to edit choices."
                 } else {
                     text(p, "reason")
@@ -413,7 +416,7 @@ impl Cards<'_> {
                 value.clone()
             };
             let missing = kind == "reference" && p["referenceStatus"] == "missing";
-            let editable = !nested && can_edit(key, p);
+            let editable = !nested && !incomplete && can_edit(key, p);
             let browse = components.browse_child(index);
             let badge = prefab::property(p);
             let overridden = badge.as_ref().is_some_and(|b| b.color == ACCENT);
