@@ -374,3 +374,36 @@ fn tab_key_chords_have_one_owner_and_preserve_older_profile_assignments() {
         assert!(!valid(&previous));
     }
 }
+
+#[test]
+fn tab_key_cycle_respects_custom_bindings_modifiers_and_fixed_panel_switching() {
+    for (next, raw, alias) in [
+        (false, "ctrl-pageup", "alt-f8"),
+        (true, "ctrl-pagedown", "alt-f9"),
+    ] {
+        let command = Command::SwitchToolTab(next);
+        assert_eq!(REGISTRY.iter().filter(|r| r.0 == command || r.2 == raw).count(), 1);
+        assert!(REGISTRY.iter().any(|r| r.0 == command && r.2 == raw));
+        let mut stroke = Keystroke::parse(raw).unwrap();
+        assert_eq!(command_chord(&stroke).as_deref(), Some(raw));
+        assert!(check_target(raw, "").is_ok());
+        assert!(check_target(&stroke.key, "").is_err());
+        stroke.modifiers.platform = true;
+        assert_eq!(command_chord(&stroke), None);
+        stroke.modifiers.control = false;
+        assert_eq!(command_chord(&stroke).as_deref(), cfg!(target_os = "macos").then_some(raw));
+        stroke.modifiers.function = true;
+        assert_eq!(command_chord(&stroke), None);
+        let mut map = Remaps::from([("w".into(), raw.into())]);
+        assert!(valid(&map));
+        assert_eq!(binding(&map, raw), "");
+        assert_eq!(owner(&map, raw), Some("w"));
+        map.insert(raw.into(), alias.into());
+        assert!(valid(&map));
+        assert_eq!(owner(&map, alias), Some(raw));
+        for reserved in ["ctrl-tab", "ctrl-shift-tab", "ctrl-alt-left", "ctrl-shift-alt-right"] {
+            map.insert(raw.into(), reserved.into());
+            assert!(!valid(&map));
+        }
+    }
+}

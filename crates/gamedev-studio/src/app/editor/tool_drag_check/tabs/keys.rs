@@ -91,8 +91,10 @@ impl Session<'_> {
                 let reversed = matches!(step, "at-end" | "key-left");
                 ensure!(
                     pair && first != reversed
-                        && s.tool_tab_move_focused(w, true) == (!scene && !text && first)
-                        && s.tool_tab_move_focused(w, false) == (!scene && !text && !first),
+                        && s.tool_tab_focused(w, Command::MoveToolTab(true))
+                            == (!scene && !text && first)
+                        && s.tool_tab_focused(w, Command::MoveToolTab(false))
+                            == (!scene && !text && !first),
                     "Direction incorrectly enabled at {step}"
                 );
                 let target = match step {

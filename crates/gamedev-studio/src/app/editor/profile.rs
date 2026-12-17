@@ -54,7 +54,7 @@ fn name(before: &str) -> Option<&'static str> {
 fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
     // A new default must yield to a pre-existing explicit assignment.
     if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f" | "ctrl-n" | "ctrl-o" | "shift-up" | "shift-down"
-        | "ctrl-shift-alt-left" | "ctrl-shift-alt-right")
+        | "ctrl-shift-alt-left" | "ctrl-shift-alt-right" | "ctrl-pageup" | "ctrl-pagedown")
         && !map.contains_key(before)
         && map.values().any(|key| key == before)
     {
@@ -91,7 +91,7 @@ fn check_target(chord: &str, voice: &str) -> Result<()> {
         return Err("Reserved for history, navigation or editor controls");
     }
     if chord.len() > 36 || !chord.is_ascii() {
-        return Err("Use one letter, digit, arrow, Space or F1–F12");
+        return Err("Use a letter, digit, arrow, Space, F1–F12 or Ctrl+Page Up/Down");
     }
     let os = if cfg!(target_os = "macos") {
         gpui::OperatingSystem::Mac
@@ -106,6 +106,7 @@ fn check_target(chord: &str, voice: &str) -> Result<()> {
         || normalize(&key).as_deref() != Some(chord)
         || !(k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric()
             || matches!(k, "space" | "left" | "right" | "up" | "down")
+            || matches!(chord, "ctrl-pageup" | "ctrl-pagedown")
             || matches!(
                 k,
                 "f1" | "f2"
@@ -121,7 +122,7 @@ fn check_target(chord: &str, voice: &str) -> Result<()> {
                     | "f12"
             ))
     {
-        return Err("Use one letter, digit, arrow, Space or F1–F12");
+        return Err("Use a letter, digit, arrow, Space, F1–F12 or Ctrl+Page Up/Down");
     }
     if matches!(chord, "ctrl-shift-space" | "alt-f4" | "ctrl-alt-delete")
         || (cfg!(target_os = "macos")

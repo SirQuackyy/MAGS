@@ -56,6 +56,7 @@ pub enum Command {
     CompareConflict,
     WorkspaceSection(bool),
     MoveToolTab(bool),
+    SwitchToolTab(bool),
     Still,
     Console,
     Playtests,
@@ -72,6 +73,12 @@ pub enum Command {
     Traverse(bool),
     Legacy,
     Cancel,
+}
+
+impl Command {
+    pub(in crate::app) fn tool_tab_command(self) -> bool {
+        matches!(self, Self::MoveToolTab(_) | Self::SwitchToolTab(_))
+    }
 }
 
 use Command::{Page, Tool};
@@ -209,6 +216,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     ),
     (Command::Legacy, "Switch desktop shell", ""),
     (Command::Cancel, "Cancel gesture", "escape"),
+    (Command::SwitchToolTab(false), "Previous saved tool tab", "ctrl-pageup"),
+    (Command::SwitchToolTab(true), "Next saved tool tab", "ctrl-pagedown"),
     (Command::MoveToolTab(false), "Move active tool tab left", "ctrl-shift-alt-left"),
     (Command::MoveToolTab(true), "Move active tool tab right", "ctrl-shift-alt-right"),
 ];
@@ -277,6 +286,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::CompareConflict
             | Command::WorkspaceSection(_)
             | Command::MoveToolTab(_)
+            | Command::SwitchToolTab(_)
             | Command::OpenAsset
             | Command::Playtests => 3,
             _ => 4,
@@ -318,6 +328,10 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
                 .to_owned()
             } else if k == "alt" {
                 if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
+            } else if k == "pageup" {
+                "Page Up".to_owned()
+            } else if k == "pagedown" {
+                "Page Down".to_owned()
             } else if k == "delete" {
                 "Delete".to_owned()
             } else if k == "tab" {
@@ -551,8 +565,8 @@ impl StudioApp {
         if !self.editor_input_owner(w, cx, "action") {
             return;
         }
-        if let Command::MoveToolTab(right) = action.0 {
-            if self.tool_tab_move_focused(w, right) {
+        if action.0.tool_tab_command() {
+            if self.tool_tab_focused(w, action.0) {
                 self.editor_command(action.0, cx);
             }
             return;
@@ -858,8 +872,8 @@ impl StudioApp {
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
             return;
         }
-        if let Command::MoveToolTab(right) = cmd {
-            if ev.prefer_character_input || !self.tool_tab_move_focused(w, right) {
+        if cmd.tool_tab_command() {
+            if ev.prefer_character_input || !self.tool_tab_focused(w, cmd) {
                 return;
             }
             cx.stop_propagation();
@@ -930,8 +944,8 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
-        if let Command::MoveToolTab(right) = cmd {
-            self.move_tool_tab(right, cx);
+        if cmd.tool_tab_command() {
+            self.apply_tool_tab_command(cmd, cx);
             return;
         }
         if self.tab == Tab::Workspace && !self.workspace_ui.browsing_repository()

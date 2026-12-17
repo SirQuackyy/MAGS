@@ -14,6 +14,18 @@ impl Tabs {
     pub(in crate::app::editor) fn is_empty(&self) -> bool {
         self.0[0].is_none()
     }
+    /// Cycle only through tabs that can share the current Scene. A saved
+    /// full-width Review remains directly reachable through its own button.
+    fn cycle(self, tab: Tab, next: bool, review_with_scene: bool) -> Option<(Tab, usize)> {
+        let from = self.iter().position(|t| t == tab)?;
+        let count = self.iter().count();
+        (1..count).find_map(|distance| {
+            let offset = if next { distance } else { count - distance };
+            let index = (from + offset) % count;
+            let target = self.0[index]?;
+            (target != Tab::Review || review_with_scene).then_some((target, index))
+        })
+    }
     fn adjacent(&self, tab: Tab, right: bool) -> Option<usize> {
         let at = self.iter().position(|v| v == tab)?;
         let to = if right {
@@ -63,25 +75,44 @@ impl Tabs {
 }
 
 impl Dock {
+    fn owns_tab(&self, tab: Tab) -> bool {
+        // Side-pane visibility is independent of actual GPUI text focus.
+        self.history.first() == Some(&tab) && self.moving.is_none() && !self.scene_focus
+    }
     fn adjacent_tool(&self, tabs: Tabs, tab: Tab, right: bool) -> Option<usize> {
-        // The visible side pane (Hierarchy, Inputs or Codex) is independent
-        // of focus. Text-field focus is checked against the actual GPUI window.
-        if self.history.first() != Some(&tab) || self.moving.is_some() || self.scene_focus {
+        self.owns_tab(tab)
+            .then(|| tabs.adjacent(tab, right))
+            .flatten()
+    }
+    fn target(
+        &self,
+        layouts: &layout::Layouts,
+        mode: Mode,
+        tab: Tab,
+        command: Command,
+        review_with_scene: bool,
+    ) -> Option<(Tab, usize)> {
+        if mode != layouts.active || tab == Tab::Review && !review_with_scene {
             return None;
         }
-        tabs.adjacent(tab, right)
+        let tabs = layouts.tools[mode as usize].tabs;
+        match command {
+            Command::SwitchToolTab(next) if self.owns_tab(tab) => {
+                tabs.cycle(tab, next, review_with_scene)
+            }
+            Command::MoveToolTab(right) => self.adjacent_tool(tabs, tab, right).map(|to| (tab, to)),
+            _ => None,
+        }
     }
 }
 
 impl StudioApp {
     // The palette queries eligibility while its own text field has focus. All
     // dispatch paths separately require a foreground main window and no modal.
-    pub(in crate::app) fn tool_tab_destination(&self, right: bool) -> Option<usize> {
+    pub(in crate::app) fn tool_tab_destination(&self, command: Command) -> Option<(Tab, usize)> {
         let e = &self.editor;
         if !self.editor_visible()
-            || e.mode != e.layouts.active
             || self.tab == Tab::Home
-            || (self.tab == Tab::Review && !e.review_with_scene())
             || self.diff_review.is_some()
             || self.build_picker_open()
             || e.capture
@@ -94,27 +125,40 @@ impl StudioApp {
             return None;
         }
         e.dock
-            .adjacent_tool(e.layouts.tools[e.mode as usize].tabs, self.tab, right)
+            .target(&e.layouts, e.mode, self.tab, command, e.review_with_scene())
     }
 
-    pub(in crate::app::editor) fn tool_tab_move_focused(&self, w: &Window, right: bool) -> bool {
+    pub(in crate::app::editor) fn tool_tab_focused(&self, w: &Window, command: Command) -> bool {
         w.is_window_active()
             && self.editor.windows.main == Some(w.window_handle())
             && self.focus.is_focused(w)
             && self.editor_unobstructed()
-            && self.tool_tab_destination(right).is_some()
+            && self.tool_tab_destination(command).is_some()
     }
 
-    pub(in crate::app::editor) fn move_tool_tab(&mut self, right: bool, cx: &mut Context<Self>) {
+    pub(in crate::app::editor) fn apply_tool_tab_command(
+        &mut self,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editor_unobstructed()
             || self.editor.windows.main.is_none()
             || self.editor.windows.main != cx.active_window()
         {
             return;
         }
-        let Some(to) = self.tool_tab_destination(right) else {
+        let Some((target, to)) = self.tool_tab_destination(command) else {
             return;
         };
+        if matches!(command, Command::SwitchToolTab(_)) {
+            // Reuse normal navigation, including the outgoing tool cleanup.
+            // A visit must never edit the saved order or replace layout Undo.
+            self.editor_command(Command::Page(target), cx);
+            if self.tab == target {
+                self.editor.dock.tab_scroll.scroll_to_item(to);
+            }
+            return;
+        }
         let e = &mut self.editor;
         if e.layouts.tools[e.mode as usize].tabs.move_to(self.tab, to) {
             e.dock.tab_scroll.scroll_to_item(to);
@@ -192,11 +236,20 @@ pub(in crate::app::editor) fn strip(
                         .cursor_pointer()
                         .child(routes::title(tab))
                         .when(current == tab, |button| {
-                            let labels = [false, true]
-                                .into_iter()
-                                .filter(|right| tabs.adjacent(tab, *right).is_some())
-                                .map(|right| shortcuts::label(Command::MoveToolTab(right)))
-                                .collect::<Vec<_>>();
+                            let labels = [
+                                Command::SwitchToolTab(false),
+                                Command::SwitchToolTab(true),
+                                Command::MoveToolTab(false),
+                                Command::MoveToolTab(true),
+                            ]
+                            .into_iter()
+                            .filter(|cmd| {
+                                e.dock
+                                    .target(&e.layouts, mode, tab, *cmd, e.review_with_scene())
+                                    .is_some()
+                            })
+                            .map(shortcuts::label)
+                            .collect::<Vec<_>>();
                             button.when(!labels.is_empty(), |b| {
                                 b.tooltip(crate::app::perf::tip(labels.join("\n")))
                             })
@@ -263,6 +316,104 @@ fn valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_key_visits_only_active_preset_and_never_reorders_shared_tools() {
+        use Tab::{Lighting, Materials, Review, Workspace};
+        let mut dock = Dock::default();
+        dock.visit(Lighting);
+        let mut layouts = layout::Layouts::default();
+        for (mode, pages) in [
+            (Mode::Studio, [Lighting, Materials, Workspace]),
+            (Mode::Playtest, [Materials, Lighting, Workspace]),
+            (Mode::Review, [Workspace, Review, Lighting]),
+        ] {
+            for page in pages {
+                assert!(layouts.tools[mode as usize].tabs.set(page, true));
+            }
+        }
+        let next = Command::SwitchToolTab(true);
+        let prev = Command::SwitchToolTab(false);
+        let original = layouts;
+        let target = |layouts: &layout::Layouts, mode, cmd, split| {
+            dock.target(layouts, mode, Lighting, cmd, split)
+        };
+        for (mode, ahead, behind) in [
+            (Mode::Studio, (Materials, 1), (Workspace, 2)),
+            (Mode::Playtest, (Workspace, 2), (Materials, 0)),
+            (Mode::Review, (Workspace, 0), (Review, 1)),
+        ] {
+            layouts.active = mode;
+            assert_eq!(target(&layouts, mode, next, true), Some(ahead));
+            assert_eq!(target(&layouts, mode, prev, true), Some(behind));
+            for other in [Mode::Studio, Mode::Playtest, Mode::Review] {
+                if mode != other {
+                    assert_eq!(target(&layouts, other, next, true), None);
+                    assert_eq!(
+                        target(&layouts, other, Command::MoveToolTab(false), true),
+                        None
+                    );
+                }
+            }
+            assert_eq!(layouts.tools, original.tools);
+        }
+        assert_eq!(
+            target(&layouts, Mode::Review, prev, false),
+            Some((Workspace, 0))
+        );
+        assert!(layouts.tools[Mode::Review as usize]
+            .tabs
+            .set(Workspace, false));
+        assert_eq!(target(&layouts, Mode::Review, prev, false), None);
+        assert_eq!(target(&layouts, Mode::Review, next, false), None);
+        assert_eq!(
+            target(&layouts, Mode::Review, prev, true),
+            Some((Review, 0))
+        );
+        dock.select_scene();
+        assert_eq!(
+            dock.target(&layouts, Mode::Review, Lighting, next, true),
+            None
+        );
+        dock.visit(Review);
+        assert_eq!(
+            dock.target(&layouts, Mode::Review, Review, next, false),
+            None
+        );
+        assert_eq!(
+            dock.target(&layouts, Mode::Review, Lighting, next, true),
+            None
+        );
+        dock.moving = Some(Arc::new(()));
+        assert_eq!(
+            dock.target(&layouts, Mode::Review, Review, next, true),
+            None
+        );
+    }
+
+    #[test]
+    fn tab_key_cycle_wraps_both_ways_without_loading_a_singleton_again() {
+        let mut tabs = Tabs::default();
+        assert_eq!(tabs.cycle(Tab::Lighting, false, true), None);
+        for tab in nav::ALL
+            .iter()
+            .copied()
+            .filter(|t| !matches!(t, Tab::Home | Tab::Lane(_)))
+            .take(6)
+        {
+            assert!(tabs.set(tab, true));
+            let pages = tabs.iter().collect::<Vec<_>>();
+            let count = pages.len();
+            for (index, active) in pages.iter().copied().enumerate() {
+                for (next, distance) in [(true, 1), (false, count - 1)] {
+                    let position = (index + distance) % count;
+                    let expected = (count > 1).then_some((pages[position], position));
+                    assert_eq!(tabs.cycle(active, next, true), expected);
+                }
+            }
+            assert_eq!(tabs.cycle(Tab::Home, true, true), None);
+        }
+    }
+
     #[test]
     fn tab_key_disabled_for_scene_focus_drag_stale_visit_and_an_unpinned_tool() {
         let mut dock = Dock::default();
