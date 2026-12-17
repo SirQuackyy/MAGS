@@ -110,6 +110,8 @@ impl Owner {
                 && e.mode == Mode::Studio
                 && e.panel == Panel::Scene
                 && !e.connected
+                && e.peer.is_none()
+                && e.link.as_ref().is_some_and(|link| link.root == self.root)
                 && e.picture.is_none()
                 && e.still.is_none()
                 && e.cached.is_some()
