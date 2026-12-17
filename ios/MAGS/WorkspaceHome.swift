@@ -454,7 +454,7 @@ private struct RunLine:View {
     @ViewBuilder private var count:some View {
         let progress=tasks
         if let total=progress.total,total>0 {
-            Text("\(progress.done) of \(total) complete")
+            Text("\(progress.done) of \(total) tasks complete")
         } else if progress.loaded>0 {
             Text("\(progress.loaded) loaded · \(progress.done) complete")
         } else if case .desktop(_,let saved)=entry.source,let plan=saved?.plan {
@@ -573,6 +573,7 @@ struct WorkspaceSearch:View {
 struct Connections:View {
     @EnvironmentObject private var s:Studio
     @EnvironmentObject private var account:AccountCloud
+    @Environment(\.scenePhase) private var phase
     @State private var checking=false
     @State private var result:String?
     private var healthy:Bool {s.last != nil && s.note==nil && !s.syncing && s.conflictID==nil && s.space != nil && s.snapshot.outbox.isEmpty && !s.notes.contains(where:{$0.conflicts(with:s.space)})}
@@ -592,7 +593,7 @@ struct Connections:View {
                 }.padding(.vertical,8)
             }
             Section {
-                let active=s.devices.filter(\.online)
+                let active=s.devices.filter(\.connected)
                 let pending=AccountRunner.pending(account.onlineRunners,devices:s.devices,project:s.profile?.projectID ?? "")
                 ForEach(active){device in
                     NavigationLink {SyncedSettings(initial:device.feed)} label:{
@@ -648,13 +649,16 @@ struct Connections:View {
             Button("Refresh connections"){Task{await refresh()}}.disabled(checking)
         }.listStyle(.plain).navigationTitle("Connections").navigationBarTitleDisplayMode(.large)
             .refreshable {await refresh()}
-            #if DEBUG && targetEnvironment(simulator)
-            .task {
-                guard SimulatorStudy.enabled,ProcessInfo.processInfo.arguments.contains("--check-reconnect") else{return}
-                account.studyReconnect()
-                await s.monitorDesktops()
+            .task(id:phase == .active ? s.foregroundEpoch:nil) {
+                guard phase == .active else{return}
+                #if DEBUG && targetEnvironment(simulator)
+                if SimulatorStudy.enabled && ProcessInfo.processInfo.arguments.contains("--check-reconnect") {
+                    SimulatorStudy.openConnections()
+                    account.studyReconnect()
+                }
+                #endif
+                await s.monitorDesktops(focused:true)
             }
-            #endif
     }
     private func heading(_ text:String)->some View {Text(text).font(.title2.bold()).foregroundStyle(.primary).textCase(nil)}
     private var advanced:some View {List{DesktopControlSection(reviewsOnly:false)}.navigationTitle("Computers")}

@@ -767,7 +767,7 @@ struct AccountRunner:Decodable,Identifiable {
         return owners[0].name
     }
     static func pending(_ runners:[Self],devices:[DesktopDevice],project:String)->[Self] {
-        let active=Set(devices.filter(\.online).map(\.feed))
+        let active=Set(devices.filter(\.connected).map(\.feed))
         guard !active.isEmpty else {return runners}
         // Only show a second account row alongside live feeds if the server
         // can positively identify a different copy of this project.

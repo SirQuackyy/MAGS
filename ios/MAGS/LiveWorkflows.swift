@@ -748,6 +748,7 @@ struct LiveRunView:View {
     @State private var selected:String?
     @State private var mode=UserDefaults.standard.object(forKey:PhoneView.graph) as? Bool == false ? 1:0
     @State private var note:String?
+    @State private var showTimeline=false
     var body:some View {
         let graph=preview
         let currentGraph=requestContext==timeline.context ? taskWindow.first:nil
@@ -768,22 +769,13 @@ struct LiveRunView:View {
                    !nodes.contains(where:{$0.recovery==hold}) {
                     RecoveryNotice(hold:hold)
                 }
-                EditorStrip(labels:["Graph","Timeline","Output"],index:$mode).listRowInsets(EdgeInsets())
-                    .onChange(of:mode) {_,value in if value==1 {selected=nil} }
+                EditorStrip(labels:["Graph","Activity","Changes"],index:$mode).listRowInsets(EdgeInsets())
                 if let note { Text(note).foregroundStyle(.orange) }
             }
-            if let additional,!waitingForDetails,canUseInitialDetails,studio.workflowSources.canJoinCheckpoint(initial) {
-                Section {NavigationLink(destination:additional){Label("Workflow details and actions",systemImage:"slider.horizontal.3")}}
-            } else if let saved=checkpoint {
-                Section {DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:nil)}
-                if let scope=studio.space?.scope {
-                    if saved.workflow.showsMergeChecks {
-                        WorkflowMergeChecks(run:saved.workflow,feed:saved.feed,scope:scope)
-                    } else if let plan=saved.workflow.plan {
-                        DesktopReview(run:saved.workflow,plan:plan,feed:saved.feed,scope:scope)
-                            .id(saved.workflow.review.map{Data($0.utf8).digest} ?? saved.workflow.id)
-                    }
-                }
+            if mode==0,let saved=checkpoint,let scope=studio.space?.scope,
+               let plan=saved.workflow.plan,saved.workflow.gate=="awaiting-approval" {
+                DesktopReview(run:saved.workflow,plan:plan,feed:saved.feed,scope:scope)
+                    .id(saved.workflow.review.map{Data($0.utf8).digest} ?? saved.workflow.id)
             }
             if waitingForDetails && currentGraph==nil {
                 Section {
@@ -794,17 +786,16 @@ struct LiveRunView:View {
             } else if mode==0 && nodes.isEmpty {
                 Section("Task graph") {
                     Label(run==nil && note==nil ? "Checking for tasks…" : "No task graph recorded",systemImage:"point.3.connected.trianglepath.dotted")
-                    Text("Planning and agent messages appear in Output as they arrive.").foregroundStyle(.secondary).font(.callout)
+                    Text("Planning and agent messages appear in Activity as they arrive.").foregroundStyle(.secondary).font(.callout)
                 }
             }
-            if !nodes.isEmpty,mode != 1 {
+            if !nodes.isEmpty,mode != 2 {
                 if mode==0 {
                     Section {
                         if currentGraph != nil {
                             ForEach(nodes) { node in
                                 Button {
                                     selected=node.id
-                                    mode=2
                                 } label: {
                                     HStack {
                                         Text(node.title)
@@ -831,7 +822,7 @@ struct LiveRunView:View {
                             }
                         }
                         ForEach(currentGraph==nil ? nodes.filter{$0.status=="running" || $0.status=="failed"}:[]) { node in
-                            Button {selected=node.id;mode=2} label:{
+                            Button {selected=node.id} label:{
                                 Label(node.title,systemImage:node.status=="running" ? "waveform":"exclamationmark.triangle").frame(minHeight:44,alignment:.leading)
                             }
                         }
@@ -861,22 +852,53 @@ struct LiveRunView:View {
                         }
                         if let text=node.summary,!text.isEmpty {TaskReport(node:node)}
                         else {Text("No result recorded yet.").foregroundStyle(.secondary)}
-                        if mode==0 {Button("Open task output"){mode=2}}
-                        Button("Show all output"){selected=nil;mode=2}
+                        if mode==0 {Button("Open task activity"){mode=1}}
+                        Button("Show all activity"){selected=nil;mode=1}
                     }
                 }
             }
-            Section(mode==1 ? "Timeline" : "Agent output and tool activity"){
-                if !waitingForDetails && displayed.isEmpty {
-                    Text(selected==nil ? (displayedRun.state=="running" ? "Waiting for the next agent update…" : "No agent messages were recorded for this workflow.") : "No messages recorded for this task.").foregroundStyle(.secondary)
-                    if mode==2 && selected==nil {
-                        ForEach(nodes.filter{!($0.summary ?? "").isEmpty}) {node in
-                            VStack(alignment:.leading,spacing:4){Text(node.title).font(.headline);TaskReport(node:node)}
-                        }
+            if mode==1 {
+                Section("Agent output and tool activity") {
+                    HStack {
+                        Menu {
+                            Button("All tasks"){selected=nil}
+                            ForEach(nodes){item in Button(item.title){selected=item.id}}
+                        } label:{Label(nodes.first{$0.id==selected}?.title ?? "All tasks",systemImage:"line.3.horizontal.decrease")}
+                        Spacer()
+                        Button(showTimeline ? "Conversation":"Timeline"){showTimeline.toggle()}
+                    }.buttonStyle(.borderless)
+                    if !waitingForDetails && displayed.isEmpty {
+                        Text(selected==nil ? "Waiting for the next agent update…" : "No messages recorded for this task.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(displayed.reversed()){item in
+                        LiveEventRow(item:item,timeline:showTimeline){mode=2}
                     }
                 }
-                ForEach(displayed.reversed()){ item in
-                    LiveEventRow(item:item,timeline:mode==1){mode=2}
+            }
+            if mode==2 {
+                if let saved=checkpoint,let scope=studio.space?.scope {
+                    Section {
+                        NavigationLink {
+                            if let additional {additional}
+                            else {DesktopRunDetails(initial:saved.workflow,feedID:saved.feed,scope:scope)}
+                        } label:{Label("Run details and actions",systemImage:"slider.horizontal.3")}
+                    }
+                    if saved.workflow.showsMergeChecks {
+                        WorkflowMergeChecks(run:saved.workflow,feed:saved.feed,scope:scope,embedded:true)
+                    }
+                }
+                Section("Changed files") {
+                    let touched=displayed.filter{$0.kind=="file-change"}
+                    if touched.isEmpty && !waitingForDetails {
+                        Text("No file changes reported yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(touched){item in
+                        Label(item.title,systemImage:"doc.text").textSelection(.enabled)
+                    }
+                    if let scope=studio.space?.scope,requestContext==timeline.context {
+                        NavigationLink {RepositoryPanel(scope:scope,initialView:"compare")} label:{Label("Compare project branches",systemImage:"arrow.triangle.branch")}
+                    }
                 }
             }
         }.navigationTitle(displayedRun.title).navigationBarTitleDisplayMode(.inline)

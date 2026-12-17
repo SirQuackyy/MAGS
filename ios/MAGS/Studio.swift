@@ -579,13 +579,16 @@ struct BoardTiming {
             }
         }
     }
-    func monitorDesktops() async {
+    func monitorDesktops(focused:Bool=false) async {
         let epoch=foregroundEpoch
         while !Task.isCancelled && space != nil && foregroundEpoch==epoch {
             await readDesktops(.monitor)
             guard foregroundEpoch==epoch else{return}
-            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : (deviceError ? 30 : 18))) }
-            catch { return }
+            let pending=devices.contains{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}
+            let reconnecting=focused && !devices.contains(where: \.connected)
+            let delay=deviceError ? 30 : (pending || reconnecting ? 3 : focused ? 12 : 18)
+            do {try await Task.sleep(for:.seconds(delay))}
+            catch {return}
         }
     }
     @Published var snapshot=Snapshot()
