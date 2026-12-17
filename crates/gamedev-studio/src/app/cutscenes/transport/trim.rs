@@ -90,6 +90,7 @@ impl Transport {
         }
         if source::read(owner, rel).ok().as_deref() != Some(d.base()) {
             d.stale = true;
+            self.cancel_key_drag();
             self.notice = Some(STALE.into());
         }
         true
@@ -502,6 +503,11 @@ impl StudioApp {
         }
         let ui = &mut self.cutscene_ui;
         if ui.loaded_root != root || ui.busy.is_some() {
+            return;
+        }
+        if ui.transport.cancel_key_drag() {
+            // Escape, Undo, Save and other commands cancel only the gesture.
+            cx.notify();
             return;
         }
         if proof.is_none() && cue.is_none() && self.route_timeline_read(action, cx) {
