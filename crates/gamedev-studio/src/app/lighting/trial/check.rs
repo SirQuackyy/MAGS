@@ -8,6 +8,10 @@ impl StudioApp {
             && crate::app::editor::lab().is_some_and(|root| !root.join("ProjectSettings").exists())
             && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         {
+            if std::env::var_os("MAGS_PRESET_REPLAY").is_some() {
+                self.check_lighting_comparison(cx);
+                return;
+            }
             self._tasks.push(cx.spawn(replay));
         }
     }

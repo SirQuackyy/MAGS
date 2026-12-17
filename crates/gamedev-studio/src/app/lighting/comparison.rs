@@ -1,5 +1,7 @@
 //! Historical full-preset captures. All analysis runs with the background
 //! snapshot work. Switching, dragging and heatmaps never contact the Editor.
+#[cfg(debug_assertions)]
+mod check;
 use super::*;
 use crate::app::Tab;
 use gpui::{Div, ObjectFit};
@@ -111,6 +113,21 @@ impl Comparison {
 }
 
 impl StudioApp {
+    fn current_comparison(&mut self, token: &Arc<()>) -> Option<&mut Comparison> {
+        #[cfg(debug_assertions)]
+        if self.lighting.comparison_sample.is_some() {
+            if !Arc::ptr_eq(token, &self.lighting.owner) || !check::offline(self) {
+                return None;
+            }
+            return self.lighting.comparison_sample.as_mut();
+        }
+        if !self.owns_lighting(token) || !self.sun_current(&self.lighting.outcome.as_ref()?.project)
+        {
+            return None;
+        }
+        self.lighting.outcome.as_mut()?.comparison.as_mut()
+    }
+
     pub(super) fn preset_comparison(
         &self,
         shown: &Comparison,
@@ -120,38 +137,49 @@ impl StudioApp {
         let ui = &self.lighting;
         let view = shown.mode;
         let split = ui.result_wipe.split;
+        #[cfg(debug_assertions)]
+        if ui.comparison_sample.is_some() {
+            for hit in &ui.result_wipe.buttons {
+                hit.set(None);
+            }
+            ui.result_wipe.wipe.set(None);
+        }
         let control = |id: &'static str,
                        label: &'static str,
                        active: bool,
                        action: Action,
                        cx: &mut Context<Self>| {
             let token = ui.owner.clone();
-            button(id, label, if active { ACCENT } else { MUTED }).on_click(cx.listener(
-                move |s, _, _, cx| {
-                    if s.tab != Tab::Lighting || s.palette_open || !s.owns_lighting(&token) {
-                        return;
-                    }
-                    let Some(result) = s.lighting.outcome.as_ref() else {
-                        return;
-                    };
-                    if !s.sun_current(&result.project) {
-                        return;
-                    }
-                    let ui = &mut s.lighting;
-                    let Some(current) = ui.outcome.as_mut().and_then(|r| r.comparison.as_mut())
-                    else {
-                        return;
-                    };
-                    if current.mode != view {
-                        return;
-                    }
-                    ui.result_wipe.dragging = false;
-                    current
-                        .mode
-                        .select(action, current.fixed.is_some(), &mut ui.result_wipe.split);
-                    cx.notify();
-                },
-            ))
+            let control = button(id, label, if active { ACCENT } else { MUTED });
+            #[cfg(debug_assertions)]
+            let control = control.when(ui.comparison_sample.is_some(), |b| {
+                b.relative().child(ui.result_wipe.mark(match action {
+                    Action::Exposure(true) => 0,
+                    Action::Exposure(false) => 1,
+                    Action::Before => 2,
+                    Action::Wipe => 3,
+                    Action::After => 4,
+                    Action::Heat => 5,
+                }))
+            });
+            control.on_click(cx.listener(move |s, _, _, cx| {
+                if s.tab != Tab::Lighting || s.palette_open {
+                    return;
+                }
+                let mut split = s.lighting.result_wipe.split;
+                let Some(current) = s.current_comparison(&token) else {
+                    return;
+                };
+                if current.mode != view {
+                    return;
+                }
+                current
+                    .mode
+                    .select(action, current.fixed.is_some(), &mut split);
+                s.lighting.result_wipe.dragging = false;
+                s.lighting.result_wipe.split = split;
+                cx.notify();
+            }))
         };
         let caption = |s: String| div().text_xs().text_color(rgb(MUTED)).child(s);
         let mut panel = div()
@@ -239,13 +267,25 @@ impl StudioApp {
                 )),
         );
         if view.heat {
-            panel = panel.child(
-                img(pair.changes.clone())
-                    .object_fit(ObjectFit::Contain)
+            let heat = img(pair.changes.clone())
+                .object_fit(ObjectFit::Contain)
+                .w_full()
+                .h(px(244.))
+                .flex_none();
+            #[cfg(debug_assertions)]
+            let heat = if ui.comparison_sample.is_some() {
+                div()
+                    .relative()
                     .w_full()
                     .h(px(244.))
-                    .flex_none(),
-            );
+                    .flex_none()
+                    .child(heat)
+                    .child(ui.result_wipe.mark(6))
+                    .into_any_element()
+            } else {
+                heat.into_any_element()
+            };
+            panel = panel.child(heat);
         } else {
             panel = panel.child(ui.result_wipe.wipe_picture(
                 Some(pair.frames.clone()),
