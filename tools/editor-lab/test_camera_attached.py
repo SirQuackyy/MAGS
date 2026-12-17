@@ -56,6 +56,19 @@ class CameraFixture(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.verify(self.root, 87, cue=False)
 
+    def test_paired_voice_requires_the_precise_lab_mode(self):
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root, cue_pair=True)
+        with wave.open(str(self.root/"Assets/MagsPierCues/Reply.wav"), "wb") as wav:
+            wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(72000))
+        fixture.prepare(self.root, cue=True, cue_pair=True)
+        intent = json.loads((self.root/fixture.RECORD/"prepared.json").read_text())
+        self.assertTrue(intent["cue"] and intent["cuePair"])
+        self.assertEqual((self.root/fixture.DOCUMENT).read_bytes(), fixture.CUE_SOURCE)
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root, 87, cue=True)
+
     def test_curve_fixture_binds_a_moving_shot_without_reusing_the_xyz_ticket(self):
         with self.assertRaises(RuntimeError):
             fixture.prepare(self.root, cue=True, curve=True)
@@ -309,16 +322,16 @@ class CameraFixture(unittest.TestCase):
 
 class CameraTrace(unittest.TestCase):
     @staticmethod
-    def trace(cue=False, curve=False, motion=False, motion_parts=False):
+    def trace(cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
         lines = ["untrusted /secret/place"]
-        for step, action in (driver.MOTION_PART_STEPS if motion_parts else driver.CUE_STEPS if cue else driver.CURVE_STEPS if curve else driver.MOTION_STEPS if motion else driver.STEPS):
+        for step, action in (driver.PAIR_STEPS if cue_pair else driver.MOTION_PART_STEPS if motion_parts else driver.CUE_STEPS if cue else driver.CURVE_STEPS if curve else driver.MOTION_STEPS if motion else driver.STEPS):
             hit = dict(step=step, key=action) if isinstance(action,str) else dict(
                 step=step, slot=action, x=50, y=40, viewport=[0,0,100,80])
             lines.append("MAGS_CAMERA_READ_INPUT " + json.dumps(hit))
-            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_motion_parts if motion_parts else driver.expected_cue if cue else driver.expected_curve if curve else driver.expected_motion if motion else driver.expected)(step, "a"*64, "b"*64)))
+            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_pair if cue_pair else driver.expected_motion_parts if motion_parts else driver.expected_cue if cue else driver.expected_curve if curve else driver.expected_motion if motion else driver.expected)(step, "a"*64, "b"*64)))
         return "\n".join([*lines, "MAGS_CAMERA_READ_DONE", ""])
 
-    def run_trace(self, trace, early=False, cue=False, curve=False, motion=False, motion_parts=False):
+    def run_trace(self, trace, early=False, cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
         advanced = []
         saved = []
         log = io.StringIO()
@@ -334,10 +347,36 @@ class CameraTrace(unittest.TestCase):
             self.assertIn('"step": "blocked-save"', log.getvalue())
             advanced.append(True)
         before, after = driver.documents(cue, curve, motion)
-        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue, curve=curve, motion=motion, motion_parts=motion_parts)
+        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue, curve=curve, motion=motion, motion_parts=motion_parts, cue_pair=cue_pair)
         self.assertNotIn("secret",log.getvalue())
         self.assertEqual(saved,[True])
         return result
+
+    def test_pair_must_decline_an_unresolved_choice_recheck_both_lanes_and_save_only_once(self):
+        options = dict(cue=True, cue_pair=True)
+        trace = self.trace(**options)
+        result = self.run_trace(trace, **options)
+        self.assertEqual((result["observations"], result["clicks"], result["observedSaves"]), (19, 15, 1))
+        for step, field, replacement in [
+                ("compare", "preview", .475), ("unresolved", "undo", 1), ("line-before", "preview", .625),
+                ("reject", "stale", False), ("refresh", "witness", [.475, .625]),
+                ("voice-after", "preview", .475), ("line-after", "preview", .875),
+                ("choose-voice", "preview", .475), ("undo", "voice", .475),
+                ("redo", "witness", [.3,.875]), ("save", "line", .475)]:
+            with self.subTest(step=step), self.assertRaises(driver.Refusal):
+                rows = trace.splitlines()
+                for i, row in enumerate(rows):
+                    if not row.startswith("MAGS_CAMERA_READ_STATE "):
+                        continue
+                    data = json.loads(row.split(" ",1)[1])
+                    if data["step"] == step:
+                        data[field] = replacement
+                        rows[i] = "MAGS_CAMERA_READ_STATE " + json.dumps(data)
+                self.run_trace("\n".join(rows), **options)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(self.trace(cue=True), **options)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(trace, early=True, **options)
 
     def test_cue_trace_requires_both_lanes_real_controls_and_one_verified_save(self):
         trace = self.trace(cue=True)

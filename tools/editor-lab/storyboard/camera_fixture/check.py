@@ -80,7 +80,8 @@ def originals(root):
     return result
 
 
-def prepare(root, cue=False, curve=False, motion=False, motion_parts=False):
+def prepare(root, cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
+    need(not cue_pair or cue, "Split timing requires the dialogue fixture")
     need(not motion_parts or motion, "Partial timing requires the animation fixture")
     source = document(cue, curve, motion)
     before = originals(root)
@@ -106,6 +107,8 @@ def prepare(root, cue=False, curve=False, motion=False, motion_parts=False):
     intent = dict(ticket=uuid.uuid4().hex, rootHash=encoded_hash(root.as_posix()), hashes=before,
                   script=digest(code), cue=cue, curve=curve, motion=motion, motionParts=motion_parts,
                   request=encoded_hash(request(cue, curve, motion)), document=hashlib.sha256(source).hexdigest())
+    if cue_pair:
+        intent["cuePair"] = True
     work.mkdir(mode=0o700)
     for path, data in [(work/"prepared.json", json.dumps(intent).encode()),
                        (work/"request.json", request(cue, curve, motion).encode()), (root/DOCUMENT, source),
@@ -115,7 +118,8 @@ def prepare(root, cue=False, curve=False, motion=False, motion_parts=False):
     return intent["ticket"]
 
 
-def verify(root, pid, changed=False, cue=False, curve=False, motion=False, motion_parts=False):
+def verify(root, pid, changed=False, cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
+    need(not cue_pair or cue, "Split timing requires the dialogue fixture")
     need(not motion_parts or motion, "Partial timing requires the animation fixture")
     source = document(cue, curve, motion)
     def read(rel):
@@ -126,7 +130,7 @@ def verify(root, pid, changed=False, cue=False, curve=False, motion=False, motio
     intent = read(RECORD + "/prepared.json")
     ticket = intent["ticket"]
     need(intent.get("cue") is cue and intent.get("curve") is curve and intent.get("motion") is motion
-         and intent.get("motionParts", False) is motion_parts
+         and intent.get("motionParts", False) is motion_parts and intent.get("cuePair", False) is cue_pair
          and type(pid) is int and pid > 0 and uuid.UUID(hex=ticket).hex == ticket
          and intent["rootHash"] == encoded_hash(root.as_posix()) and intent["hashes"] == originals(root)
          and intent["script"] == digest(checked(root, INSTALL)) == digest(HERE / Path(INSTALL).name)
@@ -156,7 +160,7 @@ def verify(root, pid, changed=False, cue=False, curve=False, motion=False, motio
              "Expected the same position keys on all axes with a verified curve change")
     if cue:
         need(ready["voiceMillis"] == 625 and receipt["voiceMillis"] == (875 if changed else 625)
-             and ready["markerMillis"] == receipt["markerMillis"] == 300,
+             and ready["markerMillis"] == receipt["markerMillis"] == (475 if cue_pair else 300),
              "Expected the moved voice and an unchanged marker")
     if changed:
         need(checked(work, "advance").read_text() == ticket and
@@ -181,10 +185,11 @@ if __name__ == "__main__":
     parser.add_argument("--pid", type=int)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cue", action="store_true")
+    mode.add_argument("--cue-pair", action="store_true")
     mode.add_argument("--curve", action="store_true")
     mode.add_argument("--motion", action="store_true")
     mode.add_argument("--motion-parts", action="store_true")
     args = parser.parse_args()
     root = args.root.absolute()
-    flags = dict(cue=args.cue, curve=args.curve, motion=args.motion or args.motion_parts, motion_parts=args.motion_parts)
+    flags = dict(cue=args.cue or args.cue_pair, cue_pair=args.cue_pair, curve=args.curve, motion=args.motion or args.motion_parts, motion_parts=args.motion_parts)
     print(prepare(root, **flags) if args.action == "prepare" else json.dumps(verify(root, args.pid, **flags)))

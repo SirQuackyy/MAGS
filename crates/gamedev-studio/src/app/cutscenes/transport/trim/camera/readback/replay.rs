@@ -57,6 +57,10 @@ fn cue_mode() -> bool {
     std::env::var("MAGS_CAMERA_READ_CUE").as_deref() == Ok("1")
 }
 
+fn cue_pair() -> bool {
+    std::env::var("MAGS_CAMERA_READ_CUE_PAIR").as_deref() == Ok("1")
+}
+
 fn cue_script() -> String {
     format!(
         r#"{SCRIPT}dialogue = [{{ line = "reply", at = 0.3, audio = "Assets/MagsPierCues/Reply.wav" }}]
@@ -129,6 +133,7 @@ fn marked(root: &Path, changed: bool) -> bool {
         && ready["ticket"] == ticket
         && ready["pid"] == pid
         && (!motion_parts() || motion_mode())
+        && (std::env::var_os("MAGS_CAMERA_READ_CUE_PAIR").is_none() || (cue_pair() && cue_mode()))
         && [cue_mode(), curve_mode(), motion_mode()]
             .into_iter()
             .filter(|enabled| *enabled)
@@ -148,7 +153,7 @@ fn marked(root: &Path, changed: bool) -> bool {
         && ready["artistTrack"] == true
         && if cue_mode() {
             ready["firstX"] == 0
-                && ready["markerMillis"] == 300
+                && ready["markerMillis"] == if cue_pair() { 475 } else { 300 }
                 && ready["voiceMillis"] == if changed { 875 } else { 625 }
         } else if curve_mode() {
             ready["firstX"] == 3
@@ -195,7 +200,7 @@ impl Transport {
                         && s.plan_sha256 == CUE_PLAN
                         && s.scene_path == "Assets/MagsCameraImport.unity"
                         && s.original == 0.3
-                        && s.marker == Some(0.3)
+                        && s.marker == Some(if cue_pair() { 0.475 } else { 0.3 })
                         && s.clip == Some(0.875)
                         && s.offset == 0.875
                         && s.time == 0.875),
@@ -519,7 +524,7 @@ impl Lab<'_> {
                     let plan = t.source.as_ref().map(|(_,_,p)|p);
                     let selected = t.selected_event().filter(|m|m.lane == Lane::Voice)
                         .and_then(|m|plan.map(|p|m.title(p)));
-                    return json!({
+                    let mut row = json!({
                         "step":step,
                         "selected":selected,
                         "voice":plan.and_then(|p|p.audio.first()).map(|a|a.time),
@@ -531,6 +536,15 @@ impl Lab<'_> {
                         "disk":if disk.as_deref()==Some(script.as_str()) {"original"}
                           else if disk==Some(script.replace("at = 0.3,", "at = 0.875,")) {"saved"} else {"other"}
                     });
+                    if cue_pair() {
+                        row["witness"] = json!(receipt.map(|v| [v.marker, v.clip]));
+                        row["preview"] = json!(d.filter(|d|d.review.is_some()).map(|d|d.display_times().0));
+                        if review.is_some() && !d.is_some_and(|d| d.resolved()) {
+                            row["review"]["start"] = Value::Null;
+                            row["review"]["offset"] = Value::Null;
+                        }
+                    }
+                    return row;
                 }
                 if motion_mode() {
                     let d = t.draft.as_ref().and_then(Draft::timing);
@@ -624,7 +638,29 @@ async fn replay(
         window: handle.context("No camera window")?,
     };
     let mut changed = false;
-    let steps: &[(&'static str, usize, &'static str)] = if cue_mode() {
+    let steps: &[(&'static str, usize, &'static str)] = if cue_pair() {
+        &[
+            ("voice", VOICE_TARGET, ""),
+            ("open", 0, ""),
+            ("compare", 26, ""),
+            ("unresolved", 27, ""),
+            ("line-before", 1, ""),
+            ("blocked-save", 0, "ctrl-s"),
+            ("reject", 27, ""),
+            ("back", 6, ""),
+            ("refresh", 26, ""),
+            ("voice-after", 2, ""),
+            ("line-after", 1, ""),
+            ("choose-voice", 2, ""),
+            ("accept", 27, ""),
+            ("undo", 0, "ctrl-z"),
+            ("redo", 0, "ctrl-shift-z"),
+            ("save", 7, ""),
+            ("reselect", VOICE_TARGET, ""),
+            ("reopen", 0, ""),
+            ("close", 0, "escape"),
+        ]
+    } else if cue_mode() {
         &[
             ("voice", VOICE_TARGET, ""),
             ("open", 0, ""),
@@ -708,8 +744,9 @@ async fn replay(
         lab.observe(cx, changed, step).await?;
         if step == "next"
             || step == "length-only"
+            || step == "choose-voice"
             || ((cue_mode() || curve_mode() || motion_mode())
-                && !motion_parts()
+                && !motion_parts() && !cue_pair()
                 && step == "refresh")
         {
             let seconds = std::env::var("MAGS_CAMERA_PREVIEW_SECONDS")

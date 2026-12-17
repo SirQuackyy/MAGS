@@ -24,6 +24,11 @@ SAVED = fixture.SOURCE.replace(b'id = "pier"',
 CUE_STEPS = (("voice", 30), ("open", 0), ("compare", 26), ("blocked-save", "ctrl-s"),
              ("reject", 27), ("back", 6), ("refresh", 26), ("accept", 27), ("undo", "ctrl-z"),
              ("redo", "ctrl-shift-z"), ("save", 7), ("reselect", 30), ("reopen", 0), ("close", "escape"))
+PAIR_STEPS = (("voice", 30), ("open", 0), ("compare", 26), ("unresolved", 27),
+              ("line-before", 1), ("blocked-save", "ctrl-s"), ("reject", 27), ("back", 6),
+              ("refresh", 26), ("voice-after", 2), ("line-after", 1), ("choose-voice", 2),
+              ("accept", 27), ("undo", "ctrl-z"), ("redo", "ctrl-shift-z"),
+              ("save", 7), ("reselect", 30), ("reopen", 0), ("close", "escape"))
 CUE_SAVED = fixture.CUE_SOURCE.replace(b"at = 0.3,", b"at = 0.875,")
 
 
@@ -40,6 +45,22 @@ def expected_cue(step, before, after):
                 source=after if applied or changed else before if reviewing else None,
                 undo=None if closed else int(applied), redo=None if closed else int(step == "undo"),
                 stale=step == "reject", disk="saved" if saved else "original")
+
+
+def expected_pair(step, before, after):
+    # The first monitored choice is Line. Only Voice changes in the Editor,
+    # which must still invalidate the entire proposed edit.
+    alias = {"unresolved": "compare", "line-before": "compare",
+             "voice-after": "refresh", "line-after": "refresh", "choose-voice": "refresh"}.get(step, step)
+    row = expected_cue(alias, before, after)
+    clip = .875 if alias in ("refresh", "accept", "redo") else .625
+    row.update(step=step, preview=None, witness=[.475, clip] if row["source"] else None)
+    if row["review"]:
+        chosen = None if step in ("compare", "unresolved", "refresh") else (
+            .875 if step in ("voice-after", "choose-voice") else .475)
+        row["review"] = dict(marker=.475, clip=clip, start=chosen, offset=chosen)
+        row["preview"] = .3 if chosen is None else chosen
+    return row
 
 
 def keys(first):
@@ -127,9 +148,10 @@ def documents(cue, curve, motion=False):
     return fixture.document(cue, curve, motion), CUE_SAVED if cue else CURVE_SAVED if curve else MOTION_SAVED if motion else SAVED
 
 
-def verify(output, log, advance, disk, cue=False, curve=False, motion=False, motion_parts=False):
+def verify(output, log, advance, disk, cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
+    need(not cue_pair or cue, "Expected a voice and line pair")
     need(not motion_parts or motion, "Expected both animation edges")
-    steps = MOTION_PART_STEPS if motion_parts else CUE_STEPS if cue else CURVE_STEPS if curve else MOTION_STEPS if motion else STEPS
+    steps = PAIR_STEPS if cue_pair else MOTION_PART_STEPS if motion_parts else CUE_STEPS if cue else CURVE_STEPS if curve else MOTION_STEPS if motion else STEPS
     source, saved = documents(cue, curve, motion)
     events = (s.rstrip("\r\n") for s in output if s.startswith("MAGS_"))
     def event(tag, step):
@@ -164,7 +186,7 @@ def verify(output, log, advance, disk, cue=False, curve=False, motion=False, mot
             else:
                 after = revision
                 need(before != after, "A changed playable reused the first receipt")
-        expectation = (expected_motion_parts if motion_parts else expected_cue if cue else
+        expectation = (expected_pair if cue_pair else expected_motion_parts if motion_parts else expected_cue if cue else
                        expected_curve if curve else expected_motion if motion else expected)
         wanted = expectation(step, before, after)
         need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
@@ -198,7 +220,9 @@ def fingerprint(root):
     return result
 
 
-def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=False, motion_parts=False):
+def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=False, motion_parts=False, cue_pair=False):
+    cue = cue or cue_pair
+    extra = {"cue_pair": True} if cue_pair else {}
     motion = motion or motion_parts
     source, saved = documents(cue, curve, motion)
     need(sys.platform == "darwin" and not lab.is_symlink() and not os.path.lexists(out), "Expected a new Mac lab run")
@@ -215,6 +239,9 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
             if cue:
                 need(data.find(b"MAGS_CAMERA_READ_CUE") >= 0 and data.find(b"cutscene_cue_read") >= 0,
                      "Missing attached cue controls")
+            if cue_pair:
+                need(data.find(b"MAGS_CAMERA_READ_CUE_PAIR") >= 0 and data.find(b"choose-voice") >= 0,
+                     "Missing the split voice review controls")
             if curve:
                 need(data.find(b"MAGS_CAMERA_READ_CURVE") >= 0 and data.find(b"readInterpolation") >= 0,
                      "Missing attached position curve controls")
@@ -225,7 +252,7 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
                 need(data.find(b"MAGS_CAMERA_READ_MOTION_PARTS") >= 0 and data.find(b"start-before") >= 0,
                      "Missing partial animation review controls")
             binary_sha = hashlib.sha256(data).hexdigest()
-    first = fixture.verify(lab,pid,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts)
+    first = fixture.verify(lab,pid,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts, **extra)
     need(not os.path.lexists(lab / ".mags-workspace.json"), "Unexpected workspace")
     folder = fixture.checked(lab, ".gamedev-studio")
     if folder.exists():
@@ -244,6 +271,8 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
                MAGS_CAMERA_READ_PID=str(pid), MAGS_CAMERA_PREVIEW_SECONDS=str(preview_seconds))
     if cue:
         env["MAGS_CAMERA_READ_CUE"] = "1"
+    if cue_pair:
+        env["MAGS_CAMERA_READ_CUE_PAIR"] = "1"
     if curve:
         env["MAGS_CAMERA_READ_CURVE"] = "1"
     if motion:
@@ -271,13 +300,13 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
         timer.start()
         try:
             result = verify(child.stdout, log, advance, disk, cue=cue, curve=curve,
-                            motion=motion, motion_parts=motion_parts)
+                            motion=motion, motion_parts=motion_parts, **extra)
             need(child.wait() == 0, "Desktop did not exit successfully")
         finally:
             timer.cancel()
             if child.poll() is None:
                 child.kill()
-    final = fixture.verify(lab,pid,changed=True,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts)
+    final = fixture.verify(lab,pid,changed=True,cue=cue,curve=curve,motion=motion,motion_parts=motion_parts, **extra)
     need(fingerprint(lab) == originals and disk() == saved and
          (lab/".gamedev-studio/studio.db").is_file(), "Unrelated asset, script or Studio state changed")
     scope = "Attached Unity voice start into a linked line and voice GPUI draft" if cue else (
@@ -285,6 +314,9 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
     if cue:
         result.update(markerMillis=final["markerMillis"], originalVoiceMillis=first["voiceMillis"],
                       verifiedVoiceMillis=final["voiceMillis"], savedScriptMillis=875)
+    if cue_pair:
+        scope = "Split Unity line and voice reviewed together. Only the linked script timing was saved."
+        result.update(unresolvedRefused=True, unselectedVoiceChangeRefused=True, selectedVoiceMillis=875)
     if curve:
         scope = "Attached Unity position curve only into a reviewed GPUI draft"
         result.update(firstCurve=first["curveMode"], savedCurve=final["curveMode"],
@@ -313,6 +345,7 @@ if __name__ == "__main__":
     p.add_argument("--pid", type=int, required=True)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--cue", action="store_true")
+    mode.add_argument("--cue-pair", action="store_true")
     mode.add_argument("--curve", action="store_true")
     mode.add_argument("--motion", action="store_true")
     mode.add_argument("--motion-parts", action="store_true")

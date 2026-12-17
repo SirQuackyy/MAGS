@@ -49,7 +49,7 @@ public static class MagsCameraFixture
     {
         public string ticket = null, rootHash = null, script = null, request = null, document = null;
         public string[] hashes = null;
-        public bool cue = false, curve = false, motion = false, motionParts = false;
+        public bool cue = false, cuePair = false, curve = false, motion = false, motionParts = false;
     }
 
     [Serializable]
@@ -105,6 +105,7 @@ public static class MagsCameraFixture
     static void CheckInputs(Intent intent)
     {
         Need(!(intent.cue && intent.curve || intent.motion && (intent.cue || intent.curve)), "ambiguous replay mode");
+        Need(!intent.cuePair || intent.cue, "paired timing requires the dialogue fixture");
         Need(!intent.motionParts || intent.motion, "partial timing requires the animation fixture");
         string requestHash = intent.cue ? CueRequest : intent.curve ? CurveRequest : intent.motion ? MotionRequest : Request;
         Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
@@ -362,14 +363,21 @@ public static class MagsCameraFixture
         {
             var audio = timeline.GetOutputTracks().OfType<AudioTrack>().Single();
             var voice = audio.GetClips().Single();
-            var marker = timeline.GetOutputTracks().OfType<SignalTrack>().Single()
-                .GetMarkers().OfType<SignalEmitter>().Single();
+            var signals = timeline.GetOutputTracks().OfType<SignalTrack>().Single();
+            var marker = signals.GetMarkers().OfType<SignalEmitter>().Single();
             var reply = ((AudioPlayableAsset)voice.asset).clip;
             Need(voice.displayName == "reply" && reply && reply.frequency == 48000 && reply.samples == 36000 &&
                 AssetDatabase.GetAssetPath(reply) == "Assets/MagsPierCues/Reply.wav" &&
                 AssetDatabase.GetAssetPath(marker.asset) == Folder + "/Signals/Line.reply.signal" &&
-                Math.Abs(marker.time - .3) < 1e-9 && Math.Abs(voice.start - (second ? .625 : .3)) < 1e-9,
+                Math.Abs(marker.time - (intent.cuePair && second ? .475 : .3)) < 1e-9 && Math.Abs(voice.start - (second ? .625 : .3)) < 1e-9,
                 "wrong linked line or previous timing");
+            // The second Editor edit changes only the unselected voice.
+            if (intent.cuePair && !second)
+            {
+                marker.time = .475;
+                EditorUtility.SetDirty(marker);
+                EditorUtility.SetDirty(signals);
+            }
             voice.start = second ? .875 : .625;
             EditorUtility.SetDirty(audio);
             voiceMillis = (int)Math.Round(voice.start * 1000);
@@ -395,6 +403,12 @@ public static class MagsCameraFixture
         }
         EditorUtility.SetDirty(timeline);
         AssetDatabase.SaveAssetIfDirty(timeline);
+        if (intent.cuePair)
+        {
+            var line = timeline.GetOutputTracks().OfType<SignalTrack>().Single().GetMarkers().OfType<SignalEmitter>().Single();
+            Need(markerMillis == 475 && Math.Abs(line.time - .475) < 1e-9 && !EditorUtility.IsDirty(line) &&
+                voiceMillis == (second ? 875 : 625), "the split dialogue pair was not saved");
+        }
         if (intent.curve) Curves(clip, second, false);
         if (intent.motion) Need(Hash(AnimationPath) == animationHash && Hash(AnimationPath + ".meta") == animationMeta,
             "the Timeline trim changed the source animation");
