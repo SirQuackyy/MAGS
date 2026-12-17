@@ -88,12 +88,26 @@ fn active(pid: u32) -> bool {
 
 impl StudioApp {
     pub(in crate::app) fn open_editor_project(&mut self, cx: &mut Context<Self>) {
+        self.open_editor_project_checked(cx, |_, _, _| true);
+    }
+
+    // A field handoff belongs to the precise Inspector card that initiated it.
+    // Revalidate that owner after the asynchronous attach, before activating
+    // Unity. The generic project button has no component dependency.
+    pub(super) fn open_editor_project_checked(
+        &mut self,
+        cx: &mut Context<Self>,
+        current: impl Fn(&Self, &gpui::App, gpui::AnyWindowHandle) -> bool + 'static,
+    ) {
         if !self.editor_visible() || !self.editor_unobstructed() || self.editor.opening_unity {
             return;
         }
         let Some(window) = cx.active_window() else {
             return;
         };
+        if !current(self, cx, window) {
+            return;
+        }
         let e = &mut self.editor;
         let owner = self.backend.studio();
         let lab = e.lab.clone();
@@ -194,9 +208,14 @@ impl StudioApp {
                     &root,app.editor.lab.as_deref(),original.as_ref(),
                     studio.as_ref().map(|s|(s.paths.root.as_path(),s))
                 );
+                let card_current=current(app,cx,window);
                 let e = &mut app.editor;
                 e.opening_unity=false;
                 cx.notify();
+                if !card_current {
+                    e.message="Inspector or focus changed. Reopen the field before switching.".into();
+                    return None;
+                }
                 if !same || cx.active_window()!=Some(window)
                     || e.peer != expected || (connected && !e.connected)
                     || e.legacy || e.link.as_ref().is_some_and(|link|link.root!=root) {

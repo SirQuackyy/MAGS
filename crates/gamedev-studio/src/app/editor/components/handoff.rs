@@ -1,7 +1,70 @@
-//! A broken link has no navigable target and a custom drawer runs only
-//! in Unity. Both the Unity handoff and the human-readable location belong
+//! Broken links, custom drawers and read-only summaries stay in Unity.
+//! Both the Unity handoff and the human-readable location belong
 //! to the exact row painted on the current project and Editor session.
 use super::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+// Watching the foreground window matters while Unity answers its ping.
+// Refocusing a window never re-arms an earlier handoff.
+#[derive(Clone)]
+pub(super) struct HandoffFocus<W>(W, Rc<Cell<bool>>);
+
+impl<W: Copy + Eq> HandoffFocus<W> {
+    pub(super) fn new(window: W) -> Self {
+        Self(window, Rc::new(Cell::new(true)))
+    }
+
+    pub(super) fn retire(&self) {
+        self.1.set(false);
+    }
+
+    pub(super) fn owns(&self, active_inspector: Option<W>) -> bool {
+        self.1.get() && Some(self.0) == active_inspector
+    }
+}
+
+// A summary with an explicit edit grant belongs to that editor, even
+// when a parent view temporarily prevents input. A browsable group has its
+// own navigation. Never infer the field type from its displayed value.
+pub(super) fn preview_field(p: &Value) -> bool {
+    p["kind"] == "summary"
+        && p["editable"] == false
+        && p["unityDrawer"] != true
+        && p["browseChildren"] != true
+        && p["referenceStatus"].is_null()
+        && p["targetId"].is_null()
+        && p["numberEdit"].is_null()
+        && p["coordinateEdit"].is_null()
+        && p["layerMaskEdit"].is_null()
+        && p["revert"].is_null()
+}
+
+// Include only the integer route, never attached values or arbitrary JSON.
+fn preview_route(panel: &Components, path: &str) -> Option<Value> {
+    let detail = &panel.data["detail"];
+    let page = detail["page"].as_u64()?;
+    let pages = detail["pages"].as_u64()?;
+    let fields = detail["properties"].as_array()?;
+    if page >= pages || fields.len() > 12 || (page + 1 < pages && fields.len() != 12) {
+        return None;
+    }
+    if detail["nested"].is_null() {
+        return Some(Value::Null);
+    }
+    let read = panel.property_read(page)?;
+    let route = &read["nested"];
+    let parent = detail["parentPath"].as_str().filter(|p| !p.is_empty())?;
+    let count = detail["elementCount"].as_u64()?;
+    if !path.strip_prefix(parent)?.starts_with('.')
+        || count.div_ceil(12) != pages
+        || count.checked_sub(page.checked_mul(12)?)?.min(12) != fields.len() as u64
+        || !route["trail"].as_array()?.iter().all(Value::is_u64)
+    {
+        return None;
+    }
+    Some(json!([route["sourcePage"], route["index"], route["trail"]]))
+}
 
 impl Editor {
     pub(super) fn field_handoff(&self, kind: &str, index: usize) -> Option<Value> {
@@ -52,27 +115,28 @@ impl Editor {
                 }
                 (slot, None, "")
             }
-            "reference" | "drawer" => {
+            "reference" | "drawer" | "field" => {
                 let key = detail["key"].as_str().filter(|k| !k.is_empty())?;
-                let mut owners =
-                    data["components"]
-                        .as_array()?
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| {
-                            c["key"] == key && c["missing"] == false && c["hidden"] == false
-                        });
+                let mut owners = data["components"]
+                    .as_array()?
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c["key"] == key);
                 let (ordinal, component) = owners.next()?;
                 let slot = ui::slot_number(data, ordinal)?;
                 let fields = detail["properties"].as_array()?;
                 let field = fields.get(index)?;
                 let path = field["path"].as_str().filter(|s| !s.is_empty())?;
                 if owners.next().is_some()
+                    || component["missing"] != false
+                    || component["hidden"] != false
+                    || component["type"].as_str().is_none_or(str::is_empty)
                     || index >= 12
                     || !detail["page"].is_u64()
                     || field["editable"] != false
                     || !field["numberEdit"].is_null()
                     || !field["coordinateEdit"].is_null()
+                    || !field["layerMaskEdit"].is_null()
                     || !field["revert"].is_null()
                     || fields.iter().filter(|f| f["path"] == path).count() != 1
                 {
@@ -81,6 +145,7 @@ impl Editor {
                 let missing = field["kind"] == "reference" && field["referenceStatus"] == "missing";
                 if (kind == "reference" && (!missing || !field["targetId"].is_null()))
                     || (kind == "drawer" && (missing || field["unityDrawer"] != true))
+                    || (kind == "field" && !preview_field(field))
                 {
                     return None;
                 }
@@ -92,10 +157,21 @@ impl Editor {
             }
             _ => return None,
         };
+        let route = if kind == "field" {
+            if !self.tree_revision.is_u64()
+                || self.tree_revision != state["treeRevision"]
+                || (state["playing"] == false && !panel.matches_edit_revision(state))
+            {
+                return None;
+            }
+            preview_route(panel, path?)?
+        } else {
+            Value::Null
+        };
         // Local control data only. No selection command, file path, asset
         // lookup, object reference or mutation is sent to Unity.
         Some(
-            json!({"kind":kind,"index":index,"slot":slot,"path":path,"type":ty,
+            json!({"kind":kind,"index":index,"slot":slot,"path":path,"type":ty,"route":route,
                 "key":detail["key"],"signature":data["signature"],"stamp":panel.stamp,
                 "page":data["page"],"propertyPage":detail["page"],
                 "revision":state["revision"],"treeRevision":state["treeRevision"],"playing":state["playing"]}),
@@ -110,6 +186,7 @@ impl Editor {
     ) -> bool {
         Arc::ptr_eq(&self.keys, owner)
             && self.components.accepts(ticket)
+            && (shown["kind"] != "field" || ui::exact_path(self).is_some())
             && shown["kind"]
                 .as_str()
                 .zip(shown["index"].as_u64())
@@ -132,11 +209,11 @@ impl Editor {
         let hierarchy = ui::exact_path(self)?;
         let source = match shown["kind"].as_str()? {
             "script" => "Missing script".to_owned(),
-            kind @ ("reference" | "drawer") => {
-                let issue = if kind == "reference" {
-                    "Missing reference"
-                } else {
-                    "Unity drawer"
+            kind @ ("reference" | "drawer" | "field") => {
+                let issue = match kind {
+                    "reference" => "Missing reference",
+                    "drawer" => "Unity drawer",
+                    _ => "Read-only field",
                 };
                 let ty = shown["type"].as_str().filter(|ty| !ty.is_empty())?;
                 let path = shown["path"].as_str()?;
@@ -196,6 +273,143 @@ mod tests {
                     {"path":"anchors.Array.data[13]","kind":"reference","referenceStatus":"empty","editable":false}]}}});
         e.components.update(&e.state, true);
         e
+    }
+
+    fn preview_fixture() -> Editor {
+        let mut e = fixture();
+        let data = &mut e.components.data;
+        data["components"][0] =
+            json!({"missing":false,"hidden":false,"key":"other","type":"Lab.Signal"});
+        data["detail"] = json!({
+            "key":"renderer","page":1,"pages":2,
+            "nested":{"signature":"origin","sourcePage":3,"index":2,"trail":[7,18]},
+            "parentPath":"anchors","elementCount":13,
+            "properties":[{"kind":"summary","path":"anchors.Array.data[12]","value":"private contents",
+                            "editable":false,"reason":"Open in Unity."}]
+        });
+        e
+    }
+
+    #[test]
+    fn field_handoff_identifies_the_exact_component_and_never_copies_its_value() {
+        let e = preview_fixture();
+        let action = e.field_handoff("field", 0).unwrap();
+        assert_eq!(action["slot"], 10);
+        assert_eq!(action["propertyPage"], 1);
+        assert_eq!(action["route"], json!([3, 2, [7, 18]]));
+        assert!(e.accepts_handoff(&e.keys, &e.components.token, &action));
+        assert_eq!(e.handoff_location(&action).unwrap(),
+            "Edit Mode  ·  Revision 6\nPier.unity  /  Pier  /  Lantern  ·  2\n#10  ·  Lab.Signal  /  anchors.Array.data[12]  ·  Read-only field");
+        assert!(!action.to_string().contains("private contents"));
+        assert!(e.field_handoff("drawer", 0).is_none());
+        assert!(e.field_handoff("field", 1).is_none());
+    }
+
+    #[test]
+    fn field_handoff_never_survives_a_component_swap_or_interrupted_attachment() {
+        for race in [
+            "hidden twin",
+            "duplicate",
+            "other instance",
+            "reordered",
+            "stale path",
+            "other parent",
+            "other trail",
+            "bad trail",
+            "reordered root",
+            "stale page",
+            "short page",
+            "invalid count",
+            "hidden",
+            "type",
+            "component token",
+            "owner",
+            "mode",
+            "pending",
+            "stale revision",
+            "tree",
+            "capture",
+            "selection",
+        ] {
+            let mut e = preview_fixture();
+            let ticket = e.components.token.clone();
+            let owner = e.keys.clone();
+            let shown = e.field_handoff("field", 0).unwrap();
+            assert!(e.accepts_handoff(&owner, &ticket, &shown));
+            let data = &mut e.components.data;
+            match race {
+                "hidden twin" => {
+                    data["components"][0]["key"] = json!("renderer");
+                    data["components"][0]["hidden"] = json!(true);
+                }
+                "duplicate" => data["components"][0]["key"] = json!("renderer"),
+                "other instance" => data["detail"]["key"] = json!("other"),
+                "reordered" => data["components"].as_array_mut().unwrap().swap(0, 1),
+                "stale path" => {
+                    data["detail"]["properties"][0]["path"] = json!("anchors.Array.data[11]")
+                }
+                "other parent" => data["detail"]["parentPath"] = json!("other"),
+                "other trail" => data["detail"]["nested"]["trail"][1] = json!(17),
+                "bad trail" => data["detail"]["nested"]["trail"][1] = json!("invalid"),
+                "reordered root" => data["detail"]["nested"]["index"] = json!(1),
+                "stale page" => data["detail"]["page"] = json!(2),
+                "short page" => data["detail"]["page"] = json!(0),
+                "invalid count" => data["detail"]["elementCount"] = json!(14),
+                "hidden" => data["components"][1]["hidden"] = json!(true),
+                "type" => data["components"][1]["type"] = json!("Other.Signal"),
+                "component token" => e.components.renew(),
+                "owner" => e.keys = Arc::new(AtomicU8::new(0)),
+                "mode" => e.state["playing"] = json!(true),
+                "pending" => e.components.pending = true,
+                "stale revision" => e.state["revision"] = json!(7),
+                "tree" => e.tree_revision = json!(26),
+                "capture" => e.capture = true,
+                "selection" => e.state["selection"] = e.rows[1].clone(),
+                _ => unreachable!(),
+            }
+            assert!(!e.accepts_handoff(&owner, &ticket, &shown), "{race}");
+        }
+    }
+
+    #[test]
+    fn only_plain_read_only_summaries_get_the_supported_handoff() {
+        let mut e = preview_fixture();
+        e.components.data["detail"] = json!({"key":"renderer","page":0,"pages":1,
+            "properties":[{"path":"curve","kind":"summary","editable":false,"value":"AnimationCurve"}]});
+        let shown = e.field_handoff("field", 0).unwrap();
+        assert!(shown["route"].is_null());
+        let owner = e.keys.clone();
+        let ticket = e.components.token.clone();
+        let original = e.components.data["detail"]["properties"][0].clone();
+        for (key, value) in [
+            ("editable", json!(true)),
+            ("layerMaskEdit", json!(1)),
+            ("numberEdit", json!("UInt64")),
+            ("coordinateEdit", json!("Bounds")),
+            ("kind", json!("enum")),
+            ("unityDrawer", json!(true)),
+            ("revert", json!({})),
+            ("browseChildren", json!(true)),
+            ("targetId", json!("n")),
+        ] {
+            let mut field = original.clone();
+            field[key] = value;
+            e.components.data["detail"]["properties"][0] = field;
+            assert!(!e.accepts_handoff(&owner, &ticket, &shown), "{key}");
+        }
+    }
+
+    #[test]
+    fn handoff_rejects_other_floating_windows_and_blur_then_reactivation() {
+        let focus = HandoffFocus::new(2);
+        assert!(focus.owns(Some(2)));
+        assert!(!focus.owns(None));
+        assert!(!focus.owns(Some(1)));
+        assert!(!focus.owns(Some(3)));
+        let watcher = focus.clone();
+        watcher.retire();
+        assert!(!focus.owns(Some(2)));
+        assert!(HandoffFocus::new(2).owns(Some(2)));
     }
 
     #[test]

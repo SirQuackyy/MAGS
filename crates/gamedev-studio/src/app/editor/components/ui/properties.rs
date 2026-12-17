@@ -545,6 +545,8 @@ impl Cards<'_> {
                     note = note.child(self.handoff_controls("reference", index, cx));
                 } else if p["unityDrawer"] == true {
                     note = note.child(self.handoff_controls("drawer", index, cx));
+                } else if !editable && handoff::preview_field(p) {
+                    note = note.child(self.handoff_controls("field", index, cx));
                 } else if !nested && p["override"] == true && p["defaultOverride"] != true {
                     if let Some(action) = revert_request(&components.data, path) {
                         note = note.justify_between().child(
@@ -565,23 +567,6 @@ impl Cards<'_> {
                                 "No verified prefab comparison for this field. Open Unity to review or revert it.",
                                 json!({"op":"unity"}), cx).flex_none());
                     }
-                }
-                if !editable
-                    && ((!nested && preview.is_some()) || ramp.is_some())
-                    && p["override"] != true
-                    && p["unityDrawer"] != true
-                {
-                    note = note.child(
-                        self.control(
-                            "property-preview-unity",
-                            index,
-                            "Unity ↗",
-                            "Open Unity to edit this read-only preview",
-                            json!({"op":"unity"}),
-                            cx,
-                        )
-                        .flex_none(),
-                    );
                 }
                 entry = entry.child(note);
             }
