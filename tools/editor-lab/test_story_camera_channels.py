@@ -105,5 +105,76 @@ class CameraChannels(unittest.TestCase):
                     replay.verify(replay.parse(log))
 
 
+def key_trace():
+    # Independent values for the Y changes at #2 and #3. The old Y at the
+    # last key stays visible whenever only the middle key is used.
+    def captured(first=5, middle=1.5, end_y=4, end_z=12):
+        keys = camera(first, middle, -2, end_z)
+        keys[2]["offset"][1] = end_y
+        return keys
+
+    rows = []
+    for step, mask, selected, replaced, omitted in replay.KEY_STEPS:
+        row = dict(before=step, scene=True, shot="approach", replaced=replaced, plan=camera(0, 1.2, 6, 5),
+                   draft=None if step in ("open", "finish") else camera(0, 1.2, 6, 5),
+                   notice=replay.CHANGED if step in ("blocked", "back") else None,
+                   reply={"seed": captured(), "mismatch": captured(end_y=6)}.get(step), preview=None)
+        if mask:
+            all_keys = not omitted
+            retain_end = 2 in omitted
+            middle = 1.2 if mask == "XYZ" else 1.5
+            values = captured(5 if all_keys else 0, middle, 2 if retain_end else 4, 5 if retain_end else 12)
+            if step == "omit-curve":
+                sample = [5, 2, 10]
+            elif middle == 1.5:
+                sample = [3.8 if all_keys else .8, .4, 8.8]
+            else:
+                sample = [3.5 if all_keys else 1, 0, 8.5]
+            row["preview"] = dict(keys=values, clip=[dict(v) for v in values], raw=captured(),
+                                  curve="hold" if step == "omit-curve" else "linear", partial=step != "omit-curve",
+                                  changes=[0, 1, 2], at=selected, selected=selected,
+                                  cursor=[0, middle, 2.4][selected], sample=sample)
+        rows.append(row)
+    return rows
+
+
+class IndividualKeys(unittest.TestCase):
+    def test_independent_key_filter_and_old_replay_remain_distinct(self):
+        self.assertEqual(len(key_trace()), 21)
+        replay.verify(key_trace(), True)
+        for rows, key_filter in [(key_trace(), False), (trace(), True), (key_trace()[:-1], True)]:
+            with self.assertRaises(ValueError):
+                replay.verify(rows, key_filter)
+
+    def test_reject_wrong_visible_selection_stale_reply_or_implicit_edit(self):
+        for step, path, value in [
+            ("obsolete-key", ("preview", "keys", 0, "offset", 0), 5),
+            ("next-key", ("replaced",), True),
+            ("omit-time", ("replaced",), True),
+            ("last-key", ("preview", "sample", 1), 6),
+            ("key-preview", ("preview", "keys", 2, "offset", 1), 4),
+            ("key-preview", ("preview", "keys", 1, "offset", 1), 6),
+            ("key-preview", ("preview", "clip", 1, "t"), 1.5),
+            ("key-preview", ("preview", "changes"), [1]),
+            ("include-again", ("preview", "at"), 0),
+            ("all-keys", ("preview", "keys", 2, "offset", 1), 2),
+            ("all-keys-disabled", ("preview", "keys", 0, "offset", 0), 0),
+            ("prev-key", ("replaced",), True),
+            ("mismatch", ("reply", 2, "offset", 1), 4),
+            ("blocked", ("notice",), None),
+            ("back", ("replaced",), True),
+            ("discard", ("draft", 1, "offset", 1), -2),
+            ("finish", ("plan", 2, "offset", 2), 12),
+        ]:
+            with self.subTest(step=step):
+                rows = key_trace()
+                target = next(row for row in rows if row["before"] == step)
+                for part in path[:-1]:
+                    target = target[part]
+                target[path[-1]] = value
+                with self.assertRaises(ValueError):
+                    replay.verify(rows, True)
+
+
 if __name__ == "__main__":
     unittest.main()

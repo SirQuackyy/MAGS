@@ -3,6 +3,8 @@
 #[cfg(debug_assertions)]
 pub(in crate::app::cutscenes::transport::trim) mod channel_replay;
 mod channels;
+#[cfg(test)]
+mod key_tests;
 #[cfg(debug_assertions)]
 mod replay;
 use super::*;
@@ -31,9 +33,18 @@ fn editor_matches(base: &Revision, document: &Revision, dirty: bool, composing: 
     !dirty && !composing && base == document
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::app::cutscenes::transport::trim) enum KeyPick {
+    Toggle,
+    Only,
+    All,
+}
+
 pub(super) struct Review {
     pub(super) frame: Frame,
     pub(super) projected: Vec<CameraKey>,
+    // Keep skipped keys in the pager so the user can compare or restore
+    // them without starting a second read or changing other choices.
     changes: Vec<usize>,
     at: usize,
     channels: channels::Selection,
@@ -255,6 +266,9 @@ impl Transport {
             // Keep navigation above variable-length rows. A mismatch warning
             // must not move Back behind the footer in a short dock.
             .child(actions)
+            .when(r.changes.len() > 1 || r.skipping_keys(), |d| {
+                d.child(self.key_buttons(c, r, stale, cx))
+            })
             .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
             .when(r.changes.is_empty(), |d| d.child(format!(
                 "Curve only · Keep all {} script positions and times", r.frame.keys.len()
@@ -266,9 +280,9 @@ impl Transport {
                 .when(r.partial(), |d| d.child(xyz("Draft", &r.frame.keys[at], OK))))
             .child(div().text_color(rgb(color)).child(curve))
             .child(if r.channels.multiple() {
-                "Checked channels apply to the whole shot. Rotation and other tracks stay in Unity. Rebuild stays blocked."
+                "XYZ and timing apply to included keys. Curve applies to the whole shot. Other tracks stay in Unity. Rebuild stays blocked."
             } else {
-                "Only listed changes enter this script. Rotation and other tracks stay in Unity. Rebuild stays blocked."
+                "Only included changes enter this script. Rotation and other tracks stay in Unity. Rebuild stays blocked."
             })
     }
 }
@@ -325,7 +339,7 @@ impl StudioApp {
         if !w.is_window_active() || !self.cutscene_ui.transport.current_timeline_read(token) {
             return;
         }
-        if matches!(action, Act::CameraChannel(_))
+        if matches!(action, Act::CameraChannel(_) | Act::CameraKeys(_))
             && !self
                 .cutscene_ui
                 .revision
@@ -454,12 +468,17 @@ impl StudioApp {
                     return false;
                 }
                 let request = match (c.review.is_some(), action) {
-                    (true, Act::ReadUnity(true) | Act::CameraChannel(_))
+                    (true, Act::ReadUnity(true) | Act::CameraChannel(_) | Act::CameraKeys(_))
                         if *stale || ui.transport.notice.as_deref() == Some(CHANGED) =>
                     {
                         return true
                     }
                     (true, Act::ReadUnity(true)) => Request::Accept,
+                    (true, Act::CameraKeys(pick)) => {
+                        ui.transport.notice = c.choose_keys(pick).err().map(report);
+                        cx.notify();
+                        return true;
+                    }
                     (true, Act::CameraChannel(part)) => {
                         ui.transport.notice = c.choose_channels(part).err().map(report);
                         cx.notify();
@@ -962,6 +981,36 @@ mod tests {
         fs::write(&path, &changed).unwrap();
         assert!(t.commit_checked(dir.path(), None, Some(&fresh)).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), changed);
+    }
+
+    #[test]
+    fn skipped_key_is_still_checked_at_save_and_never_written_to_the_script() {
+        let body = BODY.replace(
+            "subject=\"Tower\"",
+            "subject=\"Tower\"\ncamera_keys=[{t=0.0,offset=[1,2,3]},{t=1.1254321,offset=[4,5,6]},{t=3.0,offset=[7,8,9]}]",
+        );
+        let (dir, path, mut t) = timeline(&body, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut source = receipt(c);
+        source.keys[0].offset[1] = 20.;
+        source.keys[1].offset[1] = 80.;
+        source.keys[1].t = 1.65;
+        c.compare(source.clone()).unwrap();
+        c.choose_keys(KeyPick::Only).unwrap();
+        let mut expected = c.frame.keys.clone();
+        expected[0] = source.keys[0].clone();
+        let accepted = c.accept(&source).unwrap();
+        t.source.as_mut().unwrap().2 = accepted;
+        let mut changed = source.clone();
+        changed.keys[1].offset[1] = 81.;
+        assert!(t.commit_checked(dir.path(), None, Some(&changed)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        assert_eq!(camera(&mut t).imported(), Some(&source));
+        t.commit_checked(dir.path(), None, Some(&source)).unwrap();
+        let saved = fs::read_to_string(path).unwrap();
+        assert_eq!(cutscene::parse(&saved).unwrap().shots[0].camera_keys, expected);
+        assert!(saved.contains("Assets/Tower.fbx#Wave"));
     }
 
     #[test]

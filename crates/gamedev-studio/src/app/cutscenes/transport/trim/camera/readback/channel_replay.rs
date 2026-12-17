@@ -13,6 +13,10 @@ enum Input {
     Observe,
 }
 
+fn filter_keys() -> bool {
+    std::env::var("MAGS_CAMERA_KEY_FILTER").as_deref() == Ok("1")
+}
+
 fn receipt(c: &Session) -> Option<CameraValues> {
     let mut keys = c.frame.keys.clone();
     if keys.len() != 3 || c.frame.interpolation != CameraInterpolation::Linear {
@@ -22,6 +26,11 @@ fn receipt(c: &Session) -> Option<CameraValues> {
     keys[1].offset[1] = -2.;
     keys[1].t = 1.5;
     keys[2].offset[2] = 12.;
+    if filter_keys() {
+        // A second key on the same axis distinguishes per-key inclusion
+        // from simply turning off Y for the entire shot.
+        keys[2].offset[1] = 4.;
+    }
     Some(CameraValues {
         epoch: "disconnected".into(),
         revision: "a".repeat(64),
@@ -114,14 +123,24 @@ fn observe(
     let reply = match input {
         Input::Compare => Some((Request::Compare, receipt(c?)?)),
         Input::Mismatch => {
-            // The excluded X axis alone changes. Even the epoch and digest
-            // match, so only a comparison against the FULL source can reject it.
+            // Only an excluded edit changes. Even the epoch and digest
+            // match, so the FULL source is required to reject it.
             let mut fresh = receipt(c?)?;
             let r = review?;
             if r.frame.imported.as_deref() != Some(&fresh) || r.frame.keys[0].offset[0] != 0. {
                 return None;
             }
-            fresh.keys[0].offset[0] = 9.;
+            if filter_keys() {
+                if !r.skipping_keys()
+                    || r.frame.keys[1].offset[1] != -2.
+                    || r.frame.keys[2].offset[1] != 2.
+                {
+                    return None;
+                }
+                fresh.keys[2].offset[1] = 6.;
+            } else {
+                fresh.keys[0].offset[0] = 9.;
+            }
             Some((Request::Accept, fresh))
         }
         _ => None,
@@ -220,28 +239,55 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
         .unwrap_or(3)
         .clamp(1, 15);
     let mut previous = None;
-    for (step, input) in [
-        ("open", Click(8)),
-        ("seed", Compare),
-        ("omit-x", Click(9)),
-        ("obsolete", Obsolete),
-        ("omit-y", Click(10)),
-        ("omit-z", Click(11)),
-        ("curve-only", Click(12)),
-        ("none-disabled", Click(13)),
-        ("all", Click(14)),
-        ("all-disabled", Click(14)),
-        ("keep-script-curve", Click(13)),
-        ("keep-script-time", Click(12)),
-        ("keep-script-x", Click(9)),
-        ("partial-preview", Observe),
-        ("next", Click(3)),
-        ("mismatch", Mismatch),
-        ("blocked", Click(9)),
-        ("back", Click(2)),
-        ("discard", Click(20)),
-        ("finish", Observe),
-    ] {
+    let steps: &[(&str, Input)] = if filter_keys() {
+        &[
+            ("open", Click(8)),
+            ("seed", Compare),
+            ("omit-curve", Click(13)),
+            ("skip-key", Click(15)),
+            ("obsolete-key", Obsolete),
+            ("next-key", Click(3)),
+            ("only-key", Click(16)),
+            ("last-key", Click(15)),
+            ("omit-time", Click(12)),
+            ("key-preview", Observe),
+            ("next", Click(3)),
+            ("include-again", Click(15)),
+            ("all-keys", Click(17)),
+            ("all-keys-disabled", Click(17)),
+            ("prev-key", Click(1)),
+            ("keep-middle", Click(16)),
+            ("mismatch", Mismatch),
+            ("blocked", Click(17)),
+            ("back", Click(2)),
+            ("discard", Click(20)),
+            ("finish", Observe),
+        ]
+    } else {
+        &[
+            ("open", Click(8)),
+            ("seed", Compare),
+            ("omit-x", Click(9)),
+            ("obsolete", Obsolete),
+            ("omit-y", Click(10)),
+            ("omit-z", Click(11)),
+            ("curve-only", Click(12)),
+            ("none-disabled", Click(13)),
+            ("all", Click(14)),
+            ("all-disabled", Click(14)),
+            ("keep-script-curve", Click(13)),
+            ("keep-script-time", Click(12)),
+            ("keep-script-x", Click(9)),
+            ("partial-preview", Observe),
+            ("next", Click(3)),
+            ("mismatch", Mismatch),
+            ("blocked", Click(9)),
+            ("back", Click(2)),
+            ("discard", Click(20)),
+            ("finish", Observe),
+        ]
+    };
+    for &(step, input) in steps {
         cx.background_executor()
             .timer(Duration::from_millis(match step {
                 "open" => 2450,
@@ -273,7 +319,12 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                         return None;
                     }
                     this.update(cx, |app, cx| {
-                        app.timeline_read_click(old, Act::CameraChannel(Some(3)), w, cx)
+                        let delayed = if filter_keys() {
+                            Act::CameraKeys(KeyPick::All)
+                        } else {
+                            Act::CameraChannel(Some(3))
+                        };
+                        app.timeline_read_click(old, delayed, w, cx)
                     })
                     .ok()?;
                 }
