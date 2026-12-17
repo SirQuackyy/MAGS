@@ -197,7 +197,10 @@ jobs:
       - name: Bundle "MAGS.app" (ad-hoc signed)
         run: |
           mkdir -p dist
-          tools/macos/bundle.sh target/release dist
+          build=$(awk '/CURRENT_PROJECT_VERSION =/{gsub(/;/,"",$3);print $3}' ios/MAGSCompanion.xcodeproj/project.pbxproj | sort -u)
+          [[ "$build" =~ ^[1-9][0-9]*$ ]] || exit 1
+          MAGS_BUILD_NUMBER="$build" tools/macos/bundle.sh target/release dist
+          test "$(plutil -extract CFBundleVersion raw dist/MAGS.app/Contents/Info.plist)" = "$build"
       - name: Signing configured?
         id: sig
         shell: bash
