@@ -3,6 +3,13 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
+    pub(in crate::app) fn manual_fixture_git(&self) -> Option<std::path::PathBuf> {
+        if !self.manual_fixture_only() {
+            return None;
+        }
+        Some(self.editor.lab.as_ref()?.join(".git"))
+    }
+
     pub(in crate::app) fn manual_fixture_only(&self) -> bool {
         let Some(lab) = self.editor.lab.as_ref() else {
             return false;

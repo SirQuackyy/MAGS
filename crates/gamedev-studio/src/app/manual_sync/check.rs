@@ -189,7 +189,7 @@ impl StudioApp {
             (2, "regression") => "MAGS_ROUTE local harbor\nMAGS_HEAD 9\nMAGS_SYNCED\nMAGS_HEAD 6\n",
             _ => return None,
         };
-        let git = self.editor.lab.as_ref()?.join(".git");
+        let git = self.manual_fixture_git()?;
         if !git.symlink_metadata().ok()?.is_dir() {
             return None;
         }
