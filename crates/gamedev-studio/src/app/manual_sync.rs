@@ -300,28 +300,37 @@ impl Ledger {
         }
     }
     pub(super) fn line(&self) -> Option<gpui::Div> {
-        if self.pending() {
-            return Some(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("Manual sync pending · waiting for confirmation"),
-            );
-        }
-        let (result, at) = self.last?;
-        Some(
-            div()
-                .text_xs()
-                .text_color(rgb(if result == Outcome::Confirmed {
-                    OK
-                } else {
-                    WARN
-                }))
-                .child(format!(
+        self.presented_line().map(|(row, _, _)| row)
+    }
+
+    // The replay observes the text and color passed to the painted row.
+    fn presented_line(&self) -> Option<(gpui::Div, SharedString, u32)> {
+        let (label, color): (SharedString, u32) = if self.pending() {
+            (
+                "Manual sync pending · waiting for confirmation".into(),
+                MUTED,
+            )
+        } else {
+            let (result, at) = self.last?;
+            (
+                format!(
                     "Manual sync · {}s ago · {}",
                     at.elapsed().as_secs(),
                     self.description(result)
-                ))
+                )
+                .into(),
+                if result == Outcome::Confirmed {
+                    OK
+                } else {
+                    WARN
+                },
+            )
+        };
+        Some((
+            div()
+                .text_xs()
+                .text_color(rgb(color))
+                .child(label.clone())
                 .when_some(self.reported_head, |d, n| {
                     d.child(
                         div()
@@ -332,7 +341,9 @@ impl Ledger {
                 .when_some(self.scenes.and_then(Result::ok), |d, evidence| {
                     d.child(div().text_color(rgb(MUTED)).child(evidence.label()))
                 }),
-        )
+            label,
+            color,
+        ))
     }
 }
 

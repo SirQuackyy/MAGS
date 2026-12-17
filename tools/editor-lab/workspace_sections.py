@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import uuid
@@ -14,7 +15,50 @@ KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-a
         "ctrl-alt-right").split()
 
 
-def run(binary, out, capture=None, sync=False):
+class CheckpointPeer:
+    """Single-use, local stdout replies with an acknowledgement before a contradiction."""
+    REPLIES = (
+        b"MAGS_ROUTE local harbor\nMAGS_HEAD 8\nMAGS_SYNCED\nMAGS_ROUTE cloud harbor\n",
+        b"MAGS_ROUTE local harbor\nMAGS_HEAD 9\nMAGS_SYNCED\nMAGS_HEAD 6\n",
+    )
+
+    def __init__(self, root):
+        self.git = root / ".git"
+        need(self.git.is_dir() and not self.git.is_symlink() and
+             (root / ".mags-disposable").is_file() and not (root / "ProjectSettings").exists()
+             and (self.git / "mags-sync-fixture").is_file(), "Missing offline Sync fixture")
+        self.requests = []
+        self.sent = 0
+
+    def request(self, ordinal, panel, manual):
+        n = len(self.requests) + 1
+        need(n in (1, 2) and ordinal == str(n) and panel == 2
+             and len(manual) == (1 if n == 1 else 4) and manual[-1][1]["step"] == "click"
+             and self.sent == n - 1, "Duplicate or out-of-order Sync once invocation")
+        self.requests.append(dict(attempt=n, beforeKey=panel, afterObservation=len(manual)))
+
+    def reply(self, panel, row):
+        if row["step"] != "repeat":
+            return
+        n = self.sent + 1
+        need(n in (1, 2) and len(self.requests) == n and panel == 2
+             and row["observed"]["attempts"] == n and row["observed"]["disabled"] is True
+             and row["observed"]["state"] == "pending", "Reply without the exact pending request")
+        with (self.git / f"mags-sync-reply-{n}").open("xb") as output:
+            output.write(self.REPLIES[n-1])
+        self.sent = n
+
+    def verify(self):
+        need(self.sent == len(self.requests) == 2, "Lost or repeated manual request")
+        for i, payload in enumerate(self.REPLIES, 1):
+            reply = self.git / f"mags-sync-reply-{i}"
+            need(reply.is_file() and not reply.is_symlink() and reply.stat().st_size == len(payload)
+                 and reply.read_bytes() == payload,
+                 "Local response changed")
+
+
+def run(binary, out, capture=None, sync=False, contradictions=False):
+    sync = sync or contradictions
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
@@ -39,6 +83,9 @@ def run(binary, out, capture=None, sync=False):
         env.update(MAGS_WORKSPACE_SYNC=uuid.uuid4().hex, GIT_OPTIONAL_LOCKS="0")
         with (root/".git/mags-sync-fixture").open("x") as marker:
             marker.write(env["MAGS_WORKSPACE_SYNC"])
+    peer = CheckpointPeer(root) if contradictions else None
+    if peer:
+        env["MAGS_SYNC_PEER"] = "1"
     (root / "Assets").mkdir()
     (root / "Assets/Lighting.txt").write_text("day\n")
     git("add", "Assets")
@@ -63,9 +110,16 @@ def run(binary, out, capture=None, sync=False):
                 for line in app.stdout:
                     if sync:
                         need(env["MAGS_WORKSPACE_SYNC"] not in line, "Private fixture identifier in trace")
+                    if line.startswith("MAGS_WORKSPACE_SYNC_REQUEST "):
+                        need(peer, "Unexpected local adapter request")
+                        peer.request(line.split(" ", 1)[1].rstrip("\n"), len(rows), manual)
+                        continue
                     if line.startswith("MAGS_WORKSPACE_SYNC "):
                         need(sync, "Unexpected sync fixture in ordinary Workspace")
-                        manual.append((len(rows), json.loads(line.split(" ", 1)[1])))
+                        record = json.loads(line.split(" ", 1)[1])
+                        manual.append((len(rows), record))
+                        if peer:
+                            peer.reply(len(rows), record)
                         continue
                     if sync:
                         need(not line.startswith(("MAGS_RECEIPT", "MAGS_GIT_COMPARE", "MAGS_LOCAL_LFS",
@@ -105,8 +159,15 @@ def run(binary, out, capture=None, sync=False):
         diagnostics=(out/"stderr.log").read_text()
         need("MAGS_WORKSPACE_GUARD" not in diagnostics and env["MAGS_WORKSPACE_SYNC"] not in diagnostics,
              "Workspace guard failed or fixture identifier leaked")
-        verify_manual(manual)
-        print("PASS offline Sync once panel, pending click ignored, five simulated outcomes and retained receipt")
+        if peer:
+            peer.verify()
+            with (out / "requests.json").open("x") as output:
+                json.dump(peer.requests, output, indent=2)
+            verify_contradictions(manual)
+            print("PASS offline Sync once. Two requests, two ignored repeats, two visible warnings, watch retained")
+        else:
+            verify_manual(manual)
+            print("PASS offline Sync once panel, pending click ignored, five simulated outcomes and retained receipt")
     verify(rows, bool(capture))
     print(f"{len(rows)} focused native inputs, 4 sections, both directions, hidden Git and other tab protected")
 
@@ -127,6 +188,41 @@ def verify_manual(manual):
         wanted = dict(step=step, observed=target, mainFocus=True, online=False, source="simulation")
         need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
              f"Unexpected Sync once simulation outcome at {i} ({step})")
+
+
+def verify_contradictions(manual):
+    expected = [
+        ("click", "idle", 0), ("repeat", "pending", 1), ("wrong-route", "pending", 1),
+        ("click", "unconfirmed", 1), ("repeat", "pending", 2), ("regression", "pending", 2),
+        ("show", "unconfirmed", 2), ("return", "unconfirmed", 2),
+    ]
+    warning = ("Sync unconfirmed. The workspace or checkpoint report changed. "
+               "Verify the destination before syncing again.")
+    need(len(manual) == len(expected), "Missing or repeated observations for conflicting sync reports")
+    last_age = 0
+    for i, ((panel, row), (step, state, attempts)) in enumerate(zip(manual, expected)):
+        need(panel == (11 if step == "return" else 2), "Warning reached the wrong section")
+        paint = None
+        if state == "pending":
+            paint = dict(text="Manual sync pending · waiting for confirmation", visible=True, color=0xa9b7c9)
+        if state == "unconfirmed":
+            presented = row["observed"].get("presentation")
+            need(isinstance(presented, dict) and isinstance(presented.get("text"), str),
+                 "Missing visible warning")
+            text = presented["text"]
+            match = re.fullmatch(r"Manual sync · (0|[1-9][0-9]?)s ago · " + re.escape(warning), text)
+            need(match and int(match[1]) <= 90, "Missing or stale unconfirmed warning")
+            age = int(match[1])
+            need(step != "return" or age >= last_age, "Warning replaced on navigation")
+            last_age = age
+            paint = dict(text=text, visible=True, color=0xffc577)
+        target = dict(state=state, attempts=attempts, disabled=state == "pending",
+                      receipt=state == "unconfirmed", connected=False, manualHead=None,
+                      presentation=paint, watch=dict(open=True, checkpoint="Checkpoint 7",
+                                                     route="Local first · harbor", conflict=True))
+        wanted = dict(step=step, observed=target, mainFocus=True, online=False, source="simulation")
+        need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
+             f"Unexpected contradictory sync report at {i} ({step})")
 
 
 def verify(rows, capture):
@@ -157,5 +253,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--capture-helper", type=Path)
     parser.add_argument("--sync", action="store_true", help="Exercise simulated manual sync controls without any adapter")
+    parser.add_argument("--sync-contradictions", action="store_true",
+                        help="Use a disposable local peer to test warnings for conflicting route and checkpoint reports")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper, args.sync)
+    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions)
