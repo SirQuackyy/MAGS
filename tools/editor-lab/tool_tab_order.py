@@ -1,4 +1,4 @@
-"""Verify the extra --tab-order phases only after the real center-tab replay."""
+"""Check direct keys or the layout dialog after the real center-tab replay."""
 from copy import deepcopy
 import json
 
@@ -21,8 +21,21 @@ PHASES = {
         ("restored", DIALOG + ("restore",)), ("switch-lighting", ()), ("returned", ()),
     ],
 }
+DIRECT = {
+    "tabs-keys": [
+        ("initial", ()), ("first-edge", ("at-start",)),
+        ("held", ("held-right",)), ("ime", ("ime-right",)),
+        ("text", ("ctrl-k", "text-right", "dismiss-field")),
+        ("scene", ("focus-scene", "scene-right", "refocus-tab")),
+        ("key-moved", ("key-right",)), ("last-edge", ("at-end",)),
+        ("key-back", ("key-left",)), ("menu-moved", ("menu-right",)),
+        ("undone", MOVES + ("end", "undo-tab")),
+        ("palette-moved", ("ctrl-k", "query-tab", "invoke-tab")),
+    ],
+    "tabs-keys-cold": [("initial", ()), ("restored", DIALOG + ("restore",))],
+}
 PREVIEWS = ("left", "right", "end", "cancel-tab", "move-tab", "undo-tab")
-CHANGES = ("moved", "undone", "reordered", "restored")
+CHANGES = ("moved", "undone", "reordered", "restored", "key-moved", "key-back", "menu-moved", "palette-moved")
 
 
 def check_tabs(row, order, where):
@@ -41,7 +54,8 @@ def check_tabs(row, order, where):
 
 def verify(raw, phase, previous):
     records = [line for line in raw.splitlines() if line.startswith("MAGS_TOOL_")]
-    need(phase in PHASES and records and records[-1] == "MAGS_TOOL_DRAG_DONE", "Incomplete tab move run")
+    plan = DIRECT if phase in DIRECT else PHASES
+    need(phase in plan and records and records[-1] == "MAGS_TOOL_DRAG_DONE", "Incomplete tab move run")
     events = iter(records[:-1])
 
     def take(prefix):
@@ -54,13 +68,22 @@ def verify(raw, phase, previous):
     order = layout["tools"][0]["tabs"]
     original = deepcopy(layout)
     original["tools"][0]["tabs"] = tabs.IDS.copy()
-    need(shelf == tabs.named(original) and order == (tabs.IDS if phase == "tabs-order" else tabs.IDS[::-1]),
+    need(shelf == tabs.named(original) and order == (tabs.IDS if phase in ("tabs-order", "tabs-keys") else tabs.IDS[::-1]),
          "Wrong active preset or named pair before launch")
     stamp = previous["modified"]
     page, visit = "lighting", 1
-    for step, keys in PHASES[phase]:
+    row = previous
+    for step, keys in plan[phase]:
         where = phase + " " + step
         for key in keys:
+            if key in ("focus-scene", "refocus-tab"):
+                focus = json.loads(take("MAGS_TOOL_TAB_FOCUS"))
+                expected = "tool-key-scene" if key == "focus-scene" else tabs.MARKS[0]
+                bounds = focus["bounds"]
+                need(focus["id"] == expected and valid_box(bounds, *row["viewport"], 10, 8)
+                     and geometry(focus["position"], 2)
+                     and all(abs(a-b) < .1 for a, b in zip(focus["position"], center(bounds))),
+                     f"Stale Scene or tab hit at {where}")
             if key in PREVIEWS:
                 preview = json.loads(take("MAGS_TOOL_ORDER_PREVIEW"))
                 after = order[::-1] if key in ("cancel-tab", "move-tab", "undo-tab") else order
@@ -96,10 +119,11 @@ def verify(raw, phase, previous):
     return row
 
 
-def run(args, binary, out, root, previous, exe, before):
+def run(args, binary, out, root, previous, exe, before, direct=False):
     shelf = root/tabs.SHELF
     sealed = (base.digest(shelf), shelf.stat().st_mtime_ns)
-    for phase in PHASES:
+    plan = DIRECT if direct else PHASES
+    for phase in plan:
         base.launch(args, binary, out, root, phase)
         previous = verify((out/f"{phase}.log").read_text(errors="replace"), phase, previous)
         need(base.files(root) == before and base.digest(binary) == exe
@@ -108,6 +132,13 @@ def run(args, binary, out, root, previous, exe, before):
         active = root/base.ACTIVE
         need(active.stat().st_size < 16_384 and json.loads(active.read_bytes()) == previous["saved"]
              and str(active.stat().st_mtime_ns) == previous["modified"], "Last placement changed at exit")
+    if direct:
+        print("Verified tool tab shortcuts, focus and boundaries, menu, palette, layout Undo and cold restart")
+        return dict(steps=sum(map(len, DIRECT.values())),
+                    actions=sum(len(keys) for phase in DIRECT.values() for _, keys in phase),
+                    disabled=["first", "last", "held", "character input", "palette text", "Scene"],
+                    menu=True, palette=True, layoutUndo=True, coldOrder=tabs.IDS[::-1],
+                    restoredOrder=tabs.IDS, sceneVisible=True)
     print("Verified preview, cancellation, layout Undo, cold tab order, named restore and visible Scene")
     return dict(steps=sum(map(len, PHASES.values())), keys=sum(len(keys) for phase in PHASES.values()
                 for _, keys in phase), cancelled=True, layoutUndo=True, coldOrder=tabs.IDS[::-1],

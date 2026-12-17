@@ -1,6 +1,7 @@
 //! Extra phases after the normal four-edge drag and cold reopen. Fresh
 //! window-local hits only, in the same disposable preset and named shelf.
 use super::*;
+mod keys;
 use crate::app::{nav, palette::Cmd};
 use gpui::{AsyncApp, EntityInputHandler, Keystroke, WeakEntity};
 
@@ -306,7 +307,9 @@ pub(super) async fn run(
         Lighting
     };
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
-    if phase == "tabs-order" {
+    if matches!(phase, "tabs-keys" | "tabs-keys-cold") {
+        s.direct_keys(cx, hold).await?;
+    } else if phase == "tabs-order" {
         for step in ["cancelled", "moved", "undone", "reordered"] {
             s.library(cx, Lighting, step).await?;
             s.gesture(cx, Lighting, "tabs", step, hold).await?;

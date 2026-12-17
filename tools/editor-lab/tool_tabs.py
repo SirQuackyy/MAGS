@@ -163,6 +163,9 @@ def run(args, binary, out, root, previous, exe, before):
     print("Passed two center drops, duplicate rejection, saved-tab routing and named layout restoration")
     result = dict(steps=count, keys=sum(map(len, KEYS.values())), tabs=IDS, placement="bottom",
                   rejectedDuplicate=True, coldReopen=True, restored="Art desk", namedSHA256=base.digest(root/SHELF))
+    if getattr(args, "tab_keys", False):
+        import tool_tab_order
+        result["direct"] = tool_tab_order.run(args, binary, out, root, previous, exe, before, direct=True)
     if getattr(args, "tab_order", False):
         import tool_tab_order
         result["order"] = tool_tab_order.run(args, binary, out, root, previous, exe, before)

@@ -166,7 +166,7 @@ fn dock_button(
     title: &'static str,
     active: bool,
     action: impl Fn(&mut StudioApp) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -1779,16 +1779,14 @@ impl StudioApp {
                     .child(page),
             );
             let camera_bar = strip()
-                .child(dock_button(
-                    cx,
-                    "focus-scene",
-                    "◇  Scene",
-                    e.dock.scene_focus,
-                    |s| {
+                .child(
+                    dock_button(cx, "focus-scene", "◇  Scene", e.dock.scene_focus, |s| {
                         s.editor.dock.select_scene();
                         s.editor.panel = Panel::Scene;
-                    },
-                ))
+                    })
+                    .relative()
+                    .children(tool_dock::edges::mark(e, "tool-key-scene")),
+                )
                 .when(!reviewing && !e.detached(Group::Hierarchy), |d| {
                     d.child(dock_button(
                         cx,
