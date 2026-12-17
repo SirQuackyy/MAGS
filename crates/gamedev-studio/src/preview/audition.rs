@@ -5,8 +5,8 @@ mod seam_check;
 use super::*;
 use std::path::Path;
 use studio_media::player::{
-    audition::{Clip, Level, Monitor, Stream},
     AudioPlayer,
+    audition::{Clip, Level, Monitor, Stream},
 };
 
 type Prepared = Result<Arc<Clip>, String>;
@@ -48,6 +48,7 @@ impl Session {
             matched: self.matched && level.is_some(),
             looped: self.looped,
             seam: false,
+            cue_s: 0.,
             activation: None,
             player: None,
             monitor: None,
@@ -67,6 +68,7 @@ pub struct AudioState {
     pub(super) player_err: Option<String>,
     pub(super) looped: bool,
     pub(super) seam: bool,
+    cue_s: f64,
     monitor: Option<Monitor>,
     level: Option<Level>,
     paired: bool,
@@ -102,7 +104,9 @@ impl AudioState {
                 .seam_stream(self.selected_level())
                 .ok_or_else(|| anyhow::anyhow!("A loop boundary needs at least two audio frames."))
         } else {
-            Ok(self.clip.stream(self.selected_level(), self.looped))
+            Ok(self
+                .clip
+                .stream_from(self.selected_level(), self.looped, self.cue_s))
         }
     }
 
@@ -118,6 +122,39 @@ impl AudioState {
             let f = seconds / self.clip.stats.duration_s;
             (if self.looped || f > 1. { f.fract() } else { f }) as f32
         }
+    }
+
+    pub(super) fn position_s(&self) -> f64 {
+        let Some(player) = &self.player else {
+            return if self.seam { 0. } else { self.cue_s };
+        };
+        let receiving = player.is_playing() || player.is_paused();
+        if let Some(seam) = self.seam_view() {
+            return if receiving {
+                player.position_s()
+            } else {
+                seam.seconds_per_side * 2.
+            };
+        }
+        let duration = self.clip.stats.duration_s;
+        if !receiving {
+            return duration;
+        }
+        let time = self.cue_s + player.position_s();
+        if self.looped || time > duration {
+            time % duration
+        } else {
+            time
+        }
+    }
+
+    pub(super) fn seek(&mut self, seconds: f64) -> bool {
+        if self.seam || !seconds.is_finite() {
+            return false;
+        }
+        self.stop();
+        self.cue_s = seconds.clamp(0., self.clip.stats.duration_s);
+        true
     }
 
     pub(super) fn time_bar(&self, progress: f32) -> gpui::Div {
@@ -186,6 +223,7 @@ impl AudioState {
             player.stop();
         }
         self.monitor = None;
+        self.cue_s = 0.;
     }
 
     fn selected_level(&self) -> Option<Level> {
@@ -199,7 +237,11 @@ impl AudioState {
                 return;
             }
         }
+        let cue = self.cue_s;
         self.stop();
+        if cue < self.clip.stats.duration_s {
+            self.cue_s = cue;
+        }
         // Connect on explicit input only and pick up a new OS output after Stop.
         let result = self.source().and_then(|(monitor, stream)| {
             let mut player = connect()?;
@@ -427,7 +469,14 @@ impl AssetPreview {
         {
             return false;
         }
-        let content = session.content(path);
+        let mut content = session.content(path);
+        if let (Content::Audio(current), Content::Audio(next)) = (&self.content, &mut content) {
+            next.seek(if current.seam {
+                current.cue_s
+            } else {
+                current.position_s()
+            });
+        }
         self.stop_audio();
         self.generation = self.generation.wrapping_add(1);
         self.path = Some(path.to_owned());
@@ -483,6 +532,25 @@ mod tests {
             matched: true,
             looped: true,
         }
+    }
+
+    #[test]
+    fn a_seek_is_silent_and_uses_the_exact_decoded_frame_on_play() {
+        let s = session();
+        let Content::Audio(mut audio) = s.content(Path::new("new.wav")) else {
+            panic!()
+        };
+        assert!(!audio.seek(f64::NAN));
+        assert!(audio.seek(120. / 24_000.));
+        assert!(!audio.seam && audio.player.is_none());
+        assert_eq!(audio.position_s(), 0.005);
+        let (_, mut start) = audio.source().unwrap();
+        let (_, mut full) = audio.clip.stream(audio.selected_level(), false);
+        assert_eq!(start.next(), full.nth(120));
+        assert!(audio.seek(100.));
+        assert_eq!(audio.position_s(), audio.clip.stats.duration_s);
+        assert!(audio.switch_seam(false));
+        assert!(!audio.seek(0.));
     }
 
     #[test]

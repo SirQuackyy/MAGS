@@ -117,6 +117,21 @@ impl Clip {
     }
 
     pub fn stream(&self, level: Option<Level>, looped: bool) -> (Monitor, Stream) {
+        self.stream_from(level, looped, 0.)
+    }
+
+    pub fn stream_from(
+        &self,
+        level: Option<Level>,
+        looped: bool,
+        seconds: f64,
+    ) -> (Monitor, Stream) {
+        let frame = if seconds.is_finite() {
+            (seconds.max(0.) * f64::from(self.pcm.sample_rate)).round() as usize
+        } else {
+            0
+        }
+        .min(self.pcm.frames() - 1);
         let gain = level.map_or(1., |v| v.gain);
         let controls = Arc::new(Controls {
             gain: AtomicU32::new(gain.to_bits()),
@@ -125,7 +140,7 @@ impl Clip {
         let source = Stream {
             pcm: self.pcm.clone(),
             controls: controls.clone(),
-            index: 0,
+            index: frame * usize::from(self.pcm.channels),
             end: self.pcm.samples.len(),
             wrap_once: None,
             remaining: 0,
@@ -223,6 +238,23 @@ impl rodio::Source for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starting_from_a_time_selects_a_complete_frame_and_preserves_the_seam() {
+        let clip = Clip::from_pcm(PcmBuffer {
+            sample_rate: 8000,
+            channels: 2,
+            samples: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+        })
+        .unwrap();
+        let (_, source) = clip.stream_from(None, true, 2. / 8000.);
+        assert_eq!(
+            source.take(6).collect::<Vec<_>>(),
+            [0.5, 0.6, 0.7, 0.8, 0.1, 0.2]
+        );
+        let (_, source) = clip.stream_from(None, false, f64::INFINITY);
+        assert_eq!(source.take(2).collect::<Vec<_>>(), [0.1, 0.2]);
+    }
 
     fn tone(amp: f32) -> Clip {
         Clip::from_pcm(PcmBuffer {

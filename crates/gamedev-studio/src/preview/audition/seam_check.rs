@@ -58,6 +58,20 @@ impl AudioState {
 }
 
 impl AssetPreview {
+    pub(crate) fn cue_point(&self, ratio: f32) -> Option<gpui::Point<Pixels>> {
+        let Content::Audio(audio) = &self.content else {
+            return None;
+        };
+        let (seam, matched, bounds) = audio.probe.wave.get()?;
+        if seam || audio.seam || matched != audio.matched || !(0. ..=1.).contains(&ratio) {
+            return None;
+        }
+        Some(point(
+            bounds.origin.x + bounds.size.width * ratio,
+            bounds.center().y,
+        ))
+    }
+
     pub(crate) fn seam_observation(&self) -> Option<(Value, [Bounds<Pixels>; 3])> {
         let Content::Audio(a) = &self.content else {
             return None;

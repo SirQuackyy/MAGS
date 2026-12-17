@@ -291,7 +291,7 @@ impl AssetPreview {
         }
     }
 
-    /// Keep the review's camera or listening mode, never its playback clock.
+    /// Preserve the review camera or audio cue while changing the previewed version.
     pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, cx: &mut Context<Self>) {
         if kind == AssetKind::Audio && self.switch_audio(&path, cx) { return; }
         let view = match &self.content {
@@ -322,7 +322,7 @@ impl AssetPreview {
     #[cfg(debug_assertions)]
     pub(crate) fn review_playhead(&self) -> f64 {
         match &self.content {
-            Content::Audio(a) => a.player.as_ref().map_or(0., |p| p.position_s()),
+            Content::Audio(a) => a.position_s(),
             _ => 0.,
         }
     }
@@ -639,16 +639,21 @@ impl AssetPreview {
         .h(px(14.))
     }
 
-    fn waveform(a: &AudioState, progress: f32, compact: bool) -> impl IntoElement {
+    fn waveform(a: &AudioState, progress: f32, compact: bool, generation: u64,
+        cx: &mut Context<Self>) -> impl IntoElement {
         let seam = a.seam_view();
         let wf = seam.map_or(&a.clip.envelope, |s| &s.envelope).clone();
         let boundary = seam.is_some();
         #[cfg(debug_assertions)]
-        let measure = (std::env::var("MAGS_CHECK_AUDIO_SEAM").as_deref() == Ok("1"))
+        let measure = (std::env::var("MAGS_CHECK_AUDIO_SEAM").as_deref() == Ok("1")
+            || std::env::var("MAGS_CHECK_AUDIO_CUE").as_deref() == Ok("1"))
             .then(|| a.wave_measure());
-        canvas(
+        let hit = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measure_hit = hit.clone();
+        let visual = canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _| {
+                measure_hit.set(Some(bounds));
                 window.paint_quad(fill(bounds, rgb(BG)));
                 let n = wf.len().max(1) as f32;
                 let mid = bounds.origin.y + bounds.size.height / 2.0;
@@ -672,14 +677,40 @@ impl AssetPreview {
                     );
                     window.paint_quad(bar(1.5, 3., BG));
                     window.paint_quad(bar(0.5, 1., WARN));
+                } else if progress > 0. {
+                    let x = bounds.origin.x + (bounds.size.width * progress - px(1.)).max(px(0.));
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y), gpui::size(px(1.), bounds.size.height)),
+                        rgb(0xaacaff),
+                    ));
                 }
                 #[cfg(debug_assertions)]
                 if let Some(measure) = &measure { measure(bounds, window); }
             },
-        )
-        .w_full()
-        .when(compact, |d| d.flex_1().min_h(px(18.)))
-        .when(!compact, |d| d.h(px(120.)))
+        ).size_full();
+        div().id("audio-waveform").w_full()
+            .when(compact, |d| d.flex_1().min_h(px(18.)))
+            .when(!compact, |d| d.h(px(120.)))
+            .child(visual)
+            .when(!boundary, |d| d.cursor_pointer()
+                .tooltip(crate::app::tooltip("Click the waveform to set where playback starts"))
+                .on_click(cx.listener(move |view, event, w, cx| {
+                    if view.generation != generation || !w.is_window_active() {
+                        return;
+                    }
+                    let (gpui::ClickEvent::Mouse(click), Some(bounds)) = (event, hit.get()) else {
+                        return;
+                    };
+                    if bounds.size.width <= px(0.) || !bounds.contains(&click.up.position) {
+                        return;
+                    }
+                    if let Content::Audio(audio) = &mut view.content {
+                        let ratio = (click.up.position.x - bounds.origin.x) / bounds.size.width;
+                        if audio.seek(f64::from(ratio) * audio.clip.stats.duration_s) {
+                            cx.notify();
+                        }
+                    }
+                })))
     }
 }
 
@@ -796,12 +827,13 @@ impl Render for AssetPreview {
                 let playing = a.player.as_ref().is_some_and(|p| p.is_playing());
                 let paused = a.player.as_ref().is_some_and(|p| p.is_paused());
                 if playing { window.request_animation_frame(); }
-                let progress = if playing || paused {
-                    a.progress(a.player.as_ref().map_or(0., |p| p.position_s()))
-                } else { 0. };
+                let position = a.position_s();
+                let progress = if a.seam { a.progress(position) } else {
+                    (position / a.clip.stats.duration_s).clamp(0., 1.) as f32
+                };
                 if compact {
                     div().flex().flex_col().size_full().min_h_0().gap_1()
-                        .child(Self::waveform(a, progress, true))
+                        .child(Self::waveform(a, progress, true, generation, cx))
                         .child(div().flex().items_center().justify_between().gap_1().flex_none()
                             .child(button("project-listen", if playing { "Ⅱ  Pause" } else if paused { "▶ Resume" } else if a.player_err.is_some() { "Retry audio" } else { "▶ Play" }, ACCENT)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -821,7 +853,7 @@ impl Render for AssetPreview {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(Self::waveform(a, progress, false))
+                        .child(Self::waveform(a, progress, false, generation, cx))
                         .child(a.time_bar(progress))
                         .child(
                             div()

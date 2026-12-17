@@ -20,8 +20,14 @@ impl StudioApp {
         if !eligible {
             return;
         }
+        let cue = std::env::var("MAGS_CHECK_AUDIO_CUE").as_deref() == Ok("1");
         self._tasks.push(cx.spawn(async move |this, cx| {
-            for step in ["open","sound","match","left","right","original","left","right","return","finish"] {
+            let steps = if cue {
+                ["open","sound","cue","left","right","cue-long","left","right","return","finish"]
+            } else {
+                ["open","sound","match","left","right","original","left","right","return","finish"]
+            };
+            for step in steps {
                 cx.background_executor().timer(Duration::from_millis(
                     if matches!(step, "open" | "sound") { 1500 } else { 600 }
                 )).await;
@@ -44,7 +50,14 @@ impl StudioApp {
                     let mut target = None;
                     let sample = if needs_levels {
                         if s.tab != Tab::Review { return None; }
-                        let (sample, targets) = b.viewer.as_ref()?.read(cx).level_probe()?;
+                        let preview = b.viewer.as_ref()?.read(cx);
+                        let (mut sample, targets) = preview.level_probe()?;
+                        if cue {
+                            sample["position"] = json!(preview.review_playhead());
+                            if matches!(step, "cue" | "cue-long") {
+                                target = Some(preview.cue_point(if step=="cue" {0.4} else {2.5/3.})?);
+                            }
+                        }
                         if matches!(step,"match" | "original") {
                             target = Some(targets[usize::from(step=="match")]);
                         }

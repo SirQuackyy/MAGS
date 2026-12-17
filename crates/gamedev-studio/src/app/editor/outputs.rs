@@ -2181,7 +2181,7 @@ impl StudioApp {
                     .when(model && pair.is_some_and(|v| v.linked_only), |d| {
                         d.child(label("Linked files changed").text_color(rgb(0x96bbff)))
                     })
-                    .when(w>390. && !pair.is_some_and(|v| v.linked_only),|d|d.child(label(if model { hint } else { "Switching stops playback" })));
+                    .when(w>390. && !pair.is_some_and(|v| v.linked_only),|d|d.child(label(if model { hint } else { "Switching stops playback · Keeps the cue" })));
             } else {
             controls = controls.child(label(if model {
                 hint

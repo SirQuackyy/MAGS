@@ -50,6 +50,22 @@ def check(rows):
          "The monitored signal or original did not match")
 
 
+def check_cues(rows):
+    need([row["step"] for row in rows] == [
+        "open", "sound", "cue", "left", "right", "cue-long", "left", "right", "return", "finish"
+    ], "Incomplete waveform cue and A/B sequence")
+    active = rows[2:-1]
+    need([r["current"] for r in active] == [False, False, True, False, False, True, False],
+         "A/B did not change the clip")
+    for row, at in zip(active, [0, 1.2, 1.2, 1.2, 2.5, 2.0, 2.0]):
+        sample = row["sample"]
+        need(abs(sample["position"] - at) < .02
+             and sample["duration"] == (2 if row["current"] else 3)
+             and not sample["output_open"] and not sample["output_error"],
+             "Cue changed on side switch, exceeded the shorter clip, or opened audio")
+    need(not rows[-1]["review"], "Closing Review did not leave the transport")
+
+
 def run(args):
     need(sys.platform == "darwin" and args.binary.is_file(), "Use a macOS development binary")
     out = args.out.resolve()
@@ -68,6 +84,8 @@ def run(args):
                MAGS_EDITOR="1", MAGS_REVIEW_FIXTURE="1", MAGS_DISABLE_STREAM="1",
                MAGS_CHECK_INPUT="outputs", MAGS_CHECK_VARIANTS="1", MAGS_CHECK_AUDIO_LEVELS="1",
                MAGS_CHECK_DRAW="1")
+    if args.cue:
+        env["MAGS_CHECK_AUDIO_CUE"] = "1"
     log = out / "input.log"
     with log.open("x") as output:
         subprocess.run([args.binary.resolve()], cwd=out, env=env, timeout=50, check=True,
@@ -77,9 +95,10 @@ def run(args):
     need(before == after, "Reviewed assets changed")
     rows = [json.loads(line.removeprefix("MAGS_LEVELS ")) for line in log.read_text().splitlines()
             if line.startswith("MAGS_LEVELS ")]
-    check(rows)
-    (out / "levels.json").write_text(json.dumps(rows, indent=2) + "\n")
-    print("PASS native monitor controls, fixed reference, silent PCM sample check and unchanged assets")
+    (check_cues if args.cue else check)(rows)
+    (out / ("cues.json" if args.cue else "levels.json")).write_text(json.dumps(rows, indent=2) + "\n")
+    print("PASS native waveform seeking, A/B cue, shorter clip and silent unchanged sources" if args.cue
+          else "PASS native monitor controls, fixed reference, silent PCM sample check and unchanged assets")
 
 
 if __name__ == "__main__":
@@ -87,4 +106,5 @@ if __name__ == "__main__":
     parser.add_argument("sample", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--cue", action="store_true")
     run(parser.parse_args())
