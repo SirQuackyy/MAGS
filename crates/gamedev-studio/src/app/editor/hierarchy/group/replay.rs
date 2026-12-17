@@ -282,7 +282,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 if let Some(hit)=hit {
                     if target.starts_with("tree-") {
                         ensure!(e.tree.scroll.bounds().contains(&hit.center()),"Hierarchy target outside pane");
-                    } else if !target.starts_with("tree-") && !e.components.scroll.bounds().contains(&hit.center()) {
+                    } else if (target.starts_with("inspector-") || target.starts_with("group-lights-")) && !e.components.scroll.bounds().contains(&hit.center()) {
                         if hit.center().y<e.components.scroll.bounds().origin.y {e.components.scroll.scroll_to_top_of_item(0);}
                         else {e.components.scroll.scroll_to_bottom();}
                         cx.notify();
