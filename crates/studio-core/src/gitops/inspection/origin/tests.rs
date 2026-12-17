@@ -784,3 +784,165 @@ fn push_never_guesses_an_unverified_source_or_suggests_forcing_a_ref() {
     p.advance("Later");
     assert_eq!(p.plan().preview(&p.root).unwrap().push, PushPreview::Behind);
 }
+
+fn unrelated_conflict(p: &Pair) {
+    let name = Path::new("Different.txt");
+    fs::write(p.root.join(name), "preserve resolution draft").unwrap();
+    let mut index = p.local.index().unwrap();
+    index.add_path(name).unwrap();
+    let mut entry = index.get_path(name, 0).unwrap();
+    index.remove_path(name).unwrap();
+    for (stage, text) in [(1, "base"), (2, "ours"), (3, "theirs")] {
+        entry.id = p.local.blob(text.as_bytes()).unwrap();
+        entry.flags = (entry.flags & !0x3000) | (stage << 12);
+        index.add(&entry).unwrap();
+    }
+    index.write().unwrap();
+    assert!(index.has_conflicts());
+}
+
+#[test]
+fn origin_guard_blocks_unrelated_unmerged_files_before_and_during_checkout_review() {
+    for dirty in [false, true] {
+        let (p, _) = outgoing_pair(dirty);
+        let plan = p.plan();
+        assert_eq!(
+            plan.read(&p.root, || unrelated_conflict(&p)),
+            Err(OriginIssue::Changed)
+        );
+        let before = tree(p.root.parent().unwrap());
+        assert_eq!(plan.preview(&p.root), Err(OriginIssue::Conflicts));
+        let status = inspect_workspace(&p.root).unwrap();
+        assert_eq!(status.conflicts, Some(1));
+        let paths = status.details.unwrap().conflicts.unwrap();
+        assert_eq!(paths.len(), 1);
+        for stage in [&paths[0].base, &paths[0].local, &paths[0].incoming] {
+            assert_eq!(stage.as_ref().unwrap().path, "Different.txt");
+        }
+        assert_eq!(before, tree(p.root.parent().unwrap()));
+    }
+}
+
+#[test]
+fn origin_guard_pending_operations_block_even_a_zero_delta_and_preserve_foreign_locks() {
+    for (bare, relative) in [
+        (false, "refs/heads/pier.lock"),
+        (false, "refs/remotes/origin/pier.lock"),
+        (false, "packed-refs.lock"),
+        (false, "FETCH_HEAD.lock"),
+        (false, "config.lock"),
+        (false, "index.lock"),
+        (false, "mags-resolve.pending"),
+        (false, "mags-save.pending"),
+        (false, "MERGE_HEAD"),
+        (true, "refs/heads/pier.lock"),
+        (true, "config.lock"),
+        (true, "packed-refs.lock"),
+    ] {
+        let p = Pair::new();
+        let plan = p.plan();
+        let file = if bare {
+            p.path.join(relative)
+        } else {
+            p.local.path().join(relative)
+        };
+        let payload = format!("{}\n", p.base);
+        let result = plan.read(&p.root, || fs::write(&file, &payload).unwrap());
+        assert_eq!(result, Err(OriginIssue::Changed), "in flight {relative}");
+        let before = tree(p.root.parent().unwrap());
+        assert_eq!(
+            plan.preview(&p.root),
+            Err(OriginIssue::Busy),
+            "before {relative}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), payload);
+        assert_eq!(before, tree(p.root.parent().unwrap()));
+    }
+}
+
+#[test]
+fn origin_guard_rejects_a_replaced_index_even_if_path_status_and_all_bytes_match() {
+    let (p, _) = outgoing_pair(true);
+    let plan = p.plan();
+    let index = p.local.path().join("index");
+    let original = fs::read(&index).unwrap();
+    let result = plan.read(&p.root, || {
+        let next = p.local.path().join("replacement-index");
+        fs::write(&next, &original).unwrap();
+        fs::rename(next, &index).unwrap();
+    });
+    assert_eq!(result, Err(OriginIssue::Changed));
+    assert_eq!(fs::read(index).unwrap(), original);
+    assert!(matches!(
+        p.plan().preview(&p.root).unwrap().push,
+        PushPreview::FastForward { .. }
+    ));
+}
+
+#[test]
+fn origin_guard_invalidates_changed_fetch_mapping_independently_of_the_push_binding() {
+    let p = Pair::new();
+    let mut cfg = p.local.config().unwrap();
+    // The Push target is intentionally unbound. Fetch must not rely on its
+    // config digest to notice a changed but still supported mapping.
+    cfg.set_str("remote.origin.pushurl", "https://invalid.example/other")
+        .unwrap();
+    let original = p.plan();
+    assert!(original.push_binding.is_none());
+    assert_eq!(original.fetch, FetchMapping::AllHeads);
+    let next = "+refs/heads/pier:refs/remotes/origin/pier";
+    assert_eq!(
+        original.read(&p.root, || cfg
+            .set_str("remote.origin.fetch", next)
+            .unwrap()),
+        Err(OriginIssue::Changed)
+    );
+    let changed = p.plan();
+    assert_eq!(changed.fetch, FetchMapping::CurrentBranch);
+    assert_eq!(changed.preview(&p.root).unwrap().push, PushPreview::Unbound);
+    for mapping in [
+        "+refs/heads/*:refs/heads/*",
+        "+refs/heads/pier:refs/remotes/another/pier",
+        "+refs/heads/another:refs/remotes/origin/pier",
+        "+refs/heads/*:refs/remotes/origin/archive/*",
+        "^refs/heads/pier",
+        "+refs/tags/*:refs/remotes/origin/*",
+    ] {
+        cfg.set_str("remote.origin.fetch", mapping).unwrap();
+        let repo = Repository::open(&p.root).unwrap();
+        assert!(prepare(&repo).is_none(), "{mapping}");
+        assert_eq!(
+            changed.preview(&p.root),
+            Err(OriginIssue::Changed),
+            "{mapping}"
+        );
+    }
+}
+
+#[test]
+fn origin_guard_requires_a_new_review_if_same_branch_and_tree_have_a_new_commit() {
+    let (p, current) = outgoing_pair(false);
+    let old = p.plan();
+    let replacement = commit(&p.local, "Beacon", &[current]);
+    let tree_id = |oid| p.local.find_commit(oid).unwrap().tree_id();
+    assert_ne!(current, replacement);
+    assert_eq!(tree_id(current), tree_id(replacement));
+    assert_eq!(
+        old.read(&p.root, || {
+            p.local
+                .reference(BRANCH, replacement, true, "fixture")
+                .unwrap();
+        }),
+        Err(OriginIssue::Changed)
+    );
+    let before = tree(p.root.parent().unwrap());
+    assert_eq!(old.preview(&p.root), Err(OriginIssue::Changed));
+    let fresh = p.plan();
+    assert_eq!(fresh.branch, old.branch);
+    assert_eq!(fresh.local, replacement.to_string());
+    assert!(matches!(
+        fresh.preview(&p.root).unwrap().push,
+        PushPreview::FastForward { commits: 3, .. }
+    ));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+}
