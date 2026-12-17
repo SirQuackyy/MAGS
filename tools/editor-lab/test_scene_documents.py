@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import unittest
-from scene_documents import EPOCH, LEGACY, STEPS, Peer, state, verify
+from scene_documents import EPOCH, LEGACY, STEPS, Peer, check_native_guard, state, verify
 
 
 def event(i, step, index, legacy=False):
@@ -85,6 +85,23 @@ class SceneDocuments(unittest.TestCase):
         ]:
             with self.subTest(before=before), self.assertRaises(ValueError):
                 verify(peer, trace.replace(before, after, 1))
+
+    def test_environment_block_requires_actual_deactivation(self):
+        with self.assertRaisesRegex(RuntimeError, "BLOCKED"):
+            check_native_guard("MAGS_DOCUMENTS_FAILED inactive display")
+        guard = dict(step="cmd-n", active=False, root=True, field=False, cancelled=True)
+        def trace(reason):
+            return "MAGS_DOCUMENTS_GUARD " + json.dumps(guard) + "\nMAGS_DOCUMENTS_FAILED " + reason
+        with self.assertRaisesRegex(RuntimeError, "BLOCKED"):
+            check_native_guard(trace("inactive window at cmd-n"))
+        with self.assertRaises(ValueError):
+            check_native_guard("MAGS_DOCUMENTS_FAILED inactive display or wrong focus at cmd-n")
+        guard.update(active=True, root=False)
+        for reason in ["wrong focus at cmd-n", "inactive window at cmd-n", "inactive display"]:
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                check_native_guard(trace(reason))
+        with self.assertRaises(ValueError):
+            check_native_guard("MAGS_DOCUMENTS_GUARD " + json.dumps(guard))
 
     def test_denied_wire_fields_and_wrong_focus(self):
         for key, bad in [("path", "Assets/Other.unity"), ("skipSave", True), ("sceneDocuments", 0),

@@ -149,12 +149,18 @@ async fn replay(
         cx.update_window(window, |_, w, cx| -> Result<()> {
             let field = prompt.read(cx).focus_handle();
             let text = field.is_focused(w);
-            ensure!(
-                w.is_window_active() && text == (4..=6).contains(&i) && pane.is_focused(w) != text,
-                "inactive display or wrong focus at {step}"
-            );
+            let active = w.is_window_active();
+            let root_focused = pane.is_focused(w);
             sample["field"] = json!(text);
-            sample["active"] = json!(true);
+            sample["active"] = json!(active);
+            if !active || text != (4..=6).contains(&i) || root_focused == text {
+                // Preserve the last verified receipt and actual focus states
+                // before aborting. Do not count this as a dispatched step.
+                sample["root"] = json!(root_focused);
+                println!("MAGS_DOCUMENTS_GUARD {sample}");
+                ensure!(active, "inactive window at {step}");
+                anyhow::bail!("wrong focus at {step}");
+            }
             println!("MAGS_DOCUMENTS {sample}");
             let key = match step {
                 "finish" | "lost" => return Ok(()),

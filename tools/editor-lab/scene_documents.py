@@ -119,8 +119,24 @@ class Peer:
         return reply, 2.0 if len(self.writes) <= 2 else .35
 
 
+def check_native_guard(trace):
+    failures = [s.removeprefix("MAGS_DOCUMENTS_FAILED ") for s in trace.splitlines()
+                if s.startswith("MAGS_DOCUMENTS_FAILED ")]
+    guards = [json.loads(s.removeprefix("MAGS_DOCUMENTS_GUARD ")) for s in trace.splitlines()
+              if s.startswith("MAGS_DOCUMENTS_GUARD ")]
+    if failures == ["inactive display"] and not rows(trace) and not guards:
+        raise RuntimeError("BLOCKED: no initial active display; no native pass recorded")
+    if len(guards) == 1:
+        guard = guards[0]
+        if guard["active"] is False and failures == [f"inactive window at {guard['step']}"]:
+            raise RuntimeError(f"BLOCKED: window deactivated before {guard['step']}; no native pass recorded")
+    # An older driver's combined 'inactive display or wrong focus' cannot
+    # establish deactivation. Never classify that as an environment block.
+    need(not failures and not guards, "Native guard stopped input: " + ", ".join(failures))
+
+
 def verify(peer, trace):
-    need("MAGS_DOCUMENTS_FAILED" not in trace, "Native input stopped before completion")
+    check_native_guard(trace)
     events = rows(trace)
     steps = LEGACY if peer.legacy else STEPS
     need([v["step"] for v in events] == steps, "Missing or out-of-order steps")
@@ -212,8 +228,6 @@ def run(out, binary, legacy):
     need(proc.returncode == 0 and delayed is None and not any((bridge / "inbox").glob("*.json")),
          "Desktop failed, early exit or unconsumed request")
     need(not (root / ".git").exists() and not any((root / "Assets").iterdir()), "Fixture modified")
-    if "MAGS_DOCUMENTS_FAILED inactive display" in trace:
-        raise RuntimeError("BLOCKED: inactive display; no native pass recorded")
     events = verify(peer, trace)
     evidence = dict(legacy=legacy, steps=events, requests=peer.writes, probes=peer.probes, snapshots=peer.snapshots)
     (out / "observations.json").write_text(json.dumps(evidence, indent=2))
