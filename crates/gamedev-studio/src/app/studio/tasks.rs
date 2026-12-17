@@ -5,6 +5,7 @@ use gpui::{Div, KeyDownEvent, Stateful};
 use std::sync::Weak;
 use studio_core::{dag::TaskNode, engine::Studio};
 mod order;
+pub(super) mod retry;
 #[cfg(debug_assertions)]
 mod replay;
 pub(super) use order::priority;
@@ -29,7 +30,11 @@ struct Check {
 }
 
 #[derive(Default)]
-pub(in crate::app) struct Inspector(Option<Inspection>, std::cell::OnceCell<FocusHandle>);
+pub(in crate::app) struct Inspector(
+    Option<Inspection>,
+    std::cell::OnceCell<FocusHandle>,
+    Option<Arc<retry::Card>>,
+);
 
 #[derive(Clone)]
 enum Action {

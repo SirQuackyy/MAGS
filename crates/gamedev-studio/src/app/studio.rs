@@ -306,7 +306,6 @@ impl StudioApp {
         let can_end=remove && (!v.nodes.is_empty() || v.gate==Some(studio_core::blueprint::GateState::Rejected) || status.label=="Failed")
             || !remove && matches!(v.gate,Some(studio_core::blueprint::GateState::Approved|studio_core::blueprint::GateState::AwaitingApproval));
         let confirming=self.nav.confirm_workflow.as_ref()==Some(&(end_id.clone(),remove));
-        let retry_id = id.to_owned();
         let blocked = status.label == "Merge blocked" && done == total && total > 0;
         let repair = blocked && !held && self.backend.studio().is_some_and(|s| s.repair_view(id).is_ok());
         let check_id = id.to_owned();
@@ -345,13 +344,7 @@ impl StudioApp {
                         }
                         cx.notify();
                     }))))
-            .when(status.retry, |d| d.child(button(SharedString::from(format!("retry-{id}")), "Retry failed tasks", ACCENT)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(studio) = this.backend.studio() {
-                        this.backend.spawn("retry", studio.retry_failed(retry_id.clone()));
-                    }
-                    cx.notify();
-                }))))
+            .when(status.retry, |d| d.child(tasks::retry::open(self,id,cx)))
             .when(v.nodes.iter().any(|n| n.status == TaskStatus::AwaitingReview), |d| {
                 d.child(button(SharedString::from(format!("review-{id}")), "Review", ACCENT)
                     .on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Review); cx.notify(); })))
@@ -364,6 +357,7 @@ impl StudioApp {
                     cx.notify();
                 })))));
         row.child(controls).when(repair, |d| d.child(self.recovery_card(id, cx)))
+            .when_some(tasks::retry::panel(self,id,status.retry,cx), |d,review|d.child(review))
     }
 
     fn recovery_card(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
