@@ -118,6 +118,13 @@ fn seed(owner: &Studio, label: &str) -> Result<String> {
     ensure!(cp.id == 1 && cp.step == 1);
     fs::write(&file, format!("{label} current\n"))?;
     git(&task.path, &["add", "--", "Beacon.txt"])?;
+    if receipt::filters() {
+        fresh(
+            &task.path.join("Z-Removed.txt"),
+            &format!("{label} newer file\n"),
+        )?;
+        git(&task.path, &["add", "--", "Z-Removed.txt"])?;
+    }
     git(&task.path, &["commit", "-qm", "Current task files"])?;
     fresh(&task.path.join("keep.cache"), "Private ignored bytes\n")?;
     fresh(&task.path.join("draft.txt"), "Private unsaved draft\n")?;
@@ -227,7 +234,32 @@ pub(super) async fn run(
             lab.this.update(cx, |s, _| receipt::idle(s))?,
             "Old ticket survived a Studio switch"
         );
-        let _opened = visit(lab, cx, f, prior.as_ref(), "review", hold).await?;
+        let ticket = visit(
+            lab,
+            cx,
+            f,
+            prior.as_ref(),
+            "review",
+            if receipt::filters() { 0 } else { hold },
+        )
+        .await?;
+        if receipt::filters() {
+            for (name, removed) in [("restore-removed", true), ("restore-all", false)] {
+                lab.click_on(cx, f, name, Tab::Checkpoints).await?;
+                lab.this.update(cx, |s, cx| {
+                    s.editor.lab_targets.borrow_mut().clear();
+                    cx.notify();
+                })?;
+                wait(cx, 250).await;
+                lab.this
+                    .update(cx, |s, _| receipt::check_filter(s, &ticket, removed))??;
+                println!("MAGS_RESTORE_FILTER {label} {name}");
+                std::io::stdout().flush()?;
+                if removed && hold > 0 {
+                    wait(cx, hold).await;
+                }
+            }
+        }
         lab.click_on(cx, f, "restore-cancel", Tab::Checkpoints)
             .await?;
         ensure!(

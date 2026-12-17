@@ -36,6 +36,9 @@ class RestoreReviewTests(unittest.TestCase):
         self.git(wt, "update-ref", SAVED, snapshot)
         (wt / "Beacon.txt").write_bytes(f"{label} current\n".encode())
         self.git(wt, "add", "--", "Beacon.txt")
+        if self.env.get("MAGS_RESTORE_FILTER") == "1":
+            (wt / "Z-Removed.txt").write_bytes(f"{label} newer file\n".encode())
+            self.git(wt, "add", "--", "Z-Removed.txt")
         self.git(wt, "commit", "-qm", "Current files")
         (wt / "draft.txt").write_bytes(b"Private unsaved draft\n")
         (wt / "keep.cache").write_bytes(b"Private ignored bytes\n")
@@ -55,6 +58,34 @@ class RestoreReviewTests(unittest.TestCase):
         db.commit()
         db.close()
         return inventory(root, label, self.env)
+
+    def test_filtered_restore_requires_both_visits_and_exact_files(self):
+        self.env["MAGS_RESTORE_FILTER"] = "1"
+        records = {name: self.create(root, name)[0] for name, root in zip(PROJECTS, self.roots[1:])}
+        trace = []
+        for name in PROJECTS:
+            trace.append("MAGS_RESTORE_READY " + name)
+            for phase in (["review", "held"] if name == "Alpha" else ["review"]):
+                trace.extend(["MAGS_PROJECTS click restore-review", "MAGS_RESTORE " + json.dumps(
+                    dict(project=name, phase=phase, review=records[name]))])
+                if phase == "review":
+                    for action in ("restore-removed", "restore-all"):
+                        trace.extend(["MAGS_PROJECTS click " + action, f"MAGS_RESTORE_FILTER {name} {action}"])
+                    trace.extend(["MAGS_PROJECTS click restore-cancel", "MAGS_RESTORE_CANCEL " + name])
+        valid = "\n".join(trace + ["MAGS_RESTORE_DONE", "MAGS_THREAD_DONE"])
+        self.assertEqual(verify(valid, records, True)["inputClicks"], 9)
+        with self.assertRaises(ValueError):
+            verify(valid, records)
+        for bad in [valid.replace("MAGS_RESTORE_FILTER Alpha restore-all", ""),
+                    valid.replace("Beta restore-removed", "Alpha restore-removed"),
+                    valid.replace("click restore-all", "click restore-confirm"),
+                    valid.replace(records["Alpha"]["removal"], records["Beta"]["removal"]),
+                    valid + "\nZ-Removed.txt"]:
+            with self.assertRaises(ValueError):
+                verify(bad, records, True)
+        (self.roots[1] / "worktrees" / TASK / "Z-Removed.txt").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            inventory(self.roots[1], "Alpha", self.env)
 
     def test_real_project_identity_and_contamination(self):
         root = self.roots[1]

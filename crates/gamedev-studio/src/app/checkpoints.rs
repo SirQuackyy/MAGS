@@ -11,7 +11,7 @@ use studio_core::{
 pub(super) mod replay;
 
 mod files;
-use files::Files;
+use files::{Files,Scope};
 const PAGE: usize = 6;
 
 #[derive(Default)]
@@ -61,7 +61,7 @@ enum Action {
     Inspect,
     Cancel,
     Browse(Arc<Review>, Files, Files),
-    Confirm(Arc<Review>),
+    Confirm(Arc<Review>, Files),
     Copy(String),
 }
 
@@ -170,8 +170,10 @@ impl StudioApp {
         #[cfg(debug_assertions)]
         let lab_action=match &action {
             Action::Inspect=>Some("restore-review"),
-            Action::Confirm(_)=>Some("restore-confirm"),
+            Action::Confirm(_,_)=>Some("restore-confirm"),
             Action::Cancel=>Some("restore-cancel"),
+            Action::Browse(_,old,new) if old.scope==Scope::All && new.scope==Scope::Removed => Some("restore-removed"),
+            Action::Browse(_,old,new) if old.scope==Scope::Removed && new.scope==Scope::All && title=="Review all files" => Some("restore-all"),
             _=>None,
         };
         let shown = source.clone();
@@ -197,13 +199,13 @@ impl StudioApp {
                     s.checkpoint_review = State::Idle;
                     cx.notify();
                 }
-                Action::Confirm(plan) if matches!(state,State::Ready(owner,stored,_) if same_confirmation(owner,stored,&shown,plan,plan.blocked.is_some())) =>
+                Action::Confirm(plan, view) if matches!(state,State::Ready(owner,stored,files) if files == view && files.scope == Scope::All && same_confirmation(owner,stored,&shown,plan,plan.blocked.is_some())) =>
                 {
                     s.restore_checkpoint(shown.clone(), studio, plan.clone(), cx);
                 }
                 Action::Browse(painted, previous, next) if state.owns(&shown) => {
                     if let State::Ready(_, plan, files) = &mut s.checkpoint_review {
-                        if Arc::ptr_eq(plan, painted) && files.accepts(*previous, *next, plan.changes.len()) {
+                        if Arc::ptr_eq(plan, painted) && files.allows(*previous, *next, &plan.changes) {
                             *files = *next;
                             cx.notify();
                         }
@@ -346,7 +348,7 @@ impl StudioApp {
             .child(labeled("review-tree","Saved files",small(&plan.snapshot),plan.snapshot.clone()))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Only this agent checkout changes. Untracked and ignored files stay in place. The project branch, cloud archive and devices are untouched by the restore."))
             .child(div().id("restore-impact").flex().items_center().flex_wrap().gap_2()
-                .child(chip(format!("{} changed files",plan.changes.len()),ACCENT))
+                .child(chip(files::changed_count(plan.changes.len()),ACCENT))
                 .child(chip(format!("{} removed",plan.changes.iter().filter(|f|f.after.is_none()).count()),WARN))
                 .when(plan.blocked.is_none(), |d| d.child(self.restore_button("copy-restore-ref","Copy planned ref",
                       MUTED,source,Action::Copy(plan.recovery.clone()),cx).tooltip(tooltip(plan.recovery.clone())))));
@@ -362,18 +364,32 @@ impl StudioApp {
         }
         let page = files.page;
         let from = page * PAGE;
+        let visible = files.scope.count(&plan.changes);
         let before: usize = plan.changes.iter().map(|f| f.before_bytes).sum();
         let after: usize = plan.changes.iter().map(|f| f.bytes).sum();
         if !plan.changes.is_empty() {
             let mut totals = div().flex().flex_wrap().gap_2().items_center().text_xs()
                 .child(format!("Changed files · HEAD {before} B → Saved {after} B"));
-            if plan.changes.len() > 1 {
+            if visible > 1 {
                 totals = totals.child(self.restore_button("restore-file-order",
                     if files.loss_first { "Show file order" } else { "Show losses first" }, MUTED, source,
-                    Action::Browse(plan.clone(), files, Files { page: 0, loss_first: !files.loss_first }), cx));
+                    Action::Browse(plan.clone(), files, Files { page: 0, loss_first: !files.loss_first, ..files }), cx));
             }
             card = card.child(totals);
         }
+        let mut groups = div().flex().flex_wrap().items_center().gap_2().text_xs();
+        let mut populated = 0;
+        for (slot,(scope,title)) in Scope::GROUPS.into_iter().enumerate() {
+            let count = scope.count(&plan.changes);
+            if count == 0 { continue; }
+            populated += 1;
+            let next = if scope == files.scope { Scope::All } else { scope };
+            let button = self.restore_button(("restore-scope",slot),title,
+                if scope == files.scope { ACCENT } else { MUTED },source,
+                Action::Browse(plan.clone(),files,Files{scope:next,page:0,..files}),cx);
+            groups=groups.child(div().flex().gap_1().items_center().child(button).child(count.to_string()));
+        }
+        if populated>1 {card=card.child(groups);}
         for (i, f) in files.ordered(&plan.changes).into_iter().skip(from).take(PAGE) {
             let impact = files::detail(f);
             let detail = format!(
@@ -399,13 +415,13 @@ impl StudioApp {
                     .tooltip(tooltip(detail)),
             );
         }
-        if plan.changes.len() > PAGE {
-            let end = (from + PAGE).min(plan.changes.len());
+        if visible > PAGE {
+            let end = (from + PAGE).min(visible);
             let mut pages = div().flex().items_center().gap_2().child(format!(
                 "{}–{} of {}",
                 from + 1,
                 end,
-                plan.changes.len()
+                visible
             ));
             if page > 0 {
                 pages = pages.child(self.restore_button(
@@ -417,7 +433,7 @@ impl StudioApp {
                     cx,
                 ))
             }
-            if end < plan.changes.len() {
+            if end < visible {
                 pages = pages.child(self.restore_button(
                     "restore-next",
                     "Next",
@@ -428,6 +444,12 @@ impl StudioApp {
                 ))
             }
             card = card.child(pages);
+        }
+        if files.scope != Scope::All {
+            return card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
+                "Showing {visible} of {} files. Restore applies the entire checkpoint.",plan.changes.len())))
+                .child(self.restore_button("restore-all-files","Review all files",ACCENT,source,
+                    Action::Browse(plan.clone(),files,Files{page:0,scope:Scope::All,..files}),cx));
         }
         card = card.child(div().text_xs().text_color(rgb(WARN)).child(format!(
             "Reset {}. {}",
@@ -451,7 +473,7 @@ impl StudioApp {
             "Restore and resume",
             WARN,
             source,
-            Action::Confirm(plan.clone()),
+            Action::Confirm(plan.clone(), files),
             cx,
         ))
     }

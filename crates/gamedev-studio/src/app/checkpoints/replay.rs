@@ -43,6 +43,52 @@ pub(super) fn measure(
 
 pub(in crate::app) struct Ticket(Arc<Source>, Arc<Review>, std::sync::Weak<()>);
 
+pub(in crate::app) fn filters() -> bool {
+    enabled() && std::env::var("MAGS_RESTORE_FILTER").as_deref() == Ok("1")
+}
+
+pub(in crate::app) fn check_filter(app: &StudioApp, ticket: &Ticket, removed: bool) -> Result<()> {
+    let State::Ready(source, plan, view) = &app.checkpoint_review else {
+        anyhow::bail!("No checkpoint review after filter click")
+    };
+    let controls = app.editor.lab_targets.borrow();
+    ensure!(
+        filters()
+            && ticket
+                .2
+                .upgrade()
+                .is_some_and(|v| Arc::ptr_eq(&v, &app.nav.workflow_controls))
+            && Arc::ptr_eq(&ticket.0, source)
+            && Arc::ptr_eq(&ticket.1, plan)
+            && source.current(app).is_some()
+            && view.page == 0
+            && !view.loss_first
+            && controls.contains_key(if removed {
+                "restore-all"
+            } else {
+                "restore-cancel"
+            }),
+        "Wrong checkpoint owner or filter controls"
+    );
+    let order: Vec<_> = view
+        .ordered(&plan.changes)
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect();
+    if removed {
+        ensure!(
+            view.scope == Scope::Removed
+                && order == [1]
+                && !controls.contains_key("restore-confirm")
+        );
+    } else {
+        ensure!(
+            view.scope == Scope::All && order == [0, 1] && !controls.contains_key("restore-all")
+        );
+    }
+    Ok(())
+}
+
 pub(in crate::app) fn idle(app: &StudioApp) -> bool {
     enabled() && app.tab == Tab::Checkpoints && matches!(&app.checkpoint_review, State::Idle)
 }
@@ -55,7 +101,15 @@ pub(in crate::app) fn observe(
     ensure!(enabled() && app.tab == Tab::Checkpoints && app.checkpoints.len() == 1);
     let (source, plan) = match &app.checkpoint_review {
         State::Reading(_) => return Ok(None),
-        State::Ready(s, p, Files { page: 0, loss_first: false }) => (s, p),
+        State::Ready(
+            s,
+            p,
+            Files {
+                page: 0,
+                loss_first: false,
+                scope: super::files::Scope::All,
+            },
+        ) => (s, p),
         State::Notice(_, reason, _) => anyhow::bail!("Restore preview unavailable: {reason}"),
         _ => anyhow::bail!("Restore preview did not open"),
     };
@@ -68,7 +122,16 @@ pub(in crate::app) fn observe(
             && plan.reset == ["light", "qa"]
             && !plan.reverts_thread
             && plan.retained.is_none()
-            && plan.changes.len() == 1
+            && plan.changes.len() == if filters() { 2 } else { 1 }
+            && (!filters()
+                || (plan.changes[1].path == "Z-Removed.txt"
+                    && plan.changes[1].action == "Remove"
+                    && plan.changes[1].before.is_some()
+                    && plan.changes[1].after.is_none()
+                    && matches!(
+                        plan.changes[1].difference,
+                        studio_core::checkpoint::review::Difference::Removed
+                    )))
             && plan.changes[0].path == "Beacon.txt"
             && plan.changes[0].action == "Replace"
             && app
@@ -98,18 +161,23 @@ pub(in crate::app) fn observe(
         false
     };
     let file = &plan.changes[0];
+    let removal = filters().then(|| &plan.changes[1].before);
+    let mut evidence = json!({
+        "idea":plan.idea,"id":plan.id,"step":plan.step,"task":plan.task,"reset":plan.reset,
+        "branch":plan.branch,"head":plan.head,"parent":plan.parent,"snapshot":plan.snapshot,
+        "priorBytes":file.before_bytes,"impact":files::detail(file),
+        "before":file.before,"after":file.after,"bytes":file.bytes,"revertsThread":plan.reverts_thread,
+        "staleOwnerRefused":stale,"cancelVisible":true
+    });
+    if let Some(id) = removal {
+        evidence["removal"] = json!(id);
+    }
     Ok(Some((
         Ticket(
             source.clone(),
             plan.clone(),
             Arc::downgrade(&app.nav.workflow_controls),
         ),
-        json!({
-            "idea":plan.idea,"id":plan.id,"step":plan.step,"task":plan.task,"reset":plan.reset,
-            "branch":plan.branch,"head":plan.head,"parent":plan.parent,"snapshot":plan.snapshot,
-            "priorBytes":file.before_bytes,"impact":files::detail(file),
-            "before":file.before,"after":file.after,"bytes":file.bytes,"revertsThread":plan.reverts_thread,
-            "staleOwnerRefused":stale,"cancelVisible":true
-        }),
+        evidence,
     )))
 }

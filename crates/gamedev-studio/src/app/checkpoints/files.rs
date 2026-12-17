@@ -3,14 +3,55 @@ use std::cmp::Reverse;
 use studio_core::checkpoint::review::{Change, Difference};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::app) enum Scope {
+    #[default]
+    All,
+    Replaced,
+    Removed,
+    Added,
+    Mode,
+}
+
+impl Scope {
+    pub(super) const GROUPS: [(Scope, &'static str); 4] = [
+        (Scope::Removed, "Removed"),
+        (Scope::Replaced, "Replaced"),
+        (Scope::Added, "Added"),
+        (Scope::Mode, "Mode only"),
+    ];
+    fn includes(self, row: &Change) -> bool {
+        self == Self::All
+            || self
+                == match row.difference {
+                    Difference::Added => Self::Added,
+                    Difference::Removed => Self::Removed,
+                    Difference::ModeOnly => Self::Mode,
+                    Difference::Byte(_) | Difference::TextLine(_) => Self::Replaced,
+                }
+    }
+    pub(super) fn count(self, changes: &[Change]) -> usize {
+        changes.iter().filter(|c| self.includes(c)).count()
+    }
+}
+
+pub(super) fn changed_count(n: usize) -> String {
+    format!("{n} changed file{}", if n == 1 { "" } else { "s" })
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) struct Files {
+    pub scope: Scope,
     pub page: usize,
     pub loss_first: bool,
 }
 
 impl Files {
     pub(super) fn ordered(self, changes: &[Change]) -> Vec<(usize, &Change)> {
-        let mut rows: Vec<_> = changes.iter().enumerate().collect();
+        let mut rows: Vec<_> = changes
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| self.scope.includes(f))
+            .collect();
         if self.loss_first {
             // Even a zero-byte removal can break import or a reference.
             rows.sort_by_key(|(_, f)| {
@@ -26,7 +67,18 @@ impl Files {
         rows
     }
 
-    pub(super) fn accepts(self, painted: Self, next: Self, count: usize) -> bool {
+    pub(super) fn allows(self, painted: Self, next: Self, rows: &[Change]) -> bool {
+        if self != painted {
+            return false;
+        }
+        let count = next.scope.count(rows);
+        if next.scope != self.scope {
+            return next.page == 0 && count > 0 && next.loss_first == self.loss_first;
+        }
+        self.accepts(painted, next, count)
+    }
+
+    fn accepts(self, painted: Self, next: Self, count: usize) -> bool {
         self == painted
             && next.page.saturating_mul(super::PAGE) < count
             && if next.loss_first != self.loss_first {
@@ -89,6 +141,7 @@ mod tests {
             Files {
                 page: 0,
                 loss_first,
+                ..Default::default()
             }
             .ordered(&changes)
             .into_iter()
@@ -125,5 +178,59 @@ mod tests {
             },
             7
         ));
+    }
+
+    #[test]
+    fn subsets_keep_real_indices_and_cannot_authorize_stale_pages() {
+        let mut changes: Vec<_> = (0..8)
+            .map(|i| sample(Difference::TextLine(i + 1), 4, 7))
+            .collect();
+        changes.insert(2, sample(Difference::Removed, 0, 0));
+        changes.push(sample(Difference::ModeOnly, 0, 0));
+        let all = Files::default();
+        let page = Files { page: 1, ..all };
+        let removed = Files {
+            scope: Scope::Removed,
+            ..all
+        };
+        let replaced = Files {
+            scope: Scope::Replaced,
+            ..all
+        };
+        assert_eq!(removed.ordered(&changes)[0].0, 2);
+        assert_eq!(Scope::Replaced.count(&changes), 8);
+        assert_eq!(Scope::Mode.count(&changes), 1);
+        assert!(page.allows(page, removed, &changes));
+        assert!(removed.allows(removed, all, &changes));
+        assert!(replaced.allows(
+            replaced,
+            Files {
+                page: 1,
+                ..replaced
+            },
+            &changes
+        ));
+        assert!(!all.allows(page, removed, &changes));
+        assert!(!page.allows(page, Files { page: 1, ..removed }, &changes));
+        assert!(!removed.allows(removed, Files { page: 1, ..removed }, &changes));
+        assert!(!all.allows(
+            all,
+            Files {
+                scope: Scope::Added,
+                ..all
+            },
+            &changes
+        ));
+        assert!(!all.allows(
+            all,
+            Files {
+                loss_first: true,
+                ..removed
+            },
+            &changes
+        ));
+        assert_eq!(changed_count(1), "1 changed file");
+        assert_eq!(changed_count(0), "0 changed files");
+        assert_eq!(changed_count(2), "2 changed files");
     }
 }

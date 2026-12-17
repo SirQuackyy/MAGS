@@ -2,7 +2,7 @@
 
 Each project has a synthetic held workflow and one real linked Git checkout.
 A separate process fingerprints each checkout before allowing the first review.
-The driver clicks the production Review and Cancel controls only.
+The driver clicks Review, optional file filters and Cancel. It never confirms a restore.
 """
 import argparse
 from contextlib import closing
@@ -95,21 +95,31 @@ def inventory(root, project, env):
                     after=rev(work, SAVED + ":Beacon.txt"), bytes=len(after), revertsThread=False,
                     priorBytes=len(before), impact=f"{len(before)} → {len(after)} B · First change at line 1",
                     staleOwnerRefused=project == "Beta", cancelVisible=True)
+    if env.get("MAGS_RESTORE_FILTER") == "1":
+        name = "Z-Removed.txt"
+        need(file(work / name).read_bytes() == git(work, "cat-file", "blob", "HEAD:" + name)
+             == f"{project} newer file\n".encode() and not git(work, "ls-tree", SAVED, "--", name),
+             "Removed file absent, modified or already present in checkpoint")
+        evidence["removal"] = rev(work, "HEAD:" + name)
     return evidence, capture(root / ".git"), capture(work), state
 
 
-def verify(text, records):
+def verify(text, records, file_filter=False):
     need(all(s not in text for s in ("MAGS_THREAD_FAILED", "MAGS_RECEIPT", "MAGS_RESTORE_BLOCKED",
-         "MAGS_THREAD_BLOCKED", "MAGS_CHECK_FAILED", "panicked at", "Beacon.txt", "Private ignored bytes",
+         "MAGS_THREAD_BLOCKED", "MAGS_CHECK_FAILED", "panicked at", "Beacon.txt", "Z-Removed.txt", "newer file", "Private ignored bytes",
          "Private unsaved draft", "Alpha current", "Beta current", "Alpha saved", "Beta saved")),
          "Failure, dispatch or file content in trace")
     expected = []
     for p in PROJECTS:
+        need(("removal" in records[p]) == file_filter, "Unexpected file filter evidence")
         expected.append("MAGS_RESTORE_READY " + p)
         for phase in (["review", "held"] if p == "Alpha" else ["review"]):
             expected.extend(["MAGS_PROJECTS click restore-review",
                              dict(project=p, phase=phase, review=records[p])])
             if phase == "review":
+                if file_filter:
+                    for name in ("restore-removed", "restore-all"):
+                        expected.extend(["MAGS_PROJECTS click " + name, f"MAGS_RESTORE_FILTER {p} {name}"])
                 expected.extend(["MAGS_PROJECTS click restore-cancel", "MAGS_RESTORE_CANCEL " + p])
     expected.extend(["MAGS_RESTORE_DONE", "MAGS_THREAD_DONE"])
     rows = [json.loads(s.removeprefix("MAGS_RESTORE ")) if s.startswith("MAGS_RESTORE ") else s
@@ -119,12 +129,15 @@ def verify(text, records):
     need(a["id"] == b["id"] == 1 and a["snapshot"] != b["snapshot"]
          and a["head"] != b["head"] and a["before"] != b["before"] and a["after"] != b["after"],
          "Expected independently distinguishable projects")
-    return dict(projects=2, inputClicks=5, reviews=3, cancellations=2, equalCheckpointId=1,
+    if file_filter:
+        need(a["removal"] != b["removal"] and all(re.fullmatch("[a-f0-9]{40}", r["removal"]) for r in (a, b)),
+             "Removal evidence must be project-specific")
+    return dict(projects=2, inputClicks=9 if file_filter else 5, reviews=3, cancellations=2, equalCheckpointId=1,
                 staleOwnerRefused=True, restored=0, agentRequests=0, gitUnchanged=True,
                 source="Synthetic held workflows in disposable local Studios with real Git worktrees")
 
 
-def run(binary, out, hold_ms):
+def run(binary, out, hold_ms, file_filter=False):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a macOS development binary and 0–3500 ms hold")
     binary = binary.resolve(strict=True)
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
@@ -132,10 +145,14 @@ def run(binary, out, hold_ms):
              and all(data.find(token) >= 0 for token in (
                  b"MAGS_THREAD_RESTORE", b"MAGS_RESTORE_BLOCKED", b"MAGS_RESTORE_READY", b"MAGS_RESTORE_DONE")),
              "Build lacks the protected Restore replay")
+        if file_filter:
+            need(data.find(b"MAGS_RESTORE_FILTER") >= 0, "Build lacks the file filter replay")
         executable = hashlib.sha256(data).hexdigest()
     out = out.resolve()
     roots, _ = fixture(out)
     env = environment(out, hold_ms)
+    if file_filter:
+        env["MAGS_RESTORE_FILTER"] = "1"
     log = out / "input.log"
     frozen = {}
     with log.open("x") as stream:
@@ -159,7 +176,7 @@ def run(binary, out, hold_ms):
                     app.wait(timeout=10)
     for root, project in zip(roots[1:], PROJECTS):
         need(inventory(root, project, env) == frozen[project], "Review modified Git, files or workflow records")
-    result = verify(log.read_text(), {k: v[0] for k, v in frozen.items()})
+    result = verify(log.read_text(), {k: v[0] for k, v in frozen.items()}, file_filter)
     result["binarySHA256"] = executable
     with (out / "verified.json").open("x") as output:
         json.dump(result, output, indent=2)
@@ -171,5 +188,6 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--hold-ms", type=int, default=0)
+    parser.add_argument("--file-filter", action="store_true", help="Review only removals, then return to all files")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms)
+    run(args.binary, args.out, args.hold_ms, args.file_filter)
