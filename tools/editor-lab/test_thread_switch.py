@@ -1,0 +1,131 @@
+"""Offline negative checks for the native thread-switch replay verifier."""
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+import thread_switch as lab
+
+
+def trace():
+    return "\n".join(r if isinstance(r, str) else "MAGS_THREAD " + json.dumps(r)
+                     for r in lab.EXPECTED)
+
+
+class TraceTests(unittest.TestCase):
+    def test_full_sequence(self):
+        accepted = lab.verify(trace())
+        self.assertEqual(len(accepted["observations"]), 13)
+        self.assertEqual(accepted["keys"], ["ctrl-z", "ctrl-shift-z", "ctrl-z"])
+        self.assertEqual(accepted["clicks"], ["thread-arm", "thread-second", "thread-primary"])
+
+    def test_identity_order_stream_and_stage(self):
+        for key, replacement in (('"Alpha"', '"Beta"'), ('"second"', '"primary"'),
+                                 ('"sequence": 2', '"sequence": 1'),
+                                 ('"confirmed": true', '"confirmed": false'),
+                                 ('"confirmed": false', '"confirmed": 0'),
+                                 ('"lighting", "levels"', '"levels", "lighting"'),
+                                 ('"characters": 12', '"characters": 0'),
+                                 ('"step": ', '"step": "", "step": ')):
+            with self.subTest(key=key):
+                self.assertIn(key, trace())
+                with self.assertRaises(ValueError):
+                    lab.verify(trace().replace(key, replacement, 1))
+
+    def test_no_send_retry_or_draft_exposure(self):
+        for extra in ("MAGS_THREAD_DONE", "MAGS_THREAD_CLICK thread-arm", "MAGS_THREAD_BLOCKED",
+                      "MAGS_THREAD_FAILED", "MAGS_RECEIPT {}", "Second unsent", "panicked at main"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                lab.verify(trace() + "\n" + extra)
+
+    def test_first_click_and_final_observation_required(self):
+        for drop in ("thread-arm", "beta-original"):
+            with self.subTest(drop=drop), self.assertRaises(ValueError):
+                lab.verify("\n".join(line for line in trace().splitlines() if drop not in line))
+
+
+class DiskTests(unittest.TestCase):
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.out = Path(base.name).resolve() / "fixture"
+        self.roots, self.before = lab.fixture(self.out)
+        for root, project in zip(self.roots[1:], lab.PROJECTS):
+            chat = root / "Library/AgentBridge/chat"
+            (chat / "stream").mkdir(parents=True)
+            (chat / "history.json").write_text(json.dumps(lab.expected_history(project)))
+            stream = dict(lab.expected_stream(project), updatedMs=20)
+            (chat / "stream/fixture-stream.json").write_text(json.dumps(stream))
+            db = root / ".gamedev-studio/studio.db"
+            db.parent.mkdir()
+            conn = sqlite3.connect(db)
+            try:
+                for table in lab.TABLES:
+                    conn.execute(f"CREATE TABLE {table}(id TEXT)")
+                conn.commit()
+            finally:
+                conn.close()
+
+    def verify(self):
+        return lab.verify_disk(self.roots, self.before)
+
+    def test_two_clean_databases_and_exact_streams(self):
+        self.assertEqual(set(self.verify()), {"Alpha", "Beta"})
+        with self.assertRaises(FileExistsError):
+            lab.fixture(self.out)
+
+    def test_missing_or_stale_stream(self):
+        stream = self.roots[1] / "Library/AgentBridge/chat/stream/fixture-stream.json"
+        stream.write_text(json.dumps(dict(lab.expected_stream("Alpha"), seq=1, updatedMs=50)))
+        with self.assertRaises(ValueError):
+            self.verify()
+        stream.unlink()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_no_claimed_requests(self):
+        inbox = self.roots[2] / "Library/AgentBridge/chat/inbox"
+        inbox.mkdir()
+        self.verify()
+        (inbox / "request.json.taken").touch()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_no_applied_edit_or_unsent_draft_persisted(self):
+        path = self.roots[1] / "Library/AgentBridge/chat/history.json"
+        for prop, value in (("state", "applied"), ("text", "First unsent")):
+            history = lab.expected_history("Alpha")
+            history["conversations"][1]["messages"][0][prop] = value
+            path.write_text(json.dumps(history))
+            with self.subTest(prop=prop), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_no_queued_idea(self):
+        conn = sqlite3.connect(self.roots[2] / ".gamedev-studio/studio.db")
+        try:
+            conn.execute("INSERT INTO ideas VALUES('bad')")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_cross_project_symlink_rejected(self):
+        rel = "Library/AgentBridge/chat/history.json"
+        path = self.roots[2] / rel
+        path.unlink()
+        path.symlink_to(self.roots[1] / rel)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_project_file_or_marker_replacement(self):
+        marker = self.roots[1] / lab.MARKERS[1]
+        marker.rename(marker.with_suffix(".prior"))
+        marker.touch()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,225 @@
+"""Run the debug-only macOS Chat replay in two previously nonexistent Studios.
+
+The engine bindings and saved replies are synthetic. Panel clicks, text input,
+Undo and Redo run in the local GPUI window. No provider or Unity is required.
+"""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+from review_inputs import need
+
+
+MARKERS = (".mags-disposable", ".mags-thread-fixture")
+PROJECTS = ("Alpha", "Beta")
+TABLES = ("ideas", "tasks", "threads", "backlog", "token_usage", "thread_events", "turn_commits")
+
+
+def observation(step, thread="primary", draft="", confirmed=False, sequence=1):
+    alpha = step.startswith("alpha-")
+    return dict(step=step, project="Alpha" if alpha else "Beta", thread=thread,
+                characters=len(draft), confirmed=confirmed, sequence=sequence,
+                steps=["levels", "lighting"] if alpha else ["lighting", "levels"])
+
+
+EXPECTED = [
+    observation("alpha-start"),
+    observation("alpha-draft", draft="First unsent"),
+    "MAGS_THREAD_CLICK thread-arm",
+    observation("alpha-question", draft="First unsent", confirmed=True),
+    observation("beta-start"),
+    observation("beta-draft", draft="Second unsent"),
+    "MAGS_THREAD_CLICK thread-second",
+    observation("beta-other", "second"),
+    observation("beta-typed", "second", "Other thread"),
+    "MAGS_THREAD_KEY ctrl-z",
+    observation("beta-undo", "second"),
+    "MAGS_THREAD_KEY ctrl-shift-z",
+    observation("beta-redo", "second", "Other thread"),
+    observation("alpha-return", draft="First unsent", sequence=2),
+    "MAGS_THREAD_KEY ctrl-z",
+    observation("alpha-history", draft="First unsent", sequence=2),
+    observation("beta-return", "second", "Other thread"),
+    "MAGS_THREAD_CLICK thread-primary",
+    observation("beta-original", draft="Second unsent"),
+    "MAGS_THREAD_DONE",
+]
+
+
+def unique(pairs):
+    record = dict(pairs)
+    need(len(record) == len(pairs), "Duplicate JSON field")
+    return record
+
+
+def exact(actual, expected):
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(
+        expected, sort_keys=True, allow_nan=False)
+
+
+def verify(log):
+    for denied in ("MAGS_RECEIPT", "MAGS_THREAD_BLOCKED", "MAGS_THREAD_FAILED",
+                   "panicked at", "First unsent", "Second unsent", "Other thread"):
+        need(denied not in log, "Dispatch, failure or draft exposed in log")
+    records = []
+    for line in log.splitlines():
+        if "MAGS_THREAD" not in line:
+            continue
+        if line.startswith("MAGS_THREAD "):
+            records.append(json.loads(line.split(" ", 1)[1], object_pairs_hook=unique))
+        else:
+            records.append(line)
+    need(exact(records, EXPECTED), "Wrong observation, missing handoff or repeated input")
+    return dict(observations=[r for r in records if isinstance(r, dict)],
+                clicks=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_CLICK ")],
+                keys=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_KEY ")],
+                projectSwitch="app-level Studio binding", stream="synthetic local fixture",
+                dispatches=0)
+
+
+def fixture(out):
+    out.mkdir(mode=0o700)
+    roots = [out / "ThreadLab", *(out / project / "Pier" for project in PROJECTS)]
+    for root in roots:
+        (root / "Assets").mkdir(parents=True)
+        for name in MARKERS:
+            (root / name).touch(exist_ok=False)
+    return roots, fingerprint(roots)
+
+
+def fingerprint(roots):
+    identities = []
+    for root in roots:
+        for path in (root, root / "Assets", *(root / name for name in MARKERS)):
+            need(path.resolve(strict=True) == path, "Replaced fixture path")
+            stat = path.stat()
+            if path.name in MARKERS:
+                need(path.is_file() and stat.st_size == 0 and stat.st_nlink == 1, "Invalid marker")
+                identities.append((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+            else:
+                need(path.is_dir(), "Missing fixture directory")
+                identities.append((stat.st_dev, stat.st_ino))
+        need(not any((root / "Assets").iterdir()), "Unexpected asset")
+        need(not any(os.path.lexists(root / name) for name in
+                     ("ProjectSettings", ".git", ".mags-workspace.json", "Library/AgentBridge/heartbeat.json")),
+             "Unexpected project, repository or Editor")
+    return identities
+
+
+def file(path):
+    need(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
+         "Invalid fixture file")
+    return path
+
+
+def payload(path):
+    need(file(path).stat().st_size < 65536, "Oversized Chat file")
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def expected_history(project):
+    base = dict(role="assistant", ts=0, replyTo=None, selectionSummary=None, diff=None,
+                **{"from": "unity"})
+    messages = [
+        dict(base, id="fixture-ready", mode="edit", text=f"{project} · Edit ready for review",
+             state="ready", idea="fixture-edit"),
+        dict(base, id="fixture-stream", mode="ask", text="", state="streaming", idea=None),
+    ]
+    first = dict(id="primary", title="Lantern rig", createdMs=20, updatedMs=20,
+                 threadId=f"{project}-thread", messages=messages)
+    second = dict(id="second", title="Material notes", createdMs=10,
+                  updatedMs=30 if project == "Alpha" else 10, threadId=None, messages=[])
+    return dict(version=1, conversations=[second, first] if project == "Alpha" else [first, second])
+
+
+def expected_stream(project):
+    advanced = project == "Alpha"
+    text = "Alpha · Inspection continued" if advanced else "Beta · Inspecting lights"
+    return dict(id="fixture-stream", conversation="primary", seq=2 if advanced else 1,
+                state="streaming", text=text, idea=None, diff=None, error=None)
+
+
+def verify_disk(roots, baseline):
+    need(fingerprint(roots) == baseline, "Fixture root, Assets or marker changed")
+    hub, *studios = roots
+    need(not os.path.lexists(hub / "Library/AgentBridge/chat"), "Chat written in inactive project")
+    observed = {}
+    for root, label in zip(studios, PROJECTS):
+        chat = root / "Library/AgentBridge/chat"
+        need(chat.resolve(strict=True) == chat and {p.name for p in chat.iterdir()}
+             <= {"inbox", "history.json", "stream"}, "Unexpected Chat output")
+        inbox = chat / "inbox"
+        if os.path.lexists(inbox):
+            need(inbox.resolve(strict=True) == inbox and not any(inbox.iterdir()),
+                 "Submitted or claimed Chat request")
+        history = chat / "history.json"
+        stream = chat / "stream/fixture-stream.json"
+        need(list(stream.parent.iterdir()) == [stream], "Additional or missing stream")
+        need(exact(payload(history), expected_history(label)), "Saved conversation changed")
+        state = payload(stream)
+        updated = state.pop("updatedMs", None)
+        need(type(updated) is int and updated > 0 and exact(state, expected_stream(label)),
+             "Stream stale or crossed projects")
+        db = file(root / ".gamedev-studio/studio.db")
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = db.with_name(db.name + suffix)
+            if os.path.lexists(sidecar):
+                file(sidecar)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA trusted_schema=OFF")
+            for table in TABLES:
+                need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None,
+                     "Unexpected persisted Studio work")
+        observed[label] = dict(historySha256=hashlib.sha256(history.read_bytes()).hexdigest(),
+                               streamSha256=hashlib.sha256(stream.read_bytes()).hexdigest(),
+                               emptyTables=list(TABLES), emptyInbox=True)
+    return observed
+
+
+def run(binary, out, hold_ms):
+    need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and hold 0–3500 ms")
+    binary = binary.resolve(strict=True)
+    need(binary.is_file() and os.access(binary, os.X_OK), "Missing executable")
+    with binary.open("rb") as stream:
+        need(stream.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+             "Expected macOS development executable")
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for marker in (b"MAGS_THREAD_BLOCKED", b"MAGS_THREAD_DONE", b".mags-thread-fixture"):
+                need(data.find(marker) >= 0, "Missing opt-in driver")
+            binary_hash = hashlib.sha256(data).hexdigest()
+    out = out.resolve()
+    roots, baseline = fixture(out)
+    env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(out),
+               XDG_CONFIG_HOME=str(out / "prefs"), XDG_DATA_HOME=str(out / "data"),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0",
+               MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(roots[0]), MAGS_CHECK_INPUT="thread-switch",
+               MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_THREAD_HOLD_MS=str(hold_ms))
+    log = out / "input.log"
+    with log.open("x") as stream:
+        subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                       check=True, timeout=70)
+    result = verify(file(log).read_text())
+    result.update(projects=verify_disk(roots, baseline), binarySha256=binary_hash,
+                  logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
+    with (out / "verified.json").open("x") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--hold-ms", type=int, default=0)
+    args = parser.parse_args()
+    run(args.binary, args.out, args.hold_ms)
