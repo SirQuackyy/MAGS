@@ -115,6 +115,12 @@ fn restore_review_preserves_untracked_and_ignored_files_and_requires_a_verified_
         assert!(plan.publish(&plan).is_err());
         let pending = sample(root, &cp);
         assert!(pending.blocked.unwrap().contains("unconfirmed"));
+        assert_ne!(pending.recovery, plan.recovery);
+        assert_eq!(pending.retained.as_ref(), Some(&plan.recovery));
+        assert_eq!(
+            retained(&repo, &plan.pending, cp.id + 1, &cp.commit_oid),
+            None
+        );
         plan.acknowledge().unwrap();
         assert!(missing_ref(&repo, &plan.pending));
         assert!(plan.acknowledge().is_err());
@@ -251,4 +257,31 @@ fn restore_review_requires_one_exact_owner_even_for_equal_checkpoint_numbers() {
     assert!(a.publish(&drift).is_err());
     assert_eq!(current(&cp.worktree), a.head);
     assert_eq!(current(&other.worktree), b.head);
+}
+
+#[test]
+fn restore_review_will_not_clear_a_replaced_pending_marker_even_after_correct_checkout() {
+    let (project, cp) = fixture(false);
+    let shown = sample(project.path(), &cp);
+    shown.publish(&sample(project.path(), &cp)).unwrap();
+    let repo = Repository::open(&cp.worktree).unwrap();
+    let different = repo.blob(b"refs/heads/main").unwrap();
+    repo.reference(&shown.pending, different, true, "foreign marker")
+        .unwrap();
+    assert!(shown.acknowledge().is_err());
+    let reopened = sample(project.path(), &cp);
+    assert!(reopened.blocked.unwrap().contains("unconfirmed"));
+    assert_eq!(reopened.retained, None);
+    assert_eq!(
+        repo.find_reference(&shown.pending).unwrap().target(),
+        Some(different)
+    );
+    assert_eq!(
+        repo.find_reference(&shown.recovery)
+            .unwrap()
+            .target()
+            .unwrap()
+            .to_string(),
+        shown.head
+    );
 }

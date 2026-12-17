@@ -307,8 +307,9 @@ impl StudioApp {
             .child(div().id("restore-impact").flex().items_center().flex_wrap().gap_2()
                 .child(chip(format!("{} changed files",plan.changes.len()),ACCENT))
                 .child(chip(format!("{} removed",plan.changes.iter().filter(|f|f.after.is_none()).count()),WARN))
-                .child(self.restore_button("copy-restore-ref","Copy recovery ref",MUTED,source,Action::Copy(plan.recovery.clone()),cx))
-                .tooltip(tooltip(format!("The prior task commit will be kept at {}",plan.recovery))));
+                .when_some(plan.retained.clone().or_else(||plan.blocked.is_none().then(||plan.recovery.clone())),
+                    |d,key|d.child(self.restore_button("copy-restore-ref",if plan.retained.is_some(){"Copy retained ref"}else{"Copy planned ref"},
+                      MUTED,source,Action::Copy(key.clone()),cx).tooltip(tooltip(key)))));
         let from = page * PAGE;
         for (i, f) in plan.changes.iter().enumerate().skip(from).take(PAGE) {
             let detail = format!(

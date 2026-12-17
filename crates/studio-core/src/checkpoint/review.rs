@@ -43,6 +43,7 @@ pub struct Review {
     pub reverts_thread: bool,
     pub blocked: Option<&'static str>,
     pub recovery: String,
+    pub retained: Option<String>,
     root: PathBuf,
     path: PathBuf,
     checkpoint: String,
@@ -171,6 +172,34 @@ fn missing_ref(repo: &Repository, name: &str) -> bool {
         .is_err_and(|e| e.code() == git2::ErrorCode::NotFound)
 }
 
+// The checkout may have moved to the checkpoint parent by the time
+// Workspace reopens. Read the recorded recovery identity, never infer the
+// earlier tip from today's HEAD. Do not follow arbitrary refs from a blob.
+fn retained(repo: &Repository, pending: &str, checkpoint: i64, snapshot: &str) -> Option<String> {
+    let id = repo.find_reference(pending).ok()?.target()?;
+    let (size, kind) = repo.odb().ok()?.read_header(id).ok()?;
+    if size > 256 || kind != ObjectType::Blob {
+        return None;
+    }
+    let record = repo.find_blob(id).ok()?;
+    let data = record.content();
+    if data.len() != size || Oid::hash_object_ext(kind, data, id.object_format()).ok()? != id {
+        return None;
+    }
+    let key = std::str::from_utf8(data).ok()?;
+    let previous = key
+        .strip_prefix(&format!("refs/mags/restore/{checkpoint}/"))?
+        .strip_suffix(&format!("/{snapshot}"))?;
+    let tip = Oid::from_str(previous).ok()?;
+    if tip.to_string() != previous
+        || repo.find_reference(key).ok()?.target() != Some(tip)
+        || repo.find_commit(tip).is_err()
+    {
+        return None;
+    }
+    Some(key.to_owned())
+}
+
 pub(crate) fn inspect(
     project: &Path,
     cp: &CheckpointRow,
@@ -273,7 +302,18 @@ pub(crate) fn inspect(
         .update_index(false);
     let pending = format!("refs/mags/restore-pending/{name}");
     let recovery = format!("refs/mags/restore/{}/{}/{}", cp.id, tip.id(), snapshot.id());
-    let mut blocked = if !missing_ref(&repo, &pending) {
+    let unconfirmed = !missing_ref(&repo, &pending);
+    let retained = if unconfirmed {
+        retained(&repo, &pending, cp.id, &cp.commit_oid)
+    } else if repo
+        .find_reference(&recovery)
+        .is_ok_and(|r| r.target() == Some(tip.id()))
+    {
+        Some(recovery.clone())
+    } else {
+        None
+    };
+    let mut blocked = if unconfirmed {
         Some("An earlier restore is unconfirmed. Inspect the task checkout and its recovery ref before continuing.")
     } else if !missing_ref(&repo, &recovery) {
         Some("This exact restore has already been attempted. Inspect the recovery ref before proceeding.")
@@ -360,6 +400,7 @@ pub(crate) fn inspect(
         reverts_thread: rewind_plan(cp).is_some(),
         blocked,
         recovery,
+        retained,
         root,
         path,
         checkpoint: sha256_hex(&serde_json::to_vec(cp)?),
