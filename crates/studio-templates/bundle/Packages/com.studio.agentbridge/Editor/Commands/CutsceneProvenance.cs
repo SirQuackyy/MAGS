@@ -78,8 +78,8 @@ namespace Studio.AgentBridge
                 Digest(identity) + ":" + Digest(bytes) + ":";
         }
 
-        // Shared identity and cleanliness checks. Only the read-only camera
-        // inspector accepts a different saved content hash. Check below always
+        // Shared identity and cleanliness checks. Only read-only Timeline
+        // inspection accepts a different saved content hash. Check below always
         // requires the full prefix before authorizing preview or replacement.
         static TimelineAsset Saved(string path, string root, bool vacant, out string prefix, out string data)
         {
@@ -113,21 +113,21 @@ namespace Studio.AgentBridge
         {
             try
             {
-                if (!Valid(expectedPlan)) throw Conflict("Build a verified script before reading camera keys.");
+                if (!Valid(expectedPlan)) throw Conflict("Build a verified script before reading Timeline edits.");
                 var timeline = Saved(path, root.name, false, out var prefix, out var data);
                 var stamp = data.Split(':');
                 var current = prefix.Split(':');
                 if (stamp.Length != 8 || !stamp.Take(4).SequenceEqual(current.Take(4)) ||
                     !Valid(stamp[4]) || stamp[5] != expectedPlan ||
                     root.GetComponent<PlayableDirector>().playableAsset != timeline)
-                    throw Conflict("This camera does not belong to the saved script and playable.");
+                    throw Conflict("This Timeline does not belong to the saved script and playable.");
                 RequireRig(path, root);
                 changed = stamp[4] != current[4];
                 using var proof = new MemoryStream(Encoding.UTF8.GetBytes(data + "\0" + prefix));
                 return Digest(proof);
             }
             catch (CliException) { throw; }
-            catch (Exception) { throw Conflict("The camera source could not be verified."); }
+            catch (Exception) { throw Conflict("The Timeline source could not be verified."); }
         }
 
         // Returns null exclusively for a completely vacant destination.
