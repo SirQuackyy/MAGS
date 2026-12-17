@@ -129,7 +129,16 @@ struct Source {
 struct ShotSource {
     id: Spanned<String>,
     camera_keys: Option<Spanned<Vec<CameraKey>>>,
-    triggers: Option<Spanned<Vec<ShotTrigger>>>,
+    triggers: Option<Spanned<Vec<Spanned<TriggerSource>>>>,
+}
+
+// toml reports only the first header for an array of tables. Each entry has
+// its own header span and its fields carry separate value spans.
+#[derive(Deserialize)]
+struct TriggerSource {
+    target: Spanned<String>,
+    trigger: Spanned<String>,
+    at: Option<Spanned<f64>>,
 }
 
 // Use inline tables so replacing one shot does not disturb a following
@@ -190,11 +199,16 @@ fn patch_array(
     if let Some(r) = existing {
         let range = start + r.start..start + r.end;
         let old = text.get(range.clone()).context("Missing array range.")?;
+        let targets = shot
+            .triggers
+            .as_ref()
+            .map(|a| a.get_ref().as_slice())
+            .unwrap_or_default();
         ensure!(
             old.starts_with('[')
                 && old.ends_with(']')
                 && !old.starts_with("[[")
-                && !old.contains('#'),
+                && uncommented(old, r.start, targets),
             "Edit commented or nested {field} tables in the script to preserve their formatting."
         );
         text.replace_range(range, &value);
@@ -249,6 +263,124 @@ pub fn patch_camera_keys(text: &str, index: usize, keys: &[CameraKey]) -> Result
     Ok(draft)
 }
 
+// The '#' in a quoted hierarchy name is data. Use the parser's string
+// spans instead of attempting to reimplement TOML quoting and escapes.
+fn uncommented(text: &str, offset: usize, rows: &[Spanned<TriggerSource>]) -> bool {
+    text.match_indices('#').all(|(i, _)| {
+        rows.iter()
+            .any(|row| row.get_ref().target.span().contains(&(offset + i)))
+    })
+}
+
+fn patch_trigger_tables(
+    draft: &mut String,
+    start: usize,
+    body: &str,
+    rows: &[Spanned<TriggerSource>],
+    old: &[ShotTrigger],
+    new: &[ShotTrigger],
+) -> Result<()> {
+    ensure!(
+        !rows.is_empty() && rows.len() == old.len(),
+        "Missing trigger table."
+    );
+    // Keep unmodified leading and trailing cues, including their exact
+    // spelling and spacing, when a cue is inserted or removed in the middle.
+    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let keep = old[first..]
+        .iter()
+        .rev()
+        .zip(new[first..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let last = old.len() - keep;
+    let mut ranges = Vec::new();
+    for row in rows {
+        let header = row.span();
+        let fields = row.get_ref();
+        let end = fields
+            .target
+            .span()
+            .end
+            .max(fields.trigger.span().end)
+            .max(fields.at.as_ref().map_or(0, |a| a.span().end));
+        let line = body[..header.start].rfind('\n').map_or(0, |i| i + 1);
+        let after = body[end..].find('\n').map_or(body.len(), |i| end + i + 1);
+        ensure!(
+            body[header.clone()].starts_with("[[")
+                && body[header.clone()].ends_with("]]")
+                && body[line..header.start].trim().is_empty()
+                && header.end < end
+                && uncommented(&body[line..after], line, std::slice::from_ref(row))
+                && body[end..after].trim().is_empty(),
+            "Edit commented or unsupported trigger tables in the script to preserve their formatting."
+        );
+        ranges.push(line..after);
+    }
+    // An in-place edit needs no table rewrite. Replace only changed value
+    // tokens, working backwards even if the author reordered the fields.
+    if old.len() == new.len()
+        && rows[first..last]
+            .iter()
+            .all(|row| row.get_ref().at.is_some())
+    {
+        let mut edits = Vec::new();
+        for i in first..last {
+            let fields = rows[i].get_ref();
+            for (span, before, after) in [
+                (fields.target.span(), &old[i].target, &new[i].target),
+                (fields.trigger.span(), &old[i].trigger, &new[i].trigger),
+            ] {
+                if before != after {
+                    edits.push((span, toml::Value::String(after.clone()).to_string()));
+                }
+            }
+            if old[i].at != new[i].at {
+                edits.push((
+                    fields.at.as_ref().unwrap().span(),
+                    format!("{:?}", new[i].at),
+                ));
+            }
+        }
+        edits.sort_unstable_by_key(|(range, _)| range.start);
+        for (range, value) in edits.into_iter().rev() {
+            draft.replace_range(start + range.start..start + range.end, &value);
+        }
+        return Ok(());
+    }
+    // Delete only the selected trigger tables. A dialogue, animation or
+    // signal table can legally sit between two consecutive trigger entries.
+    let at = ranges
+        .get(first)
+        .map_or(ranges.last().unwrap().end, |r| r.start);
+    let eol = if body[ranges[0].clone()].contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let additions = &new[first..new.len() - keep];
+    let mut block = String::new();
+    if !additions.is_empty() && !body[..at].ends_with('\n') {
+        block.push_str(eol);
+    }
+    for t in additions {
+        block.push_str(&format!(
+            "[[shot.triggers]]{eol}target = {}{eol}trigger = {}{eol}at = {:?}{eol}",
+            toml::Value::String(t.target.clone()),
+            toml::Value::String(t.trigger.clone()),
+            t.at
+        ));
+    }
+    for range in ranges[first..last].iter().rev() {
+        draft.replace_range(start + range.start..start + range.end, "");
+    }
+    if at + start == draft.len() && !body.ends_with('\n') && block.ends_with(eol) {
+        block.truncate(block.len() - eol.len());
+    }
+    draft.insert_str(start + at, &block);
+    Ok(())
+}
+
 /// Stage only the selected shot's optional Animator requests. Existing manual
 /// reactions and actual controller parameters are checked again inside Unity.
 pub fn patch_shot_triggers(text: &str, index: usize, triggers: &[ShotTrigger]) -> Result<String> {
@@ -263,11 +395,13 @@ pub fn patch_shot_triggers(text: &str, index: usize, triggers: &[ShotTrigger]) -
     }
     for t in triggers {
         ensure!(
-            !t.target.chars().any(char::is_control) && t.target == t.target.trim(),
-            "Use an exact hierarchy path with no surrounding whitespace."
+            !t.target.chars().any(char::is_control)
+                && t.target == t.target.trim()
+                && !t.target.split('/').any(|part| part == "."),
+            "Use an exact hierarchy path without dot segments or surrounding whitespace."
         );
     }
-    shot.triggers = triggers.to_vec();
+    let old = std::mem::replace(&mut shot.triggers, triggers.to_vec());
     plan(&expected, "preview")?;
     let body = extract_toml_block(text).unwrap_or(text);
     let spans: Source = toml::from_str(body)?;
@@ -278,25 +412,33 @@ pub fn patch_shot_triggers(text: &str, index: usize, triggers: &[ShotTrigger]) -
         "Shot identity changed."
     );
     let mut draft = text.to_owned();
-    let rows = triggers
-        .iter()
-        .map(|t| {
-            format!(
-                "{{ target = {}, trigger = {}, at = {:?} }}",
-                toml::Value::String(t.target.clone()),
-                toml::Value::String(t.trigger.clone()),
-                t.at
-            )
-        })
-        .collect::<Vec<_>>();
-    patch_array(
-        &mut draft,
-        start,
-        span,
-        "triggers",
-        span.triggers.as_ref().map(|a| a.span()),
-        format!("[{}]", rows.join(", ")),
-    )?;
+    if let Some(rows) = span
+        .triggers
+        .as_ref()
+        .filter(|a| body[a.span()].starts_with("[["))
+    {
+        patch_trigger_tables(&mut draft, start, body, rows.get_ref(), &old, triggers)?;
+    } else {
+        let rows = triggers
+            .iter()
+            .map(|t| {
+                format!(
+                    "{{ target = {}, trigger = {}, at = {:?} }}",
+                    toml::Value::String(t.target.clone()),
+                    toml::Value::String(t.trigger.clone()),
+                    t.at
+                )
+            })
+            .collect::<Vec<_>>();
+        patch_array(
+            &mut draft,
+            start,
+            span,
+            "triggers",
+            span.triggers.as_ref().map(|a| a.span()),
+            format!("[{}]", rows.join(", ")),
+        )?;
+    }
     ensure!(
         parse(&draft)? == expected,
         "Cue edit affected other script fields."

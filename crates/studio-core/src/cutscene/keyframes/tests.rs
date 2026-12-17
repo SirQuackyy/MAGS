@@ -148,3 +148,173 @@ fn animator_cues_roundtrip_quotes_and_do_not_retime_camera_keys() -> Result<()> 
     assert!(patch_shot_triggers(&keyed, 0, &[trigger]).is_err());
     Ok(())
 }
+
+fn cue(target: &str, trigger: &str, at: f64) -> ShotTrigger {
+    ShotTrigger {
+        target: target.into(),
+        trigger: trigger.into(),
+        at,
+    }
+}
+
+#[test]
+fn generated_trigger_tables_support_add_edit_remove_and_reopen() -> Result<()> {
+    let first = cue("Stage/Lamp #1", "Light", 0.125);
+    let last = cue("Stage/Lamp #2", "Dim", 0.95);
+    for with_camera in [false, true] {
+        let mut middle = cue("Stage/灯 #3 \"director's\" lamp", "Turn", 0.375);
+        let mut script = parse(TEXT)?;
+        script.shots[0].triggers = vec![first.clone(), last.clone()];
+        if with_camera {
+            script.shots[0].camera_keys = vec![key(0.125, 1.0), key(0.75, 2.5)];
+        }
+        let generated = to_toml(&script)?;
+        assert_eq!(generated.matches("[[shot.triggers]]").count(), 3);
+        let mut cues = vec![first.clone(), middle.clone(), last.clone()];
+        let inserted = patch_shot_triggers(&generated, 0, &cues)?;
+        assert_eq!(parse(&inserted)?.shots[0].triggers, cues);
+        assert_eq!(patch_shot_triggers(&inserted, 0, &cues)?, inserted);
+        middle.at = 13.0 / 30.0;
+        middle.target = "Stage/\"North\" #4".into();
+        cues[1] = middle.clone();
+        let edited = patch_shot_triggers(&inserted, 0, &cues)?;
+        let plan = plan(&parse(&edited)?, "demo")?;
+        assert_eq!(plan.signals[1].time, 0.433);
+        assert_eq!(plan.signals[1].target.as_ref(), Some(&middle.target));
+        assert_eq!(parse(&edited)?.shots[0].triggers, cues);
+        // Removing the one inserted table must restore the original bytes.
+        let removed = patch_shot_triggers(&edited, 0, &script.shots[0].triggers)?;
+        assert_eq!(removed, generated);
+        let empty = patch_shot_triggers(&removed, 0, &[])?;
+        let again = patch_shot_triggers(&empty, 0, &script.shots[0].triggers)?;
+        assert_eq!(parse(&again)?, script);
+        assert_eq!(
+            parse(&patch_shot_triggers(&again, 0, &[])?)?.shots[1],
+            script.shots[1]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_cues_preserve_interleaved_tables_markdown_and_line_endings() -> Result<()> {
+    let first = "[[shot.triggers]]\nat = 0.25\ntarget = \"Player\"\ntrigger = \"Look\"\n";
+    let last = "  [[shot.triggers]]\n  trigger = 'Wave'\n  target = 'Player #2'\n";
+    let between =
+        "\n# Keep this dialogue exactly.\n[[shot.dialogue]]\nline = 'Hello'\nat = 0.5\n\n";
+    let after = "\n[[shot.signals]]\nname = 'Action'\nat = 1.0\n";
+    let source = format!("前書き\n```toml\n{TEXT}{between}{last}{after}```\n# 尾声");
+    for eol in ["\n", "\r\n"] {
+        let text = source.replace('\n', eol);
+        let cues = [cue("Player", "Look", 0.25), cue("Player #2", "Wave", 0.75)];
+        let changed = patch_shot_triggers(&text, 1, &cues)?;
+        assert!(changed.contains(&format!("{first}{between}").replace('\n', eol)));
+        assert!(changed.ends_with(&format!("{after}```\n# 尾声").replace('\n', eol)));
+        assert_eq!(parse(&changed)?.shots[1].triggers, cues);
+        if eol == "\r\n" {
+            assert!(!changed.replace(eol, "").contains('\n'));
+        }
+        assert_eq!(
+            patch_shot_triggers(&text, 1, &[])?,
+            source
+                .replace(first, "")
+                .replace(last, "")
+                .replace('\n', eol)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_append_and_replace_preserve_missing_final_newline() -> Result<()> {
+    let text = TEXT.trim_end_matches('\n');
+    let mut cues = parse(text)?.shots[1].triggers.clone();
+    cues.push(cue("Player #3", "Wave", 1.0));
+    let added = patch_shot_triggers(text, 1, &cues)?;
+    assert!(added.starts_with(text) && !added.ends_with('\n'));
+    cues[1].at = 1.125;
+    let edited = patch_shot_triggers(&added, 1, &cues)?;
+    assert!(!edited.ends_with('\n'));
+    assert_eq!(parse(&edited)?.shots[1].triggers, cues);
+    Ok(())
+}
+
+#[test]
+fn quoted_hashes_are_data_but_real_trigger_comments_are_never_erased() -> Result<()> {
+    let a = cue("Stage/Actor's \"Lamp #3\"", "Dim", 0.25);
+    let b = cue("Stage/灯 #4", "Bright", 0.75);
+    let inline = patch_shot_triggers(TEXT, 0, std::slice::from_ref(&a))?;
+    let changed = patch_shot_triggers(&inline, 0, std::slice::from_ref(&b))?;
+    assert_eq!(parse(&changed)?.shots[0].triggers, [b.clone()]);
+    let trailing = changed.replace("}]\n", "}] # keep outside array\n");
+    assert!(patch_shot_triggers(&trailing, 0, &[])?.contains("triggers = [] # keep outside array"));
+    for (text, index) in [
+        (inline.replace("triggers = [", "triggers = [ # hold\n"), 0),
+        (
+            TEXT.replace("[[shot.triggers]]", "[[shot.triggers]] # director"),
+            1,
+        ),
+        (TEXT.replace("at = 0.25", "at = 0.25\n# keep this"), 1),
+        (
+            TEXT.replace("trigger = \"Look\"", "trigger = \"Look\" # last field"),
+            1,
+        ),
+    ] {
+        let original = parse(&text)?;
+        assert_eq!(
+            patch_shot_triggers(&text, index, &original.shots[index].triggers)?,
+            text
+        );
+        for edit in [vec![], vec![b.clone()]] {
+            assert!(patch_shot_triggers(&text, index, &edit)
+                .unwrap_err()
+                .to_string()
+                .contains("commented"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_trigger_edits_reject_invalid_objects_parameters_and_times() -> Result<()> {
+    let generated = to_toml(&parse(TEXT)?)?;
+    for bad in [
+        cue("Player", "Wave", -0.1),
+        cue("Player", "Wave", 2.01),
+        cue("Player", "Wave", f64::NAN),
+        cue("Player", "Wave", f64::INFINITY),
+        cue(" Player", "Wave", 0.5),
+        cue("Player\nLamp", "Wave", 0.5),
+        cue("Stage/../Player", "Wave", 0.5),
+        cue("Stage/./Player", "Wave", 0.5),
+        cue("Stage//Player", "Wave", 0.5),
+        cue("Player", "", 0.5),
+        cue("Player", "Not a token", 0.5),
+    ] {
+        assert!(patch_shot_triggers(&generated, 1, &[bad]).is_err());
+    }
+    assert!(patch_shot_triggers(&generated, 2, &[]).is_err());
+    assert!(patch_shot_triggers(
+        &generated,
+        1,
+        &vec![cue("Lamp", "Look", 0.5); MAX_SIGNALS + 1]
+    )
+    .is_err());
+    Ok(())
+}
+
+#[test]
+fn changing_one_nested_timestamp_replaces_only_its_number() -> Result<()> {
+    let text = TEXT
+        .replace("at = 0.25", "    at  =  0.25000  ")
+        .replace("target = \"Player\"", "target  =  'Player #2'")
+        .replace("trigger = \"Look\"", "trigger='Look'")
+        .replace('\n', "\r\n");
+    let moved = patch_shot_triggers(&text, 1, &[cue("Player #2", "Look", 0.625)])?;
+    assert_eq!(moved, text.replace("0.25000", "0.625"));
+    let replacement = cue("Stage/New \"hero\" #3", "TurnAround", 1.875);
+    let edited = patch_shot_triggers(&moved, 1, std::slice::from_ref(&replacement))?;
+    assert_eq!(parse(&edited)?.shots[1].triggers, [replacement]);
+    assert!(edited.contains("    at  =  1.875  \r\n"));
+    Ok(())
+}
