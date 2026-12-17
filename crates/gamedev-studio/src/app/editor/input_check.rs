@@ -376,6 +376,10 @@ impl StudioApp {
             self.check_materials(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("vfx-preview") {
+            self.check_vfx_preview(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shader-status") {
             self.check_shader_status(cx);
             return;

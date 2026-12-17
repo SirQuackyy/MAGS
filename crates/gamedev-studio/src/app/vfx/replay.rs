@@ -78,6 +78,7 @@ fn sample(root: &Path) -> Result<preview::Preview> {
 async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Result<()> {
     let paths = app.update(cx, |app, _| app.vfx_ui.preview_files().collect::<Vec<_>>())?;
     let mut original = None;
+    let mut requested_still = false;
     cx.background_executor()
         .timer(Duration::from_millis(700))
         .await;
@@ -107,7 +108,10 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Res
                     return Ok(None);
                 };
                 if !still_ready {
-                    app.editor_command(Command::Still, cx);
+                    if !requested_still {
+                        app.editor_command(Command::Still, cx);
+                        requested_still = true;
+                    }
                     return Ok(None);
                 }
                 let hit = app
