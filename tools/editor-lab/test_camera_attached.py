@@ -178,6 +178,82 @@ class CameraFixture(unittest.TestCase):
         self.assertTrue((work/"close").is_file())
         self.assertFalse((work/"closed.json").exists())
 
+    def delayed(self, dirty=False):
+        work, lease, heartbeat = self.lease()
+        heartbeat.unlink()
+        (work/"close").write_bytes((lease["ticket"] + ":" + lease["nonce"]).encode())
+        if dirty:
+            recovery = self.root / ("Assets/MagsCameraRecovery_" + lease["ticket"] + ".unity")
+            recovery.write_bytes(b"verified copy")
+            lease.update(dirty=True, recoverySha256=fixture.digest(recovery))
+        (work/"closing.json").write_text(json.dumps(lease))
+        return work, lease
+
+    def test_reconcile_confirms_late_exit_without_heartbeat_dispatch_or_receipt_writes(self):
+        work, lease = self.delayed()
+        def snapshot():
+            return {p:(p.stat().st_mtime_ns,p.read_bytes()) for p in self.root.rglob("*") if p.is_file()}
+        before = snapshot()
+        with patch.object(shutdown, "gone",return_value=True) as exit_probe, patch.object(
+                shutdown,"authorize",side_effect=AssertionError), patch.object(
+                shutdown.os,"link",side_effect=AssertionError):
+            result = shutdown.reconcile(self.root,87)
+            self.assertTrue(result["reconciled"] and result["exited"] and result["lockReleased"])
+            self.assertFalse(result["recoveredDirtyScene"])
+            exit_probe.assert_called_once_with(87)
+            self.assertEqual(result,shutdown.reconcile(self.root,87))
+        self.assertEqual(before,snapshot())
+        self.assertFalse((work/"closed.json").exists())
+
+    def test_reconcile_rejects_live_editor_lock_or_unverified_recovery(self):
+        work, lease = self.delayed(dirty=True)
+        with patch.object(shutdown, "gone",return_value=False), self.assertRaises(RuntimeError):
+            shutdown.reconcile(self.root,87)
+        lock = self.root/"Temp/UnityLockfile"
+        lock.parent.mkdir()
+        lock.touch()
+        with patch.object(shutdown, "gone",return_value=True):
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,87)
+            lock.unlink()
+            self.assertEqual(shutdown.reconcile(self.root,87)["recoverySha256"],lease["recoverySha256"])
+            recovery = self.root / ("Assets/MagsCameraRecovery_" + lease["ticket"] + ".unity")
+            recovery.write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,87)
+            recovery.unlink()
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,87)
+        self.assertFalse((work/"closed.json").exists())
+
+    def test_reconcile_requires_the_exact_original_inputs_request_pid_and_acknowledgement(self):
+        work, lease = self.delayed()
+        with patch.object(shutdown,"gone",return_value=True):
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,88)
+            for path in (work/"close",work/"issued",work/"request.json",self.root/fixture.INSTALL,
+                         self.root/actor.NORTH):
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                with self.subTest(path=path), self.assertRaises(RuntimeError):
+                    shutdown.reconcile(self.root,87)
+                path.write_bytes(original)
+            for field,value in (("ticket","c"*32), ("nonce","d"*32), ("pid",88),
+                                ("dirty",0), ("recoverySha256","0"*64)):
+                (work/"closing.json").write_text(json.dumps(dict(lease,**{field:value})))
+                with self.subTest(field=field), self.assertRaises(RuntimeError):
+                    shutdown.reconcile(self.root,87)
+            (work/"closing.json").write_text(json.dumps(lease))
+            (work/"closed.json").write_text("{}")
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,87)
+            self.assertEqual((work/"closed.json").read_text(),"{}")
+            (work/"closed.json").unlink()
+            (work/"close").unlink()
+            with self.assertRaises(RuntimeError):
+                shutdown.reconcile(self.root,87)
+            self.assertFalse((work/"close").exists())
+
     def test_plan_and_ticket_are_bound_to_the_fixture_and_editor(self):
         ticket = fixture.prepare(self.root)
         with self.assertRaises(RuntimeError):
