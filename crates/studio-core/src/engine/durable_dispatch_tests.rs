@@ -228,6 +228,7 @@ impl Authority {
                             Some("running") => DispatchError::ActiveElsewhere,
                             Some("done") => DispatchError::AlreadyComplete,
                             Some("cancelled") => DispatchError::AlreadyCancelled,
+                            Some("quarantined") => DispatchError::Quarantined,
                             Some("history") => DispatchError::HistoryRequired,
                             _ => panic!("unexpected availability {reply}"),
                         })
@@ -819,6 +820,7 @@ async fn only_fresh_approval_after_a_verified_check_can_follow_a_denial() -> Res
         Err(DispatchError::NotEnrolled),
         Err(DispatchError::AlreadyComplete),
         Err(DispatchError::AlreadyCancelled),
+        Err(DispatchError::Quarantined),
         Err(DispatchError::HistoryRequired),
         Err(DispatchError::ActiveElsewhere),
         Err(DispatchError::Fenced),
@@ -849,6 +851,7 @@ async fn only_fresh_approval_after_a_verified_check_can_follow_a_denial() -> Res
             why @ (DispatchError::NotEnrolled
             | DispatchError::AlreadyComplete
             | DispatchError::AlreadyCancelled
+            | DispatchError::Quarantined
             | DispatchError::HistoryRequired
             | DispatchError::ActiveElsewhere),
         ) = reply
