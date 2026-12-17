@@ -22,3 +22,25 @@ class InputProof(unittest.TestCase):
                 check.verify(self.log(i, key))
         with self.assertRaises(ValueError):
             check.verify(self.log() + "\nMAGS_RECEIPT unexpected")
+
+    def test_preview_rejects_changed_inputs_drifted_math_inactive_clicks_and_jobs(self):
+        rows = []
+        for i, step in enumerate(check.COMBAT):
+            view = dict(step=step, still=True, palette=i in (1, 2), tab="Abilities",
+                        first="ability_design", detail="ability_design")
+            report = None
+            if i >= 4:
+                hit = 6 <= i <= 8
+                report = dict(example=True, count=1 if i == 7 else 5, level=1 if i == 4 else 20,
+                              target="brute" if hit else None, ability="slash", intact=True,
+                              dps=38.33 if i == 4 else 42.33 if hit else 70.0, ttk=9.45 if hit else None)
+            rows.extend(["MAGS_FAVORITE " + json.dumps(view),
+                         "MAGS_COMBAT " + json.dumps(dict(step=step, empty=True, click=3 <= i <= 8, report=report))])
+        log = "\n".join(rows)
+        self.assertEqual(len(check.verify_combat(log)), 10)
+        for bad in [log.replace("42.33", "42.31"), log.replace("9.45", "9.46"),
+                    log.replace('"intact": true', '"intact": false'),
+                    log.replace('"empty": true', '"empty": false'),
+                    log.replace('"click": true', '"click": false'), log + "\nMAGS_RECEIPT Unexpected"]:
+            with self.assertRaises(ValueError):
+                check.verify_combat(bad)
