@@ -235,6 +235,11 @@ fn sync_once_checks_rows_after_the_visible_limit_and_never_stages() {
     let (count, rows) = plan.changes().unwrap();
     assert_eq!((count, rows.len()), (105, 100));
     assert!(rows.iter().all(|r| r.working == "Untracked"));
+    fs::write(root.join("light104"), "y").unwrap();
+    assert_eq!(SyncImpact::inspect(root).unwrap().changes(), plan.changes());
+    assert_eq!(plan.recheck(root), Err(Changed));
+    fs::write(root.join("light104"), "x").unwrap();
+    assert_eq!(plan.recheck(root), Ok(()));
     fs::rename(root.join("light104"), root.join("light105")).unwrap();
     let later = SyncImpact::inspect(root).unwrap();
     assert_eq!(later.changes(), plan.changes());
@@ -275,4 +280,123 @@ fn sync_once_refuses_linked_binding_without_changing_its_target() {
     std::os::unix::fs::symlink(&target, root.join(".mags-workspace.json")).unwrap();
     assert!(matches!(SyncImpact::inspect(root), Err(Binding)));
     assert_eq!(fs::read(target).unwrap(), b"initial");
+}
+
+#[test]
+fn sync_once_refuses_same_name_same_status_same_length_working_edits_including_nested_meta() {
+    use super::sync_once::{SyncBlock::Changed, SyncImpact};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    let before = fs::read(root.join(".git/index")).unwrap();
+    fs::create_dir_all(root.join("Assets/Art")).unwrap();
+    let files = [
+        "Lantern.txt",
+        "Assets/Art/Sky.png",
+        "Assets/Art/Sky.png.meta",
+    ];
+    for path in files {
+        fs::write(root.join(path), "picture-a").unwrap();
+    }
+    let review = SyncImpact::inspect(root).unwrap();
+    assert_eq!(review.changes().unwrap().0, files.len());
+    for path in files {
+        assert_eq!(review.recheck(root), Ok(()));
+        fs::write(root.join(path), "picture-b").unwrap();
+        let later = SyncImpact::inspect(root).unwrap();
+        assert_eq!(review.changes(), later.changes());
+        assert_eq!(review.recheck(root), Err(Changed), "{path}");
+        assert_eq!(fs::read(root.join(path)).unwrap(), b"picture-b");
+        fs::write(root.join(path), "picture-a").unwrap();
+    }
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+}
+
+#[test]
+fn sync_once_checks_staged_blob_and_executable_mode_even_with_the_same_working_copy() {
+    use super::sync_once::{SyncBlock::Changed, SyncImpact};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    let repo = Repository::open(root).unwrap();
+    let rel = Path::new("Lantern.txt");
+    fs::write(root.join(rel), "working bytes").unwrap();
+    let stage = |body: &[u8], mode| {
+        let mut index = repo.index().unwrap();
+        let mut entry = index.get_path(rel, 0).unwrap();
+        entry.id = repo.blob(body).unwrap();
+        entry.mode = mode;
+        index.add(&entry).unwrap();
+        index.write().unwrap();
+    };
+    stage(b"amber", 0o100644);
+    let mut last = SyncImpact::inspect(root).unwrap();
+    for (blob, mode) in [(b"white", 0o100644), (b"white", 0o100755)] {
+        stage(blob, mode);
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let current = SyncImpact::inspect(root).unwrap();
+        assert_eq!(last.changes(), current.changes());
+        assert_eq!(last.recheck(root), Err(Changed));
+        assert_eq!(current.recheck(root), Ok(()));
+        assert_eq!(fs::read(root.join(rel)).unwrap(), b"working bytes");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        last = current;
+    }
+}
+
+#[test]
+fn sync_once_preserves_reviewed_deletions_but_refuses_disappearance_and_recreation() {
+    use super::sync_once::{SyncBlock::Changed, SyncImpact};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    let file = root.join("Lantern.txt");
+    fs::write(&file, b"modified").unwrap();
+    let before = SyncImpact::inspect(root).unwrap();
+    fs::remove_file(&file).unwrap();
+    assert_eq!(before.recheck(root), Err(Changed));
+    let deleted = SyncImpact::inspect(root).unwrap();
+    assert_eq!(deleted.changes().unwrap().1[0].working, "Deleted");
+    assert_eq!(deleted.recheck(root), Ok(()));
+    assert!(!file.exists());
+    fs::write(&file, b"restored").unwrap();
+    assert_eq!(deleted.recheck(root), Err(Changed));
+    let repo = Repository::open(root).unwrap();
+    fs::remove_file(&file).unwrap();
+    let mut index = repo.index().unwrap();
+    index.remove_path(Path::new("Lantern.txt")).unwrap();
+    index.write().unwrap();
+    let staged = SyncImpact::inspect(root).unwrap();
+    assert_eq!(staged.changes().unwrap().1[0].staged, "Deleted");
+    assert_eq!(staged.recheck(root), Ok(()));
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_once_rejects_permissions_drift_even_when_git_ignores_filemode_and_refuses_links() {
+    use super::sync_once::{SyncBlock::*, SyncImpact};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let (tmp, _, _) = fixture();
+    let root = tmp.path();
+    Repository::open(root)
+        .unwrap()
+        .config()
+        .unwrap()
+        .set_bool("core.filemode", false)
+        .unwrap();
+    let file = root.join("Lantern.txt");
+    fs::write(&file, b"modified").unwrap();
+    let review = SyncImpact::inspect(root).unwrap();
+    let mode = file.metadata().unwrap().permissions().mode();
+    fs::set_permissions(&file, fs::Permissions::from_mode(mode ^ 0o100)).unwrap();
+    assert_eq!(
+        SyncImpact::inspect(root).unwrap().changes(),
+        review.changes()
+    );
+    assert_eq!(review.recheck(root), Err(Changed));
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("Lantern.txt");
+    fs::write(&target, b"modified").unwrap();
+    fs::remove_file(&file).unwrap();
+    symlink(&target, &file).unwrap();
+    assert_eq!(review.recheck(root), Err(UnsafeFile));
+    assert!(matches!(SyncImpact::inspect(root), Err(UnsafeFile)));
+    assert_eq!(fs::read(target).unwrap(), b"modified");
 }

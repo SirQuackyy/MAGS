@@ -17,6 +17,8 @@ pub(super) fn explanation(issue: SyncBlock) -> &'static str {
         SyncBlock::Binding => "The local pairing file is unreadable, linked or too large. Verify the folder binding before syncing.",
         SyncBlock::Busy => "The Git index is locked. Finish the other Git operation, then review again.",
         SyncBlock::Unresolved => "Finish the pending Git operation or resolve unreadable or conflicted files before syncing.",
+        SyncBlock::UnsafeFile => "A changed path is linked, unsupported or unreadable. Check files in Git before syncing.",
+        SyncBlock::Limit => "Sync review covers up to 4,096 changed files, 64 MiB per working file and 256 MiB total. Review large changes in Git first.",
         SyncBlock::Unknown => "MAGS could not verify this folder or its Git status. Check the local checkout before syncing.",
         SyncBlock::Changed => "The folder, pairing, branch, Git status or session changed. Review the latest state before syncing.",
         SyncBlock::Expired => "This review expired. Check the folder again before syncing.",

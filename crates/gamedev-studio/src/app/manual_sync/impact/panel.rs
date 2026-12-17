@@ -74,6 +74,12 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
                 TEXT,
             ));
         }
+        if total > 0 {
+            panel = panel.child(line(
+                "Checks changed files, permissions and staged versions again before sync. Ignored files and submodules are excluded.",
+                MUTED,
+            ));
+        }
         if total > rows.len() {
             panel = panel.child(line(
                 "Only the first 100 rows are shown. Review all changes in Git.",
@@ -88,7 +94,7 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
         ));
     }
     panel.child(line("An incoming update may replace or remove files. Save your work first.",WARN))
-        .child(line("Git can group new folders and omit ignored files. The adapter provides no file-by-file preview or accepted manifest digest here.",MUTED))
+        .child(line("The adapter provides no file-by-file preview or accepted manifest digest here.",MUTED))
         .child(line("This requests a checkpoint sync. It does not publish your Git branch or confirm device delivery.",MUTED))
         .child(controls)
 }

@@ -1,9 +1,11 @@
 //! A local, temporary guard for the explicit desktop Sync once review.
 //! Never read a remote, invoke Git helpers, or interpret a pairing secret.
-//! This is a Git status observation, not the adapter's file manifest.
+//! Hash the staged revision, mode and bytes of Git-reported local changes.
+//! The adapter still owns its manifest and conditional writes.
+mod changed_files;
 use super::{details, open, Handle, Path, Scope};
 use crate::golden::sha256_hex;
-use git2::{Repository, RepositoryState, Status};
+use git2::{Repository, RepositoryState};
 use std::{
     fs::File,
     io::{ErrorKind, Read},
@@ -19,6 +21,8 @@ pub enum SyncBlock {
     Binding,
     Busy,
     Unresolved,
+    UnsafeFile,
+    Limit,
     Unknown,
     Changed,
     Expired,
@@ -109,32 +113,16 @@ impl Identity {
 pub struct SyncImpact {
     identity: Identity,
     changes: Option<(usize, Vec<details::Change>)>,
-    raw_status: Option<[u8; 32]>,
+    local_digest: Option<[u8; 32]>,
     checked: Instant,
 }
 
 impl SyncImpact {
     pub fn inspect(root: &Path) -> Result<Self, SyncBlock> {
         let (identity, repo) = Identity::capture(root)?;
-        let (changes, raw_status) = if let Some(repo) = repo.as_ref() {
-            use sha2::{Digest, Sha256};
-            let rows = details::status_rows(repo).ok_or(SyncBlock::Unknown)?;
-            // Compare all original path bytes, including truncated, ambiguous
-            // or undisplayed labels. File contents belong to the adapter.
-            let mut hash = Sha256::new();
-            for row in rows.iter() {
-                if row.status().intersects(Status::WT_UNREADABLE | Status::CONFLICTED) {
-                    return Err(SyncBlock::Unresolved);
-                }
-                let path = row.path_bytes();
-                hash.update((path.len() as u64).to_le_bytes());
-                hash.update(path);
-                hash.update(row.status().bits().to_le_bytes());
-            }
-            (
-                Some(details::change_labels(&rows)),
-                Some(hash.finalize().into()),
-            )
+        let (changes, local_digest) = if let Some(repo) = repo.as_ref() {
+            let (rows, digest) = changed_files::capture(repo, &identity.path)?;
+            (Some(details::change_labels(&rows)), Some(digest))
         } else {
             (None, None)
         };
@@ -144,7 +132,7 @@ impl SyncImpact {
         Ok(Self {
             identity,
             changes,
-            raw_status,
+            local_digest,
             checked: Instant::now(),
         })
     }
@@ -189,7 +177,7 @@ impl SyncImpact {
         if self.expired() {
             return Err(SyncBlock::Expired);
         }
-        if self.identity != current.identity || self.raw_status != current.raw_status {
+        if self.identity != current.identity || self.local_digest != current.local_digest {
             return Err(SyncBlock::Changed);
         }
         Ok(())
