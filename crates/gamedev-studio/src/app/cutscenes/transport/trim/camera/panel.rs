@@ -72,11 +72,16 @@ impl Transport {
         let draft = self.draft.as_ref()?;
         let c = draft.camera()?;
         let shot = &c.original.shots[c.index];
-        let f = &c.frame;
+        let preview = c
+            .exact
+            .as_ref()
+            .filter(|_| !draft.stale)
+            .and_then(|form| form.preview(c, cx));
+        let f = preview.as_ref().unwrap_or(&c.frame);
         let selected = &f.keys[f.selected];
         let cursor = f.sample(f.cursor);
-        let dirty = c.modified(f);
-        let enabled = !draft.stale;
+        let dirty = c.modified(&c.frame);
+        let enabled = !draft.stale && c.exact.is_none();
         let control = |slot: usize, text: String, color, action: Act, active: bool| {
             let revision = c.revision.clone();
             button(("key-command", slot), text, color)
@@ -183,7 +188,9 @@ impl Transport {
                 MUTED,
                 Act::Key(Action::Reset),
                 enabled && f.custom,
-            ));
+            ))
+            .child(div().flex_1())
+            .child(self.exact_button(c, enabled, cx));
         let navigation = row()
             .child(control(
                 22,
@@ -257,6 +264,21 @@ impl Transport {
                 Act::Command(Command::Save),
                 enabled && dirty,
             ));
+        let controls = if let Some(form) = &c.exact {
+            self.exact_fields(c, form, draft.stale, cx)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(editing)
+                .child(navigation)
+                .child(offsets)
+                .when_some(self.notice.clone(), |d, msg| {
+                    d.child(div().text_color(rgb(WARN)).child(msg))
+                })
+                .child(actions)
+        };
         Some(
             div()
                 .flex()
@@ -297,7 +319,15 @@ impl Transport {
                                 .text_color(rgb(TEXT))
                                 .child(format!("Playhead   {:.3} s", f.cursor)),
                         )
-                        .child("·  Click ruler to seek, points to select"),
+                        .child(if c.exact.is_some() {
+                            if preview.is_some() {
+                                "·  Previewing entered values"
+                            } else {
+                                "·  Showing draft position"
+                            }
+                        } else {
+                            "·  Click ruler to seek, points to select"
+                        }),
                 )
                 .child(
                     div()
@@ -305,22 +335,16 @@ impl Transport {
                         .gap_2()
                         .items_center()
                         .child(axis_labels)
-                        .child(c.plot(enabled, cx)),
+                        .child(c.plot(f, enabled, cx)),
                 )
                 .child(format!(
                     "Linear guide   ·   {interpolation}   ·   30 fps ruler"
                 ))
-                .child(editing)
-                .child(navigation)
-                .child(offsets)
-                .when_some(self.notice.clone(), |d, msg| {
-                    d.child(div().text_color(rgb(WARN)).child(msg))
-                })
-                .child(actions),
+                .child(controls),
         )
     }
 
-    fn current_camera(&self, revision: &Arc<()>) -> bool {
+    pub(super) fn current_camera(&self, revision: &Arc<()>) -> bool {
         self.draft
             .as_ref()
             .and_then(Draft::camera)
@@ -329,10 +353,10 @@ impl Transport {
 }
 
 impl Session {
-    fn plot(&self, enabled: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
+    fn plot(&self, frame: &Frame, enabled: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
         let duration = self.duration;
         let bounds = self.ruler.clone();
-        let frame = self.frame.clone();
+        let frame = frame.clone();
         let revision = self.revision.clone();
         div()
             .id("camera-ruler")

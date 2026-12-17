@@ -2,6 +2,9 @@
 //! (including blend pre-roll), so they must never be copied into script edits.
 #[cfg(debug_assertions)]
 pub(super) mod check;
+mod exact;
+#[cfg(debug_assertions)]
+pub(super) mod exact_replay;
 mod panel;
 #[cfg(test)]
 mod tests;
@@ -19,6 +22,7 @@ pub(super) enum Action {
     Remove,
     Reset,
     Nudge(usize, bool),
+    Exact(f64, [f64; 3]),
     Step,
 }
 
@@ -98,6 +102,7 @@ pub(super) struct Session {
     step: usize,
     // Ignore events delivered to a control from an earlier render/session.
     revision: Arc<()>,
+    exact: Option<exact::Form>,
     ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -137,6 +142,7 @@ impl Session {
             redo: vec![],
             step: 0,
             revision: Arc::new(()),
+            exact: None,
             ruler: Default::default(),
         })
     }
@@ -160,6 +166,7 @@ impl Session {
     }
 
     pub(super) fn changes(&self) -> Result<(String, CutscenePlan)> {
+        ensure!(self.exact.is_none(), "Apply or cancel exact values first.");
         ensure!(self.modified(&self.frame), "No camera changes to save.");
         self.render(&self.frame)
     }
@@ -221,6 +228,16 @@ impl Session {
                     return Ok(None);
                 }
                 next.put(next.cursor, moving)?;
+                next.custom = true;
+            }
+            Action::Exact(time, offset) => {
+                let key = self.validate_exact(time, offset)?;
+                if next.keys[next.selected] == key {
+                    // Opening an existing preset is not itself a customization.
+                    return Ok(None);
+                }
+                next.keys[next.selected] = key;
+                next.cursor = time;
                 next.custom = true;
             }
             Action::Nudge(axis, positive) => {
@@ -300,6 +317,10 @@ impl Transport {
             return Ok(());
         };
         ensure!(!*stale, STALE);
+        ensure!(
+            session.exact.is_none(),
+            "Apply or cancel exact values first."
+        );
         let (_, _, plan) = self.source.as_mut().context(STALE)?;
         if let Some(updated) = session.apply(action)? {
             *plan = updated;

@@ -409,6 +409,15 @@ impl StudioApp {
             return;
         }
         let t = &mut ui.transport;
+        // While the numeric form is open only its own controls may change the
+        // key. A menu action or a late key event cannot save or discard the shot.
+        if t.exact_open() {
+            if matches!(action, Act::Command(Command::Cancel)) && !t.exact_composing(cx) {
+                t.close_exact();
+                cx.notify();
+            }
+            return;
+        }
         let editor = ui.editor.as_ref().map(|e| e.field.read(cx).text.as_str());
         let mut reload = false;
         let result = match action {

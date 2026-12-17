@@ -11,6 +11,11 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let camera_mode = std::env::var("MAGS_CAMERA_KEYS").as_deref() == Ok("1");
+    if camera_mode && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("1") {
+        camera::exact_replay::run(this, cx).await;
+        cx.update(|app| app.quit());
+        return;
+    }
     let steps = if camera_mode {
         camera::check::STEPS
     } else {
@@ -86,36 +91,39 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                 return;
             }
-            let position = where_;
-            let button = MouseButton::Left;
-            w.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    position,
-                    button,
-                    first_mouse: false,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    position,
-                    button,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
+            click(where_, w, cx);
         });
     }
     cx.update(|app| app.quit());
+}
+
+pub(super) fn click(position: gpui::Point<Pixels>, w: &mut gpui::Window, cx: &mut gpui::App) {
+    let button = MouseButton::Left;
+    w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+    w.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button,
+            first_mouse: false,
+            click_count: 1,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+    w.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button,
+            click_count: 1,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
 }

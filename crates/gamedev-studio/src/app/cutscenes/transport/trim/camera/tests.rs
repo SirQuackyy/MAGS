@@ -172,3 +172,114 @@ fn ruler_distinguishes_frame_seek_from_exact_key_selection_and_locks_tracking() 
     assert!(t.arm_camera(None).is_err());
     assert!(t.draft.is_none());
 }
+
+#[test]
+fn applying_all_four_values_replans_once_and_cancel_and_history_keep_the_script_intact() {
+    let (_dir, path, mut t) = timeline(BODY, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    let preset = camera(&t).frame.keys[0].clone();
+    t.adjust_camera(Action::Exact(preset.t, preset.offset))
+        .unwrap();
+    assert!(!camera(&t).frame.custom);
+    assert!(camera(&t).undo.is_empty());
+    t.adjust_camera(Action::Seek(1.2)).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    let before = t.source.as_ref().unwrap().2.clone();
+    let prior = camera(&t).revision.clone();
+    let wanted = CameraKey {
+        t: 1.375,
+        offset: [-3.125, 4.25, 8.75],
+    };
+    t.adjust_camera(Action::Exact(wanted.t, wanted.offset))
+        .unwrap();
+    assert!(!t.current_camera(&prior));
+    assert_eq!(camera(&t).undo.len(), 2);
+    assert_eq!(camera(&t).frame.selected, 1);
+    assert_eq!(camera(&t).frame.cursor, wanted.t);
+    assert_eq!(camera(&t).frame.keys[1], wanted);
+    let after = t.source.as_ref().unwrap().2.clone();
+    assert_eq!(after.shots[0].camera.keys[1], wanted);
+    assert_eq!(before.shots[1], after.shots[1]);
+    t.adjust(Command::Undo).unwrap();
+    assert_eq!(camera(&t).frame.cursor, 1.2);
+    assert_eq!(camera(&t).undo.len(), 1);
+    assert_eq!(camera(&t).redo.len(), 1);
+    assert_eq!(t.source.as_ref().unwrap().2, before);
+    t.adjust(Command::Redo).unwrap();
+    assert_eq!(camera(&t).undo.len(), 2);
+    assert_eq!(t.source.as_ref().unwrap().2, after);
+    t.cancel_draft();
+    assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+}
+
+#[test]
+fn exact_values_cannot_cross_neighbors_or_poison_redo_with_invalid_numbers() {
+    let (_dir, _path, mut t) = timeline(BODY, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    for time in [0.75, 1.5, 2.25] {
+        t.adjust_camera(Action::Seek(time)).unwrap();
+        t.adjust_camera(Action::Insert).unwrap();
+    }
+    t.adjust_camera(Action::Select(2)).unwrap();
+    t.adjust_camera(Action::Nudge(0, true)).unwrap();
+    t.adjust(Command::Undo).unwrap();
+    let plan = t.source.as_ref().unwrap().2.clone();
+    let initial = camera(&t).frame.keys.clone();
+    let ticket = camera(&t).revision.clone();
+    for time in [
+        -1.,
+        0.,
+        0.5,
+        0.75,
+        0.75099,
+        2.2491,
+        2.25,
+        2.9,
+        4.,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        assert!(
+            t.adjust_camera(Action::Exact(time, [0., 1., 2.])).is_err(),
+            "{time}"
+        );
+    }
+    for pos in [
+        [f64::NAN, 0., 0.],
+        [0., f64::INFINITY, 0.],
+        [800., 800., 0.],
+        [0., 0., 1000.01],
+    ] {
+        assert!(t.adjust_camera(Action::Exact(1.375, pos)).is_err());
+    }
+    assert!(t.current_camera(&ticket));
+    assert!(Arc::ptr_eq(&t.source.as_ref().unwrap().2, &plan));
+    assert_eq!(camera(&t).frame.keys, initial);
+    assert_eq!(camera(&t).undo.len(), 3);
+    assert_eq!(camera(&t).redo.len(), 1);
+    t.adjust_camera(Action::Exact(0.751, [0., 0., 1000.]))
+        .unwrap();
+    assert_eq!(camera(&t).frame.keys[2].t, 0.751);
+    assert!(camera(&t).redo.is_empty());
+}
+
+#[test]
+fn single_world_key_accepts_shot_end_and_uses_world_radius() {
+    let world = BODY.replace(
+        "subject=\"Tower\"",
+        "look_at=\"Tower\"\nposition=[1.0,2.0,3.0]",
+    );
+    let (_dir, _path, mut t) = timeline(&world, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    t.adjust_camera(Action::Remove).unwrap();
+    assert_eq!(camera(&t).frame.keys.len(), 1);
+    t.adjust_camera(Action::Exact(3., [1_000_000., 0., 0.]))
+        .unwrap();
+    assert_eq!(camera(&t).frame.cursor, 3.);
+    assert!(t
+        .adjust_camera(Action::Exact(0., [1_000_000., 0., 1.]))
+        .is_err());
+    t.adjust_camera(Action::Exact(0., [-2500., 0., 10.]))
+        .unwrap();
+    assert_eq!(camera(&t).frame.cursor, 0.);
+}
