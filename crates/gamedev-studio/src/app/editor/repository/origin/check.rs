@@ -113,6 +113,7 @@ pub(in crate::app::editor::repository) async fn run(
     let impact = std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1");
     let pull = std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1");
     let push = std::env::var("MAGS_ORIGIN_PUSH").as_deref() == Ok("1");
+    let fork = std::env::var("MAGS_ORIGIN_FORK").as_deref() == Ok("1");
     let stale = std::env::var("MAGS_ORIGIN_STALE").as_deref() == Ok("1");
     ensure!(
         !(push && pull) && (!(push || pull) || impact),
@@ -132,6 +133,7 @@ pub(in crate::app::editor::repository) async fn run(
         blocked.is_none() || (push && !refresh && !stale),
         "Independent refusal replay required"
     );
+    ensure!(!fork || (push && !stale && !refresh && blocked.is_none()), "Independent divergence replay required");
     let ahead = if pull {
         (0, 2)
     } else if push {
@@ -386,6 +388,10 @@ pub(in crate::app::editor::repository) async fn run(
                 Ok(true)
             })??;
             if sent {
+                if fork && key == "receipt" {
+                    println!("MAGS_FORK_CAPTURE receipt");
+                    cx.background_executor().timer(Duration::from_millis(4500)).await;
+                }
                 break;
             }
         }

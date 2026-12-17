@@ -202,3 +202,29 @@ class OriginPreviewTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class DivergenceVerificationTests(unittest.TestCase):
+    def test_only_verified_three_way_evidence_survives_two_reads(self):
+        import hashlib
+        base, first, last, origin, remote = '1'*40, '2'*40, '3'*40, '4'*64, '5'*40
+        def entry(value):
+            return [0o100644, hashlib.sha1(b'blob %d\0%s' % (len(value), value)).hexdigest()]
+        blank = dict(branch='pier', local=last, cached=base, origin=origin, tip=None,
+                     ahead=None, recent=None, summary=None, net=None)
+        seen = dict(blank, tip=remote, ahead=1, recent=[[remote, "Other beacon"]],
+                    summary="1 new commit at origin",
+                    net=dict(title="Different edits   ·   Beacon.txt", count=1, base=base,
+                             before=entry(b'Pier'), local=entry(b'Beacon'), origin=entry(b'Other beacon'),
+                             localCommits=2, originCommits=1, evidence="Local modified   ·   Origin modified",
+                             warn=True, uncommitted=True))
+        steps = [('ctrl-0',None),('left',None),('preview',blank),('recheck',seen),('receipt',seen),
+                 ('right',None),('left',None),('return',blank)]
+        def check(items):
+            data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(dict(step=k,proof=v)) for k,v in items)
+            return verify(data,base,first,last,origin,impact=True,push_project='6'*64,fork=remote)
+        self.assertEqual(check(steps), seen)
+        for key in ('before','local','origin','base','warn','uncommitted','originCommits'):
+            altered = copy.deepcopy(steps)
+            altered[3][1]['net'][key] = None
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(altered)

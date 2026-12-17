@@ -1,6 +1,6 @@
 """Check the real Transfer preview against a fresh, private bare sibling.
 
-Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact] [--pull | --push] [--stale | --blocked conflict|lock]
+Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact] [--pull | --push] [--stale | --blocked conflict|lock | --fork]
 Each commit is created independently with Git plumbing. Neither the fixture nor
 the desktop runs a Git transport, fetch, checkout or push.
 """
@@ -25,11 +25,14 @@ BLOCKED = {
 }
 
 
-def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False, blocked=None):
+def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False, blocked=None, fork=None):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
     need(not (pull_project and push_project) and (not stale or (push_project and not refresh)),
          "Conflicting transfer preview modes")
+    if fork is not None:
+        need(push_project and not (blocked or stale or refresh) and re.fullmatch('[a-f0-9]{40}',fork)
+             and fork not in (base,first,last), 'Independent divergent Push proof required')
     if blocked is not None:
         need(blocked in BLOCKED and push_project and not refresh and not stale, "Independent blocked Push required")
     if push_project is not None:
@@ -65,6 +68,12 @@ def verify(data, base, first, last, origin, refresh=False, impact=False, pull_pr
         observed["net"].update(cachedTransfer=True, evidence="File — staged and working edits excluded",
                               push=dict(project=push_project, branch="pier", local=last, origin=base,
                                         commits=2, deleted=0, risks=1, cachedDelta=False))
+    if fork is not None:
+        observed.update(tip=fork, ahead=1, recent=[[fork, "Other beacon"]], summary="1 new commit at origin")
+        observed["net"] = dict(title="Different edits   ·   Beacon.txt", count=1, base=base,
+                               before=[0o100644, blob(b"Pier")], local=[0o100644, blob(b"Beacon")],
+                               origin=[0o100644, blob(b"Other beacon")], localCommits=2, originCommits=1,
+                               evidence="Local modified   ·   Origin modified", warn=True, uncommitted=True)
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
     if blocked:
@@ -94,7 +103,8 @@ def manifest(root):
     return ans
 
 
-def fixture(out, pull=False, push=False, blocked=None):
+def fixture(out, pull=False, push=False, blocked=None, fork=False):
+    need(not fork or (push and not blocked), 'Divergence requires an independent Push review')
     need(blocked is None or (blocked in BLOCKED and push), "Blocked fixture requires Push")
     need(not (push and pull), "Separate Pull and Push fixtures required")
     out = out.resolve()
@@ -129,7 +139,8 @@ def fixture(out, pull=False, push=False, blocked=None):
     source = root if push else bare
     first = commit(source, 'Ferry', base)
     last = commit(source, 'Beacon', first)
-    git(bare, 'update-ref', 'refs/heads/pier', base if push else last)
+    target = commit(bare, "Other beacon", base) if fork else base if push else last
+    git(bare, 'update-ref', 'refs/heads/pier', target)
     git(root, 'update-ref', 'refs/heads/pier', last if push else base)
     if pull:
         # Match a prior Fetch without any transport or object copy.
@@ -179,7 +190,8 @@ def fixture(out, pull=False, push=False, blocked=None):
         elif push:
             need(git(root, 'rev-parse', 'HEAD') == last
                  and git(root, 'rev-parse', 'refs/remotes/origin/pier') == base
-                 and git(bare, 'rev-parse', 'refs/heads/pier') == base
+                 and git(bare, 'rev-parse', 'refs/heads/pier') == target
+                 and (not fork or git(root,'cat-file','--batch-check',data=(target+'\n').encode()) == target+' missing')
                  and git(root, 'rev-list', '--left-right', '--count', 'HEAD...origin/pier').split() == ['2', '0']
                  and git(root, 'diff-tree', '-r', '--no-ext-diff', '--no-textconv', '--name-status',
                          'origin/pier', 'HEAD') == 'M\tBeacon.txt'
@@ -194,15 +206,19 @@ def fixture(out, pull=False, push=False, blocked=None):
 
     env.update(MAGS_EDITOR='1', MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM='1',
                MAGS_CHECK_INPUT='workspace', MAGS_ORIGIN_PREVIEW=badge)
+    if fork:
+        env['MAGS_ORIGIN_FORK'] = '1'
+        return (base, first, last, origin, target), env, check
     return (base, first, last, origin), env, check
 
 
-def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False, blocked=None):
+def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False, blocked=None, fork=False):
     need(not blocked or (push and not refresh and not stale), "Use --push --blocked conflict or lock separately")
     need(not stale or (push and not refresh), "Recovery needs --push without --refresh")
     binary = binary.resolve(strict=True)
     out = out.resolve()
-    ids, env, check = fixture(out, pull, push, blocked)
+    need(not fork or (push and not (refresh or stale or blocked)), "Use --push --fork separately")
+    ids, env, check = fixture(out, pull, push, blocked, fork)
     before = check()
     project = None
     if pull or push:
@@ -228,7 +244,7 @@ def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=
                 raise
             need(app.returncode == 0, 'Desktop failed')
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
-    receipt = verify(log.read_text(), *ids, refresh, impact, project if pull else None, project if push else None, stale, blocked)
+    receipt = verify(log.read_text(), *ids[:4], refresh, impact, project if pull else None, project if push else None, stale, blocked, ids[4] if fork else None)
     proof = dict(inputs=8, localReads=2, cachedHeadEqual=not (pull or push),
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
     if pull:
@@ -237,6 +253,8 @@ def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=
         proof.pop("localReads")
         proof.update(operation="Push", refused=blocked, writes=0, published=False, explicitLocalRefresh=True,
                      previewAttempts=1)
+    elif fork:
+        proof.update(preview="Diverged", fastForward=False, commitsAhead=2, originCommits=1, writes=0, published=False)
     elif push:
         proof.update(preview="Push", fastForwardOnly=True, commitsAhead=2, writes=0, published=False)
     if stale:
@@ -257,6 +275,8 @@ if __name__ == '__main__':
                         help='Require the painted net path, before/after Git blob identities and local overwrite warning')
     parser.add_argument('--pull', action='store_true',
                         help='Prove live origin equals the tracking ref while the checkout is two commits behind')
+    parser.add_argument('--fork', action='store_true',
+                        help='With --push, compare both sides against their shared base without transferring objects')
     parser.add_argument('--push', action='store_true',
                         help='Two local commits ahead of the verified origin with mixed local edits excluded')
     parser.add_argument('--stale', action='store_true',
@@ -264,4 +284,4 @@ if __name__ == '__main__':
     parser.add_argument('--blocked', choices=("conflict", "lock"),
                         help='Require an unrelated three-stage conflict or foreign branch lock to block the review')
     args = parser.parse_args()
-    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale, args.blocked)
+    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale, args.blocked, args.fork)

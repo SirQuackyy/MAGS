@@ -67,3 +67,26 @@ class LocalOriginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DivergentOriginTests(unittest.TestCase):
+    def test_both_committed_tips_remain_private_and_dirty_edits_are_not_reviewed_as_commits(self):
+        with TemporaryDirectory() as temp:
+            case = Path(temp) / "private"
+            ids, env, check = fixture(case, push=True, fork=True)
+            self.assertEqual(env["MAGS_ORIGIN_FORK"], "1")
+            base, first, last, _, remote = ids
+            self.assertEqual(len(set((base, first, last, remote))), 4)
+            before = check()
+            self.assertEqual(before, check())
+            self.assertNotIn("objects/" + remote[:2] + "/" + remote[2:], before[0])
+            self.assertNotIn("objects/" + last[:2] + "/" + last[2:], before[1])
+            (case / "Workspace/Beacon.txt").write_text("Changed after read")
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_ambiguous_operation_rejected_without_creating_input_directory(self):
+        with TemporaryDirectory() as temp:
+            case = Path(temp) / "private"
+            with self.assertRaises(ValueError):
+                fixture(case, pull=True, fork=True)
+            self.assertFalse(case.exists())
