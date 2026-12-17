@@ -31,7 +31,8 @@ fn can_edit(key: &str, p: &Value) -> bool {
             .is_some_and(|s| s.encode_utf16().count() <= 256),
         "vector2" => vector(value, 2),
         "vector3" => vector(value, 3),
-        "color" | "vector4" => vector(value, 4),
+        "color" => swatch(p).is_some(),
+        "vector4" => vector(value, 4),
         "enum" => choices::writable(p),
         _ => false,
     }
@@ -176,14 +177,11 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
     )
 }
 
-fn swatch(p: &Value) -> Option<u32> {
-    let v = &p["value"];
-    if p["kind"] != "color" || !vector(v, 4) {
+fn swatch(p: &Value) -> Option<color::Swatch> {
+    if p["kind"] != "color" {
         return None;
     }
-    let channel =
-        |i: usize| -> Option<u32> { Some((v[i].as_f64()?.clamp(0., 1.) * 255.).round() as u32) };
-    Some(channel(0)? << 16 | channel(1)? << 8 | channel(2)?)
+    color::display(&p["value"])
 }
 
 impl Cards<'_> {
@@ -347,17 +345,11 @@ impl Cards<'_> {
                 .tooltip(tip(hint.clone()))
                 .child(line(name.to_owned()));
             let mut field = row().min_w_0().when(!wide, |d| d.flex_1());
-            if let Some(color) = swatch(p) {
+            if let Some(sample) = swatch(p) {
                 field = field.child(
-                    div()
+                    color::chip(sample, 16.)
                         .id(("property-color", index))
-                        .flex_none()
-                        .size(px(16.))
-                        .bg(rgb(color))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .rounded_sm()
-                        .tooltip(tip("RGB preview clipped to 0–1. Values are RGBA.")),
+                        .tooltip(tip(sample.help())),
                 );
             }
             if !editable || preview.is_some() {
@@ -708,7 +700,7 @@ mod tests {
             );
             assert!(request("", &p, true).is_none());
             if kind == "color" {
-                assert_eq!(swatch(&p), Some(0x0080ff));
+                assert_eq!(swatch(&p).unwrap().packed, 0x0080ffff);
             }
         }
         for (kind, value) in [
