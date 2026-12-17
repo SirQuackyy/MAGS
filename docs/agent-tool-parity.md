@@ -156,6 +156,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Cancel or remove workflow | `end_workflow` (engine/pause.rs) | — | human-only | Stop a workflow and fence subsequent task starts. |
 | Review local checkpoint | `review_rewind` (rewind_review.rs) | — | human-only | Inspect the exact registered task checkout, affected files, parent, saved tree and dependent tasks without running an agent. |
 | Restore reviewed checkpoint | `rewind_reviewed` (rewind_review.rs) | — | human-only | Revalidate the review, retain the prior task commit and protect untracked and ignored work. An unconfirmed restore blocks replay. |
+| Restore from the active desktop | `rewind_reviewed_if` (rewind_review.rs) | — | human-only | Recheck the confirming Studio and visit after final Git preparation. An expired review cannot publish or start a task. |
 | Restore local checkpoint | `rewind` (rewind_review.rs) | — | human-only | Compatibility entry point with the same worktree, task and pending-operation checks. |
 | engine plumbing (startup, config, sessions, reports) | `running_count` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `save_point` (engine.rs) | — | human-only | destructive or commits on the user's branch |

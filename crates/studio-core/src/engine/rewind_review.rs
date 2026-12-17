@@ -98,6 +98,17 @@ impl Studio {
     /// Consume one exact review. If any step becomes uncertain, the durable
     /// pending ref prevents another restore and no automatic replay is issued.
     pub async fn rewind_reviewed(self: Arc<Self>, shown: Arc<Review>) -> Result<()> {
+        self.rewind_reviewed_if(shown, || true).await.map(|_| ())
+    }
+
+    /// Recheck a local desktop visit at the last pre-publication boundary.
+    /// The predicate must only read ownership. False means no restore began.
+    /// It cannot override the workflow, checkpoint or Git checks.
+    pub async fn rewind_reviewed_if(
+        self: Arc<Self>,
+        shown: Arc<Review>,
+        allowed: impl FnOnce() -> bool + Send,
+    ) -> Result<bool> {
         ensure!(
             shown.blocked.is_none(),
             "Resolve the blockers and inspect the checkpoint again."
@@ -118,7 +129,9 @@ impl Studio {
         );
         {
             let _guard = self.checkout_lock.lock();
-            shown.publish(&self.inspect_rewind(&cp)?)?;
+            if !shown.publish_if(&self.inspect_rewind(&cp)?, allowed)? {
+                return Ok(false);
+            }
         }
         // The old integration receipt is no longer authoritative even if
         // the separate thread operation below cannot be acknowledged.
@@ -185,7 +198,7 @@ impl Studio {
         });
         drop(reservation);
         tokio::spawn(self.clone().execute(id.clone()));
-        Ok(())
+        Ok(true)
     }
 }
 

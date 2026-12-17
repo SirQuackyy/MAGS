@@ -41,7 +41,7 @@ pub(super) fn measure(
     )
 }
 
-pub(in crate::app) struct Ticket(Arc<Source>, Arc<Review>);
+pub(in crate::app) struct Ticket(Arc<Source>, Arc<Review>, std::sync::Weak<()>);
 
 pub(in crate::app) fn idle(app: &StudioApp) -> bool {
     enabled() && app.tab == Tab::Checkpoints && matches!(&app.checkpoint_review, State::Idle)
@@ -78,7 +78,7 @@ pub(in crate::app) fn observe(
                 .contains_key("restore-cancel"),
         "Wrong task impact or owner"
     );
-    let stale = if let Some(Ticket(prior, seen)) = old {
+    let stale = if let Some(Ticket(prior, seen, visit)) = old {
         ensure!(
             seen.id == plan.id
                 && seen.step == plan.step
@@ -89,6 +89,7 @@ pub(in crate::app) fn observe(
                 && seen.snapshot != plan.snapshot
                 && prior.owner.resolve(app).is_none()
                 && prior.current(app).is_none()
+                && visit.upgrade().is_none()
                 && !same_confirmation(source, plan, prior, seen, false),
             "Stale restore ticket was accepted"
         );
@@ -98,7 +99,11 @@ pub(in crate::app) fn observe(
     };
     let file = &plan.changes[0];
     Ok(Some((
-        Ticket(source.clone(), plan.clone()),
+        Ticket(
+            source.clone(),
+            plan.clone(),
+            Arc::downgrade(&app.nav.workflow_controls),
+        ),
         json!({
             "idea":plan.idea,"id":plan.id,"step":plan.step,"task":plan.task,"reset":plan.reset,
             "branch":plan.branch,"head":plan.head,"parent":plan.parent,"snapshot":plan.snapshot,

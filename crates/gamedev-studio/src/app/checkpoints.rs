@@ -73,6 +73,19 @@ fn same_confirmation<S, P>(
     !blocked && Arc::ptr_eq(current, shown) && Arc::ptr_eq(review, painted)
 }
 
+// A queued click must expire even if switching back reuses the exact
+// original Studio. Only the active GPUI visit keeps this token alive.
+fn dispatch_allowed<T>(
+    visit: &std::sync::Weak<()>,
+    expected: &Arc<T>,
+    visible: Option<&Arc<T>>,
+    active: Option<&Arc<T>>,
+) -> bool {
+    visible.is_some_and(|owner| Arc::ptr_eq(expected, owner))
+        && active.is_some_and(|owner| Arc::ptr_eq(expected, owner))
+        && visit.upgrade().is_some()
+}
+
 fn current(backend: &Backend, owner: &Arc<Studio>) -> bool {
     backend
         .studio()
@@ -277,16 +290,22 @@ impl StudioApp {
         self.checkpoint_review = State::Restoring(source.clone());
         let backend = self.backend.clone();
         let shown = plan.clone();
+        let visit = Arc::downgrade(&self.nav.workflow_controls);
         let task = self.backend.rt.spawn(async move {
-            if !current(&backend, &owner) {
+            let allowed = || dispatch_allowed(
+                &visit,
+                &owner,
+                backend.studio().as_ref(),
+                backend.engines.active().as_ref(),
+            );
+            if !allowed() {
                 return None;
             }
-            Some(
-                owner
-                    .rewind_reviewed(shown)
-                    .await
-                    .map_err(|e| unavailable(&e.to_string())),
-            )
+            match owner.clone().rewind_reviewed_if(shown, allowed).await {
+                Ok(true) => Some(Ok(())),
+                Ok(false) => None,
+                Err(e) => Some(Err(unavailable(&e.to_string()))),
+            }
         });
         cx.notify();
         cx.spawn(async move|this,cx|{
@@ -575,6 +594,23 @@ mod tests {
             false
         ));
         assert!(!same_confirmation(&source, &review, &source, &review, true));
+    }
+
+    #[test]
+    fn checkpoint_dispatch_expires_on_switch_even_if_the_original_studio_returns() {
+        let a = Arc::new(1);
+        let b = Arc::new(1);
+        let page = Arc::new(());
+        let visit = Arc::downgrade(&page);
+        assert!(dispatch_allowed(&visit, &a, Some(&a), Some(&a)));
+        assert!(!dispatch_allowed(&visit, &a, Some(&b), Some(&a)));
+        assert!(!dispatch_allowed(&visit, &a, Some(&a), Some(&b)));
+        assert!(!dispatch_allowed(&visit, &a, Some(&a), None));
+        assert!(!dispatch_allowed(&visit, &a, None, Some(&a)));
+        drop(page);
+        let reopened = Arc::new(());
+        assert!(!dispatch_allowed(&visit, &a, Some(&a), Some(&a)));
+        assert!(dispatch_allowed(&Arc::downgrade(&reopened), &a, Some(&a), Some(&a)));
     }
 
     #[test]
