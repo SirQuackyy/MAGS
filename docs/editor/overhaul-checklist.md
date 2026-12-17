@@ -239,6 +239,9 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 - [ ] Match the Unity Inspector across installed components and custom scripts. Verify ordered component and field pages, missing scripts, enable, edit, reset, add, remove, dependency checks, prefab overrides, multi-object editing, native drawers and one Undo per action. Preserve a labeled Unity handoff when a drawer cannot run in GPUI.
 - [x] Cancel four real attached Move tokens before pointer release with V, Shift+V, Ctrl+Shift and Cmd+Shift. Recheck the original pose, revision, stream, scene and metadata.
 - [x] In separate GPUI and Unity tests, confirm one reviewed Hierarchy leaf and restore the exact saved item with one Editor Undo. Keep Project asset deletion disabled.
+- [x] Query the actual Unity camera for the lantern and board corners, deck surface and a sky miss at 1280 × 720 and 960 × 540. Require the same world coordinates, a single cancellation and no changes.
+- [x] Reject a hidden or picking-locked object and protected ancestors before Delete. Invalidate reviews when protection changes. Restore referenced objects and separate neighboring Undo groups in the disposable Unity suite.
+- [x] Read nested material properties and directly address a 4,096-item serialized array in the Unity suite. Guard entity identity, revision and the exact parent field.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
@@ -316,6 +319,8 @@ A per-project scheduler lease now protects queued and running tasks across deskt
 Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for self-contained GLB models and audio. The Inspector lists bytes, hashes, replacements and GLB rest dimensions. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one. The queue, preview and confirmation identify the submission. Refresh follows the corrected revision in its original worktree. Separate audio MCP processes submitted the same filename from two task branches. Only the corrected submission was imported.
 
 - [x] Read coordinates, RGB and alpha on each side of the wipe in a native offline review. Check all four samples against independent PNG decodes and verify the files are unchanged.
+- [x] Pin matched samples, pan, replace B with a third file and refuse stale click, copy and clear callbacks. Compare three private copy receipts to the original PNGs.
+- [x] For an unsupported pending source, verify the exact byte count and hash, inspect an included image, return to the report and refuse same-size replacements and missing files.
 - [ ] Extend A/B to linked dependencies, imported Unity properties and budget changes. Preserve direct access from each generating tool and its task.
 - [ ] Verify archived decisions and cloud revisions through the live review UI. Confirm a dependent worker starts exactly once after acceptance.
 - [ ] Run the recovery controls in a disposable attached Studio with a live workflow. Check Send back, revision, automatic policy and explicit acceptance separately.
@@ -832,7 +837,7 @@ Preserve the original file, generation settings, project, worktree, stable objec
 - [ ] **Tests, reports and performance · Partial**. Existing logs, separate command timings and trigger evidence. Add expected/actual/difference views, traces, selected events and budget regressions linked to the precise build.
 - [ ] **Builds, archives and sync · Open**. Build and sync fixtures are separate from the requested panel. Show manifest, additions, removals, hashes, LFS availability, footprint and recovery plan before write.
 - [ ] **Jobs, approvals and actions without a visual artifact · Open**. Role inventory and current controls remain available. Show requested inputs, target, affected files, dry-run diff when supported, estimate, route, permissions and terminal receipt. Display uncertainty without re-executing.
-- [ ] **Unsupported or proprietary files · Partial**. Unavailable feedback and manual file selection. Add safe metadata, verified companion render, capability reason and explicit handoff to an installed authoring tool. Never autoplay scripts or auto-import.
+- [ ] **Unsupported or proprietary files · Partial**. Native metadata and included-image checks passed. Verify operating-system handoff to an installed authoring tool. Never autoplay scripts or auto-import.
 
 ## Research applied to MAGS
 
