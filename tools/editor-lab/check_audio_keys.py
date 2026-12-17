@@ -70,7 +70,11 @@ def check(trace):
     require(pos['pause-key'] > .1, 'Audio decoder did not advance')
     require(abs(pos['hold'] - pos['resume-key']) < .06, 'Pause drifted')
     require(pos['swap-left'] > pos['resume-key'] + .1, 'Resume did not keep its position')
-    require(pos['swap-right'] == pos['return'] == 0., 'Playhead survived version switch')
+    expected = min(pos['swap-left'], 5.)
+    require(0. <= pos['swap-right'] <= 5. and abs(pos['swap-right'] - expected) < .2,
+            'Version switch lost or exceeded the comparable cue')
+    require(abs(pos['return'] - pos['swap-right']) < .001,
+            'The stopped cue drifted on return to the original version')
     for s in ('outside', 'finish'):
         require(pages[s]['tab'] == 'Home' and views[s]['kind'] == 'none' and pos[s] == 0.,
                 'Space outside Review started playback')

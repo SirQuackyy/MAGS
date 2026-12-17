@@ -729,6 +729,7 @@ impl Browser {
         }
     }
 }
+#[derive(Clone)]
 pub(in crate::app) struct OutputScope {
     root: PathBuf,
     studio: Option<std::sync::Weak<studio_core::engine::Studio>>,
@@ -756,6 +757,22 @@ impl OutputScope {
 
     fn reviewing(&self, app: &StudioApp) -> bool {
         app.tab == Tab::Review && self.current(app)
+    }
+
+    fn click<'cx, F>(
+        scope: &Option<Self>,
+        cx: &Context<'cx, StudioApp>,
+        apply: F,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static + use<'cx, F>
+    where
+        F: Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + 'static,
+    {
+        let scope = scope.clone();
+        cx.listener(move |app, _, window, cx| {
+            if scope.as_ref().is_some_and(|scope| scope.reviewing(app)) {
+                apply(app, window, cx);
+            }
+        })
     }
 }
 
@@ -1577,6 +1594,7 @@ impl StudioApp {
             self.scan_outputs(None, cx)
         }
         let decision = OutputDecision::capture(self);
+        let scope = OutputScope::capture(self);
         let b = &mut self.editor.outputs;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
@@ -1639,7 +1657,7 @@ impl StudioApp {
                                 .when(b.filter == i, |d| d.bg(rgb(BLUE)))
                                 .hover(|d| d.bg(rgb(0x384d70)))
                                 .child(*t)
-                                .on_click(cx.listener(move |s, _, _, cx| {
+                                .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
                                     let b = &mut s.editor.outputs;
                                     b.filter = i;
                                     if let Some(it) =
@@ -1715,7 +1733,7 @@ impl StudioApp {
                                         },
                                     )),
                             )
-                            .on_click(cx.listener(move |s, _, w, cx| {
+                            .on_click(OutputScope::click(&scope, cx, move |s, w, cx| {
                                 w.focus(&s.focus, cx);
                                 s.select_output(item.clone(), cx);
                                 cx.notify()
@@ -1724,7 +1742,7 @@ impl StudioApp {
             )
             .when_some(b.latest_receipt(), |d, (it, receipt)| {
                 let item = it.clone();
-                d.child(receipts::shortcut(it, receipt).on_click(cx.listener(move |s, _, w, cx| {
+                d.child(receipts::shortcut(it, receipt).on_click(OutputScope::click(&scope, cx, move |s, w, cx| {
                     w.focus(&s.focus, cx);
                     s.editor.outputs.filter = 0;
                     s.editor.outputs.show_details = true;
@@ -1745,11 +1763,11 @@ impl StudioApp {
                     .p_2()
                     .child(
                         tool("browse-outputs", "Open files…", false)
-                            .on_click(cx.listener(|s, _, _, cx| s.pick_outputs(cx))),
+                            .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.pick_outputs(cx))),
                     )
                     .child(
                         tool("rescan", "Refresh", false)
-                            .on_click(cx.listener(|s, _, _, cx| s.scan_outputs(None, cx))),
+                            .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.scan_outputs(None, cx))),
                     ),
             );
         let title = entry
@@ -1779,7 +1797,7 @@ impl StudioApp {
                     } else {
                         "Read-only · Review the complete set on the submission."
                     }))
-                    .child(back.on_click(cx.listener(move |s, _, _, cx| {
+                    .child(back.on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
                         let b=&s.editor.outputs;
                         if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
                             s.select_output(parent.clone(),cx)
@@ -1806,7 +1824,7 @@ impl StudioApp {
                                     .bg(rgb(if current { BLUE } else { 0x303640 }))
                                     .hover(|d| d.bg(rgb(0x405887)))
                                     .child(div().truncate().child(next.name()))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                    .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
                                         let b=&s.editor.outputs;
                                         if !current && visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
                                             s.select_output(next.clone(), cx)
@@ -1994,7 +2012,7 @@ impl StudioApp {
                                     comparison::impact::size(u128::from(file.bytes)),
                                     file.sha256.chars().take(12).collect::<String>()
                                 )))
-                                .on_click(cx.listener(move |s, _, _, cx| {
+                                .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
                                     let b = &s.editor.outputs;
                                     if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
                                         s.select_output(attachment.clone(), cx)
@@ -2344,7 +2362,7 @@ impl StudioApp {
             heading = heading.child(repeat::measure(
                 "source-output",
                 tool("source-output", format!("‹  {}", owner.name()), true)
-                    .on_click(cx.listener(move |s, _, _, cx| s.select_output(owner.clone(), cx))),
+                    .on_click(OutputScope::click(&scope, cx, move |s, _, cx| s.select_output(owner.clone(), cx))),
                 cx,
             ));
         } else if let Some(i) = selected {
@@ -2353,8 +2371,8 @@ impl StudioApp {
                 if next {
                     heading = heading.child(label(format!("{} / {count}", i + 1)))
                 }
-                let button = tool(id, txt, false).on_click(cx.listener(
-                    move |s, _, _, cx| {
+                let button = tool(id, txt, false).on_click(OutputScope::click(&scope, cx,
+                    move |s, _, cx| {
                         s.select_output(it.clone(), cx);
                         cx.notify()
                     },
