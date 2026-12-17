@@ -10,7 +10,8 @@ use std::rc::Rc;
 use studio_core::cutscene::ShotTrigger;
 
 const LIMIT: usize = 2 * 1024 * 1024;
-const STALE: &str = "The script or project changed. Cancel and reopen this trigger. Your script was kept.";
+const STALE: &str =
+    "The script or project changed. Cancel and reopen this trigger. Your script was kept.";
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -56,7 +57,10 @@ fn prepare(
     edit: Edit,
     [target, trigger, seconds]: [&str; 3],
 ) -> Result<Review> {
-    ensure!(text.len() <= LIMIT, "This script exceeds the 2 MiB editor limit.");
+    ensure!(
+        text.len() <= LIMIT,
+        "This script exceeds the 2 MiB editor limit."
+    );
     let mut script = cutscene::parse(text)?;
     let shot = script
         .shots
@@ -159,6 +163,7 @@ fn prepare(
     })
 }
 
+#[derive(Clone)]
 struct Source {
     revision: Arc<Revision>,
     field: Entity<TextInput>,
@@ -170,11 +175,9 @@ struct Source {
 impl Source {
     fn current(&self, app: &StudioApp, cx: &App) -> bool {
         app.cutscene_action(&self.revision).is_some()
-            && app
-                .cutscene_ui
-                .editor
-                .as_ref()
-                .is_some_and(|ed| ed.base == self.revision && ed.field.entity_id() == self.field.entity_id())
+            && app.cutscene_ui.editor.as_ref().is_some_and(|ed| {
+                ed.base == self.revision && ed.field.entity_id() == self.field.entity_id()
+            })
             && self.field.read(cx).text == self.text.as_ref()
             && !self.field.read(cx).composition_pending()
             && self.revision.matches_disk()
@@ -200,6 +203,43 @@ enum Step {
 }
 
 impl Draft {
+    // A form belongs to the same editor entity and exact script revision.
+    // Renew the callback key and source when the document returns. Old
+    // callbacks must remain invalid even when the bytes are identical.
+    pub(super) fn restore(&mut self, base: &Arc<Revision>, editor: &Editor) {
+        self.key = Rc::new(());
+        if self.source.revision == *base
+            && editor.base == *base
+            && self.source.field.entity_id() == editor.field.entity_id()
+        {
+            self.source = Rc::new(Source {
+                revision: base.clone(),
+                ..(*self.source).clone()
+            });
+        }
+    }
+
+    pub(super) fn detached(&self, ui: &CutsceneUi, cx: &mut Context<StudioApp>) -> Option<Div> {
+        if ui.current(&self.source.revision) {
+            return None;
+        }
+        // The replacement may contain no shots at all. Keep a visible way
+        // to recover the pending values and cancel even then.
+        let [target, trigger, time] = self.fields.each_ref().map(|v| v.read(cx).text.clone());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(note(
+                    "The saved script changed. This Animator draft cannot be applied.",
+                    WARN,
+                ))
+                .child(note(format!("{target}  →  {trigger}  ·  {time} s"), TEXT))
+                .child(div().flex().child(self.control(Step::Cancel, cx))),
+        )
+    }
+
     fn prepare(&self, cx: &App) -> Result<Review> {
         ensure!(
             !self.fields.iter().any(|f| f.read(cx).composition_pending()),
@@ -225,6 +265,16 @@ impl Draft {
 }
 
 impl StudioApp {
+    pub(in crate::app::cutscenes) fn pending_animator(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cutscene_ui.animator_link.is_none() {
+            return false;
+        }
+        self.cutscene_ui.message =
+            Some("Apply or cancel the Animator trigger before continuing.".into());
+        cx.notify();
+        true
+    }
+
     fn start_trigger(
         &mut self,
         src: &Rc<Source>,
@@ -233,14 +283,12 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cutscene_ui.animator_link.as_ref().is_some_and(|d| {
-            Arc::ptr_eq(&d.source.revision, &src.revision)
-                && d.source.field.entity_id() == src.field.entity_id()
-        }) {
+        if self.cutscene_ui.animator_link.is_some() {
             return;
         }
         if !src.current(self, cx) {
-            self.cutscene_ui.message = Some("Refresh the script and finish any pending edits first.".into());
+            self.cutscene_ui.message =
+                Some("Refresh the script and finish any pending edits first.".into());
             cx.notify();
             return;
         }
@@ -294,7 +342,10 @@ impl StudioApp {
                         return;
                     }
                     match event {
-                        InputEvent::Cancel => app.cutscene_ui.animator_link = None,
+                        InputEvent::Cancel => {
+                            app.cutscene_ui.animator_link = None;
+                            app.cutscene_ui.message = None;
+                        }
                         InputEvent::Submit(_) => {
                             let current = draft.source.current(app, cx);
                             let Some(draft) = app.cutscene_ui.animator_link.as_mut() else {
@@ -334,6 +385,7 @@ impl StudioApp {
         };
         cx.notify();
         if matches!(step, Step::Cancel) {
+            self.cutscene_ui.message = None;
             return;
         }
         draft.key = Rc::new(());
@@ -393,7 +445,13 @@ impl Draft {
 
     fn form(&self, cx: &mut Context<StudioApp>) -> Div {
         let shot = &self.source.script.shots[self.index];
-        let mut body = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(PANEL));
         let mut actions = div().flex().flex_wrap().gap_1();
         if let Some(review) = &self.review {
             let title = match self.edit {
@@ -471,7 +529,10 @@ impl Cards {
         name: &str,
         cx: &App,
     ) -> Self {
-        let disabled = |error| Self { source: None, error };
+        let disabled = |error| Self {
+            source: None,
+            error,
+        };
         let Some(ed) = ui.editor.as_ref().filter(|e| e.base == *revision) else {
             return disabled("Reload the saved script to edit Animator triggers.");
         };
@@ -504,7 +565,13 @@ impl Cards {
         }
     }
 
-    pub(super) fn card(&self, i: usize, id: &str, ui: &CutsceneUi, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn card(
+        &self,
+        i: usize,
+        id: &str,
+        ui: &CutsceneUi,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
         let draft = ui.animator_link.as_ref().filter(|d| {
             ui.current(&d.source.revision)
                 && ui
@@ -534,7 +601,7 @@ impl Cards {
                 WARN,
             ));
         };
-        let editable = draft.is_none() && ui.busy.is_none();
+        let editable = ui.animator_link.is_none() && ui.busy.is_none();
         let action = |edit: Edit, cx: &mut Context<StudioApp>| {
             let (kind, label, color) = match edit {
                 Edit::Add => ("cs-trigger-add", "+ Animator trigger", ACCENT),
@@ -559,7 +626,9 @@ impl Cards {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .when(shot.triggers.len() > 3, |d| d.max_h(px(152.)).overflow_y_scroll());
+                .when(shot.triggers.len() > 3, |d| {
+                    d.max_h(px(152.)).overflow_y_scroll()
+                });
             for (slot, link) in shot.triggers.iter().enumerate() {
                 rows = rows.child(
                     div()

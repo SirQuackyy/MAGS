@@ -92,6 +92,7 @@ impl Editor {
 #[derive(Default)]
 pub(super) struct Retained {
     editors: BTreeMap<(PathBuf, String), Editor>,
+    animator: BTreeMap<(PathBuf, String), animator::Draft>,
     trims: BTreeMap<PathBuf, (String, transport::Transport)>,
     jobs: BTreeMap<PathBuf, (&'static str, Arc<()>)>,
 }
@@ -134,10 +135,14 @@ impl CutsceneUi {
     }
 
     fn park_editor(&mut self, cx: &gpui::App) {
-        if let Some(ed) = self.editor.take().filter(|ed| ed.dirty(cx)) {
-            self.retained
-                .editors
-                .insert((ed.base.root.clone(), ed.base.rel.clone()), ed);
+        if let Some(ed) = self.editor.take() {
+            let key = (ed.base.root.clone(), ed.base.rel.clone());
+            if let Some(draft) = self.animator_link.take() {
+                self.retained.animator.insert(key.clone(), draft);
+                self.retained.editors.insert(key, ed);
+            } else if ed.dirty(cx) {
+                self.retained.editors.insert(key, ed);
+            }
         }
     }
 
@@ -198,8 +203,15 @@ impl CutsceneUi {
                     t.text = base.bytes.to_string();
                     t
                 });
-                Editor { field, base }
+                Editor {
+                    field,
+                    base: base.clone(),
+                }
             }));
+            if let Some(mut draft) = self.retained.animator.remove(&key) {
+                draft.restore(&base, self.editor.as_ref()?);
+                self.animator_link = Some(draft);
+            }
         }
         Some(self.editor.as_ref()?.field.clone())
     }

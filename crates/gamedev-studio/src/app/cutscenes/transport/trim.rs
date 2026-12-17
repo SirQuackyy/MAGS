@@ -396,8 +396,16 @@ impl StudioApp {
         self.cue_action(Act::Command(cmd), cx);
     }
 
+    #[cfg(debug_assertions)]
+    pub(in crate::app::cutscenes) fn try_animator_camera(&mut self, cx: &mut Context<Self>) {
+        self.cue_action(Act::Camera, cx);
+    }
+
     fn cue_action(&mut self, action: Act, cx: &mut Context<Self>) {
         if self.tab != crate::app::Tab::Cutscenes || self.palette_open {
+            return;
+        }
+        if self.pending_animator(cx) {
             return;
         }
         let root = self.output_root();

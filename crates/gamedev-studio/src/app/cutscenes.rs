@@ -134,6 +134,7 @@ impl StudioApp {
     }
 
     fn save_cutscene(&mut self, revision: &Arc<Revision>, field: &Entity<TextInput>, cx: &mut Context<Self>) {
+        if self.pending_animator(cx) { return; }
         #[cfg(debug_assertions)]
         if animator::check::reject_dispatch("save") { return; }
         let Some(s) = self.cutscene_action(revision) else { return };
@@ -202,6 +203,7 @@ impl StudioApp {
     }
 
     fn cutscene_job(&mut self, action: document::Action, revision: &Arc<Revision>, name: &str, cx: &mut Context<Self>) {
+        if self.pending_animator(cx) { return; }
         #[cfg(debug_assertions)]
         if animator::check::reject_dispatch("job") { return; }
         use document::Action;
@@ -295,6 +297,9 @@ impl StudioApp {
         }
 
         let mut detail = div().flex().flex_col().gap_1();
+        if let Some(detached) = ui.animator_link.as_ref().and_then(|draft| draft.detached(ui, cx)) {
+            detail = detail.child(detached);
+        }
         if let (Some(e), Some(root), Some(revision)) = (entry.clone(), root.clone(), ui.revision.clone()) {
             for p in &e.problems {
                 detail = detail.child(div().text_xs().text_color(rgb(ERR)).child(format!("• {p}")));
@@ -424,6 +429,7 @@ impl StudioApp {
                     let original = field.entity_id();
                     detail = detail.child(div().text_xs().text_color(rgb(WARN)).child("The file changed on disk. Your draft is still here. Copy any edits you want to keep before reloading."))
                         .child(button("cs-discard-stale", "Discard draft and reload saved text", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                            if this.pending_animator(cx) { return; }
                             if this.cutscene_action(&old).is_some() && old.matches_disk()
                                 && this.cutscene_ui.editor.as_ref().is_some_and(|ed| ed.field.entity_id() == original && ed.base != old) {
                                 this.cutscene_ui.editor = None;
