@@ -416,7 +416,8 @@ impl AssetPreview {
             )
         };
         Some(serde_json::json!({
-            "mode":mode,"map":map,
+            "mode":mode,"map":map,"level":m.level,
+            "visibleFaces":m.level.and_then(|i|m.levels.as_ref()?.triangles.get(i).copied()).unwrap_or_else(||m.scene.triangle_count()),
             "flagged":panel.view.flagged,"orbit":[m.params.yaw_deg,m.params.pitch_deg,m.params.zoom],
             "hits":&*panel.hits.borrow(),"mapped":current.map(|l|l.stats.mapped),"faces":current.map(|l|l.stats.faces),
             "tiled":current.map(|l|l.stats.tiled),"collapsed":current.map(|l|l.stats.collapsed),

@@ -17,9 +17,12 @@ use studio_mesh::render::{Previewer, RenderParams};
 use studio_mesh::scene::Scene;
 
 mod uv_review;
+mod levels;
 pub(crate) use uv_review::ModelViewChanged;
 
 pub struct MeshState {
+    levels: Option<studio_mesh::render::NamedLevels>,
+    level: Option<usize>,
     uv: uv_review::Panel,
     scene: Arc<Scene>,
     previewer: Previewer,
@@ -37,6 +40,7 @@ pub struct MeshState {
 /// The Project dock and Review can share a decoded, immutable model. GPU
 /// resources and playback clocks remain private to each viewport.
 pub(crate) struct ModelView {
+    level: Option<usize>,
     uv: Option<Arc<studio_mesh::topology::UvSource>>,
     scene: Arc<Scene>,
     rest_size_m: Option<[f32; 3]>,
@@ -111,6 +115,8 @@ impl AssetPreview {
             params.clip = Some(0);
         }
         Content::Mesh(Box::new(MeshState {
+            levels: studio_mesh::render::NamedLevels::detect(&scene),
+            level: None,
             uv: uv_review::Panel::new(uv),
             scene,
             previewer: Previewer::new(true),
@@ -129,6 +135,7 @@ impl AssetPreview {
     pub(crate) fn model_view(&self) -> Option<ModelView> {
         let Content::Mesh(m) = &self.content else { return None };
         Some(ModelView {
+            level: m.level,
             uv: m.uv.source.clone(),
             scene: m.scene.clone(),
             rest_size_m: m.rest_size_m,
@@ -149,6 +156,7 @@ impl AssetPreview {
         if !Arc::ptr_eq(&m.scene, &view.scene) {
             return;
         }
+        m.level = view.level;
         m.params.yaw_deg = view.params.yaw_deg;
         m.params.pitch_deg = view.params.pitch_deg;
         m.params.zoom = view.params.zoom;
@@ -607,7 +615,7 @@ impl Render for AssetPreview {
                 }
                 if m.dirty {
                     let t0 = Instant::now();
-                    match m.previewer.render(&m.scene, &m.params) {
+                    match m.previewer.render_level(&m.scene, &m.params, m.level) {
                         Ok(img) => {
                             if let Some(old) = m.image.replace(to_render_image(img)) {
                                 m.stale.push(old);
@@ -677,7 +685,7 @@ impl Render for AssetPreview {
                         }));
                     #[cfg(debug_assertions)]
                     let viewport = viewport.children(m.uv.measure("canvas"));
-                    body = body.child(viewport);
+                    body = body.child(viewport).children(m.detail_bar(generation, compact, cx));
                     if !compact {
                         body = body.child(Self::mesh_controls(m, cx));
                     }

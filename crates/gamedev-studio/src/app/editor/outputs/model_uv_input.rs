@@ -10,12 +10,17 @@ const HASH: &str = "6946f3d61f5f7380afb82656309f1b211e26ece2e36a3705de0db0a69959
 
 const MAP_HASH: &str = "37ea6ee6f2ff798cc181a7510519facd2e41f384b840421581ab87faa34406cf";
 
+const LEVEL_HASH: &str = "fd9f00b8cdee1bb7d0d20d360f95d92a68b80512b8bb23cc425e082b9324bcac";
+fn levels() -> bool {
+    std::env::var("MAGS_CHECK_MODEL_LEVELS").as_deref() == Ok("1")
+}
+
 fn maps() -> bool {
     std::env::var("MAGS_CHECK_MODEL_MAPS").as_deref() == Ok("1")
 }
 
 fn pin() -> &'static str {
-    if maps() { MAP_HASH } else { HASH }
+    if levels() { LEVEL_HASH } else if maps() { MAP_HASH } else { HASH }
 }
 
 fn isolated(s: &StudioApp) -> bool {
@@ -24,6 +29,7 @@ fn isolated(s: &StudioApp) -> bool {
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("outputs")
         && std::env::var_os("MAGS_REVIEW_FIXTURE").is_none()
         && (std::env::var_os("MAGS_CHECK_MODEL_MAPS").is_none() || maps())
+        && (std::env::var_os("MAGS_CHECK_MODEL_LEVELS").is_none() || (levels() && !maps()))
         && s.editor.lab.as_ref().is_some_and(|root| {
             root.canonicalize().as_ref().ok() == Some(root)
                 && !root.join(".git").exists()
@@ -33,6 +39,8 @@ fn isolated(s: &StudioApp) -> bool {
                         .symlink_metadata()
                         .is_ok_and(|m| m.is_file() && m.len() == 0)
                 })
+                && (!levels() || root.join(".mags-model-levels").symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 0))
                 && (!maps()
                     || root
                         .join(".mags-model-maps")
@@ -40,7 +48,7 @@ fn isolated(s: &StudioApp) -> bool {
                         .is_ok_and(|m| m.is_file() && m.len() == 0))
                 && project_path(root, Path::new(MODEL)).is_ok_and(|path| {
                     path.metadata()
-                        .is_ok_and(|m| m.len() == if maps() { 78224 } else { 26320 })
+                        .is_ok_and(|m| m.len() == if levels() { 27004 } else if maps() { 78224 } else { 26320 })
                         && studio_core::review::sha256_file(&path).is_ok_and(|h| h == pin())
                 })
         })
@@ -111,7 +119,15 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
     let root = this
         .read_with(cx, |s, _| s.editor.lab.clone())?
         .context("Missing UV lab")?;
-    let plan: &[(&str, &str, &str, &str)] = if maps() {
+    let plan: &[(&str, &str, &str, &str)] = if levels() {
+        &[
+            ("orbit", "model", "canvas", ""),
+            ("first", "model", "lod-next", ""),
+            ("second", "model", "lod-next", "fine"),
+            ("all", "model", "lod-next", "coarse"),
+            ("finish", "model", "", "all"),
+        ]
+    } else if maps() {
         &[
             ("orbit", "model", "canvas", ""),
             ("maps", "model", "material-maps", ""),
@@ -148,7 +164,12 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
             let Some(sample) = this.read_with(cx, |s, cx| observe(s, cx, &mut owner))? else {
                 continue;
             };
-            if sample["mode"] == mode
+            let expected = match step {
+                "second" => json!(0),
+                "all" => json!(1),
+                _ => Value::Null,
+            };
+            if (!levels() || sample["level"] == expected) && sample["mode"] == mode
                 && sample["flagged"] == (step == "unflag")
                 && (target.is_empty() || sample["hits"][target].is_array())
             {

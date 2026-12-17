@@ -284,3 +284,79 @@ fn real_gpu_matches_cpu_when_orbiting_and_replacing_maps() {
         }
     }
 }
+
+fn levels() -> Scene {
+    let mut s = plane(true, true);
+    // Keep the texture on the first mesh and introduce an untextured proxy.
+    s.nodes[0].name = "Gate_LOD0".into();
+    let mut node = s.nodes[0].clone();
+    node.name = "Gate_lod1".into();
+    s.nodes.push(node);
+    s.order.push(1);
+    let mut proxy = s.meshes[0].clone();
+    proxy.node = 1;
+    proxy.indices.truncate(3);
+    proxy.triangle_material.truncate(1);
+    s.meshes.push(proxy);
+    s
+}
+
+#[test]
+fn named_levels_require_complete_sibling_sets_and_keep_shared_parts() {
+    use studio_mesh::render::NamedLevels;
+    let mut s = levels();
+    assert_eq!(NamedLevels::detect(&s).unwrap().triangles, [2, 1]);
+    s.nodes[1].name = "Gate_LOD2".into();
+    assert!(NamedLevels::detect(&s).is_none());
+    s.nodes[1].name = "Gate_LOD0".into();
+    assert!(NamedLevels::detect(&s).is_none());
+    s.nodes[1].name = "Gate_LOD1".into();
+    s.nodes[1].parent = Some(0);
+    assert!(NamedLevels::detect(&s).is_none());
+    s.nodes[1].parent = None;
+    s.meshes[1].name = "Gate_LOD0".into();
+    assert!(NamedLevels::detect(&s).is_none());
+    s.meshes[1].name = "Gate_LOD1".into();
+    let mut node = s.nodes[0].clone();
+    node.name = "Always".into();
+    s.nodes.push(node);
+    s.order.push(2);
+    let mut common = s.meshes[0].clone();
+    common.node = 2;
+    s.meshes.push(common);
+    let detected = NamedLevels::detect(&s).unwrap();
+    assert_eq!((detected.groups, detected.common), (1, 2));
+    assert_eq!(detected.triangles, [4, 3]);
+}
+
+fn check_levels(mut renderer: Previewer) {
+    let mut s = levels();
+    let p = view();
+    let all = renderer.render(&s, &p).unwrap();
+    let full = renderer.render_level(&s, &p, Some(0)).unwrap();
+    let proxy = renderer.render_level(&s, &p, Some(1)).unwrap();
+    assert_eq!(full, renderer.render(&plane(true, true), &p).unwrap());
+    assert_ne!(full, proxy);
+    assert!(proxy.pixels().any(|x| x.0 != p.background));
+    assert_eq!(all, renderer.render(&s, &p).unwrap());
+    assert!(renderer.render_level(&s, &p, Some(2)).is_err());
+    let wire = RenderParams { wireframe: true, ..p.clone() };
+    assert_ne!(renderer.render_level(&s, &wire, Some(0)).unwrap(), renderer.render_level(&s, &wire, Some(1)).unwrap());
+    // A later map must keep its original stream offsets if the preceding mesh is hidden.
+    s.nodes[0].name = "Gate_LOD1".into();
+    s.nodes[1].name = "Gate_LOD0".into();
+    assert_eq!(full, renderer.render_level(&s, &p, Some(1)).unwrap());
+}
+
+#[test]
+fn named_level_filter_preserves_textures_wire_and_orbit() {
+    check_levels(Previewer::cpu());
+}
+
+#[test]
+#[ignore = "requires a real GPU adapter"]
+fn named_levels_on_the_real_adapter() {
+    let gpu = Previewer::new(true);
+    assert!(gpu.is_gpu());
+    check_levels(gpu);
+}

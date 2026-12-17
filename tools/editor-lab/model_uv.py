@@ -130,7 +130,14 @@ def run(args):
     blob = model_bytes(source)
     diagnostics = counts(blob)
     maps = getattr(args, "maps", False)
-    if maps:
+    levels = getattr(args, "levels", False)
+    need(not (levels and maps), "Use one comparison scenario")
+    if levels:
+        import model_levels
+        preview = model_levels.derivative(blob)
+        pin, frames_requested = model_levels.HASH, model_levels.FRAMES
+        need(len(preview) == model_levels.SIZE and hashlib.sha256(preview).hexdigest() == pin, "Wrong LOD fixture")
+    elif maps:
         import model_maps
         preview = model_maps.derivative(blob)
         pin = model_maps.HASH
@@ -153,6 +160,9 @@ def run(args):
                XDG_CONFIG_HOME=str(home / "preferences"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_CHECK_INPUT="outputs", MAGS_CHECK_DRAW="1",
                MAGS_CHECK_MODEL_UV="1", MAGS_DISABLE_STREAM="1")
+    if levels:
+        (lab / ".mags-model-levels").touch(exist_ok=False)
+        env["MAGS_CHECK_MODEL_LEVELS"] = "1"
     if maps:
         (lab / ".mags-model-maps").touch(exist_ok=False)
         env["MAGS_CHECK_MODEL_MAPS"] = "1"
@@ -184,16 +194,23 @@ def run(args):
     need(app.returncode == 0 and list(frames) == frames_requested
          and len({f["sha256"] for f in frames.values()}) == len(frames_requested)
          and len({(f["width"], f["height"]) for f in frames.values()}) == 1, "Missing or repeated window capture")
-    rows = model_maps.verify(log.read_text(), vector) if maps else verify(log.read_text())
+    if levels:
+        rows = model_levels.verify(log.read_text(), vector)
+    else:
+        rows = model_maps.verify(log.read_text(), vector) if maps else verify(log.read_text())
     need(model_bytes(source) == blob and copy.resolve(strict=True) == copy and copy.is_file()
          and copy.stat().st_size == len(preview) and copy.read_bytes() == preview
          and list((lab / "Assets").iterdir()) == [copy]
          and not (lab / "ProjectSettings").exists(), "Model or fixture changed")
     with (out / "verified.json").open("x") as proof:
         scope = "native GPUI, offline GLB with synthetic material maps" if maps else "native GPUI, offline GLB copy"
+        if levels:
+            scope = "native GPUI, disconnected GLB with synthetic named detail levels"
         json.dump(dict(scope=scope, sha256=pin, sourceSha256=HASH, observations=rows,
                        frames=frames, collapsedAndTiled=diagnostics), proof, indent=2)
-    if maps:
+    if levels:
+        print("PASS GPUI detail levels · all, fine, coarse, all · orbit held")
+    elif maps:
         print("PASS GPUI material maps · 10 observations · 6 captures · 4 exact channel buffers · orbit restored")
     else:
         print("PASS GPUI UV preview · 7 observations · 4 window captures · original orbit restored")
@@ -202,6 +219,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--levels", action="store_true", help="Exercise the two named levels at one camera pose")
     parser.add_argument("--maps", action="store_true", help="Exercise a pinned derivative with two materials")
     for option in ("model", "binary", "capture"):
         parser.add_argument("--" + option, type=Path, required=True)

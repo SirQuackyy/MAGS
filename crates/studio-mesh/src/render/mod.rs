@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::anim;
 use crate::font;
 use crate::scene::Scene;
+mod levels;
+pub use levels::NamedLevels;
 
 /// Viewport parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,12 +149,25 @@ impl Previewer {
 
     /// Render one frame.
     pub fn render(&mut self, scene: &Scene, p: &RenderParams) -> anyhow::Result<RgbaImage> {
+        self.render_level(scene, p, None)
+    }
+
+    /// Preserve the all-geometry rest bound so a detail switch never reframes
+    /// the orbit or changes the apparent size of a simplified mesh.
+    pub fn render_level(&mut self, scene: &Scene, p: &RenderParams, level: Option<usize>) -> anyhow::Result<RgbaImage> {
+        let levels = if let Some(i) = level {
+            let set = NamedLevels::detect(scene).ok_or_else(|| anyhow::anyhow!("Missing named detail levels"))?;
+            anyhow::ensure!(i < set.triangles.len(), "Detail level unavailable");
+            Some((set, i))
+        } else {
+            None
+        };
         anyhow::ensure!(p.width > 0 && p.height > 0, "render size must be non-zero");
         let bounds = match p.frame_bounds {
             Some((a, b)) => (Vec3::from(a), Vec3::from(b)),
             None => self.rest_bounds(scene),
         };
-        let (geom, overlay) = build_frame(scene, p, bounds);
+        let (geom, overlay) = build_frame(scene, p, bounds, levels.as_ref());
         let maps = if p.hide_maps { &[][..] } else { &scene.maps[..] };
         let mut img = match self.gpu.as_mut() {
             Some(g) => match g.render(&geom, p, scene) {
@@ -243,7 +258,7 @@ pub(crate) fn project_screen(cam: &Camera, p: Vec3, w: u32, h: u32) -> Option<[f
 }
 
 /// CPU skinning + shading → clip-space geometry and overlay.
-pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3)) -> (FrameGeometry, Overlay) {
+fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3), levels: Option<&(NamedLevels, usize)>) -> (FrameGeometry, Overlay) {
     let cam = camera(p, bounds);
     let pose = anim::sample_pose(scene, p.clip, p.time_s, p.root_motion);
     let mut geom = FrameGeometry::default();
@@ -253,6 +268,15 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
     let mut maps = scene.maps.iter().take(if p.hide_maps { 0 } else { scene.maps.len() }).peekable();
     let wire_color = rgba([150, 200, 255, 255]);
     for (mi, mesh) in scene.meshes.iter().enumerate() {
+        if levels.is_some_and(|(set, level)| !set.visible(mi, *level)) {
+            if !p.wireframe {
+                // Both backends address texture slices with offsets in the
+                // original stream. Preserve slots, clipped before rasterization.
+                let offscreen = ClipVertex { pos: [2., 2., 0., 1.], color: [0.; 4], uv: [0.; 2] };
+                geom.triangles.resize(geom.triangles.len() + mesh.triangle_count() * 3, offscreen);
+            }
+            continue;
+        }
         let world = anim::skin_positions(scene, &pose, mi);
         let tri_count = mesh.indices.len() / 3;
         if p.wireframe {
