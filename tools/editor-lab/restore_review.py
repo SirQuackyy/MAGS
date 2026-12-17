@@ -93,6 +93,7 @@ def inventory(root, project, env):
     evidence = dict(idea=IDEA, id=1, step=1, task="light", reset=["light", "qa"], branch=BRANCH,
                     head=head, parent=parent, snapshot=snapshot, before=rev(work, "HEAD:Beacon.txt"),
                     after=rev(work, SAVED + ":Beacon.txt"), bytes=len(after), revertsThread=False,
+                    priorBytes=len(before), impact=f"{len(before)} → {len(after)} B · First change at line 1",
                     staleOwnerRefused=project == "Beta", cancelVisible=True)
     return evidence, capture(root / ".git"), capture(work), state
 

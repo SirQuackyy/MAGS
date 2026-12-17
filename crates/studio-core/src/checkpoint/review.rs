@@ -20,6 +20,8 @@ use std::{
 };
 
 mod apply;
+mod impact;
+pub use impact::Difference;
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +65,8 @@ pub struct Change {
     pub before: Option<String>,
     pub after: Option<String>,
     pub bytes: usize,
+    pub before_bytes: usize,
+    pub difference: Difference,
     pub mode_changed: bool,
 }
 
@@ -141,7 +145,7 @@ fn matches_file(root: &Path, path: &str, expected: Option<&str>) -> bool {
         Oid::hash_object_ext(ObjectType::Blob, &data, id.object_format()).ok() == Some(id)
     })
 }
-fn blob(repo: &Repository, id: Oid, used: &mut u64) -> Result<usize> {
+fn blob<'r>(repo: &'r Repository, id: Oid, used: &mut u64) -> Result<git2::Blob<'r>> {
     let (size, kind) = repo.odb()?.read_header(id)?;
     ensure!(
         kind == ObjectType::Blob && size as u64 <= MAX_FILE && *used + size as u64 <= MAX_TOTAL,
@@ -158,7 +162,7 @@ fn blob(repo: &Repository, id: Oid, used: &mut u64) -> Result<usize> {
         crate::gitops::inspection::lfs_pointer(blob.content()).is_none(),
         "Inspect LFS-backed changes in the task checkout before restoring."
     );
-    Ok(size)
+    Ok(blob)
 }
 fn identity(repo: &Repository, path: &Path) -> Result<[Handle; 4]> {
     Ok([
@@ -406,20 +410,22 @@ pub(crate) fn inspect(
                 "A changed, ignored or untracked file would be overwritten. Preserve it first.",
             );
         }
-        if let Some(id) = from {
-            blob(&repo, id, &mut used)?;
-        }
-        let bytes = if let Some(id) = to {
-            blob(&repo, id, &mut used)?
-        } else {
-            0
-        };
+        let previous = from.map(|id| blob(&repo, id, &mut used)).transpose()?;
+        let saved = to.map(|id| blob(&repo, id, &mut used)).transpose()?;
+        let before_bytes = previous.as_ref().map_or(0, |b| b.content().len());
+        let bytes = saved.as_ref().map_or(0, |b| b.content().len());
+        let difference = impact::difference(
+            previous.as_ref().map(|b| b.content()),
+            saved.as_ref().map(|b| b.content()),
+        );
         changes.push(Change {
             action,
             path: key.to_owned(),
             before,
             after,
             bytes,
+            before_bytes,
+            difference,
             mode_changed: old.mode() != new.mode() && from.is_some() && to.is_some(),
         });
     }

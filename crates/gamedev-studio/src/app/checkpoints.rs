@@ -10,6 +10,8 @@ use studio_core::{
 #[cfg(debug_assertions)]
 pub(super) mod replay;
 
+mod files;
+use files::Files;
 const PAGE: usize = 6;
 
 #[derive(Default)]
@@ -17,7 +19,7 @@ pub(super) enum State {
     #[default]
     Idle,
     Reading(Arc<Source>),
-    Ready(Arc<Source>, Arc<Review>, usize),
+    Ready(Arc<Source>, Arc<Review>, Files),
     Restoring(Arc<Source>),
     Notice(Arc<Source>, String, u32),
 }
@@ -58,7 +60,7 @@ impl State {
 enum Action {
     Inspect,
     Cancel,
-    Page(usize),
+    Browse(Arc<Review>, Files, Files),
     Confirm(Arc<Review>),
     Copy(String),
 }
@@ -199,10 +201,10 @@ impl StudioApp {
                 {
                     s.restore_checkpoint(shown.clone(), studio, plan.clone(), cx);
                 }
-                Action::Page(next) if state.owns(&shown) => {
-                    if let State::Ready(_, plan, page) = &mut s.checkpoint_review {
-                        if next.saturating_mul(PAGE) < plan.changes.len() {
-                            *page = *next;
+                Action::Browse(painted, previous, next) if state.owns(&shown) => {
+                    if let State::Ready(_, plan, files) = &mut s.checkpoint_review {
+                        if Arc::ptr_eq(plan, painted) && files.accepts(*previous, *next, plan.changes.len()) {
+                            *files = *next;
                             cx.notify();
                         }
                     }
@@ -259,7 +261,7 @@ impl StudioApp {
                 }
                 s.checkpoint_review = match result {
                     _ if source.current(s).is_none() => State::Idle,
-                    Ok(Ok(plan)) => State::Ready(source, Arc::new(plan), 0),
+                    Ok(Ok(plan)) => State::Ready(source, Arc::new(plan), Files::default()),
                     Ok(Err(e)) => State::Notice(source, e, WARN),
                     Err(_) => State::Notice(
                         source,
@@ -332,7 +334,7 @@ impl StudioApp {
         &self,
         source: &Arc<Source>,
         plan: &Arc<Review>,
-        page: usize,
+        files: Files,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut card=self.nav.sections.panel("Review restore")
@@ -358,19 +360,25 @@ impl StudioApp {
                 );
             }
         }
+        let page = files.page;
         let from = page * PAGE;
-        for (i, f) in plan.changes.iter().enumerate().skip(from).take(PAGE) {
+        let before: usize = plan.changes.iter().map(|f| f.before_bytes).sum();
+        let after: usize = plan.changes.iter().map(|f| f.bytes).sum();
+        if !plan.changes.is_empty() {
+            let mut totals = div().flex().flex_wrap().gap_2().items_center().text_xs()
+                .child(format!("Changed files · HEAD {before} B → Saved {after} B"));
+            if plan.changes.len() > 1 {
+                totals = totals.child(self.restore_button("restore-file-order",
+                    if files.loss_first { "Show file order" } else { "Show losses first" }, MUTED, source,
+                    Action::Browse(plan.clone(), files, Files { page: 0, loss_first: !files.loss_first }), cx));
+            }
+            card = card.child(totals);
+        }
+        for (i, f) in files.ordered(&plan.changes).into_iter().skip(from).take(PAGE) {
+            let impact = files::detail(f);
             let detail = format!(
-                "{}\nCurrent   {}\nSaved   {}\n{} bytes{}",
-                f.path,
-                f.before.as_deref().unwrap_or("absent"),
-                f.after.as_deref().unwrap_or("absent"),
-                f.bytes,
-                if f.mode_changed {
-                    "   ·   mode changes"
-                } else {
-                    ""
-                }
+                "{}\nHEAD   {}\nSaved   {}\n{impact}",
+                f.path, f.before.as_deref().unwrap_or("absent"), f.after.as_deref().unwrap_or("absent"),
             );
             card = card.child(
                 div()
@@ -385,12 +393,9 @@ impl StudioApp {
                             .text_color(rgb(if f.after.is_none() { WARN } else { ACCENT }))
                             .child(f.action),
                     )
-                    .child(div().min_w_0().flex_1().truncate().child(f.path.clone()))
-                    .child(div().text_color(rgb(MUTED)).child(if f.after.is_some() {
-                        format!("{} B", f.bytes)
-                    } else {
-                        "—".to_owned()
-                    }))
+                    .child(div().min_w_0().flex_1().flex().flex_col()
+                        .child(div().truncate().child(f.path.clone()))
+                        .child(div().text_color(rgb(MUTED)).child(impact)))
                     .tooltip(tooltip(detail)),
             );
         }
@@ -408,7 +413,7 @@ impl StudioApp {
                     "Previous",
                     MUTED,
                     source,
-                    Action::Page(page - 1),
+                    Action::Browse(plan.clone(), files, Files { page: page - 1, ..files }),
                     cx,
                 ))
             }
@@ -418,7 +423,7 @@ impl StudioApp {
                     "Next",
                     MUTED,
                     source,
-                    Action::Page(page + 1),
+                    Action::Browse(plan.clone(), files, Files { page: page + 1, ..files }),
                     cx,
                 ))
             }

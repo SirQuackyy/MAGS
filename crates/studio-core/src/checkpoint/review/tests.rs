@@ -74,6 +74,15 @@ fn restore_review_preserves_untracked_and_ignored_files_and_requires_a_verified_
         let plan = sample(root, &cp);
         assert_eq!(plan.blocked, None);
         assert_eq!(plan.changes.len(), 3);
+        for item in &plan.changes {
+            let expected = match item.path.as_str() {
+                "new note.txt" => (0, b"checkpoint addition\n".len(), Difference::Added),
+                "later note.txt" => (b"later task file\n".len(), 0, Difference::Removed),
+                A => (b"later task bytes\n".len(), b"checkpoint bytes\n".len(), Difference::TextLine(1)),
+                other => panic!("unreviewed file {other}"),
+            };
+            assert_eq!((item.before_bytes, item.bytes, item.difference), expected);
+        }
         assert!(plan
             .changes
             .iter()

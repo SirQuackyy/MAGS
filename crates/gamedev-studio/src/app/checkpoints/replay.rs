@@ -55,7 +55,7 @@ pub(in crate::app) fn observe(
     ensure!(enabled() && app.tab == Tab::Checkpoints && app.checkpoints.len() == 1);
     let (source, plan) = match &app.checkpoint_review {
         State::Reading(_) => return Ok(None),
-        State::Ready(s, p, 0) => (s, p),
+        State::Ready(s, p, Files { page: 0, loss_first: false }) => (s, p),
         State::Notice(_, reason, _) => anyhow::bail!("Restore preview unavailable: {reason}"),
         _ => anyhow::bail!("Restore preview did not open"),
     };
@@ -107,6 +107,7 @@ pub(in crate::app) fn observe(
         json!({
             "idea":plan.idea,"id":plan.id,"step":plan.step,"task":plan.task,"reset":plan.reset,
             "branch":plan.branch,"head":plan.head,"parent":plan.parent,"snapshot":plan.snapshot,
+            "priorBytes":file.before_bytes,"impact":files::detail(file),
             "before":file.before,"after":file.after,"bytes":file.bytes,"revertsThread":plan.reverts_thread,
             "staleOwnerRefused":stale,"cancelVisible":true
         }),
