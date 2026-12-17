@@ -1933,6 +1933,10 @@ impl StudioApp {
                 .flex_none()
                 .child(inspection)
                 .child(agent.h(px((e.rail_height(self.tab, height) * 0.34).max(150.))).flex_none());
+            #[cfg(debug_assertions)]
+            let views = views.relative().children(e.asset_row_mark("asset-row-scene"));
+            #[cfg(debug_assertions)]
+            let lower = lower.relative().children(e.asset_row_mark("asset-row-pane"));
             let mut center = col()
                 .flex_1()
                 .children(bar)

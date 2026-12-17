@@ -94,6 +94,10 @@ impl Editor {
                 e.library.remember(painted, e.layouts);
                 cx.notify();
             }));
+        #[cfg(debug_assertions)]
+        let button = button
+            .relative()
+            .children(self.asset_row_mark("asset-row-span"));
         Some(button)
     }
 }

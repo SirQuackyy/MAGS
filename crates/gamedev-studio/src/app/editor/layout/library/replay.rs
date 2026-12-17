@@ -1,5 +1,6 @@
 //! Input only in a marked, offline project with a private preferences folder.
 use super::*;
+mod assets;
 mod guard;
 #[cfg(target_os = "macos")]
 mod previews;
@@ -60,6 +61,8 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let steps: &[&str] = match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+        Ok("assets-save") => assets::SAVE,
+        Ok("assets-reopen") => assets::REOPEN,
         Ok("rail") => &[
             "rail-toggle",
             "rail-browse",
@@ -236,13 +239,19 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.update(|app| app.quit());
         return;
     };
+    let asset_row = phase.starts_with("assets-");
+    if asset_row && !assets::prepare(&this,cx,&owner).await {
+        guard::report(&phase,0,"setup","missing-asset-owner",guard::Target::Main);
+        cx.update(|app|app.quit());
+        return;
+    }
     for (i, &step) in steps.iter().enumerate() {
         if i != 0 {
             cx.background_executor()
                 .timer(Duration::from_millis(330))
                 .await;
         }
-        let expected = guard::expected(&phase, steps, i);
+        let expected = assets::expected(&phase,i).unwrap_or_else(||guard::expected(&phase, steps, i));
         let fail = |reason: &str| guard::report(&phase, i, step, reason, expected);
         let Ok(Some((mut state, hit, input))) = this.update(cx, |app, cx| {
             let e = &app.editor;
@@ -273,7 +282,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 state["rail"] = e.rail_trace(app.tab);
                 state["rail"]["activationRequested"] = json!(false);
             }
+            if asset_row {
+                state["assets"] = assets::state(app,cx,&phase,i,step)?;
+            }
             let hit = match step {
+                "resize-assets" => e.lab_targets.borrow_mut().remove("asset-row-pane"),
                 "resize-rail" => tree,
                 "rail-toggle" | "rail-browse" => e.lab_targets.borrow_mut().remove(step),
                 _ if rail => None,
@@ -287,6 +300,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         if matches!(
             step,
             "move-panel"
+                | "asset-row-span"
+                | "resize-assets"
                 | "rail-toggle"
                 | "rail-browse"
                 | "resize-rail"
@@ -311,6 +326,20 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 return Err("lost-owner");
             };
             ready?;
+            if asset_row {
+                let dimensions = w.viewport_size();
+                state["viewport"] = json!([f32::from(dimensions.width),f32::from(dimensions.height)]);
+                if let Some(hit)=hit {
+                    let mut point=hit.center();
+                    if step=="resize-assets" { point.y=hit.top()-px(2.5); }
+                    if point.x<px(5.) || point.y<px(8.) || point.x>=dimensions.width-px(5.) || point.y>=dimensions.height-px(25.) {
+                        return Err("clipped-asset-control");
+                    }
+                    state["hit"] = json!([f32::from(point.x),f32::from(point.y)]);
+                }
+                let _=this.update(cx,|s,_|s.editor.lab_targets.borrow_mut().clear());
+                w.refresh();
+            }
             state["phase"] = json!(phase);
             state["index"] = json!(i);
             state["active"] = json!(true);
@@ -334,6 +363,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 let mut position = bounds.center();
                 if step == "resize-rail" {
                     position.x = bounds.origin.x - px(2.5);
+                } else if step=="resize-assets" {
+                    position.y = bounds.top() - px(2.5);
                 }
                 let button = MouseButton::Left;
                 w.dispatch_event(
@@ -354,8 +385,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     }),
                     cx,
                 );
-                if step == "resize-rail" {
-                    position.x -= px(29.);
+                if matches!(step,"resize-rail"|"resize-assets") {
+                    if step=="resize-rail" {position.x -= px(29.);} else {position.y -= px(29.);}
                     w.dispatch_event(
                         PlatformInput::MouseMove(MouseMoveEvent {
                             position,
@@ -416,6 +447,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 break;
             }
         }
+    }
+    if asset_row {
+        let hold = std::env::var("MAGS_ASSET_ROW_HOLD").ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or_default().min(8);
+        cx.background_executor().timer(Duration::from_secs(hold)).await;
     }
     cx.update(|app| app.quit());
 }

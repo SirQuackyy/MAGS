@@ -19,7 +19,7 @@ unsafe extern "C" {
 
 const STARTUP_MS: u128 = 3000;
 
-fn app_focus() -> Result<i32> {
+pub(super) fn app_focus() -> Result<i32> {
     // SAFETY: the macOS-only debug driver and all window updates run on
     // GPUI's main thread. The observer takes no arguments or Rust pointers.
     let state = unsafe { mags_preview_replay_foreground() };
