@@ -1594,3 +1594,13 @@ The local product source was `e56b8ff00397990383ef36faa25f7722513c8e7a`. The GPU
 - M23 · The locked offline desktop build and 38 focused Python tests passed. The previews are native macOS captures of a saved Scene still. See pass100/bm-verified.json, pass100/bm-python.log, pass100/narrow-bm/drag.png-small.png and pass100/focus-loss-bm/drag.png-small.png.
 
 The checklist remains at 121 of 175 verified action groups. Arbitrary pane groups, physical multi-monitor recovery, and the final sustained 30 FPS check remain open.
+
+## 2026-12-17 · Pointer reordering for saved tool tabs
+
+The tested source was `b31f3714b48bc16947478184215aedc0495dd88e`. In the saved tool strip, dragging a tab onto another gives it the target position. The active tool and Scene stay visible, and the order uses the same layout save and Undo history as the keyboard route.
+
+- M06 · Disconnected native GPUI input moved Lighting after Materials. A release on the old target after blur left order and layout revision unchanged. A valid drop saved once, and a fresh process reopened the same order. The fixture project stayed unchanged. The preview shows the highlighted Materials drop target and a saved Scene frame. See pass100/tab-pointer-bn/result.json, pass100/tab-pointer-bn/tabs-pointer.log, pass100/tab-pointer-bn/tabs-pointer-cold.log and pass100/tab-pointer-bn/drag.png-small.png.
+- M09K · A separate native keyboard replay on the same signed test executable passed cancel, layout Undo, cold tab order, named restoration and Scene visibility. See pass100/tab-order-bn/result.json.
+- M23 · The locked desktop build and 38 focused Python tests passed. The first build hit a full disk. The identical source built after retiring 1.37 GiB of obsolete local test executables by recorded hash. See impact54/studio100bn-retry.log, pass100/bn-python.log, pass100/bn-verified.json and pass100/superseded-local-bins-bn.jsonl.
+
+The checklist remains at 121 of 175 verified groups. Arbitrary pane trees, moves across independently docked groups and physical multi-monitor recovery remain open.
