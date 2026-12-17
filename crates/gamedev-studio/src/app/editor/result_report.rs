@@ -211,6 +211,7 @@ fn safe_status(s: &str) -> bool {
 fn sanitize(
     v: &mut Value,
     mode: Mode,
+    status_field: bool,
     depth: usize,
     remaining: &mut usize,
     hidden: &mut usize,
@@ -239,7 +240,11 @@ fn sanitize(
                         return Err(INVALID);
                     }
                 } else {
-                    sanitize(&mut item, mode, depth + 1, remaining, hidden)?;
+                    let status_field = matches!(
+                        k.as_str(),
+                        "status" | "severity" | "type" | "kind" | "level"
+                    );
+                    sanitize(&mut item, mode, status_field, depth + 1, remaining, hidden)?;
                     if clean.insert(k, item).is_some() {
                         return Err(INVALID);
                     }
@@ -252,10 +257,12 @@ fn sanitize(
                 return Err(LIMIT);
             }
             for item in items {
-                sanitize(item, mode, depth + 1, remaining, hidden)?;
+                sanitize(item, mode, false, depth + 1, remaining, hidden)?;
             }
         }
-        Value::String(s) if risky_text(s) || mode == Mode::History && !safe_status(s) => {
+        Value::String(s)
+            if risky_text(s) || mode == Mode::History && (!status_field || !safe_status(s)) =>
+        {
             *hidden += 1;
             *s = HIDDEN.into();
         }
@@ -343,7 +350,7 @@ impl Document {
         }
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
-        sanitize(&mut tree, mode, 0, &mut remaining, &mut hidden)?;
+        sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
         Ok(Self {
             tree,
             path: vec![],

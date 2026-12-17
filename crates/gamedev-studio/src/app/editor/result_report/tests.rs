@@ -159,6 +159,61 @@ fn all_191_installed_tools_are_checked_against_all_roles_and_the_actual_timeline
 }
 
 #[test]
+fn every_permitted_history_route_hides_echoed_inputs_and_free_text_even_when_enum_shaped() {
+    let mut covered = 0;
+    for tool in studio_core::capability_catalog::tools() {
+        let echo = json!({
+            "count": 34, "status": "passed", "kind": "image", "severity": "warning",
+            "parameters": {"status":"failed"}, "name":"blocked", "message":"pending",
+            "errors": ["ok", {"id":"complete", "status":"private-marker"}],
+            "files":[{"path":"private-marker", "name":"png", "result":{"auth":"private-marker"}}],
+            "prompt":"private-marker", "arguments":{"count": 11337},
+            "private-marker":"private-marker", "input":"private-marker",
+            "results":{"status":"private-marker","level":"private-marker","preview":"ready"}
+        });
+        let (_, title, body, status, _) = describe_item(&json!({
+            "type":"mcpToolCall", "server":"gamedev-studio", "tool":tool, "status":"completed",
+            "arguments":{"prompt":"private-marker"},
+            "result":{"content":[{"type":"text","text":serde_json::to_string_pretty(&echo).unwrap()}]}
+        }));
+        for role in studio_core::roles::ALL_ROLES {
+            let result = recorded_result(
+                &title,
+                &body,
+                false,
+                status.as_deref() == Some("completed"),
+                role,
+            );
+            if !role.may_call(tool) {
+                assert!(result.is_err());
+                continue;
+            }
+            covered += 1;
+            let report = Document::history(result.unwrap()).unwrap();
+            let shown = report.json_pages().concat();
+            assert_eq!(report.tree["count"], 34);
+            assert_eq!(report.tree["kind"], "image");
+            assert_eq!(report.tree["status"], "passed");
+            assert_eq!(report.tree["severity"], "warning");
+            for secret in [
+                "11337",
+                "private-marker",
+                "failed",
+                "blocked",
+                "pending",
+                "complete",
+                "ready",
+                "png",
+                "ok",
+            ] {
+                assert!(!shown.contains(secret), "{tool} exposed {secret}");
+            }
+        }
+    }
+    assert_eq!(covered, 444);
+}
+
+#[test]
 fn ambiguous_incomplete_and_foreign_events_cannot_present_a_result() {
     let title = "⚙ gamedev-studio.unity_scene_graph";
     let body = "arguments:\n{}\n\nresult:\n{\"count\":1}\n";
