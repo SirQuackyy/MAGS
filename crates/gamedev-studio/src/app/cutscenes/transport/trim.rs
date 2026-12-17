@@ -328,6 +328,7 @@ impl Transport {
         let (orig, old_length) = d.source.times([0; 2]);
         let (time, length) = d.times();
         let time = d.review.as_ref().map_or(time, |v| v.offset);
+        let length = d.review.as_ref().and_then(|v| v.clip_duration).or(length);
         let m = self.selected_event().unwrap();
         let p = &self.source.as_ref().unwrap().2;
         let (kind, colour) = m.style();
@@ -440,10 +441,10 @@ impl Transport {
                 .when(!enabled, |b| b.opacity(0.45).cursor_default()),
             );
         }
-        if !d.modified() && !d.length && !draft.stale {
+        if !d.modified() && !draft.stale {
             let ticket = d.revision.clone();
             actions = actions.child(
-                button("trim-read", "Read Unity start", LILAC)
+                button("trim-read", "Read Unity timing", LILAC)
                     .relative()
                     .child(self.target(26))
                     .on_click(cx.listener(move |s, _, w, cx| {
