@@ -3,6 +3,10 @@
 #[cfg(debug_assertions)]
 #[path = "manual_sync/check.rs"]
 pub(super) mod check;
+#[path = "manual_sync/scenes.rs"]
+mod scenes;
+pub(super) use scenes::Gate;
+type SceneCheck = Result<scenes::Evidence, scenes::Block>;
 use super::*;
 use std::{sync::Arc, time::Instant};
 
@@ -11,6 +15,7 @@ pub(super) struct Ledger {
     running: Option<Arc<()>>,
     version: Arc<()>,
     last: Option<(Outcome, Instant)>,
+    scenes: Option<SceneCheck>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -78,9 +83,19 @@ pub(super) struct Attempt {
     conflict: bool,
     restricted: bool,
     incomplete: bool,
+    scenes: Option<SceneCheck>,
 }
 
 impl Attempt {
+    pub(super) async fn check_scenes(&mut self, gate: Gate, root: &std::path::Path) -> bool {
+        self.scenes = Some(gate.verify(root).await);
+        self.scenes_fresh()
+    }
+
+    pub(super) fn scenes_fresh(&mut self) -> bool {
+        self.scenes.as_mut().is_none_or(scenes::fresh)
+    }
+
     pub(super) fn ready(&self, view: &Connection) -> bool {
         !self.retired && self.scope.matches(view) && self.owns(view)
     }
@@ -164,13 +179,15 @@ impl Attempt {
             view.note_sync("sync", "MAGS_SYNCED");
         }
         view.manual.last = Some((result, Instant::now()));
+        view.manual.scenes = self.scenes;
+        let description = view.manual.description(result);
         // Preserve any more specific typed reason from this adapter.
         if result == Outcome::Confirmed
             || result == Outcome::NotStarted
             || view.message.starts_with("Checking connection")
             || (!view.watch_open && view.message.starts_with("Checkpoint incomplete"))
         {
-            view.message = result.description().into();
+            view.message = description.into();
         }
         Some((
             if result == Outcome::Confirmed {
@@ -178,7 +195,7 @@ impl Attempt {
             } else {
                 Level::Warn
             },
-            result.description(),
+            description,
         ))
     }
 }
@@ -193,6 +210,7 @@ impl Connection {
         // If the parent watch closes before this child exits, its ticket is
         // retired. Never let an earlier success reappear as this attempt.
         self.manual.last = None;
+        self.manual.scenes = None;
         self.manual.running = Some(ticket.clone());
         Some(Attempt {
             ticket,
@@ -202,6 +220,7 @@ impl Connection {
             conflict: false,
             restricted: false,
             incomplete: false,
+            scenes: None,
         })
     }
 }
@@ -240,6 +259,14 @@ impl Ledger {
         // adapter's slot until its own result arrives.
         self.version = Arc::new(());
         self.last = None;
+        self.scenes = None;
+    }
+
+    fn description(&self, result: Outcome) -> &'static str {
+        match self.scenes {
+            Some(Err(issue)) => issue.message(),
+            _ => result.description(),
+        }
     }
     pub(super) fn line(&self) -> Option<gpui::Div> {
         if self.pending() {
@@ -247,7 +274,7 @@ impl Ledger {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Manual sync pending · waiting for the adapter"),
+                    .child("Manual sync pending · waiting for confirmation"),
             );
         }
         let (result, at) = self.last?;
@@ -262,8 +289,11 @@ impl Ledger {
                 .child(format!(
                     "Manual sync · {}s ago · {}",
                     at.elapsed().as_secs(),
-                    result.description()
-                )),
+                    self.description(result)
+                ))
+                .when_some(self.scenes.and_then(Result::ok), |d, evidence| {
+                    d.child(div().text_color(rgb(MUTED)).child(evidence.label()))
+                }),
         )
     }
 }
