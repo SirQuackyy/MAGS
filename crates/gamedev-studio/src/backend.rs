@@ -27,7 +27,7 @@ use studio_core::codex::protocol::{method, AccountState, ModelInfo, WindowsSandb
 use studio_core::codex::{CodexAppServer, ServerEvent, SpawnOptions};
 use studio_core::config::StudioConfig;
 use studio_core::engine::Studio;
-use studio_core::events::{self, EventRx, EventTx, Level, StudioEvent};
+use studio_core::events::{EventTx, Level, StudioEvent};
 use studio_core::unity::{CallOptions, UnityBridge};
 
 #[derive(Clone, Default)]
@@ -42,7 +42,7 @@ pub struct CodexStatus {
 pub struct Backend {
     pub rt: tokio::runtime::Runtime,
     pub tx: EventTx,
-    pub rx: EventRx,
+    pub rx: studio_core::workspace::DesktopEvents,
     pub studio: Mutex<Option<Arc<Studio>>>,
     pub config_path: Option<PathBuf>,
     pub config: Mutex<StudioConfig>,
@@ -55,22 +55,23 @@ pub struct Backend {
     /// The workspace daily cap paused every project (so it is announced once).
     pub workspace_capped: std::sync::atomic::AtomicBool,
     open_generation: std::sync::atomic::AtomicU64,
+    switch_publish: tokio::sync::Mutex<()>,
 }
 
 impl Backend {
     pub fn new() -> Result<Arc<Self>> {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("studio-rt").build()?;
-        let (tx, rx) = events::channel();
+        let (engines, tx, rx) = studio_core::workspace::Engines::for_desktop();
         let config_path = StudioConfig::default_path();
         let config = config_path.as_deref().map(StudioConfig::load).transpose()?.unwrap_or_default();
         let tc_path = toolchain_manager::ToolchainConfig::default_path();
         let toolchain_cfg = tc_path.as_deref().and_then(|p| toolchain_manager::ToolchainConfig::load(p).ok()).unwrap_or_default();
-        let engines = studio_core::workspace::Engines::new(tx.clone());
         let backend = Arc::new(Self {
             rt,
             engines,
             workspace_capped: Default::default(),
             open_generation: Default::default(),
+            switch_publish: Default::default(),
             tx,
             rx,
             studio: Mutex::new(None),
@@ -377,6 +378,9 @@ impl Backend {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             };
             let status = this.scan(Some(&root));
+            // Do not interleave leaving one slot, opening another and publishing
+            // the active Studio. Keep lease waits and credential lookup outside.
+            let publication = this.switch_publish.lock().await;
             if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
             this.auto_configure(&status, Some(&root));
             let mut cfg = this.config();
@@ -396,6 +400,7 @@ impl Backend {
             // engine before looking up tool secrets so paired sync can start.
             *this.studio.lock().unwrap() = Some(studio.clone());
             let _ = this.tx.try_send(StudioEvent::SetupChanged);
+            drop(publication);
             let resumed = if sw.reused {
                 0
             } else {

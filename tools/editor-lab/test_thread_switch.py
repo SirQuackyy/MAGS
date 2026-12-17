@@ -34,6 +34,31 @@ class TraceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.verify(log)
 
+    def test_delayed_mirror_requires_exact_slot_ownership_and_draft_restore(self):
+        lines = [("MAGS_SLOT " if "visible" in row else "MAGS_THREAD ") + json.dumps(row)
+                 for row in lab.SLOT_EVENTS]
+        body = "\n".join(lines)
+        log = trace().replace("MAGS_THREAD_DONE", body + "\nMAGS_THREAD_DONE")
+        report = lab.verify(log, events=True)
+        self.assertEqual(len(report["observations"]), 15)
+        self.assertEqual(len(report["engineHandoffs"]), 5)
+        self.assertEqual(report["engineHandoffs"][1]["active"], "Alpha")
+        for bad in (trace(), log.replace(lines[1], ""), log.replace(lines[4], lines[1]),
+                    log.replace('"lane": "A+"', '"lane": "B+"', 1),
+                    log.replace('"active": "Alpha"', '"active": "Beta"', 1),
+                    log.replace('"global": 1', '"global": true', 1),
+                    log.replace('"background": true', '"background": false', 1),
+                    log.replace('"foreignIdeas": 0', '"foreignIdeas": 1', 1),
+                    log.replace('MAGS_SLOT ', 'MAGS_THREAD ', 1),
+                    log.replace('MAGS_SLOT ', 'other MAGS_SLOT ', 1),
+                    log.replace('beta-active', 'alpha-active'), log + "\n" + lines[0]):
+            with self.assertRaises(ValueError):
+                lab.verify(bad, events=True)
+        with self.assertRaises(ValueError):
+            lab.verify(log)
+        with self.assertRaises(ValueError):
+            lab.verify(log, projects=True, events=True)
+
     def test_identity_order_stream_and_stage(self):
         for key, replacement in (('"Alpha"', '"Beta"'), ('"second"', '"primary"'),
                                  ('"sequence": 2', '"sequence": 1'),

@@ -2,6 +2,7 @@
 //! Field input and preview controls use the actual GPUI window. This lab never
 //! sends a request, starts Codex, attaches Unity or applies an edit.
 use super::*;
+mod events;
 mod projects;
 use crate::app::{editor::shortcuts::Command, nav::meta};
 use anyhow::{ensure, Context as _, Result};
@@ -189,9 +190,14 @@ impl StudioApp {
                     }) {
                         active.take();
                     }
+                    let backend = s.backend.clone();
                     s.backend.rt.spawn(async move {
-                        a.owner.shutdown().await;
-                        b.owner.shutdown().await;
+                        if events::enabled() {
+                            events::cleanup(&backend, &a, &b).await;
+                        } else {
+                            a.owner.shutdown().await;
+                            b.owner.shutdown().await;
+                        }
                     })
                 });
                 match (result, closed) {
@@ -547,7 +553,9 @@ async fn run(
     lab.observe(cx, b, "beta-return", "second", "Other thread", false)?;
     lab.click(cx, b, "thread-primary").await?;
     lab.observe(cx, b, "beta-original", "primary", "Second unsent", false)?;
-    if std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1") {
+    if events::enabled() {
+        events::run(&lab, cx, a, b).await?;
+    } else if std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1") {
         lab.project_history(cx, a, b, hold).await?;
     }
     wait(cx, hold).await;

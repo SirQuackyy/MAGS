@@ -410,16 +410,15 @@ impl StudioApp {
         // Event pump: drain the engine channel in batches, one re-render per batch.
         let rx = backend.rx.clone();
         let pump = cx.spawn(async move |this, cx| {
-            while let Ok(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(e) = rx.try_recv() {
-                    batch.push(e);
-                    if batch.len() >= 4096 {
-                        break;
-                    }
-                }
+            while let Some(mut batch) = rx.next_batch().await {
                 if this
                     .update(cx, |app, cx| {
+                        // Resolve the actual slot here, not when the background receiver woke.
+                        app.workspace_track_switch(cx);
+                        let owner = app.backend.studio().filter(|s| app.workspace_ui.owns_draft(s));
+                        if let Some(s) = &owner {
+                            batch.extend(app.backend.engines.desktop_events(s));
+                        }
                         let mut merged = false;
                         let mut scene = false;
                         for e in batch {
@@ -428,11 +427,9 @@ impl StudioApp {
                             app.model.apply(e);
                         }
                         app.resume_paired_folder();
-                        if merged {
-                            app.playtests_after_merge(cx);
-                        }
-                        if scene {
-                            app.refresh_scene_sessions(true);
+                        if let Some(s) = owner.filter(|owner| app.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, owner))) {
+                            if merged { app.playtests_after_merge(s, cx); }
+                            if scene { app.refresh_scene_sessions(true); }
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
