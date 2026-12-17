@@ -89,9 +89,7 @@ impl Status {
         let mut panel = col()
             .gap_1()
             .text_xs()
-            .when(heading, |d| d.child(label(title).text_color(rgb(tint))))
-            .child(label(self.name.clone()))
-            .child(label(format!("{} · {}", self.pipeline, self.graphics_api)));
+            .when(heading, |d| d.child(label(title).text_color(rgb(tint))));
         if self.count == 0 {
             let text = if self.error {
                 "Unity did not report compiler details"
@@ -119,6 +117,8 @@ impl Status {
             )));
         }
         panel
+            .child(label(self.name.clone()))
+            .child(label(format!("{} · {}", self.pipeline, self.graphics_api)))
     }
 }
 
