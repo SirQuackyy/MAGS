@@ -25,9 +25,9 @@ namespace Studio.AgentBridge
         readonly Dictionary<string, AnimatorControllerParameterType> known =
             new Dictionary<string, AnimatorControllerParameterType>(StringComparer.Ordinal);
         readonly Dictionary<AnimatorState, string> states = new Dictionary<AnimatorState, string>();
-        readonly HashSet<AnimatorStateMachine> visited = new HashSet<AnimatorStateMachine>();
-        readonly List<(string from, AnimatorTransitionBase[] edges)> groups =
-            new List<(string, AnimatorTransitionBase[])>();
+        readonly Dictionary<AnimatorStateMachine, string> machines = new Dictionary<AnimatorStateMachine, string>();
+        readonly List<(string from, string exit, AnimatorTransitionBase[] edges)> groups =
+            new List<(string, string, AnimatorTransitionBase[])>();
         int statesLeft = 1024, edgesLeft = 2048, conditionsLeft = 4096, labelsLeft = 128;
         bool truncated;
 
@@ -196,6 +196,10 @@ namespace Studio.AgentBridge
                 }
             }
             else parts.Add("State machine route");
+            // The Animator resolves Entry, Exit and their other conditions at
+            // runtime. A controller snapshot cannot promise the next state.
+            if (transition.isExit) parts.Add("Check outgoing routes in Unity");
+            else if (transition.destinationStateMachine) parts.Add("Entry decides the next state");
             var additional = new List<string>();
             bool omitted = false;
             foreach (var c in conditions)
@@ -220,7 +224,7 @@ namespace Studio.AgentBridge
             {
                 if (layer.syncedLayerIndex >= 0 || (layers.Length > 1 && !Label(layer.name, LabelBytes)))
                 { truncated = true; continue; }
-                Visit(layer.stateMachine, layers.Length > 1 ? layer.name + " › " : "", 0);
+                Visit(layer.stateMachine, layers.Length > 1 ? layer.name : "", 0);
             }
             foreach (var group in groups)
             {
@@ -236,8 +240,8 @@ namespace Studio.AgentBridge
                     foreach (var condition in conditions)
                     {
                         if (!CueName(condition.parameter) || !labels.TryGetValue(condition.parameter, out var list)) continue;
-                        if (condition.mode != AnimatorConditionMode.If || !t.destinationState ||
-                            !states.TryGetValue(t.destinationState, out var to))
+                        string to = Destination(t, group.exit);
+                        if (condition.mode != AnimatorConditionMode.If || to == null)
                         { truncated = true; continue; }
                         string text = group.from + " → " + to;
                         if (!reported.Add(condition.parameter)) continue;
@@ -251,21 +255,40 @@ namespace Studio.AgentBridge
             }
         }
 
-        void Group(string from, AnimatorTransitionBase[] edges)
+        string Destination(AnimatorTransitionBase edge, string exit)
+        {
+            var state = edge.destinationState;
+            var machine = edge.destinationStateMachine;
+            // Reject ambiguous/dangling targets and endpoints outside the
+            // bounded traversal, including skipped cycles and synced layers.
+            if (edge.isExit) return !state && !machine ? exit : null;
+            if (state) return !machine && states.TryGetValue(state, out var target) ? target : null;
+            if (!machine || !machines.TryGetValue(machine, out var path) || path.Length == 0) return null;
+            return path + " [state machine]";
+        }
+
+        void Group(string from, string exit, AnimatorTransitionBase[] edges)
         {
             if (edges.Length == 0) return;
             if (edges.Length > edgesLeft) { truncated = true; edgesLeft = 0; return; }
             edgesLeft -= edges.Length;
-            groups.Add((from, edges));
+            groups.Add((from, exit, edges));
         }
 
-        void Visit(AnimatorStateMachine machine, string prefix, int depth)
+        void Visit(AnimatorStateMachine machine, string path, int depth,
+            AnimatorStateMachine parent = null, string parentExit = null)
         {
-            if (!machine || depth > 8 || visited.Count >= 128 || !visited.Add(machine) ||
+            string prefix = path.Length == 0 ? "" : path + " › ";
+            if (!machine || depth > 8 || machines.Count >= 128 || machines.ContainsKey(machine) ||
                 Encoding.UTF8.GetByteCount(prefix) > LabelBytes)
             { truncated = true; return; }
-            Group(prefix + "Any State", machine.anyStateTransitions);
-            Group(prefix + "Entry", machine.entryTransitions);
+            machines.Add(machine, path);
+            string exit = prefix + "[Exit]";
+            // The parent owns outgoing edges of a nested machine. An Exit
+            // destination on one of these edges leaves the parent, too.
+            if (parent) Group(exit, parentExit, parent.GetStateMachineTransitions(machine));
+            Group(prefix + "Any State", exit, machine.anyStateTransitions);
+            Group(prefix + "Entry", exit, machine.entryTransitions);
             var children = machine.states;
             if (children.Length > statesLeft) truncated = true;
             foreach (var child in children.Take(statesLeft))
@@ -276,18 +299,16 @@ namespace Studio.AgentBridge
                 { truncated = true; continue; }
                 string name = prefix + state.name;
                 states.Add(state, name);
-                Group(name, state.transitions);
+                Group(name, exit, state.transitions);
             }
             var nested = machine.stateMachines;
             if (nested.Length > 128) truncated = true;
             foreach (var child in nested.Take(128))
             {
                 var next = child.stateMachine;
-                if (!next || !Label(next.name, LabelBytes) || visited.Count >= 128)
+                if (!next || !Label(next.name, LabelBytes) || machines.Count >= 128)
                 { truncated = true; continue; }
-                string name = prefix + next.name;
-                Group(name, machine.GetStateMachineTransitions(next));
-                Visit(next, name + " › ", depth + 1);
+                Visit(next, prefix + next.name, depth + 1, machine, exit);
             }
         }
     }
