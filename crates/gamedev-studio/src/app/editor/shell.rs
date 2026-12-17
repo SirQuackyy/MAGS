@@ -266,6 +266,11 @@ impl StudioApp {
             && self.backend.studio().is_some_and(|s| s.pending_tool().is_none())
     }
 
+    pub(in crate::app) fn request_context_visible(&self) -> bool {
+        self.tab == Tab::Workspace && !self.editor.dock.scene_focus
+            && self.editor.dock.context == ContextTab::Agent
+    }
+
     pub(in crate::app) fn reveal_request_context(&mut self, cx: &mut Context<Self>) {
         self.editor_command(Command::Page(Tab::Workspace), cx);
         // Install the visit before setting the tab. A new tool normally resets it to Inputs.

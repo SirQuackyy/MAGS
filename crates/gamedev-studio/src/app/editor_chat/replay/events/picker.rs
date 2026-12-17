@@ -347,22 +347,37 @@ pub(super) async fn run(
                 w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
                 Ok(())
             })??;
-            wait(cx, 320).await;
-            ensure!(lab.this.update(cx, |s, cx| owns(s, to)
-                && !s.palette_open
-                && s.workspace_section_key() == "Projects"
-                && s.prompt.read(cx).text == to.label
-                && s.offline_lab_window(lab.hub) == Some(lab.window))?);
-            cx.update_window(lab.window, |_, w, cx| -> Result<()> {
-                ensure!(
-                    w.is_window_active()
-                        && cx.active_window() == Some(lab.window)
-                        && w.pending_input().is_none()
-                        && field.read(cx).focus_handle().is_focused(w)
-                        && !query.read(cx).focus_handle().is_focused(w)
-                );
-                Ok(())
-            })??;
+            let start = Instant::now();
+            loop {
+                wait(cx, 50).await;
+                let ready = lab.this.update(cx, |s, cx| -> Result<bool> {
+                    ensure!(
+                        owns(s, to) && s.prompt.read(cx).text == to.label,
+                        "Project or request changed during focus transfer"
+                    );
+                    Ok(!s.palette_open
+                        && s.workspace_section_key() == "Projects"
+                        && s.request_context_visible()
+                        && s.offline_lab_window(lab.hub) == Some(lab.window))
+                })??;
+                let focused = cx.update_window(lab.window, |_, w, cx| -> Result<bool> {
+                    ensure!(
+                        w.is_window_active() && cx.active_window() == Some(lab.window),
+                        "Resume lost the active window"
+                    );
+                    ensure!(
+                        w.pending_input().is_none(),
+                        "Resume encountered pending keyboard input"
+                    );
+                    Ok(field.read(cx).focus_handle().is_focused(w)
+                        && !query.read(cx).focus_handle().is_focused(w))
+                })??;
+                if ready && focused {
+                    break;
+                }
+                ensure!(start.elapsed()<Duration::from_secs(2),
+                    "Resume did not reach the composer (context ready={ready}, field focused={focused})");
+            }
             println!("MAGS_DRAFT_FOCUS {} {chord} enter stale-rejected", to.label);
             wait(
                 cx,

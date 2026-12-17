@@ -76,7 +76,34 @@ impl StudioApp {
         }
         self.reveal_request_context(cx);
         self.workspace_ui.section = Section::Projects;
-        w.focus(&self.prompt.read(cx).focus_handle(), cx);
+        // The palette may close on the same frame that mounts the composer.
+        // Wait for the new focus tree and refuse to steal a later selection.
+        let owner = cx.entity().downgrade();
+        let root = w.window_handle();
+        let prior = w.focused(cx);
+        w.on_next_frame(move |w, cx| {
+            let Some(owner) = owner.upgrade() else { return };
+            if w.window_handle() != root
+                || !w.is_window_active()
+                || cx.active_window() != Some(root)
+                || w.pending_input().is_some()
+                || w.focused(cx) != prior
+            {
+                return;
+            }
+            owner.update(cx, |app, cx| {
+                if app.editor_unobstructed()
+                    && app.request_window_ready(w)
+                    && app.request_context_visible()
+                    && app.workspace_section_key() == "Projects"
+                    && app.request_visit(cx).as_ref() == Some(&request)
+                {
+                    let field = app.prompt.read(cx).focus_handle();
+                    w.focus(&field, cx);
+                }
+            });
+        });
+        w.refresh();
     }
 }
 
