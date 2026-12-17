@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 59 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 58 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -135,13 +135,13 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 - [x] On a disposable Unity project, hold the right mouse button while moving and turning. Match GPUI frame observations to Unity camera poses. In the earlier pass97 runs the lowest rolling second contained 38 changed paints in Studio and 40 with Lighting open over two 36-second holds. Keep the broader performance gate open.
 - [ ] Investigate the 175 ms Pan pause and the 384 ms Inspector commit. Repeat on an extended, asset-heavy lab with a large hierarchy, materials and animation. Record thermal state and monitor timing separately.
 - [ ] Verify mixed DPI, minimization, occlusion, color, orientation and project switching. Measure physical input to display latency.
-- [ ] Retain Still and Open in Unity for legacy and unsupported peers. Reassess split Game independently.
+- [x] Retain Still and Open in Unity for legacy and unsupported peers. Reassess split Game independently.
 
-The marked desktop kept Scene read-only for legacy, saved, missing and retired peers. The 32 GPUI observations checked split fallback and a guarded handoff. The test deliberately suppressed OS activation.
+On X, 32 GPUI observations kept Scene read-only for legacy, saved, missing and retired peers. These simulated peers checked handoff routing with OS activation suppressed. The earlier live macOS K68 run confirmed one foreground change to the same attached Unity session after two presses. W measured Game separately from the Scene camera. The final HUD appeared only in Game, and both views fell below 30 fps. Physical input latency and cross-platform activation remain open.
 
 **Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
 
-**Evidence**  pass100/still-wb.log · pass100/split-helper/retained-wb-and-historical.json · pass100/flight118/mixed4/poses.json · pass100/flight118/motion-summary.json · pass100/flight118/home/paint-exact.json · pass100/flight118/lighting/paint-exact.json · pass100/flight118/fly2/result.log · pass100/flight118/fly-guards/result.log · pass100/north116/fly/result.log · pass100/north116/fly-guards2/result.log · pass97/flight99/home/verified.json · pass97/flight99/lighting/verified.json · stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log · scene30/measurements23.json
+**Evidence**  pass100/still-xb.log · combined64/nav72/studio73a-open/verified.log · pass100/split-helper/w-current-visual-only.json · pass100/split-lab/rates.json · pass100/still-wb.log · pass100/split-helper/retained-wb-and-historical.json · pass100/flight118/mixed4/poses.json · pass100/flight118/motion-summary.json · pass100/flight118/home/paint-exact.json · pass100/flight118/lighting/paint-exact.json · pass100/flight118/fly2/result.log · pass100/flight118/fly-guards/result.log · pass100/north116/fly/result.log · pass100/north116/fly-guards2/result.log · pass97/flight99/home/verified.json · pass97/flight99/lighting/verified.json · stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log · scene30/measurements23.json
 
 ### M03 · One reversible edit
 
@@ -167,12 +167,14 @@ Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step,
 
 On the latest disposable Editor run, one background PlayMode keyboard test missed movement while other GPUI windows ran. Three isolated reruns passed. The separate live bridge probe crossed the trigger, released the device, paused, stepped one frame and stopped. Hiding Game left one Game frame in three seconds while Scene continued. Restoring it delivered 80 Game frames over the next three seconds. [Evidence and open questions](ledger.md#project51)
 
+In the W split run, the player moved from Z −2 to 3.28 and the listener received nonzero samples. The Editor observer never saw W held. This remains a failed input check. During movement, both streams averaged 25.97 fps, each with 23 paints in the slowest rolling second. Scene and Game capture-to-paint p95 were 81 and 113 ms. These timings exclude physical input and display latency.
+
 - [ ] Reproduce keyboard input during focus changes and compare isolated and concurrent runs. Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
 - [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
 
 **Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
 
-**Evidence**  visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log · scene30/ruler24-rate.json
+**Evidence**  pass100/split-lab/failure.json · pass100/split-lab/reconciliation.json · pass100/split-lab/rates.json · pass100/split-helper/w-current-visual-only.json · visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log · scene30/ruler24-rate.json
 
 ### M05 · Editor state and commands
 
