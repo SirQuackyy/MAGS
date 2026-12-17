@@ -68,6 +68,8 @@ fn view(group: Group, e: &Editor, stamp: u64) -> (&'static str, String, Option<A
 
 pub(super) fn monitor(group: Group, e: &Editor, focus: FocusHandle) -> Div {
     let (title, detail, image) = view(group, e, now());
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let stamp = e.preview_probe(group, title, &detail, image.is_some());
     let body = match image {
         Some(image) => image,
         None => div()
@@ -77,7 +79,7 @@ pub(super) fn monitor(group: Group, e: &Editor, focus: FocusHandle) -> Div {
             .child(detail.clone())
             .into_any_element(),
     };
-    div().size_full().child(
+    let pane = div().size_full().child(
         div()
             .id("preview-window")
             .track_focus(&focus)
@@ -137,7 +139,10 @@ pub(super) fn monitor(group: Group, e: &Editor, focus: FocusHandle) -> Div {
                     w.remove_window();
                 }
             }),
-    )
+    );
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let pane = pane.when_some(stamp, |d, marker| d.relative().child(marker));
+    pane
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Input only in a marked, offline project with a private preferences folder.
 use super::*;
 mod guard;
+#[cfg(target_os = "macos")]
+mod previews;
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput,
