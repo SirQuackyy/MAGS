@@ -29,12 +29,23 @@ namespace Studio.AgentBridge
             internal string epoch;
         }
         static Offer pending;
+        // Keep only a non-sensitive explanation after invalidation. No expired
+        // ticket, object reference, or user-provided value is retained.
+        static string closed;
+        const string SelectionChanged="The Light selection changed. Review the Lights again.";
+        const string Expired="This Light review expired. Review the Lights again.";
+        static void Invalidate(string reason)
+        {
+            if (pending==null) return;
+            pending=null;
+            closed=reason;
+        }
         static EditorSelectionLights()
         {
-            Selection.selectionChanged+=()=>pending=null;
+            Selection.selectionChanged+=()=>Invalidate(SelectionChanged);
             EditorApplication.update+=Observe;
-            Undo.undoRedoPerformed+=()=>pending=null;
-            EditorApplication.hierarchyChanged+=()=>pending=null;
+            Undo.undoRedoPerformed+=()=>Invalidate("Undo or Redo changed the scene. Review the Lights again.");
+            EditorApplication.hierarchyChanged+=()=>Invalidate("The hierarchy changed. Review the Lights again.");
         }
 
         // Unity can defer selectionChanged until the Inspector refresh. An
@@ -44,10 +55,11 @@ namespace Studio.AgentBridge
         {
             var offer=pending;
             if (offer==null) return;
-            if (EditorApplication.timeSinceStartup>=offer.expires || Selection.count!=offer.lights.Length ||
+            if (EditorApplication.timeSinceStartup>=offer.expires) Invalidate(Expired);
+            else if (Selection.count!=offer.lights.Length ||
                 offer.lights.Any(l=>!l) || Selection.activeObject!=offer.lights[0].gameObject ||
                 !new HashSet<Object>(offer.lights.Select(l=>l.gameObject)).SetEquals(Selection.objects))
-                pending=null;
+                Invalidate(SelectionChanged);
         }
 
         static bool Ready(string token) => pending!=null && pending.token==token && pending.armed;
@@ -121,7 +133,7 @@ namespace Studio.AgentBridge
                 !(state["selectionGroup"] is JObject group) || !(group["members"] is JArray members) ||
                 !(args["expected"] is JArray expected) || expected.Count!=members.Count ||
                 members.Count<2 || members.Count>16 || members.Count!=Selection.count)
-                throw new CliException(Stale);
+                throw new CliException("The Light selection or scene revision changed. Review the Lights again.");
             bool value=(bool)args["value"];
             var lights=new List<Light>();
             for (int i=0;i<members.Count;i++)
@@ -135,7 +147,7 @@ namespace Studio.AgentBridge
                     !map.TryGetValue((string)shown["id"],out var go) || !go || EditorObjects.Id(go)!=(string)shown["id"] ||
                     !go.TryGetComponent<Light>(out var light) || Issue(go,light)!="" ||
                     EditorInspector.Key(light)!=(string)shown["key"] || light.enabled!=(bool)shown["enabled"])
-                    throw new CliException(Stale);
+                    throw new CliException("The reviewed Light components changed. Review the Lights again.");
                 EditorObjects.Inspectable(go);
                 using (var record=new SerializedObject(light))
                 using (var field=record.FindProperty("m_Enabled"))
@@ -156,6 +168,7 @@ namespace Studio.AgentBridge
             if (stage=="review")
             {
                 pending=null;
+                closed=null;
                 var next=Capture(args,state(),map,snapshotRevision);
                 next.token=Guid.NewGuid().ToString("N");
                 next.expires=EditorApplication.timeSinceStartup+60;
@@ -170,20 +183,23 @@ namespace Studio.AgentBridge
                     ["changed"]=next.lights.Count(l=>l.enabled!=next.value)};
             }
             var shown=pending;
-            if (shown==null || args["token"]?.Type!=JTokenType.String || (string)args["token"]!=shown.token)
-                throw new CliException(Stale);
+            if (shown==null) throw new CliException(closed ?? "This Light review is no longer active.");
+            if (args["token"]?.Type!=JTokenType.String || (string)args["token"]!=shown.token)
+                throw new CliException("The Light review token changed. Review the Lights again.");
             bool ready=Ready(shown.token);
             pending=null;
             if (stage=="cancel") return new JObject {["cancelled"]=true};
-            if (stage!="apply" || !ready) throw new CliException(Stale);
+            if (stage!="apply") throw new CliException(Stale);
+            if (!ready) throw new CliException("Unity has not refreshed the Light review. Review again after the Inspector updates.");
             void Verify()
             {
                 var now=Capture(args,state(),map,snapshotRevision);
+                if (EditorApplication.timeSinceStartup>=shown.expires) throw new CliException(Expired);
                 if (shown.epoch!=now.epoch || shown.tree!=now.tree || shown.revision!=now.revision ||
-                    shown.value!=now.value || !shown.lights.SequenceEqual(now.lights) ||
-                    !shown.signatures.SequenceEqual(now.signatures) || !JToken.DeepEquals(shown.group,now.group) ||
-                    EditorApplication.timeSinceStartup>=shown.expires)
+                    shown.value!=now.value || !shown.lights.SequenceEqual(now.lights))
                     throw new CliException(Stale);
+                if (!shown.signatures.SequenceEqual(now.signatures) || !JToken.DeepEquals(shown.group,now.group))
+                    throw new CliException("The reviewed Light properties changed. Review the Lights again.");
             }
             Verify();
             var changed=shown.lights.Where(l=>l.enabled!=shown.value).Cast<Object>().ToArray();

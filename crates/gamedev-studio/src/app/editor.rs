@@ -1059,6 +1059,10 @@ impl Editor {
                     );
                 }
                 if let Operation::Objects(args) = &op {
+                    #[cfg(debug_assertions)]
+                    if self.lab.is_some() && result.is_err() {
+                        Self::report_group_failure(args, &result);
+                    }
                     if args["action"] == "editGroupLights" && args["stage"] == "apply" {
                         self.document_watch = None;
                     }
