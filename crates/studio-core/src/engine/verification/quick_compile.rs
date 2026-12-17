@@ -2,6 +2,7 @@
 //! are scripted in the native case. The isolated Roslyn case also substitutes
 //! the Editor. Each compiler independently checks the exported Git candidate.
 mod native;
+mod archive;
 use super::*;
 use crate::codex::client::fake::{pair, FakeServer};
 use tokio::time::timeout;
@@ -148,7 +149,17 @@ async fn finish(fake: &mut FakeServer, id: &str, text: &str) {
         .await;
 }
 
+enum Finish<'a> {
+    Apply,
+    Discard,
+    Archive(&'a archive::Output),
+}
+
 async fn exercise(apply: bool, seed: Option<&native::Seed>) -> Result<()> {
+    run(if apply { Finish::Apply } else { Finish::Discard }, seed).await
+}
+
+async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()> {
     let project = crate::worktree::tests::init_repo();
     let root = project.path().canonicalize()?;
     fs::write(
@@ -334,6 +345,18 @@ async fn exercise(apply: bool, seed: Option<&native::Seed>) -> Result<()> {
     assert_eq!(badge.log_sha256, record.log);
     assert_eq!(badge.editor_sha256, record.editor);
     assert!(badge.results_sha256.is_none());
+    if let Finish::Archive(output) = finish_mode {
+        let seed = seed.context("Archive requires a native Editor")?;
+        let log = archives.join(&shown.head).join(&record.archive).join("Compile.log");
+        let original = fs::read(&log)?;
+        assert_eq!(record.editor, native::EDITOR);
+        seed.confirm(&original, false)?;
+        ensure!(review::sha256_file(&log)? == record.log);
+        output.publish(&studio, &id, &shown, &visible, &broken_head, &proof.tree)?;
+        studio.shutdown().await;
+        return Ok(());
+    }
+    let apply = matches!(finish_mode, Finish::Apply);
     let mut replaced = shown.clone();
     replaced.checks[0].log_sha256 = "0".repeat(64);
     assert!(studio.merge_reviewed_target(&id, &replaced).is_err());
