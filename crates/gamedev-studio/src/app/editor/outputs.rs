@@ -17,6 +17,8 @@ mod model_uv_input;
 #[cfg(debug_assertions)]
 mod clip_grid_input;
 mod comparison;
+#[cfg(debug_assertions)]
+mod order_input;
 mod file_report;
 mod index;
 mod probe;
@@ -530,6 +532,8 @@ pub(super) struct Browser {
     task: Option<Arc<()>>,
     viewer: Option<Entity<AssetPreview>>,
     decision_visit: Arc<()>,
+    #[cfg(debug_assertions)]
+    order_hits: order_input::Hits,
     pub(super) confirm: bool,
     frame: usize,
     advance_at: Option<Instant>,
@@ -631,6 +635,8 @@ impl Browser {
         self.loading = false;
         self.confirm = false;
         self.decision_visit = Arc::new(());
+        #[cfg(debug_assertions)]
+        { self.order_hits = Default::default(); }
     }
     pub(super) fn close(&mut self, cx: &mut Context<StudioApp>) {
         self.release(cx);
@@ -1835,15 +1841,17 @@ impl StudioApp {
                     info = info.child(receipts::details(receipt, b.loaded.as_ref(), cx));
                 }
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
-                    info = info.child(section(if r.status == ReviewStatus::Imported { "IMPORTED WITH THIS FILE" } else { "INCLUDED IN IMPORT" }));
                     let matched = comparison.and_then(|c| c.companions(&l.included));
                     if matched.is_some() && l.included.len() > 1 {
                         let active = comparison.is_some_and(|c| c.impact_first);
-                        let mut order = row().gap_1().flex_none();
+                        let mut order = row().gap_1().flex_none().h(px(29.))
+                            .child(label(format!("{} included", l.included.len())).flex_1().truncate());
                         for (id, title, impact) in [("manifest-order", "File order", false), ("impact-order", "Impact first", true)] {
                             let visit = Arc::downgrade(&b.decision_visit);
-                            order = order.child(tool(id, title, active == impact)
-                                .on_click(cx.listener(move |s, _, _, cx| {
+                            let button = tool(id, title, active == impact);
+                            #[cfg(debug_assertions)]
+                            let button = b.order_hits.mark(button, usize::from(impact));
+                            order = order.child(button.on_click(cx.listener(move |s, _, _, cx| {
                                     let b = &mut s.editor.outputs;
                                     if !visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) || b.pending.is_some() || b.confirm {
                                         return;
@@ -1855,9 +1863,8 @@ impl StudioApp {
                                 })));
                         }
                         info = info.child(order);
-                        if active {
-                            info = info.child(label("Largest size changes first"));
-                        }
+                    } else {
+                        info = info.child(section(if r.status == ReviewStatus::Imported { "IMPORTED WITH THIS FILE" } else { "INCLUDED IN IMPORT" }));
                     }
                     let (changes, order) = matched.unwrap_or_else(|| (&[], (0..l.included.len()).collect()));
                     for i in order {
@@ -1867,10 +1874,11 @@ impl StudioApp {
                         let change = compared.map(comparison::impact::difference).unwrap_or_default();
                         let visit = Arc::downgrade(&b.decision_visit);
                         let attachment = item.attachment(file);
+                        let entry = col().id(("included-file", i));
+                        #[cfg(debug_assertions)]
+                        let entry = b.order_hits.mark(entry, i + 2);
                         info = info.child(
-                            col()
-                                .id(("included-file", i))
-                                .p_2()
+                            entry.p_2()
                                 .rounded_md()
                                 .bg(rgb(0x303640))
                                 .cursor_pointer()
@@ -2358,6 +2366,10 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_DEPENDENCY_ORDER").is_some() {
+            self.check_dependency_order(cx);
+            return;
+        }
         if std::env::var_os("MAGS_CHECK_CLIP_GRID").is_some() {
             self.check_clip_grid(cx);
             return;
