@@ -15,6 +15,7 @@ use studio_core::{
 };
 
 mod recovery;
+mod receipt;
 
 const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
 const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
@@ -273,7 +274,9 @@ async fn replay(
     studio: &Arc<Studio>,
     id: &str,
 ) -> Result<()> {
-    let mut base = checked(studio, id)?.base;
+    let target = checked(studio, id)?;
+    let mut base = target.base.clone();
+    let sample = receipt::enabled();
     let recovery = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("branch-recovery");
     let quick = studio.is_quick_edit(id);
     let discard = std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("discard");
@@ -297,6 +300,9 @@ async fn replay(
             },
             cx,
         );
+        if sample {
+            app.begin_receipt_sample(&target)?;
+        }
         Ok(())
     })??;
     let wt = studio.worktrees.ensure_integration(id)?.path;
@@ -309,7 +315,9 @@ async fn replay(
     let mut concurrent_change = false;
     let mut rechecks = 0;
     let axes = scene_review() && std::env::var("MAGS_REVIEW_AXES").as_deref() == Ok("1");
-    let steps: &[&str] = if recovery {
+    let steps: &[&str] = if sample {
+        receipt::STEPS
+    } else if recovery {
         &[
             "rv-merge",
             "rv-recheck",
@@ -420,6 +428,11 @@ async fn replay(
                     }
                     if let Some(hit) = hits.remove(step) {
                         if trace["busy"] == false && trace["id"] == id {
+                            if sample {
+                                ensure!(["rv-merge", "rv-revert", "rv-recheck", "rv-discard"]
+                                    .iter().all(|key| !hits.contains_key(*key)),
+                                    "receipt sample must be read-only");
+                            }
                             if (recovery && step == "rv-recheck")
                                 || !trace["confirm"].is_null() || trace["discard"] == true
                             {
@@ -457,6 +470,7 @@ async fn replay(
         if (axes && step == "rv-axis-before")
             || (model_review() && step == "rv-model-before")
             || (recovery && i == 2)
+            || (sample && i == 1)
         {
             // Allow a capture of the overlay or conflict in this disposable replay.
             cx.background_executor()
@@ -466,6 +480,9 @@ async fn replay(
         if step == "reopen" {
             this.update(cx, |app, cx| app.open_diff_review(id.to_owned(), cx))?;
             continue;
+        }
+        if step == "finish" && sample {
+            return receipt::finish(studio, id, &target, &candidate);
         }
         if step == "finish" && discard {
             ensure!(!wt.exists() && studio.main_merge_commit(id).is_none());
@@ -488,7 +505,22 @@ async fn replay(
         }
         ensure!(git(&studio.paths.root, &["rev-parse", "HEAD"])?.trim() == base);
         ensure!(trace["quick"] == quick);
-        if recovery {
+        if sample {
+            cx.update_window(handle, |_, w, cx| -> Result<()> {
+                ensure!(w.is_window_active() && cx.active_window() == Some(handle)
+                    && w.pending_input().is_none() && !w.modifiers().modified(),
+                    "receipt replay lost foreground ownership");
+                Ok(())
+            })??;
+            if i == 3 {
+                this.update(cx, |app, _| app.freeze_receipt_sample())??;
+            }
+            receipt::before(i, studio, id, &target, &trace, &mut candidate)?;
+            if i == 4 {
+                this.update(cx, |app, cx| app.refuse_frozen_receipt(cx))??;
+                println!("MAGS_SAMPLE_STALE callback-refused");
+            }
+        } else if recovery {
             recovery::before_click(i, studio, id, &trace, &mut base, &mut candidate)?;
         } else if step == "rv-reload" && image_review() {
             save_icon(&wt, false)?;
@@ -560,7 +592,15 @@ async fn replay(
             candidate = target.head;
         }
         let position = hit.unwrap().center();
-        cx.update_window(handle, |_, w, cx| {
+        cx.update_window(handle, |_, w, cx| -> Result<()> {
+            if sample {
+                let size = w.viewport_size();
+                ensure!(w.is_window_active() && cx.active_window() == Some(handle)
+                    && w.pending_input().is_none() && !w.modifiers().modified()
+                    && position.x > gpui::px(0.) && position.y > gpui::px(0.)
+                    && position.x < size.width && position.y < size.height);
+                println!("MAGS_SAMPLE_CLICK {step}");
+            }
             let button = MouseButton::Left;
             w.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
@@ -589,7 +629,15 @@ async fn replay(
                 }),
                 cx,
             );
-        })?;
+            Ok(())
+        })??;
+        if sample {
+            this.update(cx, |app, cx| {
+                app.clear_receipt_paint();
+                app.editor.lab_targets.borrow_mut().clear();
+                cx.notify();
+            })?;
+        }
     }
     anyhow::bail!("review did not finish")
 }

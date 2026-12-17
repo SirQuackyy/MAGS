@@ -3,6 +3,17 @@
 use super::*;
 use studio_core::engine::{CheckedMerge, CheckedRun};
 
+#[cfg(debug_assertions)]
+pub(super) mod sample;
+
+fn rows<'a>(target: &'a CheckedMerge, _review: &'a ReviewUi) -> &'a [CheckedRun] {
+    #[cfg(debug_assertions)]
+    if let Some(sample) = &_review.receipt_sample {
+        return sample.rows(target, _review.generation);
+    }
+    &target.checks
+}
+
 fn label(run: &CheckedRun) -> String {
     if run.stage == "Compile" && run.result == "Passed" {
         "Compile passed".into()
@@ -67,7 +78,7 @@ impl Selection {
                 target.checked_ms,
                 &target.base,
                 &target.head,
-                &target.checks,
+                rows(target, review),
             )
     }
 
@@ -97,7 +108,8 @@ pub(super) fn badges(
     cx: &mut Context<StudioApp>,
 ) -> gpui::Div {
     let mut strip = div().min_w_0().flex().flex_wrap().items_center().gap_1();
-    if target.checks.is_empty() {
+    let runs = rows(target, review);
+    if runs.is_empty() {
         return strip.child(
             chip("No compile check", MUTED)
                 .id("review-no-compile")
@@ -106,7 +118,7 @@ pub(super) fn badges(
                 )),
         );
     }
-    for (index, run) in target.checks.iter().enumerate() {
+    for (index, run) in runs.iter().enumerate() {
         let selected = Selection {
             generation: review.generation,
             checked_ms: target.checked_ms,
@@ -120,6 +132,8 @@ pub(super) fn badges(
         let badge = chip(format!("{}  {arrow}", label(run)), OK)
             .id(("review-receipt", index))
             .tooltip(crate::app::perf::tip(details(&target.head, run)));
+        #[cfg(debug_assertions)]
+        let badge = sample::mark(review, "rv-receipt", Some(&label(run)), badge);
         strip = strip.child(if selected.available(review) {
             badge
                 .cursor_pointer()
@@ -132,7 +146,13 @@ pub(super) fn badges(
     strip
 }
 
-fn digest_row(id: &'static str, title: &'static str, value: &str) -> gpui::Div {
+fn digest_row(_review: &ReviewUi, id: &'static str, title: &'static str, value: &str) -> gpui::Div {
+    let digest = div().id(id).min_w_0().flex_1().truncate()
+        .text_color(rgb(TEXT))
+        .tooltip(crate::app::perf::tip(value.to_owned()))
+        .child(value.to_owned());
+    #[cfg(debug_assertions)]
+    let digest = sample::mark(_review, id, Some(value), digest);
     div()
         .min_w_0()
         .flex()
@@ -145,16 +165,7 @@ fn digest_row(id: &'static str, title: &'static str, value: &str) -> gpui::Div {
                 .text_color(rgb(MUTED))
                 .child(title),
         )
-        .child(
-            div()
-                .id(id)
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_color(rgb(TEXT))
-                .tooltip(crate::app::perf::tip(value.to_owned()))
-                .child(value.to_owned()),
-        )
+        .child(digest)
 }
 
 pub(super) fn expanded(
@@ -166,9 +177,12 @@ pub(super) fn expanded(
         .inspected_run
         .as_ref()
         .filter(|s| s.available(review))?;
-    let run = target.checks.get(chosen.index)?;
+    let run = rows(target, review).get(chosen.index)?;
     let copy = chosen.clone();
     let close = chosen.clone();
+    let hide = button("receipt-collapse","Hide",MUTED);
+    #[cfg(debug_assertions)]
+    let hide = sample::mark(review, "rv-receipt-hide", None, hide);
     Some(div().w_full().min_w_0().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL))
         .child(div().flex().items_center().flex_wrap().gap_2()
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD)
@@ -176,13 +190,13 @@ pub(super) fn expanded(
             .child(button("receipt-copy","Copy details",ACCENT)
                 .tooltip(crate::app::perf::tip("Copy the result, exact revisions and file hashes. Excludes paths and log contents."))
                 .on_click(cx.listener(move |app,_,_,cx|copy.handle(app,true,cx))))
-            .child(button("receipt-collapse","Hide",MUTED)
+            .child(hide
                 .on_click(cx.listener(move |app,_,_,cx|close.handle(app,false,cx)))))
-        .child(digest_row("receipt-project","Project",&target.base))
-        .child(digest_row("receipt-head","Candidate",&target.head))
-        .child(digest_row("receipt-editor","Editor SHA-256",&run.editor_sha256))
-        .child(digest_row("receipt-log","Log SHA-256",&run.log_sha256))
-        .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row("receipt-results","Test SHA-256",sha))))
+        .child(digest_row(review, "receipt-project","Project",&target.base))
+        .child(digest_row(review, "receipt-head","Candidate",&target.head))
+        .child(digest_row(review, "receipt-editor","Editor SHA-256",&run.editor_sha256))
+        .child(digest_row(review, "receipt-log","Log SHA-256",&run.log_sha256))
+        .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row(review, "receipt-results","Test SHA-256",sha))))
 }
 
 #[cfg(test)]

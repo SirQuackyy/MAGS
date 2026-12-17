@@ -63,6 +63,8 @@ pub struct ReviewUi {
     diff: Load<Arc<ReviewDiff>>,
     target: Option<Result<studio_core::engine::CheckedMerge, String>>,
     inspected_run: Option<receipts::Selection>,
+    #[cfg(debug_assertions)]
+    receipt_sample: Option<receipts::sample::Sample>,
     sel: usize,
     group: Option<KindGroup>,
     split: bool,
@@ -107,6 +109,7 @@ impl ReviewUi {
             "available":matches!(self.target,Some(Ok(_))),
             "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
             "inspectedRun":self.inspected_run.as_ref().map(|selection| selection.index),
+            "receiptSample":self.receipt_sample.as_ref().map(|sample| sample.trace(self)),
             "runChecks":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.checks.iter()
                 .map(|r| serde_json::json!({"head":t.head,"stage":r.stage,"result":r.result,"log":r.log_sha256}))
                 .collect::<Vec<_>>()),
@@ -477,6 +480,8 @@ impl StudioApp {
             diff: Load::Loading,
             target: None,
             inspected_run: None,
+            #[cfg(debug_assertions)]
+            receipt_sample: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -515,6 +520,8 @@ impl StudioApp {
             diff: Load::Loading,
             target: None,
             inspected_run: None,
+            #[cfg(debug_assertions)]
+            receipt_sample: None,
             sel: 0,
             group: None,
             split: !self.editor_visible(),
@@ -1108,6 +1115,10 @@ impl StudioApp {
         let code_selected = matches!(&rv.diff, Load::Ready(d) if d.files.get(rv.sel).is_some_and(|f| !f.kind.is_media() && !f.binary));
         let compact = docked && self.nav.window_width < 920.;
         let generation = rv.generation;
+        #[cfg(debug_assertions)]
+        let actions = rv.receipt_sample.is_none();
+        #[cfg(not(debug_assertions))]
+        let actions = true;
         let top = div()
             .flex()
             .flex_wrap()
@@ -1148,7 +1159,7 @@ impl StudioApp {
                             cx.notify();
                         }
                     }))))
-            .when(!merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
+            .when(actions && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
                 && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
                 d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK)).on_click(cx.listener(move |this, _, _, cx| {
@@ -1261,7 +1272,7 @@ impl StudioApp {
                                 .child(div().id("review-blocker").min_w_0().flex_1().text_color(rgb(TEXT))
                                     .tooltip(crate::app::perf::tip(reason.clone()))
                                     .child(notice.text.into_owned()))
-                                .when(rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
+                                .when(actions && rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
                                     measure_review(self, "rv-recheck", button("rv-recheck", "Recheck merge", ACCENT))
                                         .tooltip(crate::app::perf::tip("Run integration checks and refresh the diff. Applying changes is a separate step."))
                                         .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx)))))
