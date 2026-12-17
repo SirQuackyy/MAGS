@@ -274,3 +274,57 @@ fn merge_or_history_limit_never_claims_a_linear_update() {
     assert_eq!(snapshot.linear_ahead, None);
     assert_eq!(snapshot.recent.len(), 4);
 }
+
+#[test]
+fn foreign_storage_and_unverified_commit_bytes_never_enter_an_origin_receipt() {
+    for case in 0..6 {
+        let p = Pair::new();
+        let review = p.plan();
+        let id = p.advance("Reviewed");
+        let object = |id: Oid| {
+            let hex = id.to_string();
+            p.path.join("objects").join(&hex[..2]).join(&hex[2..])
+        };
+        let tip = object(id);
+        let target = p.root.join("payload");
+        match case {
+            0 => {
+                fs::rename(&tip, &target).unwrap();
+                symlink(&target, &tip).unwrap();
+            }
+            1 => {
+                symlink(&tip, p.path.join("objects/pack/foreign.pack")).unwrap();
+            }
+            2 => {
+                let config = p.path.join("config");
+                let source = fs::read_to_string(&config).unwrap();
+                fs::write(config, format!("{source}\n[ InClUdE ]\npath = extra\n")).unwrap();
+            }
+            3 => {
+                fs::write(p.path.join("objects/pack/file.promisor"), b"").unwrap();
+            }
+            4 => {
+                let result = review.read(&p.root, || {
+                    fs::rename(&tip, &target).unwrap();
+                    fs::copy(object(p.base), &tip).unwrap();
+                });
+                assert_eq!(result, Err(OriginIssue::Changed));
+                continue;
+            }
+            _ => {
+                // Replace the reviewed commit's compressed bytes without
+                // changing either the branch tip or the object's filename.
+                fs::rename(&tip, &target).unwrap();
+                fs::copy(object(p.base), &tip).unwrap();
+            }
+        }
+        let rejected = review.preview(&p.root);
+        assert!(
+            matches!(
+                rejected,
+                Err(OriginIssue::Unsupported | OriginIssue::Unreadable)
+            ),
+            "{case}"
+        );
+    }
+}

@@ -223,6 +223,11 @@ fn supported_bare(path: &Path, branch: &str) -> bool {
             return false;
         }
     }
+    // No config includes, partial-clone packs or linked object stores. The
+    // origin's config must not cause libgit2 to inspect another folder.
+    if !plain_source_storage(path) {
+        return false;
+    }
     let mut head = path.join("refs/heads");
     let mut parts = branch.split('/').peekable();
     while let Some(part) = parts.next() {
@@ -242,6 +247,75 @@ fn supported_bare(path: &Path, branch: &str) -> bool {
         }
     }
     true
+}
+
+fn plain_source_storage(path: &Path) -> bool {
+    use std::io::Read;
+    let mut config = Vec::new();
+    if std::fs::File::open(path.join("config"))
+        .and_then(|f| f.take(65_537).read_to_end(&mut config))
+        .is_err()
+        || config.len() > 65_536
+    {
+        return false;
+    }
+    config.retain(|b| !b.is_ascii_whitespace() && *b != b'\\');
+    config.make_ascii_lowercase();
+    if config.windows(b"[include".len()).any(|s| s == b"[include") {
+        return false;
+    }
+    let packs = path.join("objects/pack");
+    if absent(&packs) {
+        return true;
+    }
+    let Ok(entries) = packs.read_dir() else {
+        return false;
+    };
+    for (i, entry) in entries.enumerate() {
+        let Ok(file) = entry else {
+            return false;
+        };
+        if i >= 256
+            || !file.file_type().is_ok_and(|t| t.is_file())
+            || file.path().extension().is_some_and(|e| e == "promisor")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn direct_object(path: &Path, device: u64, id: Oid) -> bool {
+    let hex = id.to_string();
+    let dir = path.join("objects").join(&hex[..2]);
+    if absent(&dir) {
+        return true;
+    }
+    if directory(&dir).is_none_or(|v| v.0 != device) {
+        return false;
+    }
+    let file = dir.join(&hex[2..]);
+    absent(&file)
+        || file
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+}
+
+fn verified_commit(db: &git2::Odb<'_>, id: Oid) -> Result<(), OriginIssue> {
+    use OriginIssue::Unreadable;
+    let (bytes, kind) = db.read_header(id).map_err(|_| Unreadable)?;
+    if kind != ObjectType::Commit || bytes > 256 * 1024 {
+        return Err(Unreadable);
+    }
+    let obj = db.read(id).map_err(|_| Unreadable)?;
+    if obj.data().len() != bytes
+        || Oid::hash_object_ext(ObjectType::Commit, obj.data(), id.object_format())
+            .map_err(|_| Unreadable)?
+            != id
+    {
+        return Err(Unreadable);
+    }
+    Ok(())
 }
 
 struct Source {
@@ -301,13 +375,15 @@ impl OriginReview {
         let mut id = source.tip;
         let mut recent = Vec::new();
         let mut linear_ahead = None;
+        let mut checked = Vec::new();
         // Prove short, linear updates only. Stop at a merge, history boundary
         // or oversized commit rather than traversing a whole project graph.
         for distance in 0..=32 {
-            let (bytes, kind) = db.read_header(id).map_err(|_| Unreadable)?;
-            if kind != ObjectType::Commit || bytes > 256 * 1024 {
-                return Err(Unreadable);
+            if !direct_object(&path, source.identity.0, id) {
+                return Err(Unsupported);
             }
+            verified_commit(&db, id)?;
+            checked.push(id);
             let c = source.repo.find_commit(id).map_err(|_| Unreadable)?;
             if id.to_string() == self.cached {
                 linear_ahead = Some(distance);
@@ -325,6 +401,12 @@ impl OriginReview {
         let check = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
         if source.identity != check.identity || source.tip != check.tip {
             return Err(Changed);
+        }
+        let next = check.repo.odb().map_err(|_| Changed)?;
+        for id in checked {
+            if !direct_object(&path, check.identity.0, id) || verified_commit(&next, id).is_err() {
+                return Err(Changed);
+            }
         }
         Ok(OriginSnapshot {
             tip,
