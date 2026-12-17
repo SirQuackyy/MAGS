@@ -21,17 +21,18 @@ def verify(log):
                 "left", "rewind", "release", "right", "audio", "release-audio", "down",
                 "down-animation", "down-trigger", "up-from-trigger", "up", "up-audio", "up-dialogue", "right-cue", "left-cue",
                 "missing-cue", "release-missing", "palette", "palette-row", "escape",
-                "return-trigger", "go-to-shot", "finish"]
+                "return-dialogue", "return-trigger", "go-to-shot", "finish"]
     need([t["before"] for t in trace] == expected, "Incomplete ruler trace")
     frames = [0, None, 24, 66, 72, 240, 281, 281, 280, 0, 0, 1,
-              75, 75, 75, 99, 144, 99, 75, 75, 75, 76, 75, 162, 162, 162, 162, 162, 144, 72]
+              75, 75, 75, 99, 144, 99, 75, 75, 75, 76, 75, 162, 162, 162, 162, 162, 162, 144, 72]
     cues = {
         "release-audio": ("Audio", 2.517), "down": ("Audio", 2.517),
         "down-animation": ("Signals", 2.517), "down-trigger": ("Animation", 3.3),
         "up-from-trigger": ("Signals", 4.8), "up": ("Animation", 3.3),
         "up-audio": ("Signals", 2.517), "up-dialogue": ("Audio", 2.517),
         "right-cue": ("Dialogue", 2.517),
-        **{step: ("Audio", 5.4) for step in expected[-7:-2]},
+        **{step: ("Audio", 5.4) for step in expected[-8:-3]},
+        "return-trigger": ("Dialogue", 5.4),
         "go-to-shot": ("Signals", 4.8), "finish": ("Camera", 2.4),
     }
     need(len(frames) == len(trace), "Incomplete timing expectations")
@@ -109,7 +110,7 @@ def run(args):
                        stderr=subprocess.STDOUT, timeout=50)
     need(snapshot(root) == before, "Storyboard preview wrote to the fixture")
     verify(log)
-    print("Passed 30 GPUI storyboard, Animator cue, subframe cue, waveform, marker navigation and focus observations")
+    print("Passed 31 GPUI storyboard, Animator cue, subframe cue, waveform, marker navigation and focus observations")
 
 
 if __name__ == "__main__":

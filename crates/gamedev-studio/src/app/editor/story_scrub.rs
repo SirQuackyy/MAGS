@@ -76,6 +76,7 @@ impl StudioApp {
                 ("palette", 0.),
                 ("palette-row", 0.),
                 ("escape", 0.),
+                ("return-dialogue", 0.),
                 ("return-trigger", 0.),
                 ("go-to-shot", 0.),
                 ("finish", 0.),
@@ -135,7 +136,8 @@ impl StudioApp {
                         "palette" => Some("ctrl-k"),
                         "space" | "left" | "right" | "down" | "up" | "escape" => Some(step),
                         "palette-row" | "down-animation" | "down-trigger" => Some("down"),
-                        "up-audio" | "up-dialogue" | "up-from-trigger" | "return-trigger" => Some("up"),
+                        "up-audio" | "up-dialogue" | "up-from-trigger"
+                        | "return-dialogue" | "return-trigger" => Some("up"),
                         "right-cue" => Some("right"),
                         "left-cue" => Some("left"),
                         _ => None,
