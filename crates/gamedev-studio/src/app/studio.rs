@@ -492,7 +492,7 @@ impl StudioApp {
         } else if !reviewing && !manual {
             buttons=buttons.child(if matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
                 action("repair-inspect","Inspect conflicts",true,cx)
-            } else if plan.agent=="recheck" {
+            } else if plan.agent=="recheck" || (plan.stage=="remaining" && plan.reason=="rules" && total==0) {
                 action("repair-recheck","Recheck merge",true,cx)
             } else { action("repair-plan","Fix with agent",true,cx) });
         }

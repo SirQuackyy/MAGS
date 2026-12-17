@@ -76,7 +76,7 @@ impl RepairView {
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "hosted-checks"=>"Unity reproduced the failure in these completed tasks. The repair requires fresh verification.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
-            "rules"=>"A project rule blocked integration. Review the required fixes on the owning desktop.",
+            "rules"=>"A required check blocked integration. Review the check results before rechecking the merge.",
             _=>"The merge queue needs attention. Check the desktop log and retry the checks."
         }
     }

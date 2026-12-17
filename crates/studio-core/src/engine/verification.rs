@@ -1,6 +1,7 @@
 //! Run executable contracts against repository objects, never an agent's checkout.
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
+mod storage;
 mod suite;
 mod acceptance;
 mod archive;
@@ -204,7 +205,22 @@ fn export_using_cache(
         files.contains_key("ProjectSettings/ProjectVersion.txt"),
         "No Unity project at the required revision"
     );
-    let dir = tempfile::Builder::new().prefix("mags-check-").tempdir()?;
+    let mut bytes = 0u64;
+    let odb = repo.odb()?;
+    for (path, oid) in &files {
+        let (len, _) = odb.read_header(*oid)?;
+        let expanded = if len <= 1024 {
+            let blob = repo.find_blob(*oid)?;
+            if blob.content().starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+                std::str::from_utf8(blob.content())?.lines()
+                    .find_map(|line| line.strip_prefix("size "))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .with_context(|| format!("Invalid LFS size for {path}"))?
+            } else { len as u64 }
+        } else { len as u64 };
+        bytes = bytes.saturating_add(expanded);
+    }
+    let dir = storage::select_scratch(storage::required_space(bytes, files.len()))?;
     let mut hashes = BTreeMap::new();
     for (path, oid) in files {
         ensure!(
@@ -891,8 +907,13 @@ impl Studio {
                 "Existing results cannot authorize a new run"
             );
             let mut cmd = tokio::process::Command::new(&exe);
+            let temp = dir.path().join(".mags-temp");
+            fs::create_dir_all(&temp)?;
             cmd.kill_on_drop(true)
                 .current_dir(dir.path())
+                .env("TMPDIR", &temp)
+                .env("TMP", &temp)
+                .env("TEMP", &temp)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -924,6 +945,18 @@ impl Studio {
                     .and_then(suite_issue)
                     .map(|reason| format!(" {reason}"))
                     .unwrap_or_default();
+                let exhausted = fs::metadata(&stream)
+                    .is_ok_and(|info| info.len() <= 2 * 1024 * 1024)
+                    && fs::read_to_string(&stream).is_ok_and(|log| {
+                        log.contains("ENOSPC")
+                            || log.to_ascii_lowercase().contains("no space left on device")
+                    });
+                if exhausted {
+                    bail!(
+                        "{stage} failed ({status}). Unity ran out of disk space preparing verification. Free storage on the Mac before rechecking. See {}",
+                        stream.display()
+                    );
+                }
                 bail!("{stage} failed ({status}).{issue} See {}", stream.display());
             }
             archive::regular(&stream)?;
