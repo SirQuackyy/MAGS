@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -504,6 +505,100 @@ public sealed class PreviewMeshSnapTests
         root.transform.localPosition=Vector3.left;
         Assert.AreEqual(pose,root.transform.localToWorldMatrix);
         Rejected(Probe(captured,"SourceVertex",UV(Apex(source))),"stale");
+    }
+
+    object Planner(object captured,int axis=0,bool global=false) =>
+        Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,axis,global});
+
+    JObject SamplePlan(object planner,object captured,string kind,long sequence,Vector2 uv,bool request=false,string issue="")
+    {
+        var hit=Probe(captured,kind,uv);
+        Assert.AreEqual(issue,Field<string>(hit,"Issue"),kind);
+        return (JObject)planner.GetType().GetMethod("Report")
+            .Invoke(planner,new object[]{hit,kind,sequence,request});
+    }
+
+    static void RefusedPlan(JObject result,string why,long? source=null)
+    {
+        Assert.AreEqual(why,(string)result["issue"]);
+        Assert.AreEqual(source,(long?)result["sourceSequence"]);
+        Assert.IsNull(result["value"]);
+        Assert.IsNull(result["position"]);
+        Assert.AreEqual(source.HasValue ? 4 : 3,result.Count);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void OptInPlanReturnsOneAbsoluteMoveForTheExactPreviousSource(bool surface)
+    {
+        target.transform.position=new Vector3(.8f,surface ? .5f : 0f,3);
+        var captured=Capture();
+        var planner=Planner(captured,0,true);
+        var start=UV(Apex(source));
+        var end=UV(surface ? target.transform.position : Apex(target));
+        var origin=root.transform.localToWorldMatrix;
+        var before=Undo.GetCurrentGroup();
+        var dirty=scene.isDirty;
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",10,start));
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",12,start));
+        string kind=surface ? "surface" : "targetVertex";
+        var result=SamplePlan(planner,captured,kind,15,end,true);
+        Assert.AreEqual("",(string)result["issue"]);
+        Assert.AreEqual(0,(int)result["axis"]);
+        Assert.IsTrue((bool)result["global"]);
+        Assert.AreEqual(12L,(long)result["sourceSequence"]);
+        Assert.AreEqual(1.6f,(float)result["value"],.00001f);
+        var position=(JArray)result["position"];
+        Assert.AreEqual(3,position.Count);
+        Assert.AreEqual(1.6f,(float)position[0],.00001f);
+        Assert.AreEqual(0f,(float)position[1]);
+        Assert.AreEqual(0f,(float)position[2]);
+        Assert.AreEqual(6,result.Count);
+        RefusedPlan(SamplePlan(planner,captured,kind,16,end,true),"sourceRequired");
+        Assert.AreEqual(origin,root.transform.localToWorldMatrix);
+        Assert.AreEqual(before,Undo.GetCurrentGroup());
+        Assert.AreEqual(dirty,scene.isDirty);
+    }
+
+    [TestCase("legacy")]
+    [TestCase("miss")]
+    [TestCase("invalid")]
+    [TestCase("sourceMiss")]
+    [TestCase("replay")]
+    [TestCase("otherCapture")]
+    public void InterveningRequestsCannotReuseAPlanSource(string condition)
+    {
+        target.transform.position=new Vector3(.8f,0,3);
+        var captured=Capture();
+        var planner=Planner(captured);
+        var end=UV(Apex(target));
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",20,UV(Apex(source))));
+        switch (condition)
+        {
+            case "legacy": Assert.IsNull(SamplePlan(planner,captured,"targetVertex",21,end)); break;
+            case "miss":
+                RefusedPlan(SamplePlan(planner,captured,"surface",21,Vector2.zero,true,"miss"),"miss",20);
+                break;
+            case "invalid": planner.GetType().GetMethod("Clear").Invoke(planner,null); break;
+            case "sourceMiss":
+                Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",21,Vector2.zero,false,"miss"));
+                break;
+            case "replay": RefusedPlan(SamplePlan(planner,captured,"targetVertex",20,end,true),"stale",20); break;
+            case "otherCapture": RefusedPlan(SamplePlan(planner,Capture(),"targetVertex",21,end,true),"stale",20); break;
+        }
+        RefusedPlan(SamplePlan(planner,captured,"targetVertex",22,end,true),"sourceRequired");
+    }
+
+    [Test]
+    public void ValidDestinationOffTheMoveAxisGivesAReasonButNoUsableValue()
+    {
+        var captured=Capture();
+        var planner=Planner(captured,1,false);
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",5,UV(Apex(source))));
+        var result=SamplePlan(planner,captured,"targetVertex",6,UV(Apex(target)),true);
+        RefusedPlan(result,"offAxis",5);
+        Assert.AreEqual(1,(int)result["axis"]);
+        Assert.IsFalse((bool)result["global"]);
     }
 
     [Test]

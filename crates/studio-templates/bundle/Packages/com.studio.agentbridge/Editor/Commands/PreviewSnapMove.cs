@@ -1,5 +1,6 @@
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
 using System;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 
 namespace Studio.AgentBridge
@@ -51,6 +52,68 @@ namespace Studio.AgentBridge
                 Issue = "";
                 Value = value;
                 LocalPosition = position;
+            }
+        }
+
+        // One planner per cancel-only Move. The axis and coordinate space
+        // are fixed at begin. The client cannot supply either hit or a pose.
+        public sealed class MovePlanner
+        {
+            readonly PreviewMeshSnap mesh;
+            readonly int axis;
+            readonly bool global;
+            Hit source;
+            long sourceSequence;
+
+            public MovePlanner(PreviewMeshSnap mesh, int axis, bool global)
+            {
+                this.mesh = mesh;
+                this.axis = axis;
+                this.global = global;
+            }
+
+            public void Clear()
+            {
+                source = null;
+                sourceSequence = 0;
+            }
+
+            // Always consume the prior source, including for a miss or a
+            // legacy target query. Only a new verified vertex can replace it.
+            public JObject Report(Hit hit, string kind, long sequence, bool requested)
+            {
+                var from = source;
+                var prior = sourceSequence;
+                Clear();
+                if (kind == "sourceVertex")
+                {
+                    if (!requested && sequence > 0 && mesh.Issue == "" && hit.Issue == "" &&
+                        hit.Vertex >= 0 && ReferenceEquals(mesh.latestSource, hit))
+                    {
+                        source = hit;
+                        sourceSequence = sequence;
+                    }
+                    return null;
+                }
+                if (!requested) return null;
+                var receipt = new JObject { ["axis"] = axis, ["global"] = global };
+                if (from != null) receipt["sourceSequence"] = prior;
+                if (hit.Issue != "") receipt["issue"] = hit.Issue;
+                else if (from == null) receipt["issue"] = "sourceRequired";
+                else if (sequence <= prior || (kind != "surface" && kind != "targetVertex") ||
+                    (kind == "targetVertex") != (hit.Vertex >= 0)) receipt["issue"] = "stale";
+                else
+                {
+                    var move = mesh.PlanMove(from, hit, axis, global);
+                    receipt["issue"] = move.Issue;
+                    if (move.Issue == "")
+                    {
+                        var p = move.LocalPosition.Value;
+                        receipt["position"] = new JArray(p.x, p.y, p.z);
+                        receipt["value"] = move.Value.Value;
+                    }
+                }
+                return receipt;
             }
         }
 

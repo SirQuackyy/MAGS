@@ -116,6 +116,29 @@ public sealed class PreviewSnapProbeTests
         Assert.IsFalse(Take(Create()));
     }
 
+    [TestCase("sourceVertex","1",false)]
+    [TestCase("targetVertex","true",false)]
+    [TestCase("targetVertex","1.0",false)]
+    [TestCase("targetVertex","\"1\"",false)]
+    [TestCase("targetVertex","null",false)]
+    [TestCase("targetVertex","0",false)]
+    [TestCase("surface","2",false)]
+    [TestCase("surface","1",true)]
+    [TestCase("targetVertex","1",true)]
+    public void MovePlanOptionIsTargetOnlyAndRequiresExactVersion(string kind,string version,bool allowed)
+    {
+        sample["kind"]=kind;
+        sample["planMove"]=JToken.Parse(version);
+        var t=Create();
+        Assert.AreEqual(allowed,Take(t));
+        sample["sequence"]=9;
+        sample["global"]=true;
+        Assert.IsFalse(Take(t),"Client may not replace the verified handle space");
+        sample.Remove("global");
+        sample.Remove("planMove");
+        Assert.IsTrue(Take(t),"Legacy unplanned sample shape must still work");
+    }
+
     [Test]
     public void RejectNonFiniteCoordinates()
     {

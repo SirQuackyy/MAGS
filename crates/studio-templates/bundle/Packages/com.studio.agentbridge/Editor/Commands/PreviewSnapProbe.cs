@@ -29,6 +29,7 @@ namespace Studio.AgentBridge
         static readonly string[] Keys={"owner","editorEpoch","id","scene","session","revision","treeRevision","projection","axis"};
         readonly JObject issued;
         readonly string gesture;
+        public int Axis => (int)issued["axis"];
         int remaining=16;
         long last;
 
@@ -70,7 +71,9 @@ namespace Studio.AgentBridge
         // or failed freshness check. Never retry a stale sample implicitly.
         public bool Take(JObject args)
         {
-            if (remaining<=0 || args==null || args.Count!=Keys.Length+9 ||
+            bool plan=args?["planMove"]!=null;
+            if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9) ||
+                (plan && Number(args["planMove"])!=1) ||
                 !Text(args["action"],9) || (string)args["action"]!="snapQuery" ||
                 !Token(args["gesture"]) || (string)args["gesture"]!=gesture ||
                 !Text(args["kind"],12) || Number(args["sequence"])<=last ||
@@ -79,7 +82,8 @@ namespace Studio.AgentBridge
             foreach (string key in Keys) if (!JToken.DeepEquals(issued[key],args[key])) return false;
             switch ((string)args["kind"])
             {
-                case "sourceVertex": case "targetVertex": case "surface": break;
+                case "sourceVertex": if (plan) return false; break;
+                case "targetVertex": case "surface": break;
                 default: return false;
             }
             remaining--;
@@ -100,6 +104,7 @@ namespace Studio.AgentBridge
             readonly PreviewHandleEdit handle;
             readonly PreviewSnapTicket ticket;
             readonly PreviewMeshSnap mesh;
+            readonly PreviewMeshSnap.MovePlanner planner;
             public long AfterSequence { get; }
             public bool ObserveCamera(Camera camera) => mesh.ObserveCamera(camera);
 
@@ -109,6 +114,7 @@ namespace Studio.AgentBridge
                 this.handle=handle;
                 this.ticket=ticket;
                 this.mesh=mesh;
+                planner=new PreviewMeshSnap.MovePlanner(mesh,ticket.Axis,view.handles.Global);
                 AfterSequence=view.sequence;
             }
 
@@ -153,6 +159,17 @@ namespace Studio.AgentBridge
 
             public JObject Query(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
             {
+                try { return VerifiedQuery(args,go,revision,tree,current,expires); }
+                catch
+                {
+                    // A failed request between samples also consumes the source.
+                    planner.Clear();
+                    throw;
+                }
+            }
+
+            JObject VerifiedQuery(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
+            {
                 if (!ReferenceEquals(handle,current) || EditorApplication.timeSinceStartup>=expires || !ticket.Take(args))
                     throw new CliException("Invalid, expired or repeated Move probe.");
                 RequireScope(view,args,go,revision,tree,true);
@@ -171,6 +188,8 @@ namespace Studio.AgentBridge
                     result["triangle"]=hit.Triangle;
                     if (hit.Vertex>=0) result["vertex"]=hit.Vertex;
                 }
+                var candidate=planner.Report(hit,kind,(long)args["sequence"],args["planMove"]!=null);
+                if (candidate!=null) result["moveCandidate"]=candidate;
                 return result;
             }
         }
