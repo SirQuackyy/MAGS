@@ -2294,6 +2294,90 @@ struct PhoneWorkflowBrief:Codable,Equatable {
             return result
         }
     }
+    enum Stage:String,Codable {
+        case unverified,prepared,queued,delivered,registered
+        case confirmationExpired="confirmation-expired"
+        case deliveryExpired="delivery-expired"
+        case planningUnverified="planning-unverified"
+        case planningClaimed="planning-claimed"
+
+        var description:String {
+            switch self {
+            case .unverified: return "The service hasn’t verified this brief yet."
+            case .prepared: return "The brief is prepared. Send it to queue planning."
+            case .queued: return "Queued on the service. Waiting for the selected desktop."
+            case .delivered: return "The desktop received the brief. Waiting for it to claim planning."
+            case .planningClaimed: return "The desktop claimed planning. Check Workflows for the blueprint."
+            case .registered: return "Workflow registered. Open Workflows to see tasks and progress."
+            case .confirmationExpired: return "The brief’s confirmation window expired."
+            case .deliveryExpired: return "The desktop didn’t receive the brief before the delivery window expired."
+            case .planningUnverified: return "The desktop received the brief, but its planning claim hasn’t been verified."
+            }
+        }
+        var terminal:Bool { self == .registered || self == .confirmationExpired || self == .deliveryExpired }
+        var canStartAnother:Bool {terminal || self == .planningClaimed}
+        var progress:Int {
+            switch self {
+            case .unverified: return 0
+            case .prepared: return 1
+            case .confirmationExpired: return 2
+            case .queued: return 3
+            case .deliveryExpired: return 4
+            case .delivered: return 5
+            case .planningUnverified: return 6
+            case .planningClaimed: return 7
+            case .registered: return 8
+            }
+        }
+    }
+
+    struct Status:Codable,Equatable {
+        let state:Stage
+        let scope,feed,session,intent,promptDigest:String
+        let ticket,policy,idea:String?
+        let generation,confirmBy,deliverBy:Int64?
+        var prepared:Prepared? {
+            guard let ticket,let policy,let generation,let confirmBy else{return nil}
+            return Prepared(prepared:true,policy:policy,intent:intent,ticket:ticket,promptDigest:promptDigest,
+                scope:scope,feed:feed,session:session,generation:generation,confirmBy:confirmBy)
+        }
+        var confirmed:Confirmed? {
+            guard let ticket,let policy,let generation,let deliverBy else{return nil}
+            return Confirmed(confirmed:true,policy:policy,intent:intent,ticket:ticket,scope:scope,
+                feed:feed,session:session,generation:generation,deliverBy:deliverBy)
+        }
+        func matches(_ brief:PhoneWorkflowBrief)->Bool {
+            scope==brief.route.scope && feed==brief.route.feed && session==brief.route.session &&
+                intent==brief.intent && promptDigest==brief.digest
+        }
+        static func verify(_ bytes:Data,brief:PhoneWorkflowBrief) throws ->Self {
+            guard bytes.count<=2048 else{throw Issue.invalid}
+            let result=try JSONDecoder().decode(Self.self,from:bytes)
+            guard result.matches(brief) else{throw Issue.stale}
+            var fields:Set<String>=["state","scope","feed","session","intent","promptDigest"]
+            if result.state != .unverified {
+                guard result.prepared?.matches(brief)==true else{throw Issue.invalid}
+                fields.formUnion(["ticket","policy","generation","confirmBy"])
+            }
+            if ![.unverified,.prepared,.confirmationExpired].contains(result.state) {
+                guard let deliverBy=result.deliverBy,(1...32_503_680_000).contains(deliverBy)
+                    else{throw Issue.invalid}
+                fields.insert("deliverBy")
+            }
+            if [.registered,.planningClaimed].contains(result.state) {
+                guard let ticket=result.ticket,let idea=result.idea,
+                      idea.matches("idea-[0-9]{4,16}-n"+ticket.replacingOccurrences(of:"-",with:""))
+                    else{throw Issue.invalid}
+                fields.insert("idea")
+            }
+            return try PhoneWorkflowBrief.read(bytes,fields:fields)
+        }
+    }
+
+    var statusBody:[String:String] {
+        ["op":"phone-start-status-v1","session":route.session,"intent":intent,"promptDigest":digest]
+    }
+
     private static func read<T:Decodable>(_ bytes:Data,fields:Set<String>) throws ->T {
         guard !bytes.isEmpty,bytes.count<=2048,
               let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
@@ -2306,9 +2390,14 @@ struct PhoneWorkflowStart:Codable,Equatable {
     let brief:PhoneWorkflowBrief
     var prepared:PhoneWorkflowBrief.Prepared?
     var confirmed:PhoneWorkflowBrief.Confirmed?
+    var observed:PhoneWorkflowBrief.Status?
     var valid:Bool {
         brief.valid && (prepared?.matches(brief) ?? true) &&
-            (confirmed.map { receipt in prepared.map { receipt.matches($0) } ?? false } ?? true)
+            (confirmed.map { receipt in prepared.map { receipt.matches($0) } ?? false } ?? true) &&
+            (observed.map { status in
+                status.matches(brief) && (status.prepared.map { $0==prepared } ?? true) &&
+                    (status.confirmed.map { $0==confirmed } ?? true)
+            } ?? true)
     }
     var receipt:DesktopDevice.Receipt? {
         confirmed.map { DesktopDevice.Receipt(id:$0.ticket,op:"start",state:"queued") }

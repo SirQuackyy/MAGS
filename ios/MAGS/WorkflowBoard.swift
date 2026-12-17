@@ -1444,12 +1444,21 @@ private struct DesktopReceiptLine: View {
 
 private struct DesktopBrief:View {
     @EnvironmentObject private var studio:Studio
+    @Environment(\.scenePhase) private var scenePhase
     let feed,scope,name:String
     @State private var prompt=""
     @State private var confirm=false
     @State private var sending=false
     @State private var message:String?
     @State private var receipt:DesktopDevice.Receipt?
+    @State private var phoneStatus:PhoneWorkflowBrief.Status?
+    @State private var statusIntent:String?
+    @State private var statusDelayed=false
+    @State private var refreshing=false
+    @State private var replacingIntent:String?
+    private var statusPollKey:String? {
+        scenePhase == .active && studio.space?.scope==scope ? statusIntent : nil
+    }
     @State private var ticket=UUID()
     private var device:DesktopDevice? { studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed}):nil }
     private var valid:Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && prompt.utf8.count<=8192 }
@@ -1462,18 +1471,50 @@ private struct DesktopBrief:View {
             }
             Section {
                 TextField("Describe a feature, desired behavior and checks…",text:$prompt,axis:.vertical)
-                    .lineLimit(5...14).disabled(sending || receipt != nil)
+                    .lineLimit(5...14).disabled(sending || receipt != nil || phoneStatus?.state.terminal == true)
                     .onChange(of:prompt) { _,_ in ticket=UUID();message=nil }
                 if prompt.utf8.count>8192 { Text("Shorten the brief to 8 KB.").foregroundStyle(.orange) }
             } header: { Text("Feature brief") } footer: {
                 Text("The desktop drafts a blueprint and runs its review. You can approve it here before implementation starts.")
             }
-            if let receipt {
+            if let phoneStatus {
+                Section {
+                    Text(phoneStatus.state.description)
+                    if let ticket=phoneStatus.ticket {
+                        Text("Request "+String(ticket.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    if statusDelayed { Text("Showing the last verified status.").font(.caption).foregroundStyle(.secondary) }
+                    if let idea=phoneStatus.idea,let row=studio.liveDesktop?.first(where:{
+                        $0.id==WorkflowSource.key(for:feed)+"/"+idea && studio.detailContext($0) != nil
+                    }) {
+                        NavigationLink("Open workflow") { LiveRunView(initial:row) }
+                    } else if phoneStatus.confirmed != nil {
+                        NavigationLink("Live workflows and agent output") { LiveWorkflows() }
+                    }
+                    Button("Refresh status",systemImage:"arrow.clockwise") {
+                        Task { await refreshPhoneStatus() }
+                    }.disabled(refreshing)
+                    if phoneStatus.state.canStartAnother {
+                        Button("Start another brief",systemImage:"plus") {
+                            replacingIntent=statusIntent
+                            statusIntent=nil
+                            self.phoneStatus=nil
+                            receipt=nil
+                            statusDelayed=false
+                            prompt=""
+                            ticket=UUID()
+                            message=nil
+                        }.disabled(device?.ready != true)
+                    }
+                }
+            } else if let receipt {
                 Section {
                     DesktopReceiptLine(receipt:receipt,device:device)
+                    if statusDelayed { Text("Live status is temporarily unavailable.").font(.caption).foregroundStyle(.secondary) }
                     NavigationLink("Live workflows and agent output") { LiveWorkflows() }
                 }
-            } else {
+            }
+            if receipt==nil && phoneStatus?.confirmed==nil && phoneStatus?.state.terminal != true {
                 Button("Start planning on desktop") { confirm=true }
                     .disabled(!valid || sending || device?.ready != true)
                     .confirmationDialog("Start planning on "+name+"?",isPresented:$confirm,titleVisibility:.visible) {
@@ -1486,21 +1527,56 @@ private struct DesktopBrief:View {
         .task {
             guard studio.space?.scope==scope,prompt.isEmpty else{return}
             do {
-                if let saved=try studio.savedPhoneWorkflow(feed:feed),saved.confirmed==nil {
-                    prompt=saved.brief.prompt
-                    message="A brief is saved for this desktop. Send the same brief to check for its confirmation."
+                if let saved=try studio.savedPhoneWorkflow(feed:feed) {
+                    if saved.confirmed==nil {prompt=saved.brief.prompt}
+                    receipt=saved.receipt
+                    phoneStatus=saved.observed
+                    statusDelayed=saved.observed != nil
+                    statusIntent=saved.brief.intent
                 }
             } catch {message="Couldn’t open the saved brief. Reopen this workspace and try again."}
         }
+        .task(id:statusPollKey) {
+            guard statusPollKey != nil else{return}
+            while !Task.isCancelled {
+                await refreshPhoneStatus()
+                guard phoneStatus?.state.terminal != true else{return}
+                do {
+                    let interval=phoneStatus?.state == .planningClaimed || statusDelayed ? 30 : 15
+                    try await Task.sleep(for:.seconds(interval))
+                } catch {return}
+            }
+        }
         .navigationTitle("New desktop workflow")
         .navigationBarTitleDisplayMode(.inline)
+    }
+    private func refreshPhoneStatus() async {
+        guard !refreshing,let intent=statusIntent,statusPollKey==intent else{return}
+        refreshing=true
+        defer {refreshing=false}
+        do {
+            let observed=try await studio.checkPhoneWorkflow(feed:feed,intent:intent)
+            guard !Task.isCancelled,statusPollKey==intent else{return}
+            // An incomplete restore may omit a previously verified row.
+            // Hold the most recent durable observation until it is readable.
+            if observed.state == .unverified && (receipt != nil || phoneStatus?.ticket != nil) {
+                statusDelayed=true
+                return
+            }
+            phoneStatus=observed
+            statusDelayed=false
+            if let saved=try studio.savedPhoneWorkflow(feed:feed) {receipt=saved.receipt ?? receipt}
+        } catch {
+            if !Task.isCancelled {statusDelayed=true}
+        }
     }
     private func send() async {
         guard !sending,receipt==nil,let selected=device,selected.ready,valid,let base=studio.space,base.scope==scope else { return }
         sending=true
         defer { sending=false }
         do {
-            receipt=try await studio.sendDesktopBrief(prompt,id:ticket,device:selected,in:base)
+            receipt=try await studio.sendDesktopBrief(prompt,id:ticket,device:selected,in:base,replacingIntent:replacingIntent)
+            replacingIntent=nil
             message=nil
         } catch let conflict as ActionConflict {
             message=studio.conflictMessage(conflict,feed:selected.feed,ticket:ticket)
@@ -1513,6 +1589,8 @@ private struct DesktopBrief:View {
             message="The workspace or desktop session changed. Refresh before checking the saved brief."
         } catch let error as Issue { message=error.localizedDescription }
           catch { message="Couldn’t verify delivery. Try the same brief again to check the original request." }
+        if let saved=try? studio.savedPhoneWorkflow(feed:feed) {statusIntent=saved.brief.intent}
+        await refreshPhoneStatus()
         await studio.pollDesktops()
     }
 }

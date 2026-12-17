@@ -74,6 +74,56 @@ import Foundation
         let restored=try store.read()
         precondition(restored?.receipt?.state=="queued" && restored?.receipt?.id==confirmed.ticket)
         rejects { try store.replace(settled,with:PhoneWorkflowStart(brief:other,prepared:exact)) }
+        if let statusFile=ProcessInfo.processInfo.environment["MAGS_TEST_PHONE_STATUS_WIRE"] {
+            let statusFixture=try JSONSerialization.jsonObject(
+                with:Data(contentsOf:URL(fileURLWithPath:statusFile))) as! [String:Any]
+            let query=statusFixture["request"] as! [String:String]
+            let response=statusFixture["response"] as! [String:Any]
+            let statusProfile=try Profile.accountProject(statusFixture["project"] as! String)
+            let originalRoute=DesktopControlIntent.Route(owner:route.owner,project:statusProfile.projectID,
+              phone:route.phone,scope:response["scope"] as! String,feed:response["feed"] as! String,
+              session:query["session"]!)
+            let original=try PhoneWorkflowBrief(route:originalRoute,id:UUID(uuidString:query["intent"]!)!,
+              prompt:statusFixture["prompt"] as! String)
+            let statusPath="/v1/projects/"+originalRoute.project+"/desktop-requests/"+originalRoute.scope+"/"+originalRoute.feed
+            var statusAPI=Transport(profile:statusProfile,token:"test-token")
+            statusAPI.send={request in
+                precondition(request.httpMethod=="POST" && request.url?.path==statusPath)
+                let body=try JSONDecoder().decode([String:String].self,from:request.httpBody!)
+                precondition(body==query)
+                return (try JSONSerialization.data(withJSONObject:response),
+                    HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            let status=try await statusAPI.phoneWorkflowStatus(original)
+            precondition(status.state == .registered && status.confirmed?.ticket==response["ticket"] as? String)
+            precondition(status.idea==response["idea"] as? String)
+            for key in ["idea","ticket","promptDigest","intent","feed","session"] {
+                var wrong=response
+                wrong[key]="other"
+                rejects {
+                    _=try PhoneWorkflowBrief.Status.verify(
+                        JSONSerialization.data(withJSONObject:wrong),brief:original)
+                }
+            }
+            var noEvidence=response
+            for key in ["idea","ticket","policy","generation","deliverBy","confirmBy"] {
+                noEvidence.removeValue(forKey:key)
+            }
+            noEvidence["state"]="unverified"
+            let missing=try PhoneWorkflowBrief.Status.verify(
+                JSONSerialization.data(withJSONObject:noEvidence),brief:original)
+            precondition(missing.confirmed==nil && missing.prepared==nil && !missing.state.terminal)
+            let statusJournal=Journal(file:folder.appendingPathComponent("restored-project"))
+            let statusStore=PhoneWorkflowStore(journal:statusJournal,owner:originalRoute.owner,project:originalRoute.project,
+                scope:originalRoute.scope,feed:originalRoute.feed,phone:originalRoute.phone)
+            let acknowledged=PhoneWorkflowStart(brief:original,prepared:status.prepared,
+                confirmed:status.confirmed,observed:status)
+            try statusStore.replace(nil,with:acknowledged)
+            let afterRestart=try statusStore.read()
+            precondition(afterRestart?.observed?.state == .registered && afterRestart?.observed?.idea==status.idea)
+            print("Registered cloud status survived journal reopen")
+
+        }
         print("Phone workflow preparation, confirmation and exact retry passed")
     }
 }

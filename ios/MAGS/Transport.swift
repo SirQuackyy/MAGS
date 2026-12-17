@@ -684,6 +684,16 @@ extension Transport {
         return try PhoneWorkflowBrief.Confirmed.verify(data,prepared:prepared)
     }
 
+    func phoneWorkflowStatus(_ brief:PhoneWorkflowBrief) async throws ->PhoneWorkflowBrief.Status {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,
+            body:JSONEncoder().encode(brief.statusBody),method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Status.verify(data,brief:brief)
+    }
+
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
                       feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {

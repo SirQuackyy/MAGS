@@ -678,7 +678,31 @@ struct BoardTiming {
     func savedPhoneWorkflow(feed:String) throws ->PhoneWorkflowStart? {
         try phoneWorkflowStore(feed:feed)?.read()
     }
-    func sendDesktopBrief(_ prompt:String,id:UUID,device:DesktopDevice,in base:Workspace) async throws ->DesktopDevice.Receipt {
+    func checkPhoneWorkflow(feed:String,intent:String) async throws ->PhoneWorkflowBrief.Status {
+        guard let store=phoneWorkflowStore(feed:feed),let start=try store.read(),start.brief.intent==intent
+            else{throw Issue.stale}
+        let clock=generation
+        let api=try await client()
+        guard generation==clock,space?.scope==store.scope else{throw Issue.stale}
+        let status=try await api.phoneWorkflowStatus(start.brief)
+        guard generation==clock,space?.scope==store.scope,let current=try store.read(),current.brief==start.brief
+            else{throw Issue.stale}
+        if let previous=current.observed,status.state.progress<previous.state.progress {throw Issue.stale}
+        if let prepared=current.prepared,let observed=status.prepared,prepared != observed {throw Issue.stale}
+        if let confirmed=current.confirmed,let observed=status.confirmed,confirmed != observed {throw Issue.stale}
+        // A monitoring read can reconcile a lost response, but never sends or
+        // confirms another brief. Avoid changing the journal during a send.
+        if !phoneWorkflowFlights.contains(feed) {
+            var next=current
+            if next.prepared==nil {next.prepared=status.prepared}
+            if next.confirmed==nil {next.confirmed=status.confirmed}
+            if status.state != .unverified {next.observed=status}
+            if next != current {try store.replace(current,with:next)}
+        }
+        return status
+    }
+    func sendDesktopBrief(_ prompt:String,id:UUID,device:DesktopDevice,in base:Workspace,
+                          replacingIntent:String?=nil) async throws ->DesktopDevice.Receipt {
         guard let profile,space?.scope==base.scope,space?.head==base.head,device.ready,let session=device.session
             else{throw Issue.stale}
         let clock=generation
@@ -693,7 +717,8 @@ struct BoardTiming {
                   devices.contains(where:{$0.feed==feed && $0.session==session && $0.ready &&
                       (!requiresPhone || $0.supportsPhoneIntake)}) else{throw Issue.stale}
         }
-        if let previous,previous.brief.prompt==text,let receipt=previous.receipt {
+        if let previous,previous.brief.prompt==text,let receipt=previous.receipt,
+           replacingIntent != previous.brief.intent {
             return receipt
         }
         if !device.supportsPhoneIntake && (previous==nil || previous?.confirmed != nil) {
@@ -705,12 +730,19 @@ struct BoardTiming {
         let route=DesktopControlIntent.Route(owner:store.owner,project:store.project,phone:store.phone,
             scope:base.scope,feed:feed,session:session)
         var start:PhoneWorkflowStart
-        if let previous,previous.confirmed==nil,previous.brief.route==route,previous.brief.prompt==text {
+        if let previous,previous.confirmed==nil,previous.brief.route==route,
+           previous.brief.prompt==text,replacingIntent != previous.brief.intent {
             start=previous
         } else {
-            // Only a persisted preparation could have been confirmed. A
-            // replaced brief still in the preparation stage cannot execute.
-            if let previous,previous.prepared != nil,previous.confirmed==nil {throw Issue.busy}
+            if let previous,previous.prepared != nil {
+                let replacing=replacingIntent==previous.brief.intent
+                if previous.confirmed==nil || replacing {
+                    guard replacing else{throw Issue.busy}
+                    let status=try await checkPhoneWorkflow(feed:feed,intent:previous.brief.intent)
+                    guard status.state.canStartAnother else{throw Issue.busy}
+                    try live(true)
+                }
+            }
             let brief=try PhoneWorkflowBrief(route:route,id:id,prompt:text)
             start=PhoneWorkflowStart(brief:brief)
             try store.replace(previous,with:start)
