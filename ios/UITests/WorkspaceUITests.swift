@@ -7,6 +7,7 @@ final class WorkspaceUITests:XCTestCase {
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
+        if name.contains("testWaitingForMergeReview") {app.launchArguments.append("--check-waiting-merge")}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -105,6 +106,16 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertFalse(row.label.contains("Last seen"))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Mac connected'")).firstMatch.waitForExistence(timeout:6))
         shot("Mac activity")
+    }
+    func testWaitingForMergeReview(){
+        button("editor.tab.Runs").tap()
+        labelled("Pickup labels").tap()
+        button("Changes").tap()
+        XCTAssertTrue(app.staticTexts["Checks passed"].firstMatch.waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Waiting for the Mac to share the merge review")).firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(app.staticTexts["Ready to merge"].exists)
+        XCTAssertFalse(app.buttons["Review changes and merge"].exists)
+        shot("Checks passed, waiting for review")
     }
     func testUnifiedRuns(){
         button("editor.tab.Runs").tap()

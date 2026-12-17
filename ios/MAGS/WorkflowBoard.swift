@@ -1896,6 +1896,21 @@ struct WorkflowMergeChecks:View {
     @State private var snapshot:MergeSnapshot?
     @State private var loaded=""
     @State private var problem=false
+    private var offer:MacMerge? { current?.mergeOffer(on:device,feed:feed) }
+    private func heading(_ run:DesktopActivity.Run)->String {
+        if run.mergeState=="ready to merge",offer==nil {
+            if evidence?.state == .stale {return "Checks out of date"}
+            if current==nil || device?.online != true {return "Last known merge status"}
+            if run.manualPause==true {return "Paused"}
+            return "Checks passed"
+        }
+        return run.mergeBlocked ? "Merge blocked":run.stateLabel
+    }
+    private func headingColor(_ run:DesktopActivity.Run)->Color {
+        if run.mergeBlocked || evidence?.state == .stale && offer==nil {return .orange}
+        if run.mergeState=="ready to merge",offer==nil {return .quiet}
+        return .signal
+    }
     private var device:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first{$0.feed==feed}:nil
     }
@@ -1920,8 +1935,8 @@ struct WorkflowMergeChecks:View {
         Section {
             VStack(alignment:.leading,spacing:9){
                 HStack {
-                    Label(active.mergeBlocked ? "Merge blocked":active.stateLabel,systemImage:active.mergeBlocked ? "exclamationmark.triangle.fill":"arrow.triangle.merge")
-                        .foregroundStyle(active.mergeBlocked ? Color.orange:Color.signal)
+                    Label(heading(active),systemImage:active.mergeBlocked ? "exclamationmark.triangle.fill":offer==nil ? "checklist":"arrow.triangle.merge")
+                        .foregroundStyle(headingColor(active))
                         .font(.subheadline.bold())
                     Spacer()
                     Button {Task{await refresh()}} label:{
@@ -1966,7 +1981,7 @@ struct WorkflowMergeChecks:View {
             } else if let issue=evidence?.reviewIssue {
                 Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
             } else if loaded==version && active.mergeState=="ready to merge" {
-                Label("The desktop completed checks but hasn’t shared an approvable diff. Refresh to fetch the latest review. Private or oversized changes need desktop review.",systemImage:"lock.shield").foregroundStyle(.orange)
+                Label("Waiting for the Mac to share the merge review. You can refresh or open the run on your Mac.",systemImage:"clock").foregroundStyle(Color.quiet)
             } else if loaded==version {
                 Label("All tasks finished. The desktop hasn’t reported a merge result yet.",systemImage:"clock")
             }

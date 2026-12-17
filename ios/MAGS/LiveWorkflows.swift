@@ -272,10 +272,12 @@ struct LiveRunView:View {
     private var node:LiveNode? { nodes.first{$0.id==selected} }
     private var current:LiveRun {run ?? initial}
     private var completed:Int {nodes.filter{["done","passed","completed"].contains($0.status)}.count}
+    @EnvironmentObject private var account:AccountCloud
     private var sourceName:String {
-        if let saved=checkpoint {return studio.shortDeviceName(saved.feed)}
-        if initial.source.hasPrefix("mac-") {return studio.shortDeviceName(String(initial.source.dropFirst(4)))}
-        return studio.originName(initial.source)
+        guard initial.source.hasPrefix("mac-") else{return studio.originName(initial.source)}
+        let feed=checkpoint?.feed ?? String(initial.source.dropFirst(4))
+        return AccountRunner.displayName(account.onlineRunners,project:studio.profile?.projectID ?? "",
+                                         feed:feed,fallback:studio.shortDeviceName(feed))
     }
     var body:some View {
         List {

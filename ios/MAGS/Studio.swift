@@ -887,7 +887,9 @@ extension Studio {
         let list=[SimulatorStudy.run(),SimulatorStudy.run(plan:true),SimulatorStudy.readyToMerge()]
         let activity=DesktopActivity(v:1,feed:mac,items:list)
         result.reviewIndex=ReviewIndex(scope:SimulatorStudy.space.scope,entries:[],cloud:[],desktop:[activity])
-        result.devices=[DesktopDevice(messageVersion:1,pauseVersion:1,merges:.init(items:[SimulatorStudy.mergeOffer],local:0),assets:.init(items:[SimulatorStudy.asset],local:0),reviewVersion:2,tool:nil,feed:mac,label:"Studio Mac",session:session,online:true,age:1,last:nil)]
+        let waitingForMerge=ProcessInfo.processInfo.arguments.contains("--check-waiting-merge")
+        let offers=waitingForMerge ? []:[SimulatorStudy.mergeOffer]
+        result.devices=[DesktopDevice(messageVersion:1,pauseVersion:1,merges:.init(items:offers,local:0),assets:.init(items:[SimulatorStudy.asset],local:0),reviewVersion:2,tool:nil,feed:mac,label:"Studio Mac",session:session,online:true,age:1,last:nil)]
         result.last=Date();result.deviceCheck=Date();result.liveChecked=Date()
         result.liveDesktop=result.desktopProgress.map(\.row)
         let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
