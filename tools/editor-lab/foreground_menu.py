@@ -228,6 +228,12 @@ class Trace:
             self.stream = stream
         need(stream == self.stream, "Camera generation changed during replay")
 
+    @staticmethod
+    def check_paint(row):
+        need(all(type(row.get(k)) is int and 0 < row[k] < 2**64 for k in ("seq", "projection"))
+             and type(row.get("age")) is int and 0 <= row["age"] <= 250,
+             "Missing or stale painted Scene projection")
+
     def accept(self, line):
         need(not line.startswith(("MAGS_FOREGROUND_FAILED", "MAGS_INPUT_TIMEOUT")), "Native replay rejected a guard")
         if line.startswith("MAGS_RECEIPT "):
@@ -240,8 +246,9 @@ class Trace:
         elif line.startswith("MAGS_FOREGROUND_RING "):
             self.ring = row = json.loads(line.split(" ", 1)[1])
             self.check_stream(row)
-            need(row["seq"] > 0 and row["projection"] > 0
-                 and row["axis"] == 1 and 0 <= row["age"] <= 250
+            self.check_paint(row)
+            need(self.states and row["projection"] == self.states[0]["projection"]
+                 and row["seq"] >= self.states[0]["seq"] and row["axis"] == 1
                  and all(math.isfinite(row[k]) for k in ("x", "y")), "Wrong or stale painted handle")
             self.events.append("ring")
         elif line.startswith("MAGS_PROPOSAL "):
@@ -265,6 +272,11 @@ class Trace:
             need(len(self.states) < len(STATES), "Extra history state")
             step, degrees, dirty = STATES[len(self.states)]
             self.check_stream(row, initial=not self.states)
+            self.check_paint(row)
+            if self.states:
+                need(self.ring and row["seq"] > max(self.ring["seq"], self.states[-1]["seq"])
+                     and row["projection"] > self.states[-1]["projection"],
+                     "A later pose reused a prior Scene frame or handle projection")
             need(row["step"] == step and row["id"] == TARGET and row["active"] is True
                  and row["angle"] == degrees and row["dirty"] is dirty
                  and type(row["revision"]) is int and row["revision"] > (self.states[-1]["revision"] if self.states else 0),

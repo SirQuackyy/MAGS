@@ -116,6 +116,41 @@ impl PreviewTrace {
     }
 }
 
+/// Session status alone can advance before the frame containing the new pose.
+/// This fixed target is visible in all five stages and must keep its Y grip.
+#[derive(Clone, Copy, Debug, Default)]
+struct Paint {
+    sequence: u64,
+    projection: u64,
+    age: u64,
+}
+
+impl Paint {
+    fn follows(self, prior: Self) -> bool {
+        self.sequence > prior.sequence && self.projection > prior.projection && self.age <= 250
+    }
+
+    fn current(e: &Editor, stream: u64) -> Option<Self> {
+        let p = e.picture.as_ref()?;
+        let view = e.align_paint.get()?;
+        let gizmo = e.gizmo(p)?;
+        if p.stream != stream
+            || view.stream != stream
+            || view.sequence != p.seq
+            || view.captured != p.capture
+            || view.projection != gizmo.revision()
+            || Some(view.ack) != p.camera_ack
+        {
+            return None;
+        }
+        Some(Self {
+            sequence: p.seq,
+            projection: view.projection,
+            age: now().checked_sub(view.captured)?,
+        })
+    }
+}
+
 struct Lab {
     root: PathBuf,
     session: EditorSession,
@@ -356,6 +391,7 @@ async fn replay(
         w.dispatch_keystroke(Keystroke::parse("e").unwrap(), cx);
     })?;
     let mut previous = 0;
+    let mut previous_paint = Paint::default();
     for (step, degrees, dirty) in [
         ("ready", 0., false),
         ("committed", 25., true),
@@ -364,7 +400,7 @@ async fn replay(
         ("saved", 25., false),
     ] {
         let start = Instant::now();
-        let revision = loop {
+        let (revision, paint) = loop {
             ensure!(
                 start.elapsed() < Duration::from_secs(14),
                 "state timeout {step}"
@@ -372,7 +408,7 @@ async fn replay(
             cx.background_executor()
                 .timer(Duration::from_millis(70))
                 .await;
-            let r = this.update(cx, |s, _| -> Result<Option<u64>> {
+            let r = this.update(cx, |s, _| -> Result<Option<(u64, Paint)>> {
                 let e = &s.editor;
                 let Some(rev) = e.state["revision"].as_u64() else {
                     return Ok(None);
@@ -386,8 +422,12 @@ async fn replay(
                 {
                     return Ok(None);
                 }
+                let Some(paint) = Paint::current(e, stream).filter(|p| p.follows(previous_paint))
+                else {
+                    return Ok(None);
+                };
                 lab.editor(s)?;
-                Ok(Some(rev))
+                Ok(Some((rev, paint)))
             })??;
             if let Some(r) = r {
                 break r;
@@ -397,7 +437,8 @@ async fn replay(
         ensure!(step != "ready" || revision == initial, "preflight changed");
         println!(
             "MAGS_FOREGROUND {}",
-            json!({"step":step,"active":true,"revision":revision,"id":TARGET,"angle":degrees,"dirty":dirty,"stream":stream})
+            json!({"step":step,"active":true,"revision":revision,"id":TARGET,"angle":degrees,"dirty":dirty,
+                "stream":stream,"seq":paint.sequence,"projection":paint.projection,"age":paint.age})
         );
         match step {
             "ready" => {
@@ -423,6 +464,7 @@ async fn replay(
             _ => {}
         }
         previous = revision;
+        previous_paint = paint;
     }
     Ok(())
 }
@@ -553,11 +595,19 @@ async fn drag(
     }
     let (ready, value, preview, _) = this.update(cx, |s, _| grip(s))??;
     ensure!(ready && preview && (value - 25.).abs() < 0.001 && !lab.session.validate()?.is_playing);
-    let ack = lab.preview.borrow().last;
-    ensure!(
-        ack != 0 && lab.preview.borrow().sent.len() == 50,
-        "no Unity preview receipt"
-    );
+    // The newest received frame can lead the last actual paint. Require
+    // one of our own rendered proposals, without requiring all 50 to render.
+    let ack = this.update(cx, |s, _| s.editor.last_camera_ack.get())?;
+    {
+        let trace = lab.preview.borrow();
+        ensure!(
+            ack != 0
+                && ack <= trace.last
+                && trace.sent.len() == 50
+                && trace.sent.binary_search(&ack).is_ok(),
+            "no painted Unity preview receipt"
+        );
+    }
     baseline(&lab.root)?;
     lab.dispatch(cx, Some(("commit", revision)), |w, cx| {
         w.dispatch_event(
@@ -580,6 +630,33 @@ async fn drag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_pose_waits_for_a_fresh_new_projection_and_sequence() {
+        let prior = Paint {
+            sequence: 32,
+            projection: 74,
+            age: 50,
+        };
+        let next = Paint {
+            sequence: 42,
+            projection: 78,
+            age: 250,
+        };
+        assert!(prior.follows(Paint::default()));
+        assert!(next.follows(prior));
+        assert!(!Paint {
+            sequence: 32,
+            ..next
+        }
+        .follows(prior));
+        assert!(!Paint {
+            projection: 74,
+            ..next
+        }
+        .follows(prior));
+        assert!(!Paint { age: 251, ..next }.follows(prior));
+    }
 
     #[test]
     fn preview_ack_must_be_a_monotonic_subset_of_this_grip() {

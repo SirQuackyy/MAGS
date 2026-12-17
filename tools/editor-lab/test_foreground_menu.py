@@ -18,7 +18,7 @@ def events(stream=71):
     def event(i):
         step, angle, dirty = fg.STATES[i]
         return record("MAGS_FOREGROUND", step=step, angle=angle, dirty=dirty, revision=20+i,
-                      id=fg.TARGET, active=True, stream=stream)
+                      id=fg.TARGET, active=True, stream=stream, seq=10+10*i, projection=2+i, age=50)
     return [event(0), record("MAGS_FOREGROUND_RING", seq=14, age=80, axis=1, stream=stream, projection=2, x=420, y=305),
             'MAGS_RECEIPT "begin" ok=true ms=4',
             *[f"MAGS_PROPOSAL 2 1 {120+i}" for i in range(50)],
@@ -43,6 +43,19 @@ def scalar_pair(angle, owner=664965552):
 
 
 class ForegroundTests(unittest.TestCase):
+    def test_pose_requires_a_fresh_matching_scene_paint(self):
+        for idx, key, value in [(0, "seq", 15), (1, "projection", 1), (1, "seq", True),
+                                (55, "seq", 14), (56, "seq", 20), (57, "age", 251), (59, "age", -1),
+                                (55, "projection", 2), (56, "projection", 3), (57, "projection", 4),
+                                (59, "projection", 5), (57, "age", 0.0), (59, "seq", None)]:
+            lines = events()
+            prefix, payload = lines[idx].split(" ", 1)
+            row = json.loads(payload)
+            row[key] = value
+            lines[idx] = record(prefix, **row)
+            with self.subTest(idx=idx, key=key, value=value), self.assertRaises(ValueError):
+                verify(lines)
+
     def test_preview_acknowledgement_must_match_a_unique_proposal(self):
         for invalid in ('null', 'true', '0', '119', '168.0', '170'):
             with self.subTest(ack=invalid), self.assertRaises(ValueError):
