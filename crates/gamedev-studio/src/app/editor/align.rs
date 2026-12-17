@@ -4,11 +4,11 @@ use super::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PaintedView {
-    stream: u64,
-    sequence: u64,
-    captured: u64,
-    ack: u64,
-    projection: u64,
+    pub(super) stream: u64,
+    pub(super) sequence: u64,
+    pub(super) captured: u64,
+    pub(super) ack: u64,
+    pub(super) projection: u64,
 }
 
 impl PaintedView {

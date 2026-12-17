@@ -594,6 +594,8 @@ pub(super) struct Editor {
     last_scene_motion: Option<(u64, u64)>,
     #[cfg(debug_assertions)]
     lab_align_revision: Option<u64>,
+    #[cfg(debug_assertions)]
+    lab_probe_reply: Option<(String,Value)>,
     scene_focus: scene_dispatch::SceneFocus,
     scene_watch: Option<[gpui::Subscription; 2]>,
     document_watch: Option<[gpui::Subscription; 2]>,
@@ -730,7 +732,7 @@ impl Editor {
         #[cfg(debug_assertions)]
         if self.lab.is_some()
             && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards")
-            && !input_check::snap_guards::allowed(&op)
+            && !input_check::snap_guards::allowed_for_lab(&op)
         {
             eprintln!("MAGS_SNAP_FAILED blocked unexpected operation");
             return;
@@ -1083,6 +1085,13 @@ impl Editor {
                             self.rows = v["rows"].as_array().cloned().unwrap_or_default();
                             self.tree.rebuild(&self.rows, v["limited"] == true);
                             self.tree_revision = v["treeRevision"].clone();
+                        }
+                        #[cfg(debug_assertions)]
+                        if self.lab.is_some()
+                            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards")
+                            && std::env::var("MAGS_SNAP_GEOMETRY").as_deref() == Ok("1")
+                        {
+                            self.lab_probe_reply = Some((args["action"].as_str().unwrap_or("").to_owned(), v.clone()));
                         }
                         self.state = v;
                         if args["action"] == "deleteObject" {

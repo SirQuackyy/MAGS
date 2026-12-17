@@ -1,0 +1,204 @@
+//! Opt-in, cancel-only proof for PierLab.CreateSnap. Never send a proposal,
+//! Transform sample, commit, Undo, save, or retry on a missing receipt.
+use super::*;
+use anyhow::Context as _;
+
+pub(super) fn allowed(op: &Operation) -> bool {
+    matches!(op,Operation::Objects(a) if matches!(a["action"].as_str(),
+        Some("select"|"snapshot"|"cancel"|"snapQuery")) ||
+        (a["action"]=="begin" && a["snapProbe"]==1 && a["tool"]==1 && a["projection"].is_u64()))
+}
+
+struct Harness<'a> {
+    lab: &'a Lab,
+    this: &'a gpui::WeakEntity<StudioApp>,
+    window: gpui::AnyWindowHandle,
+    pane: &'a gpui::FocusHandle,
+}
+
+impl Harness<'_> {
+    fn check(&self, cx: &mut gpui::AsyncApp) -> Result<()> {
+        cx.update_window(self.window, |_, w, _| focused(w, self.pane))??;
+        Ok(())
+    }
+
+    async fn wait(&self, cx: &mut gpui::AsyncApp, action: &str) -> Result<Value> {
+        let start = Instant::now();
+        loop {
+            ensure!(start.elapsed() < Duration::from_secs(5));
+            cx.background_executor()
+                .timer(Duration::from_millis(23))
+                .await;
+            self.check(cx)?;
+            let reply = self.this.update(cx, |s, _| -> Result<_> {
+                let e = self.lab.editor(s)?;
+                ensure!(
+                    e.drag.is_none() && !e.vertex_held && e.tool == 1 && e.panel == Panel::Scene
+                );
+                if e.busy {
+                    return Ok(None);
+                }
+                let (kind, v) = s
+                    .editor
+                    .lab_probe_reply
+                    .take()
+                    .context("Missing geometry receipt")?;
+                ensure!(
+                    kind == action
+                        && v["selection"]["id"] == self.lab.id
+                        && position(&v["selection"])
+                );
+                Ok(Some(v))
+            })??;
+            if let Some(v) = reply {
+                return Ok(v);
+            }
+        }
+    }
+
+    async fn projected(
+        &self,
+        cx: &mut gpui::AsyncApp,
+        baseline: &Value,
+        after: u64,
+        mut args: Value,
+    ) -> Result<Value> {
+        let start = Instant::now();
+        let action = if args["snapProbe"] == 1 {
+            "begin"
+        } else {
+            "snapQuery"
+        };
+        loop {
+            ensure!(start.elapsed() < Duration::from_secs(3));
+            cx.background_executor()
+                .timer(Duration::from_millis(24))
+                .await;
+            self.check(cx)?;
+            let sent = self.this.update(cx, |s, _| -> Result<bool> {
+                let e = self.lab.editor(s)?;
+                ensure!(e.panel == Panel::Scene && e.tool == 1 && !e.busy && e.drag.is_none());
+                let issued = now();
+                let Ok(view) = e.align_request(issued) else {
+                    return Ok(false);
+                };
+                if view.sequence <= after {
+                    return Ok(false);
+                }
+                ensure!(
+                    view.stream == self.lab.stream
+                        && view.ack == 0
+                        && e.state["selection"] == baseline["selection"]
+                        && e.state["revision"] == baseline["revision"]
+                        && e.state["treeRevision"] == baseline["treeRevision"]
+                        && e.state["cameraFollow"]["session"]
+                            == baseline["cameraFollow"]["session"]
+                        && baseline["handleModes"]["projection"] == view.projection
+                        && e.lab_probe_reply.is_none()
+                );
+                args["session"] = baseline["cameraFollow"]["session"].clone();
+                args["projection"] = json!(view.projection);
+                args["treeRevision"] = baseline["treeRevision"].clone();
+                args["scene"] = json!(SCENE);
+                args["stream"] = json!(view.stream);
+                args["axis"] = json!(0);
+                if action == "snapQuery" {
+                    args["capturedMs"] = json!(view.captured);
+                    args["issuedMs"] = json!(issued);
+                    args["sequence"] = json!(view.sequence);
+                    args["ack"] = json!(view.ack);
+                }
+                s.editor.object(action, args.take());
+                ensure!(s.editor.busy);
+                Ok(true)
+            })??;
+            if sent {
+                break;
+            }
+        }
+        self.wait(cx, action).await
+    }
+}
+
+pub(super) async fn run(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    lab: &Lab,
+    window: gpui::AnyWindowHandle,
+    pane: &gpui::FocusHandle,
+    files: [String; 2],
+) -> Result<()> {
+    let flag = lab.root.join(".mags-snap-geometry");
+    ensure!(
+        flag.canonicalize()? == flag
+            && flag.metadata()?.len() == 20
+            && std::fs::read(&flag)? == b"static-north-pier-v1"
+    );
+    let h = Harness {
+        lab,
+        this,
+        window,
+        pane,
+    };
+    let selected = h.wait(cx, "select").await?;
+    ensure!(selected["selection"]["id"] == lab.id && selected["dirty"] == false);
+    let begin = h
+        .projected(cx, &selected, 0, json!({"snapProbe":1,"tool":1}))
+        .await?;
+    let token = begin["gesture"]
+        .as_str()
+        .filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+        .context("Invalid gesture")?;
+    let outcome: Result<()>=async {
+        ensure!(begin["snapProbe"]==1);
+        let mut sequence=begin["snapAfterSequence"].as_u64().context("Missing probe floor")?;
+        println!("MAGS_GEOMETRY_START {sequence}");
+        for (kind,x,y) in [
+            ("sourceVertex",0.619728,0.401278),
+            ("targetVertex",0.196039,0.731181),
+            ("surface",0.474428,0.623015),
+            ("surface",0.15,0.04),
+        ] {
+            let reply=h.projected(cx,&selected,sequence,json!({"kind":kind,"x":x,"y":y,"gesture":token})).await?;
+            let snap=&reply["snap"];
+            sequence=snap["sequence"].as_u64().context("Missing sequence")?;
+            println!("MAGS_GEOMETRY_QUERY {}",json!({"kind":kind,"x":x,"y":y,"sequence":sequence,"hit":snap["hit"],"issue":snap["issue"],"point":snap["point"],"triangle":snap["triangle"],"vertex":snap["vertex"]}));
+        }
+        Ok(())
+    }.await;
+    // A missing probe marker on an older bridge also comes through this
+    // cleanup. Do not retry if the bridge is lost or the selection changed.
+    this.update(cx, |s, _| -> Result<()> {
+        let e = lab.editor(s)?;
+        ensure!(!e.busy && e.drag.is_none() && e.state["selection"]["id"] == lab.id);
+        s.editor.object("cancel", json!({"gesture":token}));
+        ensure!(s.editor.busy);
+        Ok(())
+    })??;
+    h.wait(cx, "cancel").await?;
+    outcome?;
+    this.update(cx, |s, _| s.editor.object("snapshot", json!({})))?;
+    let after = h.wait(cx, "snapshot").await?;
+    ensure!(
+        after["selection"] == selected["selection"]
+            && after["revision"] == selected["revision"]
+            && after["treeRevision"] == selected["treeRevision"]
+            && after["dirty"] == false
+            && after.get("gesture").is_none()
+            && fixture(&lab.root)? == files
+            && !lab.session.validate()?.is_playing
+    );
+    println!("MAGS_GEOMETRY_END clean");
+    Ok(())
+}
+
+#[test]
+fn geometry_probe_cannot_submit_an_edit_or_open_an_ordinary_gesture() {
+    for action in ["commit", "undo", "save", "begin", "inspect", "deleteObject"] {
+        assert!(!allowed(&Operation::Objects(json!({"action":action}))));
+    }
+    assert!(allowed(&Operation::Objects(
+        json!({"action":"begin","snapProbe":1,"tool":1,"projection":4})
+    )));
+    assert!(allowed(&Operation::Objects(json!({"action":"snapQuery"}))));
+}

@@ -4,11 +4,21 @@ use super::*;
 use std::path::Path;
 use studio_core::review::sha256_file;
 
+mod geometry;
+
 const SCENE: &str = "Assets/North Pier.unity";
 
 pub(in crate::app::editor) fn allowed(op: &Operation) -> bool {
     matches!(op, Operation::Objects(args) if matches!(args["action"].as_str(),
         Some("select" | "begin" | "cancel" | "snapshot")))
+}
+
+pub(in crate::app::editor) fn allowed_for_lab(op: &Operation) -> bool {
+    if std::env::var("MAGS_SNAP_GEOMETRY").as_deref() == Ok("1") {
+        geometry::allowed(op)
+    } else {
+        allowed(op)
+    }
 }
 
 fn fixture(root: &Path) -> Result<[String; 2]> {
@@ -225,6 +235,9 @@ async fn replay(
         s.editor.object("select", json!({"id":lab.id}));
         Ok(())
     })??;
+    if std::env::var("MAGS_SNAP_GEOMETRY").as_deref() == Ok("1") {
+        return geometry::run(this, cx, &lab, window, &pane, files).await;
+    }
     let mut original: Option<Value> = None;
     let mut last = 0;
     for step in ["v", "shift-v", "ctrl-shift", "cmd-shift"] {
