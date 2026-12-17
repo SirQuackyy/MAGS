@@ -112,7 +112,7 @@ fn examples(root: &Path, head: &str, prior: &str) -> Journal {
     e.journal
 }
 
-fn offline(app: &StudioApp, root: &Path) -> bool {
+pub(in crate::app::editor::playtest) fn offline(app: &StudioApp, root: &Path) -> bool {
     let e = &app.editor;
     app.backend.studio().is_none()
         && app.editor_visible()
@@ -181,9 +181,17 @@ async fn run(
             let e = &mut s.editor;
             e.journal = examples(&root, &expected, &prior);
             e.journal.bind_project(&root, None);
+            if evidence::reload::enabled() {
+                evidence::reload::seed(&mut e.journal, &root)?;
+            }
             e.mode = Mode::Playtest;
             e.maximized = false;
-            e.message = "Offline QA fixture · simulated EditMode receipts".into();
+            e.message = if evidence::reload::enabled() {
+                "Offline QA fixture · synthetic frames and test results"
+            } else {
+                "Offline QA fixture · simulated EditMode receipts"
+            }
+            .into();
             e.lab_targets.borrow_mut().clear();
             cx.notify();
             Some((window, s.focus.clone(), e.keys.clone()))
@@ -289,6 +297,10 @@ async fn run(
             }
             Ok(())
         })??;
+    }
+    if evidence::reload::enabled() {
+        ensure!(fixture(&root), "fixture changed");
+        evidence::reload::run(this, cx, &root, window, owner).await?;
     }
     ensure!(fixture(&root), "fixture changed");
     println!("MAGS_QA_DONE");

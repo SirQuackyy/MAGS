@@ -9,7 +9,7 @@ use std::path::Path;
 use studio_core::golden::sha256_hex;
 
 type Cards = [Option<gpui::Bounds<gpui::Pixels>>; 2];
-const NAMES: [&str; 2] = ["event-game", "event-scene"];
+pub(super) const NAMES: [&str; 2] = ["event-game", "event-scene"];
 
 pub(in crate::app::editor) fn enabled() -> bool {
     std::env::var_os("MAGS_PLAYTEST_FRAMES").is_some()
@@ -69,7 +69,7 @@ pub(super) fn measure(
     enlarged: Option<usize>,
     cx: &mut Context<StudioApp>,
 ) -> gpui::Div {
-    if id != 4 || !enabled() {
+    if !(id == 4 && enabled() || matches!(id, 3 | 4) && reload::enabled()) {
         return body;
     }
     let weak = cx.entity().downgrade();

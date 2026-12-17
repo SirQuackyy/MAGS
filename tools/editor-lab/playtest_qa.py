@@ -103,9 +103,11 @@ def verify(trace, head):
     return rows
 
 
-def run(out, binary):
+def run(out, binary, reload=False):
     need(binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK), "Use a local executable")
     root, env = prepare(out)
+    if reload:
+        env["MAGS_QA_RELOAD"] = "1"
     before = snapshot(root)
     log = root.parent / "input.log"
     with log.open("x") as output, subprocess.Popen([binary.resolve(strict=True)], cwd=root.parent, env=env,
@@ -118,9 +120,15 @@ def run(out, binary):
                 proc.kill()
     need(proc.returncode == 0 and log.stat().st_size <= 4_000_000, "Desktop failed")
     need(before == snapshot(root), "Fixture Git or project changed during inspection")
-    rows = verify(log.read_text(), env["MAGS_QA_HEAD"])
+    trace = log.read_text()
+    rows = verify(trace, env["MAGS_QA_HEAD"])
     report = dict(scope="Native desktop, synthetic QA and revision change, no Editor or gameplay",
                   head=env["MAGS_QA_HEAD"], prior=env["MAGS_QA_PRIOR"], unchanged=len(before), steps=rows)
+    if reload:
+        from playtest_reload import verify_reload
+        report["reload"] = verify_reload(trace)
+        report["scope"] += ", in-memory synthetic image pairs and capture loss, same-window reconnect"
+        print("PASS · paired thumbnail hashes before and after reconnect, missing packets still unavailable")
     with (root.parent / "verified.json").open("x") as result:
         print(json.dumps(report, indent=2), file=result)
     print(f"PASS · {len(rows)} observations, 5 clicks, {len(before)} unchanged paths, offline fixture only")
@@ -130,5 +138,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
     p.add_argument("--binary", required=True, type=Path)
+    p.add_argument("--reload", action="store_true", help="Exercise capture loss and same-window reconnect")
     opts = p.parse_args()
-    run(opts.out, opts.binary)
+    run(opts.out, opts.binary, opts.reload)
