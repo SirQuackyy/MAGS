@@ -45,6 +45,17 @@ def light_fields(state,identity):
     return found["m_Intensity"]
 
 
+def observed(row,epoch,pid,index):
+    label = ("Restore reviewed sun", "Apply reviewed sun")[index-1]
+    need(row.get("epoch")==epoch and row.get("pid")==pid and type(row.get("group")) is int
+         and row.get("redo") is False and row.get("siblingUnchanged") is True
+         and type(row.get("samples")) is int and row["samples"]>0,
+         "Wrong Undo session, event or observed sibling mutation")
+    need(row.get("name")==label,"Undo did not reverse "+label)
+    need(type(row.get("intensity")) in (float,int) and math.isclose(
+        row["intensity"],3.5 if index==1 else 1.7,abs_tol=1e-5), "Wrong sun intensity inside Undo")
+
+
 def run(root,pid,out):
     guard(root,pid)
     need(not os.path.lexists(out) and not out.resolve().is_relative_to(root), "Choose a fresh output folder outside Lab")
@@ -83,11 +94,11 @@ def run(root,pid,out):
     need(active!=twin,"Ambiguous prefab identities")
     stamp=root/"Library/MagsSunInstanceIssued"
     need(not os.path.lexists(stamp),"This clone already ran the linked study")
-    with stamp.open("x") as f:
-        f.write(epoch)
     select(twin)
     sibling=fingerprint(state,twin)
     select(active)
+    with stamp.open("x") as f:
+        f.write(epoch)
     baseline=fingerprint(state,active)
     need(math.isclose(light_fields(state,active),1.7,abs_tol=1e-5),"Wrong initial intensity override")
     row=send("lighting_study",op="compare",sun=SUN)
@@ -110,17 +121,27 @@ def run(root,pid,out):
              "Change receipt differs from the displayed instance")
         return value["restore"]
     def inspect(intensity,dirty):
-        # A separate selection and per-component serialized hashes prove the
-        # other instance retained even its disabled status and source links.
-        need(select(twin)["selection"]["light"]==1.125 and fingerprint(state,twin)==sibling,
-             "A sibling component changed")
-        select(active)
+        # Keep selection fixed. PierSunLab observes the sibling every frame
+        # and on both Undo callbacks. Reinspect both components at the end.
         fields=fingerprint(state,active)
         need(state()["dirty"] is dirty and math.isclose(light_fields(state,active),intensity,abs_tol=.0001)
              and sources()==initial,"Dirty state, original overrides or source assets changed unexpectedly")
         return fields
+    events=[]
     def undo():
-        state("undo",revision=state()["revision"])
+        index=len(events)+1
+        path=f"Library/MagsSunUndo{index}.json"
+        need(not os.path.lexists(root/path),"Unexpected prior Undo event")
+        result=state("undo",revision=state()["revision"])
+        data=checked(root,path)
+        need(data.is_file() and data.stat().st_size<=4096 and data.stat().st_nlink==1,"Invalid Undo observer file")
+        row=json.loads(data.read_text())
+        with (out/f"undo{index}.json").open("x") as f:
+            json.dump(dict(row,returned=result["selection"]["light"],dirty=result["dirty"]),f)
+        observed(row,epoch,pid,index)
+        need(result["selection"]["id"]==active and math.isclose(
+            result["selection"]["light"],row["intensity"],abs_tol=.0001),"Wrong target after Undo")
+        events.append(row)
 
     refuse("apply",row["ticket"],"")
     refuse("apply",row["ticket"],twin)
@@ -136,12 +157,17 @@ def run(root,pid,out):
     need(inspect(3.5,True)==changed,"One Undo did not reverse only Restore")
     undo()
     need(inspect(1.7,False)==baseline,"One Undo did not reverse only Apply")
+    need(events[0]["group"]!=events[1]["group"] and events[1]["samples"]>events[0]["samples"],
+         "Expected separate Unity Undo groups with continued sibling observations")
+    need(select(twin)["selection"]["light"]==1.125 and fingerprint(state,twin)==sibling,
+         "A sibling component changed")
+    select(active)
     final=state("snapshot")
     need(final["rows"]==first["rows"] and final["dirty"] is False and initial==sources(),
          "Hierarchy, asset or final clean state changed")
     proof.update(instances=2,otherInstanceUnchanged=True,preexistingOverrides=row["instance"]["overrides"],
                  prefabHash=initial[PREFAB],prefabMetaHash=initial[PREFAB+".meta"],sceneHash=initial[NORTH],
-                 exactRestore=True,wrongIdentityRejected=True,indirectOverride=.4375,undos=2,finalDirty=False)
+                 exactRestore=True,wrongIdentityRejected=True,indirectOverride=.4375,undos=2,undoEvents=events,finalDirty=False)
     with (out/"verified.json").open("x") as f:
         json.dump(proof,f,indent=2)
     return proof

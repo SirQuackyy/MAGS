@@ -14,6 +14,16 @@ class LinkedSun(unittest.TestCase):
             with self.subTest(field=k), self.assertRaises(RuntimeError):
                 check(**{k:v})
 
+    def test_rejects_a_different_undo_operation_or_sibling_change(self):
+        row=dict(name="Restore reviewed sun",pid=4,epoch="lab",group=9,redo=False,
+                 intensity=3.5,samples=4,siblingUnchanged=True)
+        lab.observed(row,"lab",4,1)
+        lab.observed(dict(row,name="Apply reviewed sun",intensity=1.7),"lab",4,2)
+        for field,value in [("name","Selection"),("pid",7),("epoch","other"),("group",True),
+                ("redo",True),("intensity",1.7),("samples",0),("siblingUnchanged",False)]:
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                lab.observed(dict(row,**{field:value}),"lab",4,1)
+
     def test_follow_pages_and_reject_a_lost_or_changed_unrelated_override(self):
         rows=[dict(type="UnityEngine.Light",key="sun",prefabOrigin="source",enabled=True)]
         pages=[dict(path="m_Intensity",kind="float",value=3.5,override=True),
