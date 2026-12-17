@@ -3,7 +3,10 @@
 use super::*;
 use studio_core::review::{import_plan, ImportChange, ImportPlan};
 
+pub(super) mod impact;
+
 pub(super) struct Comparison {
+    pub(super) impact_first: bool,
     pub(super) plan: ImportPlan,
     selected: usize,
     pub(super) current: Option<Photo>,
@@ -73,6 +76,7 @@ impl Comparison {
         );
         ensure!(active(), "Selection changed");
         Ok(Some(Self {
+            impact_first: false,
             texture,
             plan,
             selected,
@@ -84,22 +88,6 @@ impl Comparison {
 
     pub(super) fn selected(&self) -> &ImportChange {
         &self.plan.files[self.selected]
-    }
-
-    /// Name, byte count and digest must all agree. A changed manifest cannot
-    /// inherit the operation or delta of a different companion in the same slot.
-    pub(super) fn companion(
-        &self,
-        file: &studio_core::review::IncludedFile,
-    ) -> Option<&ImportChange> {
-        let mut matches = self
-            .plan
-            .files
-            .iter()
-            .skip(1)
-            .filter(|row| &row.proposed == file);
-        let row = matches.next()?;
-        matches.next().is_none().then_some(row)
     }
 
     fn importer(&self) -> Option<Div> {
@@ -141,8 +129,8 @@ impl Comparison {
         let entry = self.selected();
         let display = |f: &studio_core::review::IncludedFile| {
             format!(
-                "{:.1} KiB  ·  {}",
-                f.bytes as f64 / 1024.,
+                "{}  ·  {}",
+                impact::size(u128::from(f.bytes)),
                 f.sha256.chars().take(12).collect::<String>()
             )
         };
@@ -185,25 +173,13 @@ impl Comparison {
             ));
         }
         if self.selected == 0 {
-            let mut added = 0;
-            let mut replaced = 0;
-            let mut delta = 0i128;
-            for f in &self.plan.files {
-                match &f.current {
-                    None => added += 1,
-                    Some(now) if now != &f.proposed => replaced += 1,
-                    _ => {}
-                }
-                delta += i128::from(f.proposed.bytes)
-                    - i128::from(f.current.as_ref().map_or(0, |v| v.bytes));
-            }
+            let (counts, sizes) = self.summary();
             panel = panel
-                .child(label("Complete import set"))
-                .child(format!(
-                    "{added} new · {replaced} replaced · {} identical",
-                    self.plan.files.len() - added - replaced
-                ))
-                .child(format!("{:+.1} KiB on disk", delta as f64 / 1024.));
+                .child(label("File sizes · full submission"))
+                .child(sizes)
+                .child(counts);
+        } else {
+            panel = panel.child(format!("{}{}", entry.action(), impact::difference(entry)));
         }
         panel
     }
@@ -257,12 +233,12 @@ mod tests {
         let parent = inspect(&item).unwrap();
         let compared = parent.comparison.as_ref().unwrap();
         assert_eq!(
-            compared.companion(&parent.included[0]).unwrap().action(),
+            compared.companions(&parent.included).unwrap().0[0].action(),
             "Add"
         );
         let mut changed = parent.included[0].clone();
         changed.bytes += 1;
-        assert!(compared.companion(&changed).is_none());
+        assert!(compared.companions(&[changed]).is_none());
         let side = item.attachment(&parent.included[0]);
         let new = inspect(&side).unwrap().comparison.unwrap();
         assert!(new.current.is_none());

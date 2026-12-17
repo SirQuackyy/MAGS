@@ -1836,18 +1836,36 @@ impl StudioApp {
                 }
                 if let Some(l) = b.loaded.as_ref().filter(|l| !l.included.is_empty()) {
                     info = info.child(section(if r.status == ReviewStatus::Imported { "IMPORTED WITH THIS FILE" } else { "INCLUDED IN IMPORT" }));
-                    for (i, file) in l.included.iter().enumerate() {
-                        let compared = l.comparison.as_ref().and_then(|c| c.companion(file));
+                    let matched = comparison.and_then(|c| c.companions(&l.included));
+                    if matched.is_some() && l.included.len() > 1 {
+                        let active = comparison.is_some_and(|c| c.impact_first);
+                        let mut order = row().gap_1().flex_none();
+                        for (id, title, impact) in [("manifest-order", "File order", false), ("impact-order", "Impact first", true)] {
+                            let visit = Arc::downgrade(&b.decision_visit);
+                            order = order.child(tool(id, title, active == impact)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    let b = &mut s.editor.outputs;
+                                    if !visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) || b.pending.is_some() || b.confirm {
+                                        return;
+                                    }
+                                    if let Some(c) = b.loaded.as_mut().and_then(|l| l.comparison.as_mut()) {
+                                        c.impact_first = impact;
+                                        cx.notify();
+                                    }
+                                })));
+                        }
+                        info = info.child(order);
+                        if active {
+                            info = info.child(label("Largest size changes first"));
+                        }
+                    }
+                    let (changes, order) = matched.unwrap_or_else(|| (&[], (0..l.included.len()).collect()));
+                    for i in order {
+                        let file = &l.included[i];
+                        let compared = changes.get(i);
                         let action = compared.map_or("Inspect", |v| v.action());
-                        let change = compared.map(|v| {
-                            let previous = v.current.as_ref().map_or(0, |p| p.bytes);
-                            let delta = i128::from(file.bytes) - i128::from(previous);
-                            if delta == 0 { String::new() } else if delta.unsigned_abs() < 1024 {
-                                format!(" · {delta:+} B")
-                            } else {
-                                format!(" · {:+.1} KiB", delta as f64 / 1024.)
-                            }
-                        }).unwrap_or_default();
+                        let change = compared.map(comparison::impact::difference).unwrap_or_default();
+                        let visit = Arc::downgrade(&b.decision_visit);
                         let attachment = item.attachment(file);
                         info = info.child(
                             col()
@@ -1863,12 +1881,15 @@ impl StudioApp {
                                         .child(format!("›  {action} · {}", file.name)),
                                 )
                                 .child(label(format!(
-                                    "{:.1} KiB{change} · {}",
-                                    file.bytes as f64 / 1024.,
+                                    "{}{change} · {}",
+                                    comparison::impact::size(u128::from(file.bytes)),
                                     file.sha256.chars().take(12).collect::<String>()
                                 )))
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.select_output(attachment.clone(), cx)
+                                    let b = &s.editor.outputs;
+                                    if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
+                                        s.select_output(attachment.clone(), cx)
+                                    }
                                 })),
                         );
                     }
