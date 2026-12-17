@@ -1000,7 +1000,7 @@ impl StudioApp {
             let right = col().child(inspection).when(e.mode != Mode::Playtest, |d| {
                 d.child(agent.h(px((height * 0.34).max(150.))))
             });
-            return Self::editor_pointer(right.size_full(), width, height, cx);
+            return Self::editor_pointer(right.size_full(), width, height, rail, cx);
         }
         let nav_active = e.picture.as_ref().is_some_and(|p| e.navigable(p.stream));
         let mut bar = strip()
@@ -1214,6 +1214,7 @@ impl StudioApp {
                     hits.borrow_mut().insert("review-saved-scene", bounds);
                 }).absolute().top_0().left_0().size_full());
             }
+            viewport = viewport.children(tool_dock::edges::mark(e, "tool-drag-scene"));
             shot.label(e.connected)
         } else if let Some(frame) = &e.picture {
             let age = now().saturating_sub(frame.capture);
@@ -1684,14 +1685,9 @@ impl StudioApp {
                 }
                 ContextTab::Inspector => inspection,
             });
-            let title = routes::title(self.tab);
-            let mut header = strip().child(
-                div()
-                    .px_2()
-                    .text_color(rgb(0x91b5ff))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            );
+            let mut header = strip().child(tool_dock::edges::grip(
+                e, self.tab, self.backend.studio(), w, cx,
+            ));
             for &tab in e
                 .dock
                 .history
@@ -1727,7 +1723,12 @@ impl StudioApp {
                     d.child(dock_button(
                         cx,
                         "tool-alignment",
-                        if geometry.below { "Beside" } else { "Below" },
+                        match (geometry.below, placement.leading) {
+                            (true, false) => "Beside",
+                            (true, true) => "Left",
+                            (false, false) => "Below",
+                            (false, true) => "Above",
+                        },
                         false,
                         |s| {
                             let e = &mut s.editor;
@@ -1805,6 +1806,8 @@ impl StudioApp {
                     .px_2()
                     .child(label(single).truncate()),
             );
+            let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
+            let camera = camera.relative().children(tool_dock::edges::overlay(e, width - rail >= 730., cx));
             let mut panes = row()
                 .flex_1()
                 .min_h_0()
@@ -1824,6 +1827,7 @@ impl StudioApp {
                 panes = panes.child(
                     col()
                         .flex_1()
+                        .when(placement.leading, |d| d.flex_col_reverse())
                         .child(upper)
                         .child(divider(cx, 4))
                         .child(tool.h(px(geometry.tool_height)).flex_none()),
@@ -1832,6 +1836,7 @@ impl StudioApp {
                 panes = panes.child(
                     col()
                         .flex_1()
+                        .when(placement.leading, |d| d.flex_col_reverse())
                         .child(camera.flex_1())
                         .child(divider(cx, 4))
                         .child(tool.h(px(geometry.tool_height)).flex_none()),
@@ -1851,10 +1856,12 @@ impl StudioApp {
                             .flex_none(),
                     )
                     .child(details);
-                panes = panes
-                    .child(scene)
-                    .child(divider(cx, 3))
-                    .child(tool.flex_none().w(px(geometry.tool_width)));
+                let tool = tool.flex_none().w(px(geometry.tool_width));
+                panes = if placement.leading {
+                    panes.child(tool).child(divider(cx, 3)).child(scene)
+                } else {
+                    panes.child(scene).child(divider(cx, 3)).child(tool)
+                };
             }
             panes
         } else if split {
@@ -1962,9 +1969,9 @@ impl StudioApp {
             .child(body)
             .when(e.diagnostics.open,|d|d.child(e.diagnostics.panel(e.busy,height,cx)))
             .child(status);
-        Self::editor_pointer(root, width, height, cx)
+        Self::editor_pointer(root, width, height, rail, cx)
     }
-    fn editor_pointer(root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    fn editor_pointer(root: Div, width: f32, height: f32, rail: f32, cx: &mut Context<Self>) -> Div {
         root.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
             if s.editor.windows.main == Some(w.window_handle()) && s.editor.camera_drag.is_some() {
                 let active = w.is_window_active() && s.focus.is_focused(w) && s.editor_unobstructed();
@@ -1978,14 +1985,8 @@ impl StudioApp {
                 return;
             }
             match e.resizing {
-                Some(3) => {
-                    e.layouts.tools[e.mode as usize].side_fraction =
-                        (1. - f32::from(ev.position.x) / width).clamp(0.30, 0.72)
-                }
-                Some(4) => {
-                    e.layouts.tools[e.mode as usize].lower_fraction =
-                        ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.28, 0.68)
-                }
+                Some(3) => e.layouts.tools[e.mode as usize].resize(false, ev.position.x.into(), width, rail),
+                Some(4) => e.layouts.tools[e.mode as usize].resize(true, ev.position.y.into(), height, 39.),
                 Some(0) => {
                     let x = e.layouts.rail_x(s.tab, ev.position.x.into(), width);
                     e.split = (x / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))

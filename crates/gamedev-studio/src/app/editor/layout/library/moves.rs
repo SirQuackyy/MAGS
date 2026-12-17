@@ -8,6 +8,7 @@ pub(super) enum Move {
     Window(Group, bool),
     Rails(bool),
     Tool(bool),
+    LeadingTool(bool),
     Stack(bool),
     DockAll,
     Undo,
@@ -27,12 +28,22 @@ impl Move {
         {
             moves.push(Self::Rails(!layouts.swapped[i]));
         }
-        moves.push(Self::Tool(!layouts.tools[i].below));
+        let current = layouts.tools[i];
+        moves.push(if current.leading {
+            Self::LeadingTool(!current.below)
+        } else {
+            Self::Tool(!current.below)
+        });
         if layouts.active != Mode::Playtest && tab != Tab::Review && panes[0].is_none() {
             moves.push(Self::Stack(!layouts.stacked[i]));
         }
         if panes.iter().any(Option::is_some) {
             moves.push(Self::DockAll);
+        }
+        if current.leading {
+            moves.extend([Self::Tool(false), Self::Tool(true)]);
+        } else {
+            moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
         }
         if undo {
             moves.push(Self::Undo);
@@ -55,6 +66,14 @@ impl Move {
             ),
             Self::Rails(true) => ("Swap sides", "Inspector left · Hierarchy right"),
             Self::Rails(false) => ("Swap sides", "Hierarchy left · Inspector right"),
+            Self::LeadingTool(above) => (
+                "Tool panel",
+                if above {
+                    "Above Scene"
+                } else {
+                    "Left of Scene"
+                },
+            ),
             Self::Tool(below) => (
                 "Tool panel",
                 if below { "Below Scene" } else { "Beside Scene" },
@@ -73,7 +92,10 @@ impl Move {
                 next.windows[i][g as usize] = on.then(floating::Placement::centered)
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
-            Self::Tool(below) => next.tools[i].below = below,
+            Self::Tool(below) | Self::LeadingTool(below) => {
+                next.tools[i].below = below;
+                next.tools[i].leading = matches!(self, Self::LeadingTool(_));
+            }
             Self::Stack(on) => next.stacked[i] = on,
             Self::DockAll => next.windows[i] = Default::default(),
             Self::Undo => {
@@ -133,10 +155,13 @@ impl Menu {
             .p_1()
             .bg(rgb(0x151920))
             .rounded_md();
-        if matches!(target, Move::Tool(_)) {
+        if matches!(target, Move::Tool(_) | Move::LeadingTool(_)) {
             let mut group = div().flex().gap_1().flex_1();
             if after.tools[slot].below {
                 group = group.flex_col();
+            }
+            if after.tools[slot].leading {
+                return diagram.child(group.child(tile("Tool", true)).child(tile("Scene", false)));
             }
             return diagram.child(group.child(tile("Scene", false)).child(tile("Tool", true)));
         }
@@ -309,7 +334,10 @@ impl StudioApp {
         let old = e.layouts;
         e.layouts = choice.preview(old, None);
         e.maximized = false;
-        if matches!(choice, Move::Tool(_) | Move::Stack(_)) {
+        if matches!(
+            choice,
+            Move::Tool(_) | Move::LeadingTool(_) | Move::Stack(_)
+        ) {
             e.dock.expanded = false;
         }
         e.windows.retire_pending_bounds();

@@ -84,13 +84,37 @@ impl Snapshot {
             // open. Show the saved orientation, not a promised live feed.
             Mode::Review if self.tool.below => {
                 let h = (HEIGHT * self.tool.lower_fraction).round();
-                boxes.push(Tile(LOWER, 0., 0., WIDTH, HEIGHT - h));
-                boxes.push(Tile(TOOLS, 0., HEIGHT - h, WIDTH, h));
+                boxes.push(Tile(
+                    LOWER,
+                    0.,
+                    if self.tool.leading { h } else { 0. },
+                    WIDTH,
+                    HEIGHT - h,
+                ));
+                boxes.push(Tile(
+                    TOOLS,
+                    0.,
+                    if self.tool.leading { 0. } else { HEIGHT - h },
+                    WIDTH,
+                    h,
+                ));
             }
             Mode::Review => {
                 let w = split(self.tool.side_fraction);
-                boxes.push(Tile(LOWER, 0., 0., WIDTH - w, HEIGHT));
-                boxes.push(Tile(TOOLS, WIDTH - w, 0., w, HEIGHT));
+                boxes.push(Tile(
+                    LOWER,
+                    if self.tool.leading { w } else { 0. },
+                    0.,
+                    WIDTH - w,
+                    HEIGHT,
+                ));
+                boxes.push(Tile(
+                    TOOLS,
+                    if self.tool.leading { 0. } else { WIDTH - w },
+                    0.,
+                    w,
+                    HEIGHT,
+                ));
             }
         }
         boxes
@@ -127,7 +151,12 @@ impl Snapshot {
             Mode::Playtest => "Scene + Game",
             Mode::Review => "Asset preview",
         };
-        let orientation = if self.tool.below { "Below" } else { "Beside" };
+        let orientation = match (self.tool.below, self.tool.leading) {
+            (true, true) => "Above",
+            (true, false) => "Below",
+            (false, true) => "Left",
+            (false, false) => "Beside",
+        };
         let floating = self.windows.iter().flatten().count();
         let mut text = format!("{:?} · {layout} · {orientation}", self.mode);
         if floating > 0 {
