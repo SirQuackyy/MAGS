@@ -1,7 +1,9 @@
 //! Review only the executable checks returned by Studio::checked_merge_target.
 //! A successful queue check on its own says nothing about compilation.
 use super::*;
-use studio_core::engine::{CheckedMerge, CheckedRun};
+use studio_core::engine::{CheckedMerge, CheckedRun, QuickCompileHistory};
+
+mod history;
 
 #[cfg(debug_assertions)]
 pub(super) mod sample;
@@ -69,9 +71,30 @@ pub(super) struct Selection {
     head: String,
     pub(super) index: usize,
     run: CheckedRun,
+    previous: Option<QuickCompileHistory>,
+}
+
+fn previous<'a>(review: &'a ReviewUi, index: usize, run: &CheckedRun) -> Option<&'a QuickCompileHistory> {
+    if !review.quick || review.range.is_some() || run.stage != "Compile" || run.result != "Passed" {
+        return None;
+    }
+    let checked = review.target.as_ref()?.as_ref().ok()?;
+    if checked.checks.get(index)? != run {
+        return None;
+    }
+    review.previous_compile.as_ref()
 }
 
 impl Selection {
+    fn description(&self) -> String {
+        let mut text = format!("{}\nProject {}", details(&self.head, &self.run), self.base);
+        if let Some(prior) = &self.previous {
+            text.push_str("\n\n");
+            text.push_str(&history::details(prior));
+        }
+        text
+    }
+
     fn current(
         &self,
         generation: u64,
@@ -96,6 +119,7 @@ impl Selection {
             && !review.confirm_discard
             && review.confirm_revert.is_none()
             && matches!(&review.diff, Load::Ready(diff) if diff.head == self.head && diff.base == self.base)
+            && self.previous.as_ref() == previous(review, self.index, &self.run)
             && self.current(
                 review.generation,
                 target.checked_ms,
@@ -115,7 +139,7 @@ impl Selection {
         let expanded = review.inspected_run.as_ref() == Some(self);
         if copy {
             if expanded {
-                let text = format!("{}\nProject {}", details(&self.head, &self.run), self.base);
+                let text = self.description();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
         } else {
@@ -153,12 +177,22 @@ fn badge_rows(target: Display<'_>, review: &ReviewUi, cx: &mut Context<StudioApp
             head: target.head.to_owned(),
             index,
             run: run.clone(),
+            previous: previous(review, index, run).cloned(),
         };
         let active = review.inspected_run.as_ref() == Some(&selected);
         let arrow = if active { "▴" } else { "▾" };
         let badge = chip(format!("{}  {arrow}", label(run)), OK)
             .id(("review-receipt", index))
-            .tooltip(crate::app::perf::tip(details(target.head, run)));
+            .tooltip(crate::app::perf::tip(selected.description()));
+        if let Some(prior) = &selected.previous {
+            let toggle = selected.clone();
+            strip = strip.child(chip(history::label(prior), WARN)
+                .id(("review-previous", index))
+                .tooltip(crate::app::perf::tip(history::details(prior)))
+                .when(selected.available(review), |d| d.cursor_pointer()
+                    .hover(|s| s.bg(rgb(PANEL2)))
+                    .on_click(cx.listener(move |app, _, _, cx| toggle.handle(app, false, cx)))));
+        }
         #[cfg(debug_assertions)]
         let badge = sample::mark(review, "rv-receipt", Some(&label(run)), badge);
         strip = strip.child(if selected.available(review) {
@@ -227,7 +261,18 @@ fn expanded_rows(target: Display<'_>, review: &ReviewUi, cx: &mut Context<Studio
         .child(digest_row(review, "receipt-head","Candidate",target.head))
         .child(digest_row(review, "receipt-editor","Editor SHA-256",&run.editor_sha256))
         .child(digest_row(review, "receipt-log","Log SHA-256",&run.log_sha256))
-        .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row(review, "receipt-results","Test SHA-256",sha))))
+        .when_some(run.results_sha256.as_deref(),|p,sha|p.child(digest_row(review, "receipt-results","Test SHA-256",sha)))
+        .when_some(chosen.previous.as_ref(), |panel, prior| {
+            let panel = panel.child(div().pt_1().border_t_1().border_color(rgb(BORDER))
+                .text_color(rgb(WARN)).child(history::label(prior)));
+            match prior {
+                QuickCompileHistory::Rejected { head, log_sha256, .. } => panel
+                    .child(digest_row(review, "receipt-failed", "Rejected", head))
+                    .child(digest_row(review, "receipt-failed-log", "Prior log SHA", log_sha256)),
+                QuickCompileHistory::Unavailable => panel.child(div()
+                    .text_color(rgb(MUTED)).child(history::details(prior))),
+            }
+        }))
 }
 
 #[cfg(test)]
@@ -275,7 +320,20 @@ mod tests {
             head: "checked".into(),
             index: 1,
             run: run.clone(),
+            previous: None,
         };
+        let mut with_prior = selected.clone();
+        with_prior.previous = Some(QuickCompileHistory::Rejected {
+            head: "previous".into(),
+            diagnostic: "CS0103".into(),
+            log_sha256: "c".repeat(64),
+        });
+        assert_ne!(selected, with_prior);
+        assert!(!selected.description().contains("CS0103"));
+        let text = with_prior.description();
+        assert!(text.contains("Candidate checked") && text.contains("Rejected revision previous"));
+        assert!(text.contains("Compile passed") && text.contains("Earlier compile rejected · CS0103"));
+        assert!(text.contains(&"b".repeat(64)) && text.contains(&"c".repeat(64)));
         let mut rows = vec![run.clone(), run];
         assert!(selected.current(9, 34, "base", "checked", &rows));
         assert!(!selected.current(10, 34, "base", "checked", &rows));

@@ -63,6 +63,7 @@ pub struct ReviewUi {
     diff: Load<Arc<ReviewDiff>>,
     target: Option<Result<studio_core::engine::CheckedMerge, String>>,
     inspected_run: Option<receipts::Selection>,
+    previous_compile: Option<studio_core::engine::QuickCompileHistory>,
     #[cfg(debug_assertions)]
     receipt_sample: Option<receipts::sample::Sample>,
     #[cfg(debug_assertions)]
@@ -492,6 +493,7 @@ impl StudioApp {
             diff: Load::Loading,
             target: None,
             inspected_run: None,
+            previous_compile: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
             #[cfg(debug_assertions)]
@@ -540,6 +542,7 @@ impl StudioApp {
             diff: Load::Loading,
             target: None,
             inspected_run: None,
+            previous_compile: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
             #[cfg(debug_assertions)]
@@ -603,6 +606,7 @@ impl StudioApp {
         rv.raw_yaml.clear();
         rv.diff = Load::Loading;
         rv.target = None;
+        rv.previous_compile = None;
         rv.inspected_run = None;
         rv.full.clear();
         rv.image_mode = Default::default();
@@ -616,28 +620,30 @@ impl StudioApp {
         self.review_task(
             cx,
             move || {
-                let (diff, target) = match range {
-                    Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None),
+                let (diff, target, history) = match range {
+                    Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None, None),
                     None => {
-                        let before = s.checked_merge_target(&idea).ok();
+                        let before = s.checked_merge_review(&idea).ok();
                         let diff = s.review_diff(&idea);
                         let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
-                            if before.as_ref() == Some(&target)
+                            if before.as_ref().map(|(checked, _)| checked) == Some(&target)
                                 && diff.as_ref().is_ok_and(|d| d.head == target.head && d.base == target.base) {
                                 Ok(target)
                             } else {
                                 Err("The project changed while loading. Refresh the review.".to_owned())
                             }
                         });
-                        (diff, Some(target))
+                        let history = before.filter(|_| target.is_ok()).and_then(|(_, history)| history);
+                        (diff, Some(target), history)
                     }
                 };
                 let retryable = matches!(&target, Some(Err(_))) && s.can_recheck_finished_merge(&idea).is_ok();
-                diff.map(|diff| (Arc::new(diff), target, retryable)).map_err(|e| format!("{e:#}"))
+                diff.map(|diff| (Arc::new(diff), target, retryable, history)).map_err(|e| format!("{e:#}"))
             },
             |rv, r| {
                 rv.diff = match r {
-                    Ok((d, target, retryable)) => {
+                    Ok((d, target, retryable, history)) => {
+                        rv.previous_compile = history;
                         rv.target = target;
                         rv.retryable = retryable;
                         rv.sel = rv.sel.min(d.files.len().saturating_sub(1));

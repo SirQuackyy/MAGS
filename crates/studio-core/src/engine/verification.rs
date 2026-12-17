@@ -1,8 +1,10 @@
 //! Run executable contracts against repository objects, never an agent's checkout.
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
+mod rejected;
 use anyhow::ensure;
 use git2::Repository;
+pub use rejected::QuickCompileHistory;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -345,6 +347,26 @@ impl Studio {
             let text = seal_log(&writer, &log)
                 .await
                 .with_context(|| format!("{stage} produced no stable verification log"))?;
+            // Failure history is best-effort and scoped to this one Quick Edit.
+            // Do not treat agent output, a failed launch, or an unstable export
+            // as evidence. The normal rejection below is always authoritative.
+            if key == "compile"
+                && text.contains("error CS")
+                && self.is_quick_edit(id)
+                && task.is_none_or(|task| task == blueprint::QUICK_EDIT_TASK)
+                && unchanged(dir.path(), &hashes).is_ok()
+                && review::sha256_file(&exe).is_ok_and(|sha| sha == editor)
+            {
+                if let Some(record) =
+                    logs.file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| {
+                            rejected::capture(id, crate::db::now_ms(), head, &editor, name, &text)
+                        })
+                {
+                    let _ = self.db.meta_set(&rejected::key(id), &record);
+                }
+            }
             ensure!(
                 status.success(),
                 "{stage} failed ({status}). See {}",
@@ -388,6 +410,33 @@ impl Studio {
         }
         Ok(runs)
     }
+    /// Load on the review worker only. A prior failed compilation can never
+    /// supply a CheckedMerge, replace its checks or block a current decision.
+    pub fn checked_merge_review(
+        &self,
+        id: &str,
+    ) -> Result<(CheckedMerge, Option<QuickCompileHistory>)> {
+        let target = self.checked_merge_target(id)?;
+        let history = target
+            .checks
+            .iter()
+            .find(|r| r.stage == "Compile" && r.result == "Passed" && r.results_sha256.is_none())
+            .filter(|_| self.is_quick_edit(id))
+            .and_then(|run| {
+                let raw = self.db.meta_get(&rejected::key(id)).ok()??;
+                let current = rejected::Current {
+                    idea: id,
+                    checked_ms: target.checked_ms,
+                    base: &target.base,
+                    head: &target.head,
+                    editor: &run.editor_sha256,
+                    log: &run.log_sha256,
+                };
+                current.prior(&self.paths.studio_dir(), &raw)
+            });
+        Ok((target, history))
+    }
+
     pub(super) fn verify_tool(&self, id: &str, runs: &[Run], head: &str) -> Result<()> {
         let required = self.required_runs(id, None, head)?;
         let ordered = [

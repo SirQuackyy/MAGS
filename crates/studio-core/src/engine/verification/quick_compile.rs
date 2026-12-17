@@ -345,6 +345,13 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
     assert_eq!(badge.log_sha256, record.log);
     assert_eq!(badge.editor_sha256, record.editor);
     assert!(badge.results_sha256.is_none());
+    let (bound, history) = studio.checked_merge_review(&id)?;
+    assert_eq!(bound, shown);
+    assert_eq!(history, Some(QuickCompileHistory::Rejected {
+        head: broken_head.clone(),
+        diagnostic: "CS0103".into(),
+        log_sha256: review::sha256_file(&broken)?,
+    }));
     if let Finish::Archive(output) = finish_mode {
         let seed = seed.context("Archive requires a native Editor")?;
         let log = archives.join(&shown.head).join(&record.archive).join("Compile.log");
@@ -355,6 +362,16 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
         output.publish(&studio, &id, &shown, &visible, &broken_head, &proof.tree)?;
         studio.shutdown().await;
         return Ok(());
+    }
+    if seed.is_none() {
+        // Historical evidence is neither a grant nor a gate. Damaging just
+        // that old log hides its code and digest, but not the current check.
+        let bytes = fs::read(&broken)?;
+        fs::write(&broken, "error CS9999: history changed")?;
+        assert_eq!(studio.checked_merge_review(&id)?,
+                   (shown.clone(), Some(QuickCompileHistory::Unavailable)));
+        fs::write(&broken, bytes)?;
+        assert_eq!(studio.checked_merge_review(&id)?, (shown.clone(), history));
     }
     let apply = matches!(finish_mode, Finish::Apply);
     let mut replaced = shown.clone();
