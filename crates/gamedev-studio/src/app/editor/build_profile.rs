@@ -241,6 +241,8 @@ impl StudioApp {
                     .child(div().flex_1())
                     .child(label(if picker && remote {
                         "Target preview · Runner"
+                    } else if !picker && lab && order::fixture(self) {
+                        "Local test project"
                     } else if picker || lab {
                         "Preview only"
                     } else if remote {
@@ -571,6 +573,8 @@ fn scene_list(
             "Missing"
         } else if scene.dirty {
             "Unsaved"
+        } else if active == Some(path) && i == 0 {
+            "Entry · Active"
         } else if active == Some(path) {
             "Active"
         } else if i == 0 {

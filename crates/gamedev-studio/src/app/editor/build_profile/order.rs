@@ -185,10 +185,10 @@ pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> D
     let order = plan.clone();
     let a = plan.from.min(plan.to);
     let b = a + 1;
-    let slot = if a == 0 {
-        "Entry scene changes"
-    } else {
-        "Entry scene stays the same"
+    let impact = match plan.disabled {
+        0 => "No disabled scenes".to_owned(),
+        1 => "1 disabled scene stays in place".to_owned(),
+        n => format!("{n} disabled scenes stay in place"),
     };
     let mut card = div()
         .p_2()
@@ -202,13 +202,24 @@ pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> D
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Review shared Unity scene order"),
         )
-        .child(label(format!(
-            "{slot} · {} disabled slots stay fixed",
-            plan.disabled
-        )));
+        .child(label(impact));
     for (new, old) in [(a, b), (b, a)] {
-        let value = format!("#{new}   {}   ←   #{old}", plan.before[old]);
-        card = card.child(div().text_color(rgb(0xa6c3ff)).child(value));
+        let path = plan.before[old].clone();
+        let role = if new == 0 { "Entry" } else { "Scene" };
+        card = card.child(
+            row()
+                .id(("review-scene", new))
+                .tooltip(crate::app::perf::tip(path.clone()))
+                .child(label(format!("{role}  #{old} → #{new}")).w(px(112.)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(0xa6c3ff))
+                        .child(path.trim_start_matches("Assets/").to_owned()),
+                ),
+        );
     }
     card.child(label("Affects every profile that uses the shared list."))
         .child(
