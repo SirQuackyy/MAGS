@@ -166,11 +166,17 @@ struct BoardTiming {
     }
     var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
     var reviewCount:Int { reviewSummary.total }
-    @Published private(set) var liveDesktop:[LiveRun]?
+    // The activity page and device presence can arrive in either order.
+    // Derive this join from both current values, including after a process
+    // replacement with an unchanged activity token.
+    private(set) var liveDesktop:[LiveRun]?
+    private func matchLiveDesktops() {
+        liveDesktop=liveIndex?.currentDesktopRuns(devices:devices)
+    }
     @Published private(set) var liveDelayed=false
     @Published private(set) var liveFailure:String?
     @Published private(set) var liveChecked:Date?
-    @Published private(set) var liveIndex:LiveIndex?
+    @Published private(set) var liveIndex:LiveIndex? {didSet{matchLiveDesktops()}}
     private let boardRead=ForegroundRead(),presenceRead=ForegroundRead()
     private var liveToken:String?
     private var boardTiming=BoardTiming()
@@ -189,7 +195,7 @@ struct BoardTiming {
     }
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
-    var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
+    var onlineFeeds:Set<String> {Set(devices.filter(\.connected).map(\.id))}
     var confirmedDesktopCount:Int? {
         guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex else{return nil}
         // A connected desktop may have reported 74 seconds ago. A phone
@@ -200,8 +206,14 @@ struct BoardTiming {
               let active=liveIndex.active(devices:devices,elapsed:now.timeIntervalSince(liveChecked)) else{return nil}
         // A newer checkpoint may already contain a transition absent from
         // the live snapshot. Avoid an exact zero until the channels converge.
-        let known=Set(devices.map{"mac-"+$0.feed})
-        if liveIndex.sources?.contains(where:{$0.running>0 && $0.source.hasPrefix("mac-") && !known.contains($0.source)})==true {return nil}
+        let known=Set(devices.map(\.feed))
+        for source in liveIndex.sources ?? [] where source.running>0 {
+            switch source.origin {
+            case .unknown:return nil
+            case .desktop(let feed):guard known.contains(feed) else{return nil}
+            case .cloud:break
+            }
+        }
         if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
         return active
     }
@@ -213,10 +225,21 @@ struct BoardTiming {
         return String(value)+(confirmedDesktopCount==nil ? "+":"")
     }
     func desktopName(_ id:String)->String {
-        devices.first{$0.id==id}?.name ?? "Desktop · "+String(id.prefix(4)).uppercased()
+        guard WorkflowSource.isFeed(id) else{return "Unknown source"}
+        return devices.first{$0.id==id}?.name ?? WorkflowSourceInfo.legacyName(nil,feed:id)
     }
     func originName(_ source:String)->String {
-        source.hasPrefix("mac-") ? desktopName(String(source.dropFirst(4))) : "Cloud"
+        let entry=liveIndex?.sources?.first{$0.source==source}
+        switch entry?.origin ?? WorkflowSource(source) {
+        case .cloud:return "Cloud"
+        case .unknown:return "Unknown source"
+        case .desktop(let feed):
+            // Never relabel an older session with the replacement's identity.
+            if let entry,let device=devices.first(where:{$0.feed==feed}),entry.matches(device) {
+                return device.name
+            }
+            return entry?.name ?? desktopName(feed)
+        }
     }
     func pollWorkflows() async {await readWorkflows(.manual)}
     private func readWorkflows(_ trigger:ForegroundRead.Trigger) async {
@@ -240,7 +263,6 @@ struct BoardTiming {
             } else {boardTiming.interrupt()}
             liveToken=result.token
             liveFailures=0
-            if !result.unchanged {liveDesktop=result.page.runs.filter{$0.source.hasPrefix("mac-")}}
             liveIndex=result.page
             liveChecked=result.checked
             if liveDelayed {liveDelayed=false;liveFailure=nil}
@@ -311,7 +333,6 @@ struct BoardTiming {
         presenceRead.reset()
         liveToken=nil
         liveFailures=0
-        liveDesktop=nil
         liveIndex=nil
         liveChecked=nil
         liveFailure=nil
@@ -385,7 +406,7 @@ struct BoardTiming {
     private var repairLoads:[String:(id:UUID,task:Task<RepairDetail,Error>)]=[:]
     func repairDetail(_ offer:RepairOffer,feed:String,scope:String,session:String) async throws->RepairDetail {
         func live()->Bool {
-            space?.scope==scope && devices.contains{$0.feed==feed && $0.online && $0.session==session && $0.repairs?.contains(offer)==true}
+            space?.scope==scope && devices.contains{$0.feed==feed && $0.connected && $0.session==session && $0.repairs?.contains(offer)==true}
         }
         guard live(),offer.valid else {throw Issue.stale}
         let key=[scope,feed,session,offer.id,offer.stage,offer.digest].joined(separator:"/")
@@ -456,8 +477,8 @@ struct BoardTiming {
                     await pollDesktops()
                     guard active() else{return}
                     if !deviceError {
-                        guard let host=devices.first(where:{$0.feed==owner.feed}),host.session==session,host.online,
-                              let dest=devices.first(where:{$0.feed==target.feed}),dest.online,dest.session==target.session
+                        guard let host=devices.first(where:{$0.feed==owner.feed}),host.session==session,host.connected,
+                              let dest=devices.first(where:{$0.feed==target.feed}),dest.connected,dest.session==target.session
                         else {throw Issue.stale}
                         let ack=dest.confirmed(repairRequests[key]?.receipt ?? reply)
                         if !["queued","started"].contains(ack.state) {
@@ -493,7 +514,7 @@ struct BoardTiming {
             }
         }
     }
-    @Published var devices:[DesktopDevice]=[]
+    @Published var devices:[DesktopDevice]=[] {didSet{matchLiveDesktops()}}
     @Published var deviceCheck:Date?
     @Published var deviceError=false
     @Published private(set) var limitMessage:String?

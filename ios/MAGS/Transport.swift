@@ -624,10 +624,12 @@ extension Transport {
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   (d.pickups ?? []).allSatisfy(\.valid) && !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
-                  (d.repairs==nil || (d.online && d.supportsReview && (d.repairs?.count ?? 0)<=24 && d.repairs?.allSatisfy({$0.valid})==true && Set((d.repairs ?? []).map{$0.id}).count==d.repairs?.count)) &&
-                  (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
-                  (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
-                  (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
+                  // Keep otherwise valid presence rows so a broken identity cannot
+                  // hide other devices. Action checks still require supportsReview.
+                  (d.repairs==nil || (d.online && d.reviewVersion==2 && (d.repairs?.count ?? 0)<=24 && d.repairs?.allSatisfy({$0.valid})==true && Set((d.repairs ?? []).map{$0.id}).count==d.repairs?.count)) &&
+                  (d.merges==nil || (d.online && d.reviewVersion==2 && d.merges?.valid==true)) &&
+                  (d.assets==nil || (d.online && d.reviewVersion==2 && d.assets?.valid==true)) &&
+                  (d.tool==nil || (d.online && d.reviewVersion==2 && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
         all.append(contentsOf:rows)
@@ -636,7 +638,7 @@ extension Transport {
         cursor=next
         } while true
         guard Set(all.map(\.feed)).count==all.count else{throw Issue.invalid}
-        return all.sorted{a,b in a.online != b.online ? a.online : a.age<b.age}
+        return all.sorted{a,b in a.connected != b.connected ? a.connected : a.age<b.age}
     }
 
     // Status never enters the mutation route. An unsupported status API,

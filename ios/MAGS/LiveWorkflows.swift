@@ -84,29 +84,67 @@ enum WorkflowVisibility:Equatable {
 struct WorkflowSources {
     private var feeds:[String:WorkflowVisibility]=[:]
     private var confirmedActive:Set<String>?
+    private var identities:[String:WorkflowSource]=[:]
+    private var mismatches=Set<String>()
     init(_ devices:[DesktopDevice],index:LiveIndex?,liveChecked:Date?,deviceCheck:Date?,
          delayed:Bool,deviceError:Bool,now:Date=Date()) {
         let sources=Dictionary((index?.sources ?? []).map{($0.source,$0)},uniquingKeysWith:{first,_ in first})
+        identities=sources.mapValues(\.origin)
         if let rows=index?.runs,index?.sources != nil,sources.values.reduce(0,{$0+$1.running})<=250 {
             confirmedActive=Set(rows.filter(\.active).map(\.id))
         }
         let liveAge=liveChecked.map{now.timeIntervalSince($0)} ?? -1
         let deviceAge=deviceCheck.map{now.timeIntervalSince($0)} ?? -1
         for device in devices {
-            let source="mac-"+device.feed
-            if deviceError || !(0..<75).contains(deviceAge) {feeds[source] = .unavailable;continue}
+            let source=WorkflowSource.key(for:device.feed)
+            if !device.sourceValid || (sources[source].map({!$0.matches(device)}) ?? (device.sourceInfo != nil)) {
+                mismatches.insert(source)
+            }
+            if !device.sourceValid || deviceError || !(0..<75).contains(deviceAge) {feeds[source] = .unavailable;continue}
             if !device.online {feeds[source] = .offline;continue}
             if delayed || device.age<0 || Double(device.age)+deviceAge>=75 {feeds[source] = .unavailable;continue}
-            guard let session=device.session,!session.isEmpty,let info=sources[source],info.session==session,
+            guard let info=sources[source],!mismatches.contains(source),
                   let server=index?.observed,let at=info.observed else {feeds[source] = .checking;continue}
             feeds[source] = at>0 && at<=server && liveAge>=0 && Double(server-at)/1000+liveAge<75 ? .current:.unavailable
         }
     }
+    func origin(_ row:LiveRun)->WorkflowSource {
+        identities[row.source] ?? row.origin
+    }
+    func canJoinCheckpoint(_ row:LiveRun)->Bool {
+        guard case .desktop = origin(row),!mismatches.contains(row.source) else{return false}
+        // A historical checkpoint can still be read with no live inventory.
+        // Never attach it to an unpaired live desktop or an unknown source.
+        return identities[row.source]==nil || feeds[row.source] != nil
+    }
+    func icon(_ row:LiveRun)->String {
+        switch origin(row) {
+        case .cloud:return "icloud"
+        case .desktop:return "desktopcomputer"
+        case .unknown:return "questionmark.circle"
+        }
+    }
     func visibility(_ row:LiveRun)->WorkflowVisibility {
-        guard row.source.hasPrefix("mac-") else {return .current}
+        switch origin(row) {
+        case .cloud:return .current
+        case .unknown:return .unavailable
+        case .desktop:break
+        }
         let state=feeds[row.source] ?? .unavailable
         if state == .current,row.active,confirmedActive?.contains(row.id)==false {return .checking}
         return state
+    }
+}
+
+extension DesktopDevice {
+    // Advertised protocol support is informational. Existing server flags,
+    // leases and receipts remain the only way to enable an action.
+    var workflowFeatures:String? {
+        guard connected,sourceInfo != nil else{return nil}
+        let titles=["desktop-first":"Desktop first","handoff":"Handoff","pause":"Pause and resume",
+                    "review":"Reviews","steps":"Workflow steps"]
+        let labels=capabilities.compactMap{titles[$0]}
+        return labels.isEmpty ? "Activity only" : labels.joined(separator:" · ")
     }
 }
 
@@ -278,7 +316,7 @@ struct LiveWorkflows:View {
             }
             ForEach(runs.filter { row in
                 !(studio.verifiedReviews?.desktop.contains(where:{ feed in
-                    feed.removed?.contains(where:{"mac-"+feed.feed+"/"+$0==row.id})==true
+                    sources.canJoinCheckpoint(row) && feed.removed?.contains(where:{WorkflowSource.key(for:feed.feed)+"/"+$0==row.id})==true
                 }) ?? false)
             }){ run in
                 NavigationLink { LiveRunView(initial:run) } label:{
@@ -326,8 +364,8 @@ struct LiveRunView:View {
     }
     private var displayed:[LiveMessage] {timeline.messages.filter{selected==nil || $0.task==selected}}
     private var checkpoint:(feed:String,workflow:DesktopActivity.Run)? {
-        guard initial.source.hasPrefix("mac-") else{return nil}
-        let feed=String(initial.source.dropFirst(4))
+        let sources=studio.workflowSources
+        guard sources.canJoinCheckpoint(initial),let feed=sources.origin(initial).feed else{return nil}
         guard let saved=studio.verifiedReviews?.desktop.first(where:{$0.feed==feed})?.items.first(where:{initial.source+"/"+$0.id==initial.id}) else{return nil}
         return (feed,saved)
     }
@@ -344,7 +382,8 @@ struct LiveRunView:View {
                     let visibility=studio.workflowSources.visibility(row)
                     StageLabel(title:timeline.unavailable ? "Unavailable":visibility.label(row))
                     Spacer()
-                    Label(studio.originName(initial.source),systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
+                    Label(studio.originName(initial.source),systemImage:studio.workflowSources.icon(initial))
+                        .font(.subheadline).foregroundStyle(Color.quiet).multilineTextAlignment(.trailing)
                 }
                 if !timeline.unavailable,let hold=displayedRun.recovery,
                    studio.workflowSources.visibility(displayedRun) == .current,
@@ -355,7 +394,7 @@ struct LiveRunView:View {
                     .onChange(of:mode) {_,value in if value==1 {selected=nil} }
                 if let note { Text(note).foregroundStyle(.orange) }
             }
-            if let additional {
+            if let additional,studio.workflowSources.canJoinCheckpoint(initial) {
                 Section {NavigationLink(destination:additional){Label("Workflow details and actions",systemImage:"slider.horizontal.3")}}
             } else if let saved=checkpoint {
                 Section {DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:nil)}

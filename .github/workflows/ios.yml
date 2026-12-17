@@ -52,6 +52,8 @@ jobs:
           "$RUNNER_TEMP/repair"
           swiftc -D ACTIVITY_REDUCER_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/LiveWorkflows.swift Tests/LiveTimeline.swift -o "$RUNNER_TEMP/timeline"
           "$RUNNER_TEMP/timeline"
+          swiftc MAGS/Project.swift Tests/TypedSources.swift -o "$RUNNER_TEMP/typed-sources"
+          "$RUNNER_TEMP/typed-sources"
           swiftc -D STUDIO_LEDGER_TEST MAGS/SignIn.swift Tests/StudioLedger.swift -o "$RUNNER_TEMP/ledger"
           "$RUNNER_TEMP/ledger"
           swiftc -D JOB_RECOVERY_TEST MAGS/JobRecovery.swift MAGS/Project.swift MAGS/Transport.swift Tests/RecoveryContract.swift -o "$RUNNER_TEMP/recovery"

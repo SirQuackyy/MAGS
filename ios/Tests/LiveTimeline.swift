@@ -56,6 +56,7 @@ import Foundation
         }
         try recoveryWire()
         try registrationWire()
+        try sourceWire()
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
         print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
@@ -282,5 +283,85 @@ extension TimelineContract {
             precondition((try? LiveBoardRead.decode(old,scope:scope,requested:now,token:nil,prior:nil,checked:nil))==nil)
         }
         print("PASS • conditional board receipts preserve heartbeat age, source identity, scope and legacy behavior")
+    }
+}
+
+extension TimelineContract {
+    private struct SourceCase:Decodable {
+        let devices:[DesktopDevice]
+        let page:LiveIndex
+        var view:WorkflowSources {
+            let now=Date(timeIntervalSince1970:100)
+            return WorkflowSources(devices,index:page,liveChecked:now,deviceCheck:now,
+                                   delayed:false,deviceError:false,now:now)
+        }
+    }
+
+    static func sourceWire()throws {
+        let now=Date(timeIntervalSince1970:100)
+        let empty=WorkflowSources([],index:nil,liveChecked:now,deviceCheck:now,delayed:false,deviceError:false,now:now)
+        for key in ["cloud","other","mac-broken","mac-00000000-0000-0000-0000-000000000000"] {
+            let run=LiveRun(id:key+"/idea-0001",title:"Draft",state:"running",source:key,stamp:1,nodes:nil)
+            precondition(!empty.canJoinCheckpoint(run))
+            precondition(empty.visibility(run) == (key=="cloud" ? .current:.unavailable))
+            precondition(empty.icon(run) == (key=="cloud" ? "icloud":"questionmark.circle"))
+        }
+        guard let path=ProcessInfo.processInfo.environment["MAGS_TEST_SOURCE_WIRE"] else{return}
+        let data=try Data(contentsOf:URL(fileURLWithPath:path))
+        let cases=try JSONDecoder().decode([String:SourceCase].self,from:data)
+        guard let typed=cases["typed"],let stale=cases["stale"],let replaced=cases["replaced"],
+              let legacy=cases["legacy"] else{throw Issue.invalid}
+        let feeds=(1...3).map{"00000000-0000-4000-8000-00000000000"+String($0)}
+        let labels=["macOS","Windows","Linux"]
+        for value in [typed,replaced,legacy] {
+            let view=value.view
+            precondition(value.page.active(devices:value.devices,elapsed:0)==2)
+            precondition(Set(value.devices.map(\.name)).count==3)
+            precondition(value.page.currentDesktopRuns(devices:value.devices).count==3)
+            for run in value.page.runs {
+                precondition(view.canJoinCheckpoint(run) && view.visibility(run) == .current)
+                precondition(view.icon(run)=="desktopcomputer")
+                precondition(run.id==run.source+"/idea-0001")
+            }
+        }
+        for (feed,platform) in zip(feeds,labels) {
+            guard let device=typed.devices.first(where:{$0.feed==feed}),
+                  let source=typed.page.sources?.first(where:{$0.origin.feed==feed}) else{throw Issue.invalid}
+            precondition(device.name.contains(platform) && device.name.contains("Studio"))
+            precondition(device.platformName==platform && source.matches(device) && source.name==device.name)
+            precondition(device.workflowFeatures?.contains("Reviews")==true && device.workflowFeatures?.contains("Handoff")==true)
+        }
+        precondition(legacy.devices.allSatisfy{$0.sourceInfo==nil && $0.workflowFeatures==nil && $0.platformName=="Desktop"})
+        guard let old=stale.page.runs.first(where:{$0.origin.feed==feeds[1]}),
+              let new=replaced.devices.first(where:{$0.feed==feeds[1]}) else{throw Issue.invalid}
+        precondition(stale.view.visibility(old) == .checking && !stale.view.canJoinCheckpoint(old))
+        precondition(stale.page.active(devices:stale.devices,elapsed:0)==nil)
+        precondition(!stale.page.currentDesktopRuns(devices:stale.devices).contains{$0.id==old.id})
+        precondition(stale.page.runs.filter{$0.id != old.id}.allSatisfy{stale.view.visibility($0) == .current})
+        precondition(new.platformName=="macOS" && replaced.view.canJoinCheckpoint(old))
+        let untyped=LiveIndex(runs:typed.page.runs,total:nil,sources:nil,revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
+        let typedWithoutInventory=SourceCase(devices:typed.devices,page:untyped)
+        precondition(!typedWithoutInventory.view.canJoinCheckpoint(old) && typedWithoutInventory.view.visibility(old) != .current)
+        precondition(untyped.currentDesktopRuns(devices:typed.devices).isEmpty)
+        precondition(SourceCase(devices:legacy.devices,page:untyped).view.canJoinCheckpoint(old))
+        // A matching feed and session alone cannot identify a replacement.
+        let raw=try JSONSerialization.jsonObject(with:data) as! [String:Any]
+        var damaged=raw["typed"] as! [String:Any]
+        var board=damaged["page"] as! [String:Any]
+        var inventory=board["sources"] as! [[String:Any]]
+        guard let index=inventory.firstIndex(where:{$0["source"] as? String==old.source}) else{throw Issue.invalid}
+        let original=inventory[index]["sourceInfo"] as! [String:Any]
+        for replacement in [String(repeating:"a",count:64),"broken"] {
+            var info=original
+            info["installation"]=replacement
+            inventory[index]["sourceInfo"]=info
+            board["sources"]=inventory
+            damaged["page"]=board
+            let item=try JSONDecoder().decode(SourceCase.self,from:JSONSerialization.data(withJSONObject:damaged))
+            precondition(item.page.active(devices:item.devices,elapsed:0)==nil)
+            precondition(!item.view.canJoinCheckpoint(old) && item.view.visibility(old) != .current)
+            precondition(item.view.icon(old) != "icloud")
+        }
+        print("Typed desktop names, authority-neutral capabilities, replacement sessions and legacy source fallback passed")
     }
 }

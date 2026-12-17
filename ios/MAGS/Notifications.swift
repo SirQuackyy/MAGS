@@ -274,7 +274,7 @@ struct NotificationPreferences:View {
                     if let url=URL(string:UIApplication.openNotificationSettingsURLString){openURL(url)}
                 }
             } footer: {
-                Text("Alerts follow the workspace you open on this iPhone. Mac alerts require a connected desktop. Cloud jobs can notify you while the Mac is off.")
+                Text("Alerts follow the workspace you open on this iPhone. Desktop alerts require a connected computer. Cloud jobs can notify you while it’s off.")
             }
             if alerts.enabled {
                 Section {

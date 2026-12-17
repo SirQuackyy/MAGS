@@ -803,7 +803,7 @@ struct WorkflowRecord: Decodable {
 extension WorkflowRecord {
     var needsReview:Bool { canClose || ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
 }
-// A review can be visible while its Mac is asleep, busy, or unable to share
+// A review can be visible while its desktop is asleep, busy, or unable to share
 // complete details. Count those separately from decisions available here.
 struct ReviewSummary:Equatable {
     private(set) var phone=0
@@ -813,7 +813,7 @@ struct ReviewSummary:Equatable {
 
     init(jobs:[Job],devices:[DesktopDevice],index:ReviewIndex?) {
         phone=jobs.count
-        for device in devices where device.online {
+        for device in devices where device.connected {
             let restricted=(device.tool?.local==true ? 1:0)+(device.assets?.local ?? 0)+(device.merges?.local ?? 0)
             mac+=restricted
             let available=device.pendingReviews-restricted-device.hiddenMergeCount(in:index)
@@ -946,6 +946,117 @@ struct TaskRecovery: Equatable {
     }
 }
 
+// "mac-" is a historical storage key for all desktop platforms. Only a
+// canonical feed identifies a desktop. Other publishers stay read-only.
+enum WorkflowSource:Equatable {
+    case cloud,desktop(String),unknown
+
+    init(_ source:String) {
+        if source=="cloud" {self = .cloud;return}
+        guard source.hasPrefix("mac-"),source.utf8.count==40 else {self = .unknown;return}
+        let id=String(source.dropFirst(4))
+        self = Self.isFeed(id) ? .desktop(id):.unknown
+    }
+    static func isID(_ id:String)->Bool {
+        id.utf8.count==36 && UUID(uuidString:id)?.uuidString.lowercased()==id
+    }
+    static func isFeed(_ id:String)->Bool {
+        // The all-zero feed addresses account settings, never a desktop.
+        id != "00000000-0000-0000-0000-000000000000" && isID(id)
+    }
+    static func key(for feed:String)->String { "mac-"+feed }
+    var feed:String? {
+        if case .desktop(let feed)=self {return feed}
+        return nil
+    }
+}
+
+// A malformed descriptor is distinct from an absent, legacy descriptor.
+// Isolate it to its publisher so the rest of a mixed board can still load.
+enum WorkflowSourceInfo:Decodable,Equatable {
+    case cloud,desktop(Desktop),invalid
+    struct Desktop:Decodable,Equatable {
+        let platform,installation,feed,session,name:String
+        let capabilities:[String]
+
+        fileprivate var valid:Bool {
+            let allowed=["activity","desktop-first","handoff","pause","review","steps"]
+            return ["macos","windows","linux","unknown"].contains(platform) &&
+                installation.isDigest && WorkflowSource.isFeed(feed) && WorkflowSource.isID(session) &&
+                WorkflowSourceInfo.validName(name) && capabilities.first=="activity" &&
+                capabilities.count<=allowed.count && capabilities==allowed.filter(capabilities.contains)
+        }
+        var platformName:String {
+            switch platform {
+            case "macos":return "macOS"
+            case "windows":return "Windows"
+            case "linux":return "Linux"
+            default:return "Desktop"
+            }
+        }
+        var displayName:String {
+            let short=String(installation.prefix(4))+"-"+String(feed.suffix(4))
+            return name+" · "+platformName+" · "+short.uppercased()
+        }
+    }
+
+    private struct Key:CodingKey {
+        let stringValue:String
+        var intValue:Int? { nil }
+        init(stringValue:String) {self.stringValue=stringValue}
+        init?(intValue:Int) {return nil}
+    }
+    init(from decoder:Decoder)throws {
+        self = (try? Self.parse(decoder)) ?? .invalid
+    }
+    private static func parse(_ decoder:Decoder)throws->Self {
+        let c=try decoder.container(keyedBy:Key.self)
+        let keys=Set(c.allKeys.map(\.stringValue))
+        guard try c.decode(Int.self,forKey:Key(stringValue:"v"))==1 else{return .invalid}
+        switch try c.decode(String.self,forKey:Key(stringValue:"kind")) {
+        case "cloud" where keys==["v","kind"]:return .cloud
+        case "desktop" where keys==["v","kind","platform","installation","feed","session","name","capabilities"]:
+            let value=try Desktop(from:decoder)
+            return value.valid ? .desktop(value):.invalid
+        default:return .invalid
+        }
+    }
+    // Match the producer's UTF-16 limit, JS trim and unsafe display characters.
+    static func validName(_ name:String)->Bool {
+        guard (1...80).contains(name.utf16.count),
+              let first=name.unicodeScalars.first,let last=name.unicodeScalars.last else{return false}
+        func space(_ scalar:Unicode.Scalar)->Bool {
+            switch scalar.value {
+            case 0x20,0xa0,0x1680,0x2000...0x200a,0x202f,0x205f,0x3000,0xfeff:return true
+            default:return false
+            }
+        }
+        guard !space(first),!space(last) else{return false}
+        return !name.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0...31,127...159,0x61c,0x200e...0x200f,0x2028...0x202e,0x2066...0x2069:return true
+            default:return false
+            }
+        }
+    }
+    func desktop(for feed:String,session:String?)->Desktop? {
+        guard case .desktop(let info)=self,info.feed==feed,info.session==session else{return nil}
+        return info
+    }
+    static func legacyName(_ label:String?,feed:String)->String {
+        let title=label.flatMap{validName($0) ? $0:nil} ?? "Desktop"
+        return title+" · "+String(feed.prefix(4)+feed.suffix(4)).uppercased()
+    }
+}
+
+private extension KeyedDecodingContainer {
+    // Only omission qualifies for legacy handling. A present null fails closed.
+    func decodeIfPresent(_ type:WorkflowSourceInfo.Type,forKey key:Key)throws->WorkflowSourceInfo? {
+        guard contains(key) else{return nil}
+        return (try? decode(type,forKey:key)) ?? .invalid
+    }
+}
+
 struct LiveNode: Codable, Identifiable {
     let id,title,role,status:String
     let deps:[String]
@@ -967,6 +1078,7 @@ struct LiveRun: Decodable, Identifiable {
     var nodes:[LiveNode]?
     var waitReason:String? = nil
     var hasWaitProjection=false
+    var origin:WorkflowSource { WorkflowSource(source) }
     var active:Bool { ["running","checking merge"].contains(state.lowercased()) }
     var pauseLabel:String? {
         switch state.lowercased() {
@@ -982,14 +1094,14 @@ struct LiveRun: Decodable, Identifiable {
                        source:source,stamp:saved.updated,nodes:saved.liveNodes)
     }
     var acceptsRecovery:Bool {
-        source.hasPrefix("mac-") && ["approved","pending","ready","queued","running",
+        origin.feed != nil && ["approved","pending","ready","queued","running",
             "waiting for registration","registration needs review",
             "waiting for an agent","waiting for dependencies","waiting for codex"].contains(state.lowercased())
     }
     // The compact inventory can arrive before any task detail, or retain
     // only this state when a large workflow is outside the detail window.
     var registrationHold:TaskRecovery? {
-        guard source.hasPrefix("mac-"),id.hasPrefix(source+"/idea-") else{return nil}
+        guard origin.feed != nil,id.hasPrefix(source+"/idea-") else{return nil}
         switch state.lowercased() {
         case "waiting for registration":return TaskRecovery(TaskRecovery.registrationPending)
         case "registration needs review":return TaskRecovery(TaskRecovery.registrationReview)
@@ -1040,6 +1152,47 @@ struct LiveIndex: Decodable {
         let running,total:Int
         let observed:Int64?
         let session:String?
+        var sourceInfo:WorkflowSourceInfo? = nil
+
+        private var desktop:WorkflowSourceInfo.Desktop? {
+            guard let feed=WorkflowSource(source).feed else{return nil}
+            return sourceInfo?.desktop(for:feed,session:session)
+        }
+        var origin:WorkflowSource {
+            let key=WorkflowSource(source)
+            guard let sourceInfo else{return key}
+            switch key {
+            case .desktop:return desktop != nil ? key:.unknown
+            case .cloud:return sourceInfo == .cloud ? key:.unknown
+            case .unknown:return .unknown
+            }
+        }
+        var platformName:String {
+            switch origin {
+            case .desktop:return desktop?.platformName ?? "Desktop"
+            case .cloud:return "Cloud"
+            case .unknown:return "Unknown source"
+            }
+        }
+        var capabilities:[String] {desktop?.capabilities ?? []}
+        var name:String {
+            switch origin {
+            case .desktop(let feed):return desktop?.displayName ?? WorkflowSourceInfo.legacyName(nil,feed:feed)
+            case .cloud:return "Cloud"
+            case .unknown:return "Unknown source"
+            }
+        }
+        func matches(_ device:DesktopDevice)->Bool {
+            guard let session,WorkflowSource.isID(session),device.sourceValid,device.session==session,
+                  origin.feed==device.feed,sourceInfo==device.sourceInfo else{return false}
+            // String equality normalizes Unicode. The heartbeat label is a
+            // verbatim protocol value, including its original encoding.
+            return desktop?.name.utf8.elementsEqual(device.label.utf8) ?? true
+        }
+        fileprivate func fresh(at server:Int64,elapsed:TimeInterval)->Bool {
+            guard let observed,observed>0,observed<=server,elapsed>=0 else{return false}
+            return Double(server-observed)/1000+elapsed<75
+        }
     }
     struct Cursor: Codable,Equatable {
         let scope,revision,id:String
@@ -1084,13 +1237,44 @@ struct LiveIndex: Decodable {
         return page
     }
 
+    func origin(_ source:String)->WorkflowSource {
+        guard let sources else{return WorkflowSource(source)}
+        return sources.first{$0.source==source}?.origin ?? .unknown
+    }
+
+    // Only matched rows can update a desktop checkpoint. The live board keeps
+    // its original history while either half of a new heartbeat is in flight.
+    func currentDesktopRuns(devices:[DesktopDevice])->[LiveRun] {
+        guard Set(devices.map(\.feed)).count==devices.count else{return []}
+        let peers=Dictionary(uniqueKeysWithValues:devices.map{($0.feed,$0)})
+        guard let sources else {
+            // Older pages provide no session or installation proof. Retain
+            // their historical fallback only for legacy desktop identities.
+            return runs.filter { row in
+                guard let feed=row.origin.feed else{return false}
+                guard let peer=peers[feed] else{return true}
+                return peer.sourceValid && peer.sourceInfo==nil
+            }
+        }
+        guard let observed else{return []}
+        let eligible=Set(sources.compactMap { row -> String? in
+            guard let feed=row.origin.feed,let peer=peers[feed],peer.connected,
+                  row.matches(peer),row.fresh(at:observed,elapsed:0) else{return nil}
+            return row.source
+        })
+        return runs.filter{eligible.contains($0.source)}
+    }
+
     func active(devices:[DesktopDevice],elapsed:TimeInterval) -> Int? {
-        guard let observed,let sources,elapsed>=0,elapsed<75 else{return nil}
+        guard let observed,let sources,elapsed>=0,elapsed<75,
+              Set(devices.map(\.feed)).count==devices.count,
+              Set(sources.map(\.source)).count==sources.count,
+              sources.allSatisfy({$0.origin != .unknown}) else{return nil}
         let inventory=Dictionary(uniqueKeysWithValues:sources.map{($0.source,$0)})
         var count=0
         for device in devices where device.online {
-            guard let session=device.session,let row=inventory["mac-"+device.feed],row.session==session,
-                  let at=row.observed,at>0,at<=observed,Double(observed-at)/1000+elapsed<75 else{return nil}
+            guard let row=inventory[WorkflowSource.key(for:device.feed)],row.matches(device),
+                  row.fresh(at:observed,elapsed:elapsed) else{return nil}
             count+=row.running
         }
         return count
@@ -1135,12 +1319,12 @@ struct LiveBoardRead {
         return Self(page:page,token:next,checked:requested,unchanged:false)
     }
     func needsPresence(_ devices:[DesktopDevice]) -> Bool {
-        let known=Dictionary(devices.map{("mac-"+$0.feed,$0)},uniquingKeysWith:{first,_ in first})
+        let known=Dictionary(devices.map{(WorkflowSource.key(for:$0.feed),$0)},uniquingKeysWith:{first,_ in first})
         return (page.sources ?? []).contains { source in
-            guard source.source.hasPrefix("mac-"),let observed=page.observed,let stamp=source.observed,
-                  stamp>0,stamp<=observed,observed-stamp<75000 else{return false}
+            guard WorkflowSource(source.source).feed != nil,let observed=page.observed,
+                  source.fresh(at:observed,elapsed:0) else{return false}
             guard let device=known[source.source] else{return true}
-            return !device.online || device.session != source.session
+            return !device.connected || !source.matches(device)
         }
     }
 }
@@ -1156,10 +1340,10 @@ struct DesktopProgress: Identifiable {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
     static func rows(_ desktop:[DesktopActivity],live:[LiveRun]) -> [DesktopProgress] {
-        let removed=Set(desktop.flatMap { device in (device.removed ?? []).map { "mac-"+device.feed+"/"+$0 } })
+        let removed=Set(desktop.flatMap { device in (device.removed ?? []).map { WorkflowSource.key(for:device.feed)+"/"+$0 } })
         var byID=[String:DesktopProgress]()
-        for device in desktop {
-            let source="mac-"+device.feed
+        for device in desktop where WorkflowSource.isFeed(device.feed) {
+            let source=WorkflowSource.key(for:device.feed)
             for run in device.items {
                 let id=source+"/"+run.id
                 let status=run.baseStateLabel.lowercased()
@@ -1168,10 +1352,8 @@ struct DesktopProgress: Identifiable {
             }
         }
         for row in live {
-            guard !removed.contains(row.id),row.source.hasPrefix("mac-"),row.id.hasPrefix(row.source+"/"),
+            guard !removed.contains(row.id),let feed=row.origin.feed,row.id.hasPrefix(row.source+"/"),
                   row.id.count>row.source.count+1, row.stamp>0 else {continue}
-            let feed=String(row.source.dropFirst(4))
-            guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
             if let prior=byID[row.id] {
                 // Merge checks can change independently of the latest task
                 // timestamp. The fresh typed status wins a tie on that channel.
@@ -1210,7 +1392,7 @@ struct DesktopProgress: Identifiable {
                 // A recorded merge is final even if an old running sample was replayed.
                 if prior.row.state=="merged" && row.active {continue}
                 // A list update omits task details. Preserve the last graph
-                // until the detail response for this same Mac and run arrives.
+                // until the detail response for this same desktop and run arrives.
                 if row.nodes?.isEmpty != false {
                     var merged=row
                     merged.nodes=prior.row.nodes.map(LiveRun.withoutHolds)
@@ -1271,7 +1453,7 @@ struct DesktopActivity: Decodable, Identifiable {
         // Applies to display only. It cannot change a task state or its
         // authority, approval, attempt, revision, or action eligibility.
         func displaying(_ live:LiveRun?,feed:String) -> (run:Self,hold:TaskRecovery?) {
-            guard let live,live.id=="mac-"+feed+"/"+id,live.source=="mac-"+feed,
+            guard let live,live.origin.feed==feed,live.id==live.source+"/"+id,
                   live.stamp>=updated,gate=="approved",manualPause != true,!failed,!allDone,
                   live.hasWaitProjection || live.registrationHold != nil || live.pauseLabel != nil || live.stamp>updated ||
                   (live.active && recovery?.isRegistration==true) else {return (self,recovery)}
@@ -1389,7 +1571,7 @@ struct DesktopActivity: Decodable, Identifiable {
         guard parts.count==4, parts.prefix(3).elementsEqual(["Docs","Studio","Desktop"]),
               parts[3].hasSuffix(".json") else { return nil }
         let id=String(parts[3].dropLast(5))
-        return UUID(uuidString:id)?.uuidString.lowercased()==id ? id : nil
+        return WorkflowSource.isFeed(id) ? id:nil
     }
 }
 
@@ -1596,13 +1778,13 @@ extension DesktopActivity.Run {
         guard showsMergeChecks else{return false}
         if mergeBlocked {return true}
         guard mergeState=="ready to merge",mergeOffer(on:device,feed:feed)==nil else{return false}
-        // A restricted offer contributes to the Mac count already. Only the
+        // A restricted offer contributes to the desktop count already. Only the
         // aggregate is shared, so it cannot be tied to an individual workflow.
-        return device?.online != true || device?.merges?.local==0 || device?.merges==nil
+        return device?.connected != true || device?.merges?.local==0 || device?.merges==nil
     }
     func mergeOffer(on device:DesktopDevice?,feed:String)->MacMerge? {
         guard showsMergeChecks,!mergeBlocked,manualPause != true,let device,device.feed==feed,
-              device.online,device.session != nil,device.supportsReview,let offers=device.merges,offers.valid else{return nil}
+              device.connected,device.session != nil,device.supportsReview,let offers=device.merges,offers.valid else{return nil}
         return offers.items.first{$0.id==id}
     }
 }
@@ -1798,7 +1980,7 @@ struct DesktopDevice: Decodable, Identifiable {
     var merges:Merges? = nil
     var assets:Assets? = nil
     func reviewOffers(in index:ReviewIndex?)->[MacMerge] {
-        guard online,supportsReview,session != nil,let merges,merges.valid else{return []}
+        guard connected,supportsReview,session != nil,let merges,merges.valid else{return []}
         let runs=index?.desktop.first{$0.feed==feed}?.items ?? []
         return merges.items.filter { offer in
             guard let run=runs.first(where:{$0.id==offer.id}) else{return true}
@@ -1809,7 +1991,7 @@ struct DesktopDevice: Decodable, Identifiable {
         (merges?.items.count ?? 0)-reviewOffers(in:index).count
     }
     var pendingReviews:Int {
-        guard online else{return 0}
+        guard connected else{return 0}
         let art=(assets?.items.count ?? 0)+(assets?.local ?? 0)
         let ready=(merges?.items.count ?? 0)+(merges?.local ?? 0)
         return art+ready+(tool==nil ? 0:1)
@@ -1823,11 +2005,11 @@ struct DesktopDevice: Decodable, Identifiable {
                   body.utf8.count<=12500,Data(body.utf8).digest==digest else { return false }
             return true
         }
-        var title:String { body?.split(separator:"\n").first.map(String.init) ?? "Check this request on the Mac" }
+        var title:String { body?.split(separator:"\n").first.map(String.init) ?? "Check this request on the desktop" }
     }
     let reviewVersion:Int?
     let tool:ToolPrompt?
-    var supportsReview:Bool { reviewVersion==2 }
+    var supportsReview:Bool { sourceValid && reviewVersion==2 }
 
     struct Receipt: Decodable, Identifiable {
         let id,op,state:String
@@ -1880,16 +2062,16 @@ struct DesktopDevice: Decodable, Identifiable {
                 case "cancel-workflow":return "Workflow cancelled. Project files are preserved."
                 case "delete-workflow":return "Workflow removed from history."
                 case "merge":return "Desktop accepted the merge. Awaiting the verified commit."
-                case "asset-accept": return "Mac imported the asset on the agent’s branch"
-                case "asset-reject": return "Mac rejected the asset"
-                case "asset-send-back": return "Mac received the revision request"
-                case "revise": return "Mac received your feedback and started revising"
-                case "reject": return "Mac rejected this plan"
-                case "allow-tool": return "Mac allowed this tool call once"
-                case "decline-tool": return "Mac declined this tool call"
-                default: return "Mac started planning"
+                case "asset-accept": return "Desktop imported the asset on the agent’s branch"
+                case "asset-reject": return "Desktop rejected the asset"
+                case "asset-send-back": return "Desktop received the revision request"
+                case "revise": return "Desktop received your feedback and started revising"
+                case "reject": return "Desktop rejected this plan"
+                case "allow-tool": return "Desktop allowed this tool call once"
+                case "decline-tool": return "Desktop declined this tool call"
+                default: return "Desktop started planning"
                 }
-            case "failed": return "Couldn’t start. Check Activity on the Mac."
+            case "failed": return "Couldn’t start. Check Activity on the desktop."
             case "expired": return "No confirmation received. Check workflows before resending."
             default:
                 if op=="merge" {return "The branch or checks changed. Refresh and review the latest version."}
@@ -1906,6 +2088,7 @@ struct DesktopDevice: Decodable, Identifiable {
     let age:Int
     let last:Receipt?
     var recent:[Receipt]? = nil
+    var sourceInfo:WorkflowSourceInfo? = nil
     var history:[Receipt] { recent ?? last.map { [$0] } ?? [] }
     var validHistory:Bool {
         guard history.count<=8,history.allSatisfy(\.valid),Set(history.map(\.id)).count==history.count else { return false }
@@ -1915,8 +2098,25 @@ struct DesktopDevice: Decodable, Identifiable {
         history.first { $0.id==ticket.id && $0.op==ticket.op } ?? ticket
     }
     var id:String { feed }
-    var ready:Bool { online && session != nil && last?.state != "queued" }
-    var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
+    private var desktop:WorkflowSourceInfo.Desktop? {
+        guard let info=sourceInfo?.desktop(for:feed,session:session),
+              info.name.utf8.elementsEqual(label.utf8) else{return nil}
+        return info
+    }
+    var sourceValid:Bool {
+        WorkflowSource.isFeed(feed) && (session.map(WorkflowSource.isID) ?? !online) &&
+            (sourceInfo==nil || desktop != nil)
+    }
+    var connected:Bool { online && sourceValid }
+    var ready:Bool { connected && session != nil && last?.state != "queued" }
+    var platformName:String {sourceValid ? (desktop?.platformName ?? "Desktop"):"Unknown source"}
+    // Display only. Existing session, receipt and feature-version checks
+    // remain authoritative, even when a descriptor claims extra support.
+    var capabilities:[String] {desktop?.capabilities ?? []}
+    var name:String {
+        guard sourceValid else{return "Unknown source"}
+        return desktop?.displayName ?? WorkflowSourceInfo.legacyName(label,feed:feed)
+    }
 }
 
 struct DesktopCard:Decodable {
@@ -2032,7 +2232,7 @@ struct DesktopReport:Decodable,Identifiable {
         struct Conflict:Decodable{let branch:String;let files:[String];let stale:Bool}
     }
     static func decode(_ data:Data,feed:String,now:Date=Date())throws->Self{
-        guard data.count<=1500000,UUID(uuidString:feed)?.uuidString.lowercased()==feed else{throw Issue.invalid}
+        guard data.count<=1500000,WorkflowSource.isFeed(feed) else{throw Issue.invalid}
         let value=try JSONDecoder().decode(Self.self,from:data)
         let payload=Data((",\"reports\":").utf8)
         guard value.v==1,value.reports.v==1,value.feed==feed,value.digest.isDigest,
@@ -2196,7 +2396,7 @@ struct DecisionIdentity {
         "decision."+Data([scope,feed,idea,kind,digest].joined(separator:"\u{0}").utf8).digest
     }
     func receipt(in device:DesktopDevice?)->DesktopDevice.Receipt? {
-        guard let device,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
+        guard let device,device.sourceValid,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
         return device.history.first{$0.valid && $0.id+"/"+$0.op==stored}
     }
     func pending(on device:DesktopDevice?)->Bool {
@@ -2223,7 +2423,7 @@ struct DesktopControlIntent:Codable,Equatable {
     struct Route:Codable,Equatable {
         let owner,project,phone,scope,feed,session:String
         var valid:Bool {
-            scope.isRef && [owner,project,phone,feed,session].allSatisfy{UUID(uuidString:$0)?.uuidString.lowercased()==$0}
+            scope.isRef && WorkflowSource.isFeed(feed) && [owner,project,phone,session].allSatisfy(WorkflowSource.isID)
         }
     }
     let route:Route
@@ -2238,7 +2438,7 @@ struct DesktopControlIntent:Codable,Equatable {
         return !needsTask || body["task"]?.matches("[a-zA-Z0-9_-]{1,128}")==true
     }
     func matches(_ device:DesktopDevice,scope:String,project:String,phone:String,owner:String)->Bool {
-        valid && route.owner==owner && route.project==project && route.phone==phone &&
+        valid && device.sourceValid && route.owner==owner && route.project==project && route.phone==phone &&
             route.scope==scope && route.feed==device.feed && route.session==device.session
     }
     func canSend(_ device:DesktopDevice,run:DesktopActivity.Run,task:String?)->Bool {

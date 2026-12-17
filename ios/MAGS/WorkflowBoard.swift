@@ -30,7 +30,7 @@ struct WorkflowBoard: View {
     private var desktopByID:[String:(DesktopActivity,DesktopActivity.Run)] {
         var rows=[String:(DesktopActivity,DesktopActivity.Run)]()
         for source in desktop {
-            let prefix="mac-"+source.feed+"/"
+            let prefix=WorkflowSource.key(for:source.feed)+"/"
             for row in source.items {rows[prefix+row.id]=(source,row)}
         }
         return rows
@@ -100,7 +100,7 @@ struct WorkflowBoard: View {
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
                 if filter == .all || filter == .active {
                     RunningStrip(showRows:false)
-                    if studio.devices.contains(where:{!($0.pickups ?? []).isEmpty}){
+                    if studio.devices.contains(where:{$0.sourceValid && !($0.pickups ?? []).isEmpty}){
                         NavigationLink {InterruptedTasks(source:nil)} label:{Label("Recover interrupted tasks",systemImage:"icloud.and.arrow.up")}
                     }
                 }
@@ -130,8 +130,13 @@ struct WorkflowBoard: View {
                     description:Text("Pull down to refresh this project."))
             }
             desktopList
-            if filter != .backlog,studio.liveIndex?.next != nil {
-                NavigationLink {LiveWorkflows()} label:{Label("Browse full workflow history",systemImage:"clock.arrow.circlepath")}
+            if filter != .backlog,let page=studio.liveIndex {
+                // Keep the last report reachable without attaching its controls
+                // while a replacement device or an unknown source is syncing.
+                let sources=studio.workflowSources
+                if page.next != nil || page.runs.contains(where:{sources.visibility($0) != .current}) {
+                    NavigationLink {LiveWorkflows()} label:{Label("Browse full workflow history",systemImage:"clock.arrow.circlepath")}
+                }
             }
             if !shownFlows.isEmpty { Section("Cloud workflows") {
                 ForEach(shownFlows) { flow in
@@ -167,7 +172,7 @@ struct WorkflowBoard: View {
                     VStack(alignment:.leading,spacing:8) {
                         Text(item.jobSummary ?? item.prompt).textSelection(.enabled)
                         if item.needsDesktop && item.status=="queued" {
-                            Label("Waiting in the Mac’s Studio backlog",systemImage:"desktopcomputer").font(.caption).foregroundStyle(.secondary)
+                            Label("Waiting in the desktop backlog",systemImage:"desktopcomputer").font(.caption).foregroundStyle(.secondary)
                         }
                         if let labels=item.labels,!labels.isEmpty {
                             Text(labels.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
@@ -271,7 +276,7 @@ struct WorkflowBoard: View {
     }
     private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
         let latest=studio.verifiedReviews?.desktop.first(where: { $0.id == feed.id })?.items.first(where: { $0.id == initial.id })
-        let update=studio.liveDesktop?.first{$0.id=="mac-"+feed.feed+"/"+initial.id}
+        let update=studio.liveDesktop?.first{$0.id==WorkflowSource.key(for:feed.feed)+"/"+initial.id}
         let display=(latest ?? initial).displaying(update,feed:feed.feed)
         let run=display.run
         let pause=update.flatMap { $0.stamp>=run.updated && run.gate=="approved" && run.unfinished ? $0.pauseLabel:nil }
@@ -681,7 +686,7 @@ struct WorkflowDetail: View {
             return "Apply the reviewed combination to \(studio.workspaceName)? Keep \(kept) of \(review.conflicts.count) conflicting groups from the current project. Run QA again afterwards."
         }
         if action=="close" {return "Close this workflow without merging? Its task history stays available. You won’t be able to retry this run."}
-        if action=="followup" {return "Close this run and add one follow-up to the shared backlog? A Mac with Autopilot enabled may start it automatically."}
+        if action=="followup" {return "Close this run and add one follow-up to the shared backlog? A desktop with Autopilot enabled may start it automatically."}
         if data.standaloneAsset==nil {return "Submit this decision for the displayed blueprint?"}
         switch action {
         case "asset-accept":return "Prepare these files for import? You’ll confirm before they’re added to the game."
@@ -790,7 +795,7 @@ struct WorkflowDetail: View {
                     }
                     if data.canClose {
                         Button("Return to backlog") { action="followup" }
-                        Text("Creates a new priority 3 item linked to this report. A Mac with Autopilot enabled may start it automatically.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Creates a new priority 3 item linked to this report. A desktop with Autopilot enabled may start it automatically.").font(.footnote).foregroundStyle(.secondary)
                         Button("Close without merging",role:.destructive) { action="close" }
                         Text("Both options close this run. The report stays in history. No changes from this run will be applied to the game.").font(.footnote).foregroundStyle(.secondary)
                     }
@@ -1026,7 +1031,7 @@ struct ReviewCenter:View {
                     Button("Refresh reviews") { Task { await refresh() } }
                 }.foregroundStyle(.orange)
             } else if studio.deviceCheck==nil || index==nil {
-                ProgressView("Checking the workspace and connected Macs…")
+                ProgressView("Checking the workspace and connected desktops…")
             }
             if history { recent } else { inbox }
         }
@@ -1079,7 +1084,7 @@ struct ReviewCenter:View {
                                     Label("Merge blocked",systemImage:"exclamationmark.triangle.fill").font(.caption.bold()).foregroundStyle(.orange)
                                 }
                                 Text(run.displayTitle).font(.headline)
-                                if device?.online != true {Label("Waiting for desktop",systemImage:"clock").foregroundStyle(Color.quiet)}
+                                if device?.connected != true {Label("Waiting for desktop",systemImage:"clock").foregroundStyle(Color.quiet)}
                                 else if run.manualPause==true {Text("Workflow paused").foregroundStyle(Color.quiet)}
                                 else if let pending=studio.repairRequests[feed.feed+"/"+run.id],pending.pending {
                                     HStack{ProgressView();Text(pending.progress)}
@@ -1133,10 +1138,10 @@ struct ReviewCenter:View {
         let devices=studio.devices.filter{!$0.history.isEmpty}
         let workflows=(index?.cloud ?? []).filter { ["approved-queued","applied","discarded","rejected","cancelled"].contains($0.value.gate) }
         if devices.isEmpty && reviewed.isEmpty && workflows.isEmpty && index != nil && studio.deviceCheck != nil {
-            ContentUnavailableView("No recent decisions",systemImage:"clock",description:Text("Confirmed Mac requests and reviewed results will appear here."))
+            ContentUnavailableView("No recent decisions",systemImage:"clock",description:Text("Confirmed Desktop requests and reviewed results will appear here."))
         }
         if let scope=studio.space?.scope,!devices.isEmpty {
-            Section("Mac requests") {
+            Section("Desktop requests") {
                 ForEach(devices) { device in
                     NavigationLink { MacReceiptList(feed:device.feed,scope:scope) } label: {
                         VStack(alignment:.leading,spacing:4) {
@@ -1166,11 +1171,19 @@ struct ReviewCenter:View {
 struct DesktopStatusLine:View {
     @EnvironmentObject private var account:AccountCloud
     @EnvironmentObject private var studio:Studio
+    private func connectionLabel(_ active:[DesktopDevice])->String {
+        if studio.deviceError {return "Status unavailable"}
+        if studio.deviceCheck==nil {return "Checking…"}
+        if active.isEmpty {
+            if studio.devices.contains(where:{!$0.sourceValid}) {return "Checking desktop identity"}
+            return account.onlineRunners.isEmpty ? "No desktop online" : "Desktop online · Check local copy"
+        }
+        return active.count==1 ? active[0].name+" connected" : "\(active.count) desktops connected"
+    }
     var body:some View {
-        let active=studio.devices.filter(\.online)
+        let active=studio.devices.filter(\.connected)
         let pending=active.filter { $0.pendingReviews>0 }
-        let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
-            active.isEmpty ? (account.onlineRunners.isEmpty ? "No Mac online" : "Mac online · Check local copy") : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
+        let label=connectionLabel(active)
         HStack {
             Label("Desktop",systemImage:"desktopcomputer")
             Spacer()
@@ -1178,7 +1191,7 @@ struct DesktopStatusLine:View {
                 Text(label).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
                     .foregroundStyle(active.isEmpty ? Color.secondary : .signal)
                 if !pending.isEmpty {
-                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) && ($0.merges?.items.isEmpty ?? true) } ? "Review on Mac" : "Review needed",systemImage:"hand.raised.fill")
+                    Label(pending.allSatisfy { ($0.tool==nil || $0.tool?.local==true) && ($0.assets?.items.isEmpty ?? true) && ($0.merges?.items.isEmpty ?? true) } ? "Review on desktop" : "Review needed",systemImage:"hand.raised.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
                 }
             }
@@ -1200,16 +1213,21 @@ struct DesktopControlSection: View {
     let reviewsOnly:Bool
     var inboxPage:Int?=nil
     @EnvironmentObject private var studio:Studio
+    private func pairedName(_ machine:AccountRunner)->String {
+        let copies=machine.copies.filter{$0.live && $0.project==studio.profile?.projectID}
+        guard copies.count==1,let feed=copies.first?.feed else{return machine.name}
+        return studio.devices.first{$0.feed==feed && $0.connected}?.name ?? machine.name
+    }
     var body:some View {
         if !reviewsOnly {
             Section("Account computers") {
                 ForEach(account.onlineRunners) { machine in
                     let status=machine.status(for:studio.profile?.projectID ?? "")
                     VStack(alignment:.leading,spacing:6) {
-                        Label(machine.name,systemImage:"desktopcomputer").font(.headline)
+                        Label(pairedName(machine),systemImage:"desktopcomputer").font(.headline)
                         Text(status).foregroundStyle(status=="Connected" ? Color.signal : .orange)
                         if status=="No local copy" {
-                            Text("This Mac can’t run \(studio.projectName). Connect a local folder to this project on that Mac.").font(.callout)
+                            Text("This computer can’t run \(studio.projectName). Connect a local folder to this project on that computer.").font(.callout)
                         }
                         ForEach(machine.copies.filter{$0.live}) { item in
                             HStack {
@@ -1229,21 +1247,25 @@ struct DesktopControlSection: View {
         Section {
             if studio.devices.isEmpty && !reviewsOnly {
                 DesktopStatusLine()
-                Text("Choose a computer with a local copy. An online Mac can work on several projects while you use another workspace.")
+                Text("Choose a computer with a local copy. An online desktop can work on several projects while you use another workspace.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
             ForEach(studio.devices.filter { !reviewsOnly || $0.hasRequests(on:inboxPage,index:studio.verifiedReviews) }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
-                    if !reviewsOnly { NavigationLink { SyncedSettings(initial:device.feed) } label: {Label("Desktop settings",systemImage:"gearshape")} }
+                    if !reviewsOnly,let features=device.workflowFeatures {
+                        Text(features).font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Supported features, "+features)
+                    }
+                    if !reviewsOnly,device.sourceValid { NavigationLink { SyncedSettings(initial:device.feed) } label: {Label("Desktop settings",systemImage:"gearshape")} }
                     HStack(spacing:6) {
-                        Circle().fill(device.online ? Color.signal : Color.secondary).frame(width:8,height:8)
-                        Text(device.online ? "Connected" : "Offline")
+                        Circle().fill(device.connected ? Color.signal : Color.secondary).frame(width:8,height:8)
+                        Text(!device.sourceValid ? "Identity unavailable" : device.connected ? "Connected" : "Offline")
                         Text("· Last seen "+(Date().addingTimeInterval(-Double(device.age))).formatted(.relative(presentation:.numeric)))
                             .foregroundStyle(.secondary)
                     }.font(.caption)
-                    if let last=device.last { Text(last.message).font(.callout) }
+                    if device.sourceValid,let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
                 if !reviewsOnly {
                     let sources=studio.workflowSources
@@ -1256,12 +1278,12 @@ struct DesktopControlSection: View {
                         }
                     }
                 }
-                if !reviewsOnly && !device.history.isEmpty {
+                if !reviewsOnly && device.sourceValid && !device.history.isEmpty {
                     NavigationLink {
                         MacReceiptList(feed:device.id,scope:studio.space?.scope ?? "")
                     } label: { Label("Recent requests",systemImage:"clock.arrow.circlepath") }
                 }
-                if let scope=studio.space?.scope {
+                if device.sourceValid,let scope=studio.space?.scope {
                     if let merges=device.merges {
                         ForEach(inboxPage==2 ? [] : device.reviewOffers(in:studio.verifiedReviews)){offer in
                             NavigationLink {
@@ -1271,7 +1293,7 @@ struct DesktopControlSection: View {
                                 VStack(alignment:.leading,spacing:5) {
                                     Label("Review merge",systemImage:"arrow.triangle.merge").foregroundStyle(.orange)
                                     Text(studio.verifiedReviews?.desktop.first{$0.feed==device.feed}?.items.first{$0.id==offer.id}?.displayTitle ?? offer.id).font(.callout.bold())
-                                    Text("Inspect changes before merging on this Mac.").font(.caption).foregroundStyle(.secondary)
+                                    Text("Inspect changes before merging on this desktop.").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -1311,13 +1333,13 @@ struct DesktopControlSection: View {
                             }
                         }
                         if assets.local>0 && (inboxPage==nil || inboxPage==2) {
-                            Label("\(assets.local) asset reviews need the Mac. The files are missing, sensitive, too large, or require a local decision.",systemImage:"lock.shield")
+                            Label("\(assets.local) asset reviews need the desktop. The files are missing, sensitive, too large, or require a local decision.",systemImage:"lock.shield")
                                 .font(.callout).foregroundStyle(.orange)
                         }
                     }
                     if let prompt=device.tool,inboxPage==nil || (prompt.local==true)==(inboxPage==2) {
                         if prompt.local==true {
-                            Label("A tool needs review on the Mac. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
+                            Label("A tool needs review on the desktop. Its complete arguments can’t be shown here.",systemImage:"lock.shield")
                                 .font(.callout).foregroundStyle(.orange)
                         } else {
                             NavigationLink {
@@ -1332,12 +1354,12 @@ struct DesktopControlSection: View {
                     }
                     if !reviewsOnly { NavigationLink {
                         DesktopBrief(feed:device.id,scope:scope,name:device.name)
-                    } label: { Label("Start workflow on Mac",systemImage:"play.circle") }
+                    } label: { Label("Start workflow on this desktop",systemImage:"play.circle") }
                     .disabled(!device.ready) }
                 }
             }
         } header: { Text("Paired desktops") } footer: {
-            Text("MAGS relays requests through your signed-in workspace. The selected Mac runs Codex with its own project and tools. Cloud tasks still run when the Mac is offline.")
+            Text("MAGS relays requests through your signed-in workspace. The selected desktop runs Codex with its own project and tools. Cloud tasks still run when the desktop is offline.")
         }
     }
 }
@@ -1366,11 +1388,11 @@ private struct MacReceiptList: View {
                         }.padding(.vertical,5)
                     }
                 } header: { Text(device.name) } footer: {
-                    Text("Up to eight requests from the past week. A confirmation means the Mac received your decision. Check Live workflows for task results.")
+                    Text("Up to eight requests from the past week. A confirmation means the desktop received your decision. Check Live workflows for task results.")
                 }
                 NavigationLink("Live workflows and agent output") { LiveWorkflows() }
             } else {
-                ContentUnavailableView("Mac history unavailable",systemImage:"desktopcomputer",description:Text("Open the same workspace and pull down to refresh."))
+                ContentUnavailableView("Desktop history unavailable",systemImage:"desktopcomputer",description:Text("Open the same workspace and pull down to refresh."))
             }
         }
         .navigationTitle("Recent requests")
@@ -1387,8 +1409,8 @@ private struct DesktopReceiptLine: View {
         VStack(alignment:.leading,spacing:5) {
             Text(result.message)
             Text("Request "+String(result.id.prefix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
-            if result.state=="queued" && device?.online != true {
-                Text("The Mac is offline or status is unavailable. Check Recent requests before resending.").font(.caption).foregroundStyle(.orange)
+            if result.state=="queued" && device?.connected != true {
+                Text("The desktop is offline or status is unavailable. Check Recent requests before resending.").font(.caption).foregroundStyle(.orange)
             }
         }
     }
@@ -1410,7 +1432,7 @@ private struct DesktopBrief:View {
             Section("Run on") {
                 Label(name,systemImage:"desktopcomputer")
                 Text(studio.space?.scope==scope ? studio.workspaceName : "Workspace changed")
-                Text(device?.online==true ? "Connected through MAGS" : "Desktop unavailable").foregroundStyle(.secondary)
+                Text(device?.connected==true ? "Connected through MAGS" : "Desktop unavailable").foregroundStyle(.secondary)
             }
             Section {
                 TextField("Describe a feature, desired behavior and checks…",text:$prompt,axis:.vertical)
@@ -1418,7 +1440,7 @@ private struct DesktopBrief:View {
                     .onChange(of:prompt) { _,_ in ticket=UUID();message=nil }
                 if prompt.utf8.count>8192 { Text("Shorten the brief to 8 KB.").foregroundStyle(.orange) }
             } header: { Text("Feature brief") } footer: {
-                Text("The Mac drafts a blueprint and runs its review. You can approve it here before implementation starts.")
+                Text("The desktop drafts a blueprint and runs its review. You can approve it here before implementation starts.")
             }
             if let receipt {
                 Section {
@@ -1426,11 +1448,11 @@ private struct DesktopBrief:View {
                     NavigationLink("Live workflows and agent output") { LiveWorkflows() }
                 }
             } else {
-                Button("Start planning on Mac") { confirm=true }
+                Button("Start planning on desktop") { confirm=true }
                     .disabled(!valid || sending || device?.ready != true)
                     .confirmationDialog("Start planning on "+name+"?",isPresented:$confirm,titleVisibility:.visible) {
-                        Button("Send to Mac") { Task { await send() } }
-                    } message: { Text("Uses Codex on this Mac in "+studio.workspaceName+".") }
+                        Button("Send to desktop") { Task { await send() } }
+                    } message: { Text("Uses Codex on this desktop in "+studio.workspaceName+".") }
             }
             if let message { Text(message).foregroundStyle(.orange) }
         }
@@ -1476,7 +1498,7 @@ private struct DesktopToolReview:View {
                 } else if device?.tool != prompt {
                     Label("This call was answered, changed or closed. Return to Workflows to check the latest request.",systemImage:"clock")
                 } else if device?.ready != true {
-                    ProgressView("Waiting for the Mac to confirm its previous request…")
+                    ProgressView("Waiting for the desktop to confirm its previous request…")
                 }
             } header: { Text("One-time permission") }
             if phase == .active,let text=prompt.body,device?.tool==prompt && outcome==nil {
@@ -1499,7 +1521,7 @@ private struct DesktopToolReview:View {
             Button(action == .allowTool ? "Allow once" : "Decline",role:action == .allowTool ? nil : .destructive) {
                 Task { await decide(action) }
             }
-        } message: { _ in Text(prompt.title+" on "+(device?.name ?? "the paired Mac")) }
+        } message: { _ in Text(prompt.title+" on "+(device?.name ?? "the paired desktop")) }
     }
     private func decide(_ action:DesktopDecision) async {
         guard available,!sending,outcome==nil,let base=studio.space,let selected=device else { return }
@@ -1512,7 +1534,7 @@ private struct DesktopToolReview:View {
             message=nil
         } catch let conflict as ActionConflict {
             message=studio.conflictMessage(conflict,feed:feed,ticket:ticket)
-        } catch { message="Couldn’t confirm the decision. Check the Mac status before trying again." }
+        } catch { message="Couldn’t confirm the decision. Check the desktop status before trying again." }
         await studio.pollDesktops()
     }
 }
@@ -1590,7 +1612,7 @@ struct DesktopReview: View {
             } else if !matches {
                 Label("Checking the current plan. If the draft changed, return to Review and open its latest version.",systemImage:"arrow.triangle.2.circlepath")
                     .foregroundStyle(.orange)
-            } else if let device, device.online {
+            } else if let device, device.connected {
                 if !device.ready { ProgressView("Waiting for the desktop to confirm its previous request…") }
                 Button("Approve plan on desktop") { choice = .approve }.buttonStyle(EditorButton(primary:true))
                     .disabled(sending || !device.ready || !feedback.isEmpty)
@@ -1646,7 +1668,7 @@ struct DesktopReview: View {
     }
 }
 
-// The Mac owns the pending decision. Project checkpoints only supply preview
+// The desktop owns the pending decision. Project checkpoints only supply preview
 // bytes. An import requires the same live offer and a verified complete set.
 private struct MacAssetReview: View {
     @EnvironmentObject private var studio:Studio
@@ -1668,7 +1690,7 @@ private struct MacAssetReview: View {
     private var device:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed && $0.session==session}) : nil
     }
-    private var current:Bool { device?.online==true && device?.assets?.items.contains(asset)==true }
+    private var current:Bool { device?.connected==true && device?.assets?.items.contains(asset)==true }
     private var enabled:Bool { current && device?.ready==true && !sending && receipt==nil }
     private var validNote:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && feedback.utf8.count<=4000 }
     private var total:Int { detail.files.reduce(0) { $0+$1.size } }
@@ -1682,7 +1704,7 @@ private struct MacAssetReview: View {
     var body: some View {
         List {
             Section {
-                Label(device?.name ?? "Mac disconnected",systemImage:"desktopcomputer")
+                Label(device?.name ?? "Desktop disconnected",systemImage:"desktopcomputer")
                 Text(title).font(.headline).textSelection(.enabled)
                 Text(detail.kindTitle+" · Revision "+String(detail.revision)+" · "+amount).foregroundStyle(.secondary)
                 Text(detail.branch+" · "+String(detail.head.prefix(8))).font(.caption.monospaced()).textSelection(.enabled)
@@ -1690,7 +1712,7 @@ private struct MacAssetReview: View {
                 if let note=detail.feedback,!note.isEmpty { Text("Previous feedback").font(.caption.bold());Text(note) }
                 if let receipt { DesktopReceiptLine(receipt:receipt,device:device) }
                 else if !current {
-                    Label("The Mac, asset or branch changed. Open the latest request before deciding.",systemImage:"clock").foregroundStyle(.orange)
+                    Label("The desktop, asset or branch changed. Open the latest request before deciding.",systemImage:"clock").foregroundStyle(.orange)
                 }
             }
             if current && receipt==nil {
@@ -1720,11 +1742,11 @@ private struct MacAssetReview: View {
                         Text(verbatim:fullReport).font(.caption.monospaced()).textSelection(.enabled)
                     }
                 } header: { Text("Files to import") } footer: {
-                    Text("Tap a file to inspect it. The paths show where the Mac will import the files on the agent’s branch.")
+                    Text("Tap a file to inspect it. The paths show where the desktop will import the files on the agent’s branch.")
                 }
                 if let problem { Text(problem).foregroundStyle(.orange) }
                 Section {
-                    Button("Accept and import on Mac") {choice = .importAsset}
+                    Button("Accept and import on desktop") {choice = .importAsset}
                         .disabled(!enabled || catalog==nil || !feedback.isEmpty)
                     DisclosureGroup("Send back or reject") {
                         TextField("What should change, or why reject it?",text:$feedback,axis:.vertical)
@@ -1750,7 +1772,7 @@ private struct MacAssetReview: View {
                 Task {await decide(action)}
             }
         } message: { action in
-            Text(action == .importAsset ? "Import \(detail.files.count) \(detail.files.count == 1 ? "file" : "files") for \(title) on \(detail.branch)? Existing assets are protected." : "Send this feedback to the Mac for \(title)?\n\n"+feedback)
+            Text(action == .importAsset ? "Import \(detail.files.count) \(detail.files.count == 1 ? "file" : "files") for \(title) on \(detail.branch)? Existing assets are protected." : "Send this feedback to the desktop for \(title)?\n\n"+feedback)
         }
     }
     private func verify() async {
@@ -1789,7 +1811,7 @@ private struct MacAssetReview: View {
             guard current else {throw Issue.stale}
             catalog=result;files=store
         } catch {
-            if !Task.isCancelled {problem="The agent branch hasn’t synced these exact files yet. Let the Mac finish syncing, then try again."}
+            if !Task.isCancelled {problem="The agent branch hasn’t synced these exact files yet. Let the desktop finish syncing, then try again."}
         }
     }
     private func decide(_ action:DesktopDecision) async {
@@ -1804,7 +1826,7 @@ private struct MacAssetReview: View {
             problem=nil
         } catch let conflict as ActionConflict {
             problem=studio.conflictMessage(conflict,feed:feed,ticket:ticket)
-        } catch { problem="Couldn’t confirm the decision. Check Recent requests on this Mac before trying again." }
+        } catch { problem="Couldn’t confirm the decision. Check Recent requests on this desktop before trying again." }
         await studio.pollDesktops()
     }
 }
@@ -1879,7 +1901,7 @@ private struct MergeRecovery:View {
     private var verified:RepairDetail? {loaded==revision ? detail:nil}
     private var request:Studio.RepairRequest? {studio.repairRequests[feed+"/"+idea]}
     private var target:String {destination.isEmpty ? feed:destination}
-    private var peers:[DesktopDevice] {studio.devices.filter{$0.online && $0.feed != feed && $0.repairs != nil}}
+    private var peers:[DesktopDevice] {studio.devices.filter{$0.connected && $0.feed != feed && $0.repairs != nil}}
     private var revision:String { [scope,feed,idea,host?.session ?? "",offer?.digest ?? ""].joined(separator:"|") }
     private var cloudDraft:Draft?{
         guard let v=verified,let base=studio.space,base.scope==scope,let profile=studio.profile,
@@ -1896,7 +1918,7 @@ private struct MergeRecovery:View {
                 Label("Resume the workflow to review this merge.",systemImage:"pause.circle")
             } else if studio.deviceError {
                 Label("Couldn’t reach the service. Refresh to reconnect.",systemImage:"wifi.exclamationmark")
-            } else if host?.online != true {
+            } else if host?.connected != true {
                 Label("Waiting for the owning desktop to reconnect. Your work is saved.",systemImage:"desktopcomputer.trianglebadge.exclamationmark")
             } else if let request,request.pending {
                 progress(offer?.stage=="checking" ? (verified?.validation?.last ?? "Checking the merge…"):offer?.stage=="working" && request.receipt?.state != "started" ? "Review in progress…":request.progress, since:request.sent)
@@ -1917,7 +1939,7 @@ private struct MergeRecovery:View {
                 Text("Waiting for a repair option from this desktop. Keep MAGS open and check its connection.").font(.footnote)
             }
         }
-        .task(id:revision+"|"+String(reload)+"|"+String(refreshNumber)+"|"+String(host?.online==true)){await load()}
+        .task(id:revision+"|"+String(reload)+"|"+String(refreshNumber)+"|"+String(host?.connected==true)){await load()}
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
             approval=nil;showApproval=false;showAll=false;search="";showOptions=false
@@ -2347,7 +2369,7 @@ struct WorkflowMergeChecks:View {
                     .id(scope+feed+run.id)
             } else if active.mergeState=="merged" {
                 Label("Merged on "+studio.desktopName(feed),systemImage:"checkmark.circle").foregroundStyle(Color.signal)
-            } else if current==nil || device?.online != true {
+            } else if current==nil || device?.connected != true {
                 Label("Last synced results. Reconnect the owning desktop to approve.",systemImage:"clock")
             } else if current?.manualPause==true {
                 Label("Resume this workflow before merging.",systemImage:"pause.circle")
@@ -2469,7 +2491,7 @@ private struct VerifiedMergeReview: View {
         studio.space?.scope==scope ? studio.devices.first(where:{$0.feed==feed && $0.session==session}) : nil
     }
     private var current:Bool {
-        guard let device,device.online,device.supportsReview,device.merges?.valid==true,
+        guard let device,device.connected,device.supportsReview,device.merges?.valid==true,
               device.merges?.items.contains(offer)==true else{return false}
         let run=studio.verifiedReviews?.desktop.first{$0.feed==feed}?.items.first{$0.id==offer.id}
         return run==nil || run?.mergeOffer(on:device,feed:feed)==offer
@@ -2509,7 +2531,7 @@ private struct VerifiedMergeReview: View {
             Button("Approve and merge on desktop"){Task{await decide()}}
         } message: {
             if let d=detail {
-                Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Mac")? This updates the local checkout. It won’t push to GitHub.")
+                Text("Apply \(d.files.count) file changes from \(d.head.prefix(8)) to \(d.branch) at \(d.base.prefix(8)) on \(device?.name ?? "Desktop")? This updates the local checkout. It won’t push to GitHub.")
             }
         }
     }
@@ -2710,7 +2732,7 @@ private struct MacMergeFile:View {
             }.value
             guard verified,studio.space?.scope==scope else{throw Issue.stale}
             result=catalog;store=cache
-        } catch {notice="No matching copy is available. Let the Mac finish syncing or inspect this file on the Mac."}
+        } catch {notice="No matching copy is available. Let the desktop finish syncing or inspect this file on the desktop."}
     }
 }
 
@@ -2734,7 +2756,7 @@ struct ProjectReports:View {
         return reports.first(where:{$0.id==selected}) ?? reports.first
     }
     private func mac(_ id:String)->String{
-        studio.devices.first(where:{$0.id==id})?.name ?? "Mac · "+id.prefix(8).uppercased()
+        studio.desktopName(id)
     }
     private func date(_ ms:Int64)->Date { Date(timeIntervalSince1970:Double(ms)/1000) }
     private func flag(_ state:String)->Color {
@@ -2764,9 +2786,9 @@ struct ProjectReports:View {
                     LabeledContent("Last report change") { Text(date(report.captured),style:.relative) }
                     if let project=report.reports.project {
                         LabeledContent("Unity bridge at capture",value:project.bridgeOnline ? "Online":"Offline")
-                        LabeledContent("Studio bundle",value:project.bundleCommitted ? "Committed":"Check on Mac")
+                        LabeledContent("Studio bundle",value:project.bundleCommitted ? "Committed":"Check on desktop")
                     }
-                } footer:{Text("Saved project data from this Mac. Pull to refresh. Live desktop status is in Studio.")}
+                } footer:{Text("Saved project data from this desktop. Pull to refresh. Live desktop status is in Studio.")}
                 if let jam=report.reports.jam,jam.active,let end=jam.endsMs { jamView(jam,end) }
                 if let sessions=report.reports.sessions,!sessions.sessions.isEmpty {conflicts(sessions)}
                 if let release=report.reports.release{releaseView(release)}
@@ -2777,7 +2799,7 @@ struct ProjectReports:View {
                 ProgressView("Loading project reports…")
             } else {
                 ContentUnavailableView("No saved reports",systemImage:"chart.bar.doc.horizontal",
-                     description:Text("Open this project on your updated Mac. Reconnect Project sync and allow a minute for the first report."))
+                     description:Text("Open this project on your updated desktop. Reconnect Project sync and allow a minute for the first report."))
             }
             if problem || failed>0 {
                 Label("Some reports couldn’t be verified. Pull down to try again.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
@@ -2840,7 +2862,7 @@ struct ProjectReports:View {
                 let session=list.sessions[i]
                 DisclosureGroup {
                     ForEach(session.files.indices,id:\.self){index in Text(session.files[index]).font(.caption.monospaced()).textSelection(.enabled)}
-                    Text(session.stale ? "The branches moved. Refresh on the Mac." : "Resolve the changes in the Mac scene merge window.").font(.caption)
+                    Text(session.stale ? "The branches moved. Refresh on the desktop." : "Resolve the changes in the desktop scene merge window.").font(.caption)
                 } label:{Label(session.branch,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
             }
         }
@@ -2860,7 +2882,7 @@ struct ProjectReports:View {
             if !remaining.isEmpty {
                 DisclosureGroup("Other checks (\(remaining.count))"){ForEach(remaining){row in checkRow(row)}}
             }
-        } header:{Text("Mac release checks")} footer:{Text("This is the recorded desktop verdict. Confirm the latest project and player before publishing.")}
+        } header:{Text("Desktop release checks")} footer:{Text("This is the recorded desktop verdict. Confirm the latest project and player before publishing.")}
     }
     private func checkRow(_ row:DesktopReport.Release.Item)->some View {
         HStack(alignment:.top){
@@ -2888,7 +2910,7 @@ struct ProjectReports:View {
             }
             if usage.total>usage.rows.count {Text("Showing \(usage.rows.count) of \(usage.total) sessions.").font(.caption).foregroundStyle(.orange)}
             NavigationLink("View usage by feature and task"){WorkerToolLibrary(initial:"usage_report")}
-        } header:{Text("Codex usage on Mac")} footer:{Text("Counts sessions by their last update. Cloud-only sessions and media credits are excluded.")}
+        } header:{Text("Codex usage on desktop")} footer:{Text("Counts sessions by their last update. Cloud-only sessions and media credits are excluded.")}
     }
 
     @ViewBuilder private func perfView(_ perf:DesktopReport.Performance)->some View{
@@ -2963,7 +2985,7 @@ struct ProjectReports:View {
             }
             if list.total>list.groups.count {Text("Showing the newest \(list.groups.count) of \(list.total) groups before filtering.").font(.caption)}
             NavigationLink("Filter crash reports"){ WorkerToolLibrary(initial:"crash_list") }
-        } header:{Text("Crash triage")} footer:{Text("Up to five project frames per group. Raw logs stay on your Mac.")}
+        } header:{Text("Crash triage")} footer:{Text("Up to five project frames per group. Raw logs stay on your desktop.")}
     }
 }
 
@@ -2987,7 +3009,7 @@ struct ProjectLibrary:View {
         List {
             Section {
                 Label(studio.workspaceName,systemImage:"folder.fill").font(.headline)
-                Text("Reuse assets and code in this workspace. Everyone with repository access can see these copies. On Mac, use Workspace → Share with project to bring over a kit or a complete asset with its sidecars.")
+                Text("Reuse assets and code in this workspace. Everyone with repository access can see these copies. On desktop, use Workspace → Share with project to bring over a kit or a complete asset with its sidecars.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button {showingAdd=true} label:{Label("Add an asset",systemImage:"plus.circle.fill")}
                     .disabled(studio.space==nil)
@@ -3164,7 +3186,7 @@ private struct LibraryAdd:View {
                     LibraryPicker {selected=$0;file=nil;choose(($0.path as NSString).lastPathComponent)}
                 } label:{Label("Choose a project file",systemImage:"square.stack.3d.up")}
                 if !filename.isEmpty {Text(selected?.path ?? filename).font(.footnote).textSelection(.enabled)}
-                Text("Choose a single image, sound, model or animation up to 256 MiB. Use the Mac to share multi-file assets together.").font(.caption).foregroundStyle(.secondary)
+                Text("Choose a single image, sound, model or animation up to 256 MiB. Use the desktop to share multi-file assets together.").font(.caption).foregroundStyle(.secondary)
             }
             if !kind.isEmpty {
                 Section("Library details") {
@@ -3301,7 +3323,7 @@ struct TaskPickup:View {
             let api=try await studio.client()
             let devices=try await api.desktops(in:base)
             guard studio.space?.scope==base.scope else{throw Issue.stale}
-            let current=devices.first(where:{$0.id==feed})?.pickups?.first(where:{$0.attempt==offer.attempt})
+            let current=devices.first(where:{$0.id==feed && $0.sourceValid})?.pickups?.first(where:{$0.attempt==offer.attempt})
             if let returning {
                 // The first return removes the offer. An explicit retry can
                 // still recover its exact receipt after a dropped response.
@@ -3336,7 +3358,7 @@ struct InterruptedTasks:View {
         var result=[Item]()
         for feed in studio.verifiedReviews?.desktop ?? [] {
             if let source,source != feed.feed {continue}
-            guard let device=studio.devices.first(where:{$0.id==feed.id}),let offers=device.pickups else{continue}
+            guard let device=studio.devices.first(where:{$0.id==feed.id && $0.sourceValid}),let offers=device.pickups else{continue}
             for run in feed.items {
                 for step in run.tasks {
                     guard let attempt=step.attempt,let offer=offers.first(where:{$0.attempt==attempt}) else{continue}
@@ -3355,7 +3377,7 @@ struct InterruptedTasks:View {
                 } header:{Text(row.run.displayTitle)}
             }
             Section {NavigationLink("Check all workflows"){WorkflowBoard()}}
-            footer:{Text("Only confirmed interruptions are listed. A sleeping or unreachable Mac keeps ownership until the interruption is verified.")}
+            footer:{Text("Only confirmed interruptions are listed. A sleeping or unreachable desktop keeps ownership until the interruption is verified.")}
         }.navigationTitle("Task pickup")
         .refreshable{await studio.sync();await studio.pollDesktops();await studio.refreshReviewIndex()}
     }
@@ -3498,7 +3520,7 @@ struct DesktopWorkflowControl:View {
                             }
                     }
                 }
-            } else if task==nil,device?.online==true {
+            } else if task==nil,device?.connected==true {
                 Text("Reopen this desktop with MAGS 43 or later for workflow controls.").font(.footnote)
             }
         }.disabled(!enabled)
