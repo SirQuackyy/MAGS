@@ -68,6 +68,19 @@ public sealed class PreviewInspectorReadTests
         public int after = 83;
     }
 
+    public class BaseScriptFields : ScriptableObject
+    {
+        [SerializeField] Settings inheritedSettings = new Settings();
+        [HideInInspector] public int inheritedSecret = 19;
+        [NonSerialized] public int getterCalls;
+        public int CustomAccessor { get { getterCalls++; return inheritedSettings.samples; } }
+    }
+
+    public class ScriptFields : BaseScriptFields
+    {
+        public int ordinary = 28;
+    }
+
     public class ManyCollections : ScriptableObject
     {
         public int[] a = new int[24], b = new int[24], c = new int[24], d = new int[24];
@@ -417,6 +430,87 @@ public sealed class PreviewInspectorReadTests
         Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
         renderer.sharedMaterials = new Material[41];
         Refused(() => ReadRoute());
+    }
+
+    [Test]
+    public void InheritedPrivateFieldsAreVisibleWithoutAccessorsOrNestedEditControls()
+    {
+        var sample = ScriptableObject.CreateInstance<ScriptFields>();
+        try
+        {
+            using var so = new SerializedObject(sample);
+            var rows = Pages(so, false);
+            Assert.That((int)rows["ordinary"]["value"], Is.EqualTo(28));
+            Assert.That(rows.ContainsKey("inheritedSecret"), Is.False);
+            Assert.That(rows.ContainsKey("getterCalls"), Is.False);
+            Assert.That(rows.ContainsKey("CustomAccessor"), Is.False);
+            Assert.That((bool)rows["inheritedSettings.samples"]["editable"], Is.True);
+            var previewRow = Browse(so, BrowseRoute(so, "inheritedSettings"))["properties"].Single();
+            Assert.That((string)previewRow["path"], Is.EqualTo("inheritedSettings.samples"));
+            Assert.That((int)previewRow["value"], Is.EqualTo(42));
+            Assert.That((bool)previewRow["editable"], Is.False);
+            Assert.That(sample.getterCalls, Is.Zero);
+            Assert.That(so.hasModifiedProperties, Is.False);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void InactiveCustomBehaviourShowsReadOnlyScriptIdentityWithoutRunningItsEditor()
+    {
+        if (!File.Exists("Assets/PierWalk.cs")) Assert.Ignore("Requires the North Pier runtime fixture");
+        var script = AssetDatabase.LoadAssetAtPath<MonoScript>("Assets/PierWalk.cs");
+        Assert.That(script, Is.Not.Null);
+        var type = script.GetClass();
+        Assert.That(type?.FullName, Is.EqualTo("PierWalk"));
+        Assert.That(typeof(MonoBehaviour).IsAssignableFrom(type), Is.True);
+        go.SetActive(false);
+        var behaviour = (MonoBehaviour)go.AddComponent(type);
+        behaviour.enabled = false;
+        int undo = Undo.GetCurrentGroup();
+        bool before = preview.isDirty;
+        var snapshot = Read(Key(behaviour));
+        var card = snapshot["components"].Single(row => (string)row["key"] == Key(behaviour));
+        Assert.That((string)card["type"], Is.EqualTo(type.FullName));
+        Assert.That((bool)card["enabled"], Is.False);
+        var fields = snapshot["detail"]["properties"];
+        var field = fields.Single(row => (string)row["path"] == "m_Script");
+        Assert.That((string)field["referenceStatus"], Is.EqualTo("asset"));
+        Assert.That((string)field["value"], Does.Contain("PierWalk"));
+        Assert.That((bool)field["editable"], Is.False);
+        Assert.That(field["targetId"], Is.Null);
+        Assert.That(fields.Any(row => (string)row["path"] == "RunId"), Is.False);
+        Assert.That(go.activeSelf || behaviour.enabled, Is.False);
+        Assert.That(preview.isDirty, Is.EqualTo(before));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+    }
+
+    [Test]
+    public void ProtectedValuesRemainReadableAndDoNotAdvertiseWrites()
+    {
+        var box = go.AddComponent<BoxCollider>();
+        using var so = new SerializedObject(box);
+        using var size = so.FindProperty("m_Size");
+        Assert.That(size, Is.Not.Null);
+        JObject Inspect() => (JObject)Call("Property", size);
+        var original = Inspect();
+        Assert.That((bool)original["editable"], Is.True);
+        void Protected()
+        {
+            var row = Inspect();
+            Assert.That((bool)row["editable"], Is.False);
+            Assert.That((string)row["reason"], Is.Not.Empty);
+            Assert.That(JToken.DeepEquals(row["value"], original["value"]), Is.True);
+        }
+        box.hideFlags |= HideFlags.DontSaveInEditor;
+        Protected();
+        box.hideFlags &= ~HideFlags.DontSaveInEditor;
+        go.transform.hideFlags |= HideFlags.NotEditable;
+        Protected();
+        go.transform.hideFlags &= ~HideFlags.NotEditable;
+        go.hideFlags |= HideFlags.HideInInspector;
+        Protected();
+        Assert.That(so.hasModifiedProperties, Is.False);
     }
 
     [Test]

@@ -20,7 +20,8 @@ namespace Studio.AgentBridge
         static string ObjectIssue(GameObject go)
         {
             if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go) ||
-                (go.hideFlags&Protected)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
+                (go.hideFlags&Protected)!=0 || (go.transform.hideFlags&HideFlags.NotEditable)!=0 ||
+                PrefabUtility.IsPartOfImmutablePrefab(go))
                 return "Select an editable scene object.";
             if (applying || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
@@ -28,7 +29,7 @@ namespace Studio.AgentBridge
             return "";
         }
 
-        static string ComponentIssue(Component c)
+        internal static string ComponentIssue(Component c)
         {
             if (!c || c is Transform || (c.hideFlags&Protected)!=0 || EditorUtility.IsPersistent(c))
                 return "Use the Transform controls or open this component in Unity.";

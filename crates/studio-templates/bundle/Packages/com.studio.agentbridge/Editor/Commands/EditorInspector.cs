@@ -261,8 +261,14 @@ namespace Studio.AgentBridge
                 return "Inspect only during Play Mode.";
             if (owner is Transform) return "Use the Transform controls.";
             if (CollectionChild(p.propertyPath)) return "Edit collection elements in Unity.";
-            if ((owner.hideFlags & (HideFlags.NotEditable | HideFlags.HideInInspector)) != 0
-                || owner is Component c && (c.gameObject.hideFlags & HideFlags.NotEditable) != 0)
+            // Match the writer's component and owner protections. A readable
+            // value on a transient or immutable object is not an editable one.
+            if (owner is Component component)
+            {
+                string issue = EditorInspectorEdit.ComponentIssue(component);
+                if (!string.IsNullOrEmpty(issue)) return issue;
+            }
+            else if ((owner.hideFlags & (HideFlags.NotEditable | HideFlags.HideInInspector)) != 0)
                 return "Unity protects this component.";
             switch (p.propertyPath)
             {
