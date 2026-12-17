@@ -65,7 +65,19 @@ In the flagged Studio editor, open **Tools → Animation → Cutscenes**. Select
 
 **Save keys** updates the selected script after checking its revision. **Build in Unity** generates the Timeline and its animation clips. A camera with a subject uses the subject's position and yaw at build time. A shot with a world position and a look-at target uses world coordinates. Tracking keeps control of movement while it follows a subject. Choose another preset before editing its path.
 
-The position graph uses straight segments as a guide. Unity evaluates the generated clip with eased two-key curves or clamped automatic tangents for longer paths. The camera holds the first pose through any incoming blend and up to the first key, and holds the last pose through the end of the shot. A single key gives a fixed position. With no override, the existing procedural shot behavior is unchanged.
+Choose **Exact values** to enter the elapsed time and XYZ for the selected key. The graph previews valid edits. Apply updates the local draft in one Undo step. Overlapping times stay in the form for correction. The camera draft and script have separate save actions.
+
+Use **Position** to choose how Unity moves between the shot’s authored keys.
+
+| Mode | Position between keys |
+| --- | --- |
+| Auto | The graph shows a straight guide. Unity eases two-key motion and uses clamped automatic tangents for longer paths, including generated boundary keys. |
+| Linear | Each segment moves at a constant rate. |
+| Hold | The previous position holds until the next key, then changes immediately. |
+
+Choosing Linear or Hold on a preset captures its displayed keys. **Reset to preset** restores procedural motion and Auto. The other camera settings, including aim, stay independent. Building Linear or Hold requires a current, attached Timeline-enabled AgentBridge. Existing scripts omit the mode and use Auto.
+
+The camera holds the first pose through any incoming blend and up to the first key, and holds the last pose through the end of the shot. A single key gives a fixed position. With no override, the existing procedural shot behavior is unchanged.
 
 An example shot with a camera move and an optional trigger follows. Remove the triggers line to leave the Animator alone.
 
@@ -75,6 +87,7 @@ id = "arrival"
 subject = "Actors/Host"
 duration = 3.0
 camera = "medium"
+camera_interpolation = "linear"
 camera_keys = [
   { t = 0.0, offset = [0.0, 1.6, 5.0] },
   { t = 1.2, offset = [0.5, 1.8, 4.0] },
@@ -85,7 +98,7 @@ triggers = [{ target = "Actors/Host", trigger = "Wave", at = 1.2 }]
 
 Times start at the cut. Supply up to 256 strictly increasing keys per shot, at least one millisecond apart. The script retains subframe precision. The bridge plan rounds time to milliseconds. Arrays with internal comments or nested key tables can be edited in the script to preserve their formatting.
 
-For an optional Animator transition, enter the exact hierarchy path, the case-sensitive Trigger parameter and the shot-relative time on the shot card. Review the cue and apply it to the open script. Use **Save script** before building. The attached Unity Editor checks the path and the actual controller. The controller determines whether the transition fires, which state follows and how long the blend takes. MAGS leaves the controller graph intact. The builder preserves developer reactions, warns about invalid or conflicting links and skips unsafe bindings. A matching generated root and director are required before replacing an existing Timeline. Shared playables on other loaded directors are protected.
+For an optional Animator transition, choose **+ Animator trigger** on the shot card. Enter the exact hierarchy path and time from the cut. With the corresponding scene open in Unity Edit Mode, choose **Check in Unity** to read the attached controller’s Trigger names. A transition such as *Idle → Lit* describes where the parameter appears. Other conditions or exit times may affect the outcome. Choose a Trigger to recheck the snapshot and fill the parameter field. You can also enter its case-sensitive name manually while offline. Review the cue and apply it to the open script. Use **Save script** before building. The attached Unity Editor checks the path and the actual controller. The controller determines whether the transition fires, which state follows and how long the blend takes. MAGS leaves the controller graph intact. The builder preserves developer reactions, warns about invalid or conflicting links and skips unsafe bindings. A matching generated root and director are required before replacing an existing Timeline. Shared playables on other loaded directors are protected.
 
 **What gets built**
 

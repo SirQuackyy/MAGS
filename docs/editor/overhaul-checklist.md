@@ -431,13 +431,18 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Place and retime XYZ camera keys from the native editor, use draft Undo and Redo, save, reopen and discard a reset. Replay the saved script into Unity and verify the Director pose at 1.233 seconds.
 - [x] Test optional Animator links with a real controller in EditMode. Verify normal and override controllers, wrong parameter types, ambiguous paths, preserved manual reactions and the exact signal binding from the saved script.
 - [x] Refuse replacement of same-named objects, orphaned playables, prefab instances and assets shared with an inactive director. Verify original identities, bytes and Undo state.
+- [x] Edit exact key time and XYZ with a preview, reject collisions, exercise field and draft Undo, and preserve external script replacements.
+- [x] Select Linear or Hold in the position graph, Undo, Redo, save and reopen. Sample the generated Unity curves and Director positions on both sides of a key, including backward seeks.
+- [x] Review an Animator cue in the open script. Preserve its pending fields across document changes, block conflicting operations and verify the local script history.
+- [x] Play an actual generated Timeline in a disposable Editor. Compare the linked target, another Lamp sharing its controller and an unlinked control. Verify one delivery per case and cleanup.
+- [x] Read Trigger names and transition hints on exact controller targets in Unity EditMode. Check omitted entries and reject ambiguous targets and stale arguments.
 - [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
 
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
-**Evidence**  combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
