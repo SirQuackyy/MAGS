@@ -355,9 +355,9 @@ impl Draft {
                 LILAC,
             )
             .flex_none()
-            .tooltip(crate::app::perf::tip(
-                "Inspect outgoing order, interruption settings and destination offsets in this snapshot",
-            ));
+            .when(!expanded, |b| b.tooltip(crate::app::perf::tip(
+                "Inspect transition order, interruptions and offsets",
+            )));
             #[cfg(debug_assertions)]
             let details = check::button("cs-trigger-blends", details, cx);
             instructions =
