@@ -256,15 +256,34 @@ public class PreviewObjectDeleteTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public void NativeHierarchyEyeAndPickingLockProtectTheExactSelectedLeaf(bool picking)
+    public void NativeHierarchyEyeAndPickingLockProtectTheExactSelectedLeaf(bool picking) =>
+        CheckVisibility(picking,false);
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeHierarchyEyeAndPickingLockOnGrandparentProtectTheReviewedLeaf(bool picking) =>
+        CheckVisibility(picking,true);
+
+    void CheckVisibility(bool picking,bool ancestor)
     {
         var visibility=SceneVisibilityManager.instance;
         var leaf=lamp;
+        var protectedNode=leaf;
+        if (ancestor)
+        {
+            protectedNode=new GameObject("Locked shelf");
+            protectedNode.transform.SetParent(fixture.transform,false);
+            var branch=new GameObject("Intermediate group");
+            branch.transform.SetParent(protectedNode.transform,false);
+            leaf.transform.SetParent(branch.transform,false);
+            Assert.AreSame(protectedNode.transform,leaf.transform.parent.parent);
+        }
+        Selection.activeGameObject=leaf;
         var selected=Selection.objects;
         bool Hidden(GameObject go) => visibility.IsHidden(go);
         bool Locked(GameObject go) => visibility.IsPickingDisabled(go);
-        var hidden=Hidden(leaf);
-        var locked=Locked(leaf);
+        var hidden=Hidden(protectedNode);
+        var locked=Locked(protectedNode);
         var twinHidden=Hidden(twin);
         var twinLocked=Locked(twin);
         if (hidden || locked) Assert.Ignore("The scratch hierarchy already has inherited protection.");
@@ -272,20 +291,20 @@ public class PreviewObjectDeleteTests
         {
             if (picking)
             {
-                if (value) visibility.DisablePicking(leaf,false);
-                else visibility.EnablePicking(leaf,false);
+                if (value) visibility.DisablePicking(protectedNode,false);
+                else visibility.EnablePicking(protectedNode,false);
             }
             else
             {
-                if (value) visibility.Hide(leaf,false);
-                else visibility.Show(leaf,false);
+                if (value) visibility.Hide(protectedNode,false);
+                else visibility.Show(protectedNode,false);
             }
             // A failure due to selection loss is not evidence of a visibility guard.
             Selection.activeGameObject=leaf;
             Assert.AreSame(leaf,Selection.activeGameObject);
             Assert.AreEqual(1,Selection.objects.Length);
-            Assert.AreEqual(!picking && value,Hidden(leaf));
-            Assert.AreEqual(picking && value,Locked(leaf));
+            Assert.AreEqual(!picking && value,Hidden(protectedNode));
+            Assert.AreEqual(picking && value,Locked(protectedNode));
             Assert.AreEqual(twinHidden,Hidden(twin));
             Assert.AreEqual(twinLocked,Locked(twin));
         }
@@ -311,17 +330,17 @@ public class PreviewObjectDeleteTests
         }
         finally
         {
-            // Restore only the synthetic leaf. Global ShowAll/EnableAll or
+            // Restore only the node changed here. Global ShowAll/EnableAll or
             // an Undo here could change another object's visibility state.
-            if (leaf)
+            if (protectedNode)
             {
-                if (Hidden(leaf)!=hidden) visibility.Show(leaf,false);
-                if (Locked(leaf)!=locked) visibility.EnablePicking(leaf,false);
+                if (Hidden(protectedNode)!=hidden) visibility.Show(protectedNode,false);
+                if (Locked(protectedNode)!=locked) visibility.EnablePicking(protectedNode,false);
             }
             Selection.objects=selected;
             Assert.IsTrue(leaf && twin);
-            Assert.AreEqual(hidden,Hidden(leaf));
-            Assert.AreEqual(locked,Locked(leaf));
+            Assert.AreEqual(hidden,Hidden(protectedNode));
+            Assert.AreEqual(locked,Locked(protectedNode));
             Assert.AreEqual(twinHidden,Hidden(twin));
             Assert.AreEqual(twinLocked,Locked(twin));
             Assert.AreSame(leaf,Selection.activeGameObject);

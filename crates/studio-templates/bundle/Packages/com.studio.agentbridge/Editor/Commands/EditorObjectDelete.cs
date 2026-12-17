@@ -33,10 +33,17 @@ namespace Studio.AgentBridge
         // posts hierarchyChanged. Pin the displayed ancestry and ordinal too.
         static string[] Hierarchy(Transform leaf)
         {
+            // Hierarchy-eye state and picking locks live outside serialized
+            // HideFlags. Resolve them for every ancestor on every Capture,
+            // including the final verification after Undo callbacks.
+            var visibility=SceneVisibilityManager.instance;
+            if (visibility==null) throw new CliException("Unity visibility is unavailable. Review again.");
             var path=new List<string>();
             for (var t=leaf;t;t=t.parent)
             {
                 var node=t.gameObject;
+                if (visibility.IsHidden(node) || visibility.IsPickingDisabled(node))
+                    throw new CliException("Show and unlock this object and its parents in Unity before reviewing Delete.");
                 if (path.Count>=65*3 || ((node.hideFlags|t.hideFlags)&Protected)!=0 ||
                     PrefabUtility.IsPartOfPrefabInstance(node) || PrefabUtility.IsPartOfImmutablePrefab(node))
                     throw new CliException("Open protected or prefab hierarchies in Unity.");
