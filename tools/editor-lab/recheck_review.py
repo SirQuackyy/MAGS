@@ -2,12 +2,46 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import shutil
 
 from review_inputs import need
+
+
+def compound_values():
+    """Independent qY * qX oracle for the lab's saved local rotations."""
+    x, y = math.radians(10), math.radians(12.5)
+    before = (0., math.sin(y), 0., math.cos(y))
+    after = (math.cos(y)*math.sin(x), math.sin(y)*math.cos(x),
+             -math.sin(y)*math.sin(x), math.cos(y)*math.cos(x))
+    return before, after
+
+
+def compound_review(scene, manifest, instance):
+    need(manifest["before"] == [0, 25, 0] and manifest["after"] == [20, 25, 0],
+         "Unexpected compound transform fixture")
+    expected = f"Pier Lantern (prefab instance #{instance})"
+    angle, = scene["rotations"]
+    before, after = compound_values()
+    axis = [v/math.sqrt(1-after[3]**2) for v in after[:3]]
+    label = ", ".join(f"{round(v,3):g}" for v in axis)
+    degrees = round(2*math.degrees(math.acos(after[3])),3)
+    need(angle["object"] == expected and angle["property"] == "Local rotation · axis XYZ"
+         and angle["old"] == "25° around (0, 1, 0)"
+         and angle["new"] == f"{degrees:g}° around ({label})",
+         "Wrong before or after compound rotation")
+    need(len(scene["changed"]) == 4 and not scene["added"] and not scene["removed"]
+         and not scene["truncated"], "Expected exactly four quaternion changes")
+    target = ("m_Modification.m_Modifications[7813200689646720730"
+              "@09122e1349d26439bb5cd24d8cb5eae6:m_LocalRotation.")
+    by_path = {c["property"]: c for c in scene["changed"]}
+    for axis, a, b in zip("xyzw", before, after):
+        row = by_path.get(target + axis + "].value")
+        need(row and row["object"] == expected and abs(float(row["old"])-a) < 2e-6
+             and abs(float(row["new"])-b) < 2e-6, "Incorrect target or raw quaternion component")
 
 
 def run(args):
@@ -74,6 +108,9 @@ def run(args):
         instance = manifest["records"][0]["id"].split("-")[-1]
         for row in rows:
             scene = row["scene"]
+            if manifest.get("compound") is True:
+                compound_review(scene, manifest, instance)
+                continue
             angle, = scene["rotations"]
             need(angle["object"] == f"Pier Lantern (prefab instance #{instance})"
                  and angle["property"] == "Local Y rotation" and (angle["old"],angle["new"]) == ("0°","25°"),
