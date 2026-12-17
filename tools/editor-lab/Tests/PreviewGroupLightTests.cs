@@ -47,9 +47,9 @@ public sealed class PreviewGroupLightTests
         editor=Find("EditorObjects");
         commands=Find("EditorSelectionLights");
         var asset=AssetDatabase.LoadAssetAtPath<GameObject>(Prefab);
-        // Subscribe before creating anything. Unity may defer hierarchyChanged
-        // past several rapid updates. The test must observe its own creation
-        // event before requesting the one and only review for this setup.
+        // Subscribe before creation. A foreground Editor may defer its
+        // notification past several updates. A background runner can omit
+        // the notification altogether, even with both twins selected.
         void CreateTwins()
         {
             first=(GameObject)PrefabUtility.InstantiatePrefab(asset,scene);
@@ -110,6 +110,41 @@ public sealed class PreviewGroupLightTests
     bool Ready(JObject request) => (bool)commands.GetMethod("Ready",Static)
         .Invoke(null,new object[]{(string)request["token"]});
 
+    // Only used before Review. Never advance or replace an existing offer
+    // by polling. Validate the actual prefab Lights, not a same-name sibling.
+    JToken FixtureIdentity(out long tree)
+    {
+        Assert.IsTrue(scene.IsValid() && scene.isLoaded && scene==SceneManager.GetActiveScene()
+            && string.IsNullOrEmpty(scene.path) && !EditorSceneManager.IsPreviewScene(scene));
+        var roots=scene.GetRootGameObjects();
+        Assert.IsTrue(map.Count==3 && map.All(pair=>pair.Value && roots.Contains(pair.Value)
+            && pair.Value.scene==scene && Id(pair.Value)==pair.Key),"Fixture roots changed");
+        Assert.IsTrue(a && b && a==first.GetComponent<Light>() && b==second.GetComponent<Light>()
+            && a.enabled && b.enabled && !Overridden(a) && !Overridden(b),"Fixture Lights changed");
+        var state=State();
+        tree=(long)state["treeRevision"];
+        var group=(JObject)state["selectionGroup"];
+        Assert.IsNotNull(group,"Missing exact twin group");
+        var members=(JArray)group["members"];
+        Assert.AreEqual(2,members.Count);
+        CollectionAssert.AreEquivalent(new Object[]{first,second},Selection.objects);
+        var primary=Selection.activeGameObject;
+        Assert.IsTrue(primary==first || primary==second);
+        Assert.AreEqual(Id(primary),(string)group["primary"]);
+        var key=Find("EditorInspector").GetMethod("Key",Static);
+        var signature=commands.GetMethod("Signature",Static);
+        var signatures=new JArray();
+        foreach (var light in new[]{a,b})
+        {
+            var row=members.Single(member=>(string)member["id"]==Id(light.gameObject));
+            Assert.AreEqual((string)key.Invoke(null,new object[]{light}),(string)row["lightKey"]);
+            Assert.IsTrue((bool)row["lightEnabled"]);
+            signatures.Add((string)signature.Invoke(null,new object[]{light}));
+        }
+        return new JArray(state["epoch"],state["revision"],state["dirty"],group,
+            new JArray(roots.Select(Id)),signatures);
+    }
+
     // A runner yield or a read-only status request is not an Editor update.
     // Our listener is registered after the offer and observes the real guard
     // before, between and after its two independent main-thread callbacks.
@@ -141,6 +176,13 @@ public sealed class PreviewGroupLightTests
         try
         {
             create?.Invoke();
+            LightFixtureProof proof=null;
+            if (create!=null)
+            {
+                var identity=FixtureIdentity(out long tree);
+                proof=new LightFixtureProof(identity,tree);
+            }
+            bool ready=false;
             do
             {
                 int before=updates;
@@ -150,7 +192,14 @@ public sealed class PreviewGroupLightTests
                     yield return null;
                 }
                 if (EditorApplication.timeSinceStartup-start>5) Assert.Fail(Diagnostic());
-            } while (request!=null ? updates<2 : quiet<2 || (create!=null && hierarchy==0));
+                if (proof!=null)
+                {
+                    var identity=FixtureIdentity(out long tree);
+                    ready=proof.Observe(identity,tree,updates,quiet,hierarchy,undo,
+                        EditorApplication.timeSinceStartup-start);
+                }
+                else ready=request!=null ? updates>=2 : quiet>=2;
+            } while (!ready);
             if (request!=null)
             {
                 Assert.IsFalse(early,"Armed after only one update. "+Diagnostic());
@@ -300,5 +349,71 @@ public sealed class PreviewGroupLightTests
         Selection.objects=new Object[]{first,third};
         Reject(Request());
         Assert.IsTrue(a.enabled && b.enabled);
+    }
+}
+
+
+// Fixture setup only. The live review retains its independent zero, one and
+// two-update assertions. A delayed hierarchy callback restarts the quiet
+// window. Neither a second offer nor an edit is used to force a notification.
+internal sealed class LightFixtureProof
+{
+    readonly JToken expected;
+    long tree;
+    int updates, stable, notifications;
+
+    internal LightFixtureProof(JToken identity,long initialTree)
+    {
+        expected=identity.DeepClone();
+        tree=initialTree;
+    }
+
+    internal bool Observe(JToken identity,long currentTree,int callbacks,int quiet,int hierarchy,
+        int undo,double elapsed)
+    {
+        if (undo!=0 || !JToken.DeepEquals(expected,identity))
+            throw new InvalidOperationException("Fixture objects, selection or edits changed before review.");
+        if (currentTree<tree || (currentTree!=tree && hierarchy==notifications))
+            throw new InvalidOperationException("Unexplained hierarchy change before Light review.");
+        if (callbacks<=updates) return false;
+        if (notifications!=hierarchy || currentTree!=tree) stable=0;
+        updates=callbacks;
+        notifications=hierarchy;
+        tree=currentTree;
+        stable=Math.Min(quiet,stable+1);
+        return hierarchy>0 ? stable>=2 : stable>=4 && elapsed>=0.75;
+    }
+}
+
+public sealed class PreviewGroupLightSetupTests
+{
+    [Test]
+    public void DelayedCreationNotificationRequiresTwoNewQuietUpdates()
+    {
+        var identity=new JArray("twins",3);
+        var proof=new LightFixtureProof(identity,9);
+        for (int i=1;i<=3;i++)
+            Assert.IsFalse(proof.Observe(identity,9,i,i,0,0,i*0.1));
+        Assert.IsFalse(proof.Observe(identity,10,4,0,1,0,0.8));
+        Assert.IsFalse(proof.Observe(identity,10,5,1,1,0,0.9));
+        Assert.IsFalse(proof.Observe(identity,11,6,1,2,0,1.0));
+        Assert.IsTrue(proof.Observe(identity,11,7,2,2,0,1.1));
+    }
+
+    [Test]
+    public void SilentRunnerRequiresDistinctExactSamplesWithoutEdits()
+    {
+        var identity=new JArray("twins",3);
+        var proof=new LightFixtureProof(identity,9);
+        for (int i=1;i<=4;i++)
+            Assert.IsFalse(proof.Observe(identity,9,i,i,0,0,i*0.1));
+        Assert.IsFalse(proof.Observe(identity,9,4,4,0,0,1.0),"Repeated read is not an update");
+        Assert.IsFalse(proof.Observe(identity,9,5,1,0,0,1.1),"Selection event restarted quiet window");
+        Assert.IsFalse(proof.Observe(identity,9,6,2,0,0,1.2));
+        Assert.IsFalse(proof.Observe(identity,9,7,3,0,0,1.3));
+        Assert.IsTrue(proof.Observe(identity,9,8,4,0,0,1.4));
+        Assert.Throws<InvalidOperationException>(()=>proof.Observe(new JArray("twins",4),9,9,5,0,0,1.5));
+        Assert.Throws<InvalidOperationException>(()=>proof.Observe(identity,10,9,5,0,0,1.5));
+        Assert.Throws<InvalidOperationException>(()=>proof.Observe(identity,9,9,5,0,1,1.5));
     }
 }
