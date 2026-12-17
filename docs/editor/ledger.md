@@ -1631,3 +1631,9 @@ The tested source was `bc2e6ab7988933d736e46d2599e1248179d1d90e`. The attached S
 - M23 · All 1,031 locked desktop tests passed, including scoped migration, isolated writes and forced writer termination. The earlier build emitted an unsigned 640-byte file after its linker ran out of space. Signature validation prevented launch. An earlier native attempt sent no input because the original replay guard required a config nested in one project. The final test-only gate requires the marked shared fixture. See impact54/studio100bv-desktop.log and pass100/bu-incomplete-bundle.log.
 
 The checklist remains 121 of 175. Physical display loss, mixed-DPI verification, arbitrary pane trees and concurrent tool routes remain open.
+
+## 2026-12-17 · Floating pane screen choice
+
+The tested source was `b4cd2d2e336adac8d40dbda7839ea8374877f1c0`. Floating pane restore chooses the reachable display containing the largest part of the saved window. Equal overlaps are stable regardless of display enumeration order. Geometry is clamped in logical pixels, with a centered fallback when the title bar cannot be reached. All 1,033 locked desktop tests passed. Synthetic display cases covered adjacent monitors with negative origins, straddling edges, display removal, equal overlap, and an offscreen title bar. See impact54/studio100bx-desktop.log.
+
+These are deterministic geometry checks and do not establish physical mixed-DPI recovery. The latest native project-scope and dock transfer previews remain tied to their recorded product sources. The checklist remains 121 of 175 verified.
