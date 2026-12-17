@@ -473,7 +473,7 @@ impl AssetPreview {
                 },
             )));
         }
-        let mut transport = vec![button("play", if m.playing { "❚❚ Pause" } else { "▶ Play" }, OK).on_click(cx.listener(|this, _, _, cx| {
+        let mut transport = vec![button("play", if m.playing { "❚❚ Pause" } else { "▶ Play" }, OK).on_click(cx.listener(move |this, _, _, cx| {
             if this.generation == generation && matches!(&this.content, Content::Mesh(m) if m.params.clip == selected_clip) {
                 this.toggle_playback(cx);
             }
