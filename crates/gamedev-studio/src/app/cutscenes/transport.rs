@@ -25,7 +25,7 @@ pub(super) struct Transport {
     saved: Option<Arc<str>>,
     notice: Option<String>,
     #[cfg(debug_assertions)]
-    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 28],
+    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 31],
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,

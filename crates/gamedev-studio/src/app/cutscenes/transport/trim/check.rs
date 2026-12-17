@@ -16,7 +16,23 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.update(|app| app.quit());
         return;
     }
-    let steps = if camera_mode {
+    let curves = camera_mode && std::env::var("MAGS_CAMERA_CURVES").as_deref() == Ok("1");
+    let curve_steps;
+    let steps = if curves {
+        let mut replay = camera::check::STEPS.to_vec();
+        let pos = replay.iter().position(|s| s.0 == "preview").unwrap();
+        replay.splice(pos..pos, [
+            ("linear", "", 29),
+            ("linear-preview", "-", 0),
+            ("hold", "", 30),
+            ("hold-preview", "-", 0),
+            ("again", "", 30),
+            ("undo-mode", "ctrl-z", 0),
+            ("redo-mode", "ctrl-shift-z", 0),
+        ]);
+        curve_steps = replay;
+        curve_steps.as_slice()
+    } else if camera_mode {
         camera::check::STEPS
     } else {
         &[
@@ -47,6 +63,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         cx.background_executor()
             .timer(Duration::from_millis(match step {
                 "voice" | "open" => 2450,
+                "hold" | "again" if curves => 2100,
                 "save" if camera_mode => 2100,
                 "reopen" => 1400,
                 "stale-save" => 1600,
@@ -58,6 +75,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let (window, scene)=app.trim_lab_window()?;
             if camera_mode {
                 app.story_lab_window(".mags-camera-test")?;
+                if curves { app.story_lab_window(".mags-camera-curves")?; }
                 return Some((window, camera::check::observe(app, scene, step, key, hit)?));
             }
             let t=&app.cutscene_ui.transport;

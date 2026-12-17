@@ -10,7 +10,7 @@ mod panel;
 mod tests;
 use super::*;
 use anyhow::Context as _;
-use cutscene::{CameraKey, MAX_CAMERA_KEYS};
+use cutscene::{CameraInterpolation, CameraKey, MAX_CAMERA_KEYS};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -21,6 +21,7 @@ pub(super) enum Action {
     Move,
     Remove,
     Reset,
+    Interpolation(CameraInterpolation),
     Nudge(usize, bool),
     Exact(f64, [f64; 3]),
     Step,
@@ -30,6 +31,7 @@ pub(super) enum Action {
 struct Frame {
     keys: Vec<CameraKey>,
     custom: bool,
+    interpolation: CameraInterpolation,
     selected: usize,
     cursor: f64,
 }
@@ -49,14 +51,14 @@ impl Frame {
         Ok(())
     }
 
-    // A positional guide only. Unity fits tangents when it builds the clip.
+    // The automatic tangent mode uses a straight guide between authored points.
     fn sample(&self, t: f64) -> [f64; 3] {
         let i = self.keys.partition_point(|k| k.t <= t);
         let a = &self.keys[i.saturating_sub(1)];
         let Some(b) = self.keys.get(i) else {
             return a.offset;
         };
-        if i == 0 {
+        if i == 0 || self.interpolation == CameraInterpolation::Hold {
             return a.offset;
         }
         let f = (t - a.t) / (b.t - a.t);
@@ -127,6 +129,7 @@ impl Session {
         let mut frame = Frame {
             keys,
             custom: !shot.camera_keys.is_empty(),
+            interpolation: shot.camera_interpolation,
             selected: 0,
             cursor: (position - planned.start).clamp(0., shot.duration),
         };
@@ -148,7 +151,9 @@ impl Session {
     }
 
     fn modified(&self, frame: &Frame) -> bool {
-        frame.custom != self.initial.custom || frame.keys != self.initial.keys
+        frame.custom != self.initial.custom
+            || frame.interpolation != self.initial.interpolation
+            || frame.keys != self.initial.keys
     }
 
     fn render(&self, frame: &Frame) -> Result<(String, CutscenePlan)> {
@@ -157,7 +162,12 @@ impl Session {
         } else {
             &[]
         };
-        let text = cutscene::patch_camera_keys(&self.base, self.index, override_keys)?;
+        let text = cutscene::patch_camera_motion(
+            &self.base,
+            self.index,
+            override_keys,
+            frame.interpolation,
+        )?;
         let script = cutscene::parse(&text)?;
         let shot = script.shots.get(self.index).context(STALE)?;
         ensure!(shot.id == self.original.shots[self.index].id, STALE);
@@ -240,6 +250,15 @@ impl Session {
                 next.cursor = time;
                 next.custom = true;
             }
+            Action::Interpolation(mode) => {
+                if mode == next.interpolation {
+                    return Ok(None);
+                }
+                next.interpolation = mode;
+                // Capture the displayed preset keys when an interpolation is
+                // chosen. Reset remains the only action that discards edits.
+                next.custom = true;
+            }
             Action::Nudge(axis, positive) => {
                 let value = next.keys[next.selected]
                     .offset
@@ -264,6 +283,8 @@ impl Session {
                 }
                 let mut sc = cutscene::parse(&self.base)?;
                 sc.shots[self.index].camera_keys.clear();
+                sc.shots[self.index].camera_interpolation = CameraInterpolation::Auto;
+                next.interpolation = CameraInterpolation::Auto;
                 next.keys = cutscene::editable_camera_keys(&sc, self.index)?;
                 ensure!(!next.keys.is_empty(), "Preset unavailable.");
                 next.select(next.nearest(next.cursor))?;

@@ -33,6 +33,9 @@ pub struct Heartbeat {
     /// `com.studio.agentbridge` version running in the Editor (0.2.0+).
     #[serde(default)]
     pub bridge_version: Option<String>,
+    /// Version of the opt-in Timeline camera position curve contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_interpolation: Option<u32>,
     pub utc_ms: i64,
 }
 
@@ -250,6 +253,29 @@ impl UnityBridge {
         serde_json::from_str(&s).ok()
     }
 
+    pub(crate) fn require_camera_interpolation(&self) -> Result<()> {
+        let h = self.heartbeat().context("Open this project in Unity to build Linear or Hold camera keys.")?;
+        if h.camera_interpolation != Some(1) {
+            bail!("Linear and Hold need an updated AgentBridge with Timeline in Unity. Your saved keys are unchanged.");
+        }
+        if h.protocol != PROTOCOL || h.pid == 0 || h.project_path.is_empty()
+            || !(0..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms))
+            || h.is_compiling || h.is_updating || h.is_playing || h.busy_job_id.is_some()
+            || !self.project.canonicalize().is_ok_and(|expected|
+                Path::new(&h.project_path).canonicalize().is_ok_and(|actual| actual == expected))
+        {
+            bail!("Wait for this project's attached Unity Editor to be ready in Edit Mode before building camera curves.");
+        }
+        Ok(())
+    }
+
+    fn custom_camera_curves(command: &str, args: &Value) -> bool {
+        command == "cutscene_build_curves" || (command == "cutscene_build"
+            && args.pointer("/plan/shots").and_then(Value::as_array).is_some_and(|shots| {
+                shots.iter().any(|s| s.get("cameraInterpolation").is_some_and(|mode| mode != "auto"))
+            }))
+    }
+
     pub fn is_online(&self) -> bool {
         self.heartbeat().is_some_and(|h| (-1_000..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms)))
     }
@@ -282,6 +308,10 @@ impl UnityBridge {
 
     /// Execute a `[CliCommand]` in the live Editor, falling back to batch mode.
     pub async fn call(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        if Self::custom_camera_curves(command, &args) {
+            self.require_camera_interpolation()?;
+            return self.call_live(command, args, opts).await;
+        }
         if self.is_online() {
             return self.call_live(command, args, opts).await;
         }
@@ -321,6 +351,14 @@ impl UnityBridge {
         std::fs::create_dir_all(&inbox)?;
         std::fs::create_dir_all(&outbox)?;
         let id = uuid::Uuid::now_v7().to_string();
+        // Recheck after any lease wait. A downgraded Editor consuming a queued
+        // request cannot silently rebuild these keys as automatic tangents.
+        let command = if Self::custom_camera_curves(command, &args) {
+            self.require_camera_interpolation()?;
+            "cutscene_build_curves"
+        } else {
+            command
+        };
         let req = Self::request_json(&id, command, &args, opts);
         atomic_write(&inbox.join(format!("{id}.json")), req.to_string().as_bytes())?;
         let out = outbox.join(format!("{id}.json"));
@@ -411,6 +449,9 @@ impl UnityBridge {
     }
 
     async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {
+        if Self::custom_camera_curves(command, &args) {
+            bail!("Linear and Hold camera keys require the attached Unity Editor.");
+        }
         let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
@@ -632,6 +673,55 @@ pub(crate) mod tests {
         assert_eq!(resolve(Some(bad.clone()), &|_| false), None);
         crate::upgrade::write_editor_override(d.path(), &bad, "6000.5.10f1").unwrap();
         assert_eq!(resolve(Some(bad), &|p| p == good), None);
+    }
+
+    #[tokio::test]
+    async fn timeline_curve_build_requires_current_worktree_and_version_and_never_starts_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(temp.path(), None);
+        let mailbox = b.mailbox();
+        std::fs::create_dir_all(&mailbox).unwrap();
+        let opts = CallOptions { allow_batch: true, timeout: Duration::from_secs(2), role: "studio".into() };
+        let args = json!({"plan":{"shots":[{},{"cameraInterpolation":"hold"}]}});
+        let auto = json!({"plan":{"shots":[{},{"cameraInterpolation":"auto"}]}});
+        assert!(!UnityBridge::custom_camera_curves("cutscene_build", &auto));
+        assert!(!UnityBridge::custom_camera_curves("other", &args));
+        assert!(b.call("cutscene_build", args.clone(), &opts).await.is_err());
+        assert!(b.call_batch("cutscene_build", args.clone(), &opts).await.unwrap_err().to_string().contains("attached"));
+        assert!(!temp.path().join(".gamedev-studio").exists());
+        let h = json!({"protocol":1,"pid":9,"projectPath":temp.path(),"utcMs":now_ms(),"cameraInterpolation":1});
+        for (key, value) in [
+            ("cameraInterpolation", Value::Null), ("cameraInterpolation", json!(2)), ("projectPath", json!(other.path())),
+            ("pid", json!(0)), ("utcMs", json!(now_ms()-HEARTBEAT_FRESH_MS)), ("protocol", json!(2)),
+            ("isPlaying", json!(true)), ("isUpdating", json!(true)), ("isCompiling", json!(true)),
+            ("busyJobId", json!("build")), ("utcMs", json!(now_ms()+10_000)),
+        ] {
+            let mut invalid = h.clone();
+            invalid[key] = value;
+            atomic_write(&mailbox.join("heartbeat.json"), invalid.to_string().as_bytes()).unwrap();
+            assert!(b.call("cutscene_build", args.clone(), &opts).await.is_err(), "{key}");
+            assert!(!mailbox.join("inbox").exists());
+        }
+        atomic_write(&mailbox.join("heartbeat.json"), h.to_string().as_bytes()).unwrap();
+        let reply = async {
+            for _ in 0..100 {
+                if let Some(file) = std::fs::read_dir(mailbox.join("inbox")).into_iter().flatten().flatten()
+                    .find(|file| file.path().extension().is_some_and(|e| e=="json")) {
+                    let req: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+                    assert_eq!(req["command"], "cutscene_build_curves");
+                    assert_eq!(req["args"], args);
+                    assert_eq!(req["role"], "studio");
+                    let response = json!({"id":req["id"],"protocol":1,"ok":true});
+                    atomic_write(&mailbox.join("outbox").join(file.file_name()), response.to_string().as_bytes()).unwrap();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("guarded Timeline job missing");
+        };
+        let (result, ()) = tokio::join!(b.call("cutscene_build", args.clone(), &opts), reply);
+        assert!(result.unwrap().ok);
     }
 
     /// A fake Editor: writes heartbeats and answers `ping`/`eval`.

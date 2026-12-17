@@ -343,3 +343,74 @@ fn interpolation_uses_unity_float_positions_including_fixed_and_fractional_world
         "Unity uses clamped auto tangents"
     );
 }
+
+#[test]
+fn position_interpolation_previews_undoes_and_round_trips_with_a_single_save() {
+    use CameraInterpolation::*;
+    let (dir, path, mut t) = timeline(BODY, Lane::Camera);
+    let original = t.source.as_ref().unwrap().2.clone();
+    t.arm_camera(None).unwrap();
+    t.adjust_camera(Action::Interpolation(Auto)).unwrap();
+    assert!(camera(&t).undo.is_empty());
+    t.adjust_camera(Action::Seek(1.5)).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    t.adjust_camera(Action::Exact(1.5, [4., -2., 6.])).unwrap();
+    let start = camera(&t).frame.keys[0].offset;
+    t.adjust_camera(Action::Interpolation(Linear)).unwrap();
+    let mid = camera(&t).frame.sample(0.75);
+    assert!((mid[0] - (start[0] + 4.) / 2.).abs() < 1e-10);
+    t.adjust_camera(Action::Interpolation(Hold)).unwrap();
+    let held = camera(&t).frame.sample(1.49999);
+    assert_eq!(held, start);
+    assert_eq!(camera(&t).frame.sample(1.5), [4., -2., 6.]);
+    assert_eq!(camera(&t).frame.sample(1.501), [4., -2., 6.]);
+    assert_eq!(
+        t.source.as_ref().unwrap().2.shots[0].camera_interpolation,
+        Hold
+    );
+    t.adjust(Command::Undo).unwrap();
+    assert_eq!(camera(&t).frame.interpolation, Linear);
+    assert_eq!(camera(&t).frame.sample(0.75), mid);
+    t.adjust(Command::Redo).unwrap();
+    t.adjust_camera(Action::Seek(0.75)).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].offset, start);
+    assert_eq!(fs::read_to_string(&path).unwrap(), BODY);
+    t.commit(dir.path(), None).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    let script = cutscene::parse(&saved).unwrap();
+    assert_eq!(script.shots[0].camera_interpolation, Hold);
+    assert_eq!(script.shots[1].camera_interpolation, Auto);
+    assert_eq!(
+        cutscene::plan(&script, "dawn").unwrap().signals,
+        original.signals
+    );
+    t.arm_camera(None).unwrap();
+    assert_eq!(camera(&t).frame.interpolation, Hold);
+    t.adjust_camera(Action::Reset).unwrap();
+    assert_eq!(camera(&t).frame.interpolation, Auto);
+    assert_eq!(*t.source.as_ref().unwrap().2, *original);
+    t.adjust(Command::Undo).unwrap();
+    assert_eq!(camera(&t).frame.interpolation, Hold);
+    t.cancel_draft();
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
+fn selecting_linear_on_a_preset_materializes_keys_and_undo_restores_procedural_motion() {
+    let (_dir, _, mut t) = timeline(BODY, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    t.adjust_camera(Action::Interpolation(CameraInterpolation::Linear))
+        .unwrap();
+    let (script, _) = camera(&t).changes().unwrap();
+    let shot = &cutscene::parse(&script).unwrap().shots[0];
+    assert_eq!(shot.camera_interpolation, CameraInterpolation::Linear);
+    assert_eq!(shot.camera_keys, camera(&t).initial.keys);
+    let depth = camera(&t).undo.len();
+    t.adjust_camera(Action::Interpolation(CameraInterpolation::Linear))
+        .unwrap();
+    assert_eq!(camera(&t).undo.len(), depth);
+    t.adjust(Command::Undo).unwrap();
+    assert!(!camera(&t).frame.custom);
+    assert!(camera(&t).changes().is_err());
+}

@@ -123,7 +123,13 @@ impl Transport {
         } else {
             "Subject offset · X right, Y up, Z forward"
         };
-        let interpolation = interpolation(effective);
+        let curve_hint = match f.interpolation {
+            CameraInterpolation::Auto => format!("Linear guide   ·   {}", interpolation(effective)),
+            CameraInterpolation::Linear => {
+                "Linear   ·   Move at a constant rate between keys".into()
+            }
+            CameraInterpolation::Hold => "Hold   ·   Jump to each new position at its key".into(),
+        };
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
@@ -176,6 +182,31 @@ impl Transport {
         }
         let move_to = f.cursor != selected.t && f.free(f.cursor, true);
         let can_shift = |right| enabled && c.shifted(right).is_some_and(|t| f.free(t, true));
+        let mut modes = row().child("Position");
+        for (slot, label, mode) in [
+            (28, "Auto", CameraInterpolation::Auto),
+            (29, "Linear", CameraInterpolation::Linear),
+            (30, "Hold", CameraInterpolation::Hold),
+        ] {
+            let selected = f.interpolation == mode;
+            modes = modes.child(
+                control(
+                    slot,
+                    label.into(),
+                    if selected { ACCENT } else { MUTED },
+                    Act::Key(Action::Interpolation(mode)),
+                    enabled,
+                )
+                .when(selected, |b| {
+                    b.bg(rgb(0x254775))
+                        .text_color(rgb(0xe0edff))
+                        .cursor_default()
+                }),
+            );
+        }
+        modes = modes
+            .child(div().flex_1())
+            .child(format!("{} clip keys   ·   30 fps ruler", effective.len()));
         let editing = row()
             .child(control(
                 9,
@@ -287,6 +318,7 @@ impl Transport {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .child(modes)
                 .child(editing)
                 .child(navigation)
                 .child(offsets)
@@ -353,10 +385,7 @@ impl Transport {
                         .child(axis_labels)
                         .child(c.plot(f, enabled, cx)),
                 )
-                .child(format!(
-                    "Linear guide   ·   {} clip keys   ·   {interpolation}   ·   30 fps ruler",
-                    effective.len()
-                ))
+                .child(curve_hint)
                 .child(controls),
         )
     }
@@ -431,8 +460,13 @@ impl Session {
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
                             let mut path = PathBuilder::stroke(px(1.5));
                             path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
+                            let mut previous = frame.keys[0].offset[axis];
                             for k in &frame.keys {
-                                path.line_to(at(x(k.t), y(k.offset[axis])));
+                                if frame.interpolation == CameraInterpolation::Hold {
+                                    path.line_to(at(x(k.t), y(previous)));
+                                }
+                                previous = k.offset[axis];
+                                path.line_to(at(x(k.t), y(previous)));
                             }
                             path.line_to(at(
                                 x(duration),

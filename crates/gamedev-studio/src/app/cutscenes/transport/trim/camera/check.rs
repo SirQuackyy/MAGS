@@ -58,6 +58,9 @@ pub(in crate::app::cutscenes::transport::trim) fn observe(
             "custom":c.map(|c|c.frame.custom), "selected":c.map(|c|c.frame.selected),
             "cursor":c.map(|c|c.frame.cursor), "duration":c.map(|c|c.duration),
             "keys":c.map(|c|&c.frame.keys), "undo":c.map(|c|c.undo.len()), "redo":c.map(|c|c.redo.len()),
+            "curve":c.map(|c|c.frame.interpolation.name()),
+            "planCurve":plan.shots[0].camera_interpolation.name(),
+            "sample":c.map(|c|c.frame.sample(0.5*c.frame.keys.last().unwrap().t)),
             "notice":t.notice, "palette":app.palette_open, "planKeys":plan.shots[0].camera.keys
         })
     );

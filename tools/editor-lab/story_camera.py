@@ -64,15 +64,35 @@ def check_keys(keys, middle, where, *, planned=False):
              f"Key {i} offset in {where}")
 
 
-def verify(trace):
-    need(len(trace) == len(EXPECTED), "Incomplete or repeated camera input")
-    for row, (step, selected, cursor, undo, redo, dirty, custom, middle) in zip(trace, EXPECTED):
+def verify(trace, curves=False):
+    expected = EXPECTED.copy()
+    if curves:
+        expected[13:15] = [
+            (step, 1, R, undo, redo, True, True, MOVED)
+            for step, undo, redo in [
+                ("linear", 5, 1), ("linear-preview", 6, 0), ("hold", 6, 0),
+                ("hold-preview", 7, 0), ("again", 7, 0), ("undo-mode", 7, 0),
+                ("redo-mode", 6, 1), ("preview", 7, 0), ("save", 7, 0),
+            ]
+        ]
+    need(len(trace) == len(expected), "Incomplete or repeated camera input")
+    for row, (step, selected, cursor, undo, redo, dirty, custom, middle) in zip(trace, expected):
         need(row["before"] == step, f"Expected input {step}")
         active = selected is not None
         for name, value in (("scene", True), ("busy", False), ("palette", False), ("active", active),
                             ("dirty", dirty), ("custom", custom), ("stale", False if active else None),
                             ("selected", selected), ("undo", undo), ("redo", redo)):
             need(type(row[name]) is type(value) and row[name] == value, f"{name} before {step}")
+        if curves:
+            mode = "auto"
+            if step in ("linear-preview", "hold", "redo-mode"):
+                mode = "linear"
+            if step in ("hold-preview", "again", "undo-mode", "preview", "save", "reopen", "reset", "finish"):
+                mode = "hold"
+            need(row["curve"] == (mode if active else None) and row["planCurve"] == mode, f"Curve before {step}")
+            if active and mode != "auto":
+                sample = BASE if mode == "hold" else [a+(b-a)*1.2/R for a,b in zip(BASE, MOVED[1])]
+                need(len(row["sample"]) == 3 and all(map(near, row["sample"], sample)), f"Curve guide before {step}")
         if active:
             need(near(row["cursor"], cursor) and near(row["duration"], 2.4), f"Ruler before {step}")
             check_keys(row["keys"], middle, f"draft before {step}")
@@ -86,7 +106,12 @@ def verify(trace):
             need(row["notice"] is None, f"Unexpected notice before {step}")
 
 
-def verify_saved(original, saved):
+def verify_saved(original, saved, curves=False):
+    if curves:
+        field = b'camera_interpolation = "hold"\n'
+        need(saved.count(field) == 1 and tomllib.loads(saved.decode())["shot"][0].get("camera_interpolation") == "hold",
+             "Hold interpolation must be saved once on the approach shot")
+        saved = saved.replace(field, b"")
     before, after = (tomllib.loads(data.decode()) for data in (original, saved))
     need(before["shot"][0]["id"] == "approach", "Unexpected fixture shot")
     old, new = (data.splitlines(keepends=True) for data in (original, saved))
@@ -109,7 +134,8 @@ def revision(path):
 
 class SaveCheck:
     """Watch for early writes, including rewrites with identical bytes, and writes after Save."""
-    def __init__(self, original):
+    def __init__(self, original, curves=False):
+        self.curves = curves
         self.original = original
         self.saw_preview = False
         self.saved = None
@@ -124,7 +150,7 @@ class SaveCheck:
         elif current != self.original:
             need(step == "save", "Missed the save window before reopening the draft")
             need(self.saw_preview, "No unchanged draft observed during preview")
-            verify_saved(self.original[1], current[1])
+            verify_saved(self.original[1], current[1], self.curves)
             self.saved = current
         else:
             need(step == "save", "No saved script at reopen")
@@ -148,8 +174,14 @@ def run(args, observe=None):
     for marker in (".mags-trim-test", ".mags-camera-test"):
         (root / marker).touch(exist_ok=False)
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1")
+    curves = getattr(args, "curves", False)
+    env.pop("MAGS_CAMERA_EXACT", None)
+    env.pop("MAGS_CAMERA_CURVES", None)
+    if curves:
+        env["MAGS_CAMERA_CURVES"] = "1"
+        (root / ".mags-camera-curves").touch(exist_ok=False)
     before = snapshot(root)
-    writes = SaveCheck(revision(script))
+    writes = SaveCheck(revision(script), curves)
     log = out / "input.log"
     with log.open("x") as stream:
         app = subprocess.Popen([binary], env=env, cwd=out, stdout=stream, stderr=subprocess.STDOUT)
@@ -170,7 +202,7 @@ def run(args, observe=None):
                 app.terminate()
                 app.wait(timeout=10)
     trace = rows(log, final=True)
-    verify(trace)
+    verify(trace, curves)
     writes.observe("finish", revision(script))
     before[script.relative_to(root)] = hashlib.sha256(writes.saved[1]).hexdigest()
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before,
@@ -180,12 +212,13 @@ def run(args, observe=None):
                   savedShot="approach", sourcesUnchanged=True, scriptSha256=before[script.relative_to(root)])
     with (out / "result.json").open("x") as result:
         print(json.dumps(report, indent=2), file=result)
-    print("Passed 19 GPUI camera observations, one observed script save and reset discard")
+    print(f"Passed {len(trace)} GPUI camera observations, one observed script save and reset discard")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("approach", "beacon", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--curves", action="store_true", help="Check Auto, Linear and Hold, then save Hold")
     parser.add_argument("--binary", type=Path, required=True)
     run(parser.parse_args())
