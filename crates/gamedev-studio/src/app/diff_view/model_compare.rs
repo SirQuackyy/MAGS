@@ -23,12 +23,11 @@ pub(super) fn record_pixels(
     old: &[Option<image::RgbaImage>; YAW.len()],
     new: &[Option<image::RgbaImage>; YAW.len()],
 ) {
-    use sha2::{Digest, Sha256};
     let proof = |frames: &[Option<image::RgbaImage>; YAW.len()]| {
         frames.each_ref().map(|entry| {
             entry.as_ref().map(|frame| {
                 let first = frame.get_pixel(0, 0);
-                serde_json::json!({"hash":format!("{:x}",Sha256::digest(frame.as_raw())),
+                serde_json::json!({"hash":studio_core::golden::sha256_hex(frame.as_raw()),
                 "size":frame.dimensions(),"different":frame.pixels().filter(|p|*p!=first).count()})
             })
         })
