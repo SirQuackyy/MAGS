@@ -160,3 +160,23 @@ fn confirmation_checks_all_member_results_and_dirty_revision() {
     e.state["selectionGroup"]["members"][0]["lightKey"] = json!("B");
     assert!(!confirmed(&args, &e.state));
 }
+
+#[test]
+fn lab_refusals_classify_only_known_reasons_and_never_echo_logs_or_paths() {
+    assert_eq!(
+        refusal("unity bridge error: Unity has not refreshed the Light review. Review again after the Inspector updates.\nlogs:\nprivate detail"),
+        "refresh-pending"
+    );
+    assert_eq!(
+        refusal("Window focus changed. Review the Lights again."),
+        "window-focus"
+    );
+    assert_eq!(
+        refusal("unity bridge error: The Light selection changed. Review the Lights again."),
+        "selection-event"
+    );
+    assert_eq!(
+        refusal("unrecognized /path/to/project?token=private"),
+        "unclassified"
+    );
+}

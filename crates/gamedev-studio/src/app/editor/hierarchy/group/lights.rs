@@ -105,7 +105,62 @@ impl Review {
     }
 }
 
+// Never emit a raw Unity exception, log line, path, request or review token.
+// This trace is consumed by the marker-gated, disposable GPUI replay only.
+#[cfg(any(test, debug_assertions))]
+fn refusal(error: &str) -> &'static str {
+    let line = error.lines().next().unwrap_or_default();
+    match line.strip_prefix("unity bridge error: ").unwrap_or(line) {
+        "Window focus changed. Review the Lights again." => "window-focus",
+        "Editor changed or busy" => "editor-busy",
+        "Stale revision. Refresh selection." => "editor-revision",
+        "An edit is in progress" => "pending-gesture",
+        "The reviewed lights changed or expired. Refresh the selection before editing." => {
+            "stale-review"
+        }
+        "The Light selection changed. Review the Lights again." => "selection-event",
+        "The hierarchy changed. Review the Lights again." => "hierarchy-event",
+        "Undo or Redo changed the scene. Review the Lights again." => "undo-event",
+        "This Light review expired. Review the Lights again." => "expired",
+        "This Light review is no longer active." => "inactive",
+        "The Light review token changed. Review the Lights again." => "ticket",
+        "Unity has not refreshed the Light review. Review again after the Inspector updates." => {
+            "refresh-pending"
+        }
+        "The Light selection or scene revision changed. Review the Lights again." => {
+            "scene-revision"
+        }
+        "The reviewed Light components changed. Review the Lights again." => "component-identity",
+        "The reviewed Light properties changed. Review the Lights again." => "signature",
+        "Open this Light in Unity." => "field-access",
+        "Unity rejected this Light change." => "write-rejected",
+        "Unity did not confirm the selected Light states." => "readback",
+        other if other.starts_with("Unity opened another Undo group.") => "foreign-undo",
+        other if other.contains("timed out") => "timeout",
+        _ => "unclassified",
+    }
+}
+
 impl Editor {
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn report_group_failure(args: &Value, result: &Result<Value>) {
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("hierarchy-selection") {
+            return;
+        }
+        let Err(error) = result else { return };
+        let stage = match (args["action"].as_str(), args["stage"].as_str()) {
+            (Some("selectGroup"), _) => "select",
+            (Some(OP), Some("review")) => "review",
+            (Some(OP), Some("cancel")) => "cancel",
+            (Some(OP), Some("apply")) => "apply",
+            _ => return,
+        };
+        println!(
+            "MAGS_GROUP_REFUSED stage={stage} cause={}",
+            refusal(&error.to_string())
+        );
+    }
+
     pub(in crate::app::editor) fn group_light_receipt(&mut self, args: &Value) {
         self.tree.light_review = None;
         let reply = &self.state["groupLightResult"];
