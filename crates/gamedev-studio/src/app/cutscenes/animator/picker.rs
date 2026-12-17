@@ -208,7 +208,7 @@ impl Draft {
         )
     }
 
-    fn composing(&self, cx: &App) -> bool {
+    pub(super) fn composing(&self, cx: &App) -> bool {
         self.fields
             .iter()
             .chain([&self.source.field])
@@ -361,7 +361,7 @@ impl Draft {
 }
 
 impl StudioApp {
-    fn animator_window(&self, w: &Window) -> bool {
+    pub(super) fn animator_window(&self, w: &Window) -> bool {
         self.editor_visible()
             && w.is_window_active()
             && !self.keyboard_open()

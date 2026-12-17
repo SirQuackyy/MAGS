@@ -3,6 +3,7 @@
 #[cfg(debug_assertions)]
 pub(super) mod check;
 mod picker;
+mod timing;
 use super::*;
 use crate::widgets::InputEvent;
 use anyhow::{ensure, Context as _, Result};
@@ -196,6 +197,7 @@ pub(super) struct Draft {
     edit: Edit,
     fields: [Entity<TextInput>; 3],
     picker: picker::Picker,
+    timing: Option<timing::Guide>,
     review: Option<Review>,
     error: Option<String>,
 }
@@ -329,6 +331,7 @@ impl StudioApp {
             index,
             edit,
             picker: picker::Picker::new(&fields, &src.field, w, cx),
+            timing: None,
             fields,
             review: None,
             error: None,
@@ -529,6 +532,12 @@ impl Draft {
                 actions = actions.child(self.control(Step::Review, cx));
             }
             actions = actions.child(self.check_controller_button(cx));
+            if !self.picker.running() {
+                actions = actions.child(self.timing_toggle(cx));
+                if let Some(guide) = &self.timing {
+                    body = body.child(self.timing_panel(guide, cx));
+                }
+            }
         }
         body.when_some(self.error.as_ref(), |d, e| d.child(note(e.clone(), ERR)))
             .child(actions.child(self.control(Step::Cancel, cx)))

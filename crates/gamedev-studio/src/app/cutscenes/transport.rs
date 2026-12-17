@@ -15,7 +15,7 @@ use std::{cell::Cell, rc::Rc};
 use studio_core::cutscene::CutscenePlan;
 use tracks::Tracks;
 
-const RATE: f64 = 30.0;
+pub(super) const RATE: f64 = 30.0;
 const TRIGGER_JUMP: usize = 31;
 
 #[derive(Default)]
