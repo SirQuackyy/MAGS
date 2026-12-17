@@ -469,3 +469,48 @@ done
 Music uses two local clips with different lengths and original file hashes. Both the Inspector and the cue action should open Detail.wav in Review, show the three-second waveform without autoplay and return to the selected melody layer. The Scene is a saved capture. F5 uses a disposable Studio, a real SQLite build record and an empty macOS app directory. The launch observer stops before the OS receives any request. No player or WebGL server runs.
 
 The dialog fixtures use a simulated Unity peer. Check command identity, receipt count, readiness and heartbeat timestamps in the observations. The camera case also verifies a partially delivered frame on a local binary stream. For Timeline, add `--focus-cycle` to the existing `story_mix.py` replay to require pause on blur and explicit resume. A silent sink measures the decoder and transport only. Keep foreground tests separate from concurrent app launches and preserve the first failing receipt.
+
+### Sustained Scene flight with a real Editor
+
+Use a closed, disposable, already generated North Pier lab. Create an independent, cacheless project named Lab with the current bridge, saved scene and metadata, the empty disposable marker, Assets, Packages and ProjectSettings. Do not copy an open Editor, its Library or any real project. Choose the local 6000.5.10f1 arm64 binary, a GPUI build with debug assertions enabled and a fresh output folder outside the lab. This is a foreground test. Keep the Unity window open alongside MAGS.
+
+1. Run the following commands from the repository root. The observer reads the exact pose retained for each camera render request. It refuses to open a different scene over dirty work.
+
+~~~sh
+fly=tools/editor-lab/fly
+ticket=$(python3 -B "$fly/check.py" prepare "$lab" --history) || exit 1
+"$unity" -projectPath "$lab" -logFile "$out/editor.log" \
+  -executeMethod MagsFlyHistory.Observe -magsFlyTicket "$ticket" &
+pid=$!
+~~~
+
+2. Wait for MAGS_FLY_HISTORY_READY, a fresh AgentBridge heartbeat and a clean North Pier scene. Check the attached PID. Exercise each layout once. Use an isolated HOME, disable global Git configuration, keep streaming enabled and leave the test window in the foreground. The native test selects a slower speed with a scroll event to cover the same small pier over 36 seconds. Omit MAGS_FLIGHT_DURATION for a nine-second diagnostic at the default speed.
+
+~~~sh
+python3 -B "$fly/check.py" ready "$lab" --pid "$pid" || exit 1
+for mode in home lighting; do
+  dir="$out/$mode"
+  mkdir -p "$dir/home"
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 \
+    HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/preferences" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null MAGS_EDITOR=1 \
+    MAGS_EDITOR_LAB="$lab" MAGS_EDITOR_START="$mode" MAGS_TRACE_STREAM=1 \
+    MAGS_CHECK_INPUT=flight MAGS_FLIGHT_DURATION=4 \
+    "$binary" > "$dir/input.log" 2>&1 || exit 1
+  grep -q '^MAGS_FLIGHT_DONE$' "$dir/input.log" || exit 1
+done
+~~~
+
+3. Seal the observation before reporting results. The stop command ends the diagnostic only. Check the Editor state, project file hashes and Console again before closing the disposable Editor. A failed or partial run must remain separate from a fresh run.
+
+~~~sh
+python3 -B "$fly/check.py" stop "$lab" --pid "$pid" || exit 1
+for mode in home lighting; do
+  dir="$out/$mode"
+  python3 -B "$fly/flight.py" "$lab" --pid "$pid" --log "$dir/input.log" > "$dir/verified.json" || exit 1
+  python3 -B "$fly/paints.py" "$dir/input.log" > "$dir/paints.json" || exit 1
+done
+python3 -B -m unittest discover -s "$fly" -p 'test_*.py'
+~~~
+
+The pose check matches Unity sequence, capture time and camera acknowledgement to GPUI observations. The paint check counts only distinct byte-changing frames, with one rolling window per millisecond. Keep the first and last gaps, age, input acknowledgement latency, dropped sequence numbers and peak process memory alongside the minimum frame rate. A changed GPUI paint is a software measurement. Physical input-to-display latency and uniform refresh timing require separate evidence.

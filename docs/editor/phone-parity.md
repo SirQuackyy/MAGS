@@ -1,6 +1,12 @@
 # Companion and desktop parity
 
-**16 December 2026 · engine-redesign · Companion 0.4.0 build 62**
+**16 December 2026 · engine-redesign · Companion 0.4.0 build 63**
+
+Local integration `340b239d44616862a27bd951dd9f98ad0a12c22d` includes the upstream application through `dd8498097ffe78178e9c48e986548a95801af18d` and local mobile work through `d4a04b0b0c7638c9c28251365801814d1425e0fe`. The combined transport retains explicit stale-decision handling as well as quota and retry limits. The restored contracts cover failure to acknowledge a decision, a stale task surviving restart, isolation from unrelated receipts and file recovery. On this Mac the Swift scripts produced 44 PASS lines and the agent request checks passed. Node passed six checks. An unsigned arm64 iOS Simulator build succeeded and included the desktop tool map. Local evidence is under `pass97/swift63.log` and `pass97/simulator63/`.
+
+Physical-device pairing, background behavior, signed install, live service decisions and independent offline desktop jobs still need separate verification. No service request or signing operation was part of this run.
+
+## Previous build 62 coverage
 
 Local integration `0446d8f1f31c225bf9e8308a3b084a3592acad08` incorporates the mobile workflow branch through `a7de837365d8ed80b93bc98136037638bbf4af31`. The iOS sources matched that commit. The local run covered 42 Swift groups and six JavaScript tests, followed by an unsigned arm64 simulator build and a byte comparison of the desktop and app tool maps. See `combined64/swift62.log` and `combined64/phone62/verified.exit`.
 

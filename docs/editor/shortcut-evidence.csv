@@ -35,8 +35,8 @@ K33,Scene,Pan alternate,Alt+Ctrl+LMB drag,Option+Cmd+LMB drag,partial,"scene30/f
 K34,Scene,Orbit,Alt+LMB drag,Option+LMB drag,partial,scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets
 K35,Scene,Zoom / dolly,Wheel,Wheel,partial,scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets
 K36,Scene,Dolly alternate,Alt+RMB drag,Option+RMB drag,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks"
-K37,Scene,Look / fly,RMB drag,RMB drag,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks"
-K38,Scene fly,Move forward / left / back / right,RMB+W/A/S/D,RMB+W/A/S/D,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks"
+K37,Scene,Look / fly,RMB drag,RMB drag,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks · pass97/flight99/{home,lighting}/verified.json · 36 s simultaneous turn and movement in both layouts with release checks"
+K38,Scene fly,Move forward / left / back / right,RMB+W/A/S/D,RMB+W/A/S/D,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks · pass97/flight99/{home,lighting}/verified.json · 36 s simultaneous turn and movement in both layouts with release checks"
 K39,Scene fly,Descend / ascend,RMB+Q/E,RMB+Q/E,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks"
 K40,Scene fly,Boost movement,RMB+Shift,RMB+Shift,partial,"scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks"
 K41,Scene drag,Increment snap,Hold Ctrl,Hold Cmd,partial,panels-final.log · Ctrl 15 degree increments on Inspector · combined64/studio67/keyboard_guards/input.log · Positive increment snap control with a simulated grip.
