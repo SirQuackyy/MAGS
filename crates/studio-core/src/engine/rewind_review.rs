@@ -179,3 +179,6 @@ impl Studio {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
