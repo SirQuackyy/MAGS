@@ -1,0 +1,466 @@
+//! Window-scoped navigation inside Manage layouts. Each entry describes its
+//! destination, so a stale event can never toggle a panel a second time.
+use super::*;
+use gpui::FocusHandle;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Move {
+    Window(Group, bool),
+    Rails(bool),
+    Tool(bool),
+    DockAll,
+    Undo,
+}
+impl Move {
+    fn choices(layouts: Layouts, tab: Tab, undo: bool) -> Vec<Self> {
+        let i = layouts.active as usize;
+        let panes = layouts.windows[i];
+        let mut moves: Vec<_> = [Group::Hierarchy, Group::Inspector, Group::Assets]
+            .into_iter()
+            .map(|g| Self::Window(g, panes[g as usize].is_none()))
+            .collect();
+        if tab == Tab::Home
+            && layouts.active != Mode::Playtest
+            && panes[0].is_none()
+            && panes[1].is_none()
+        {
+            moves.push(Self::Rails(!layouts.swapped[i]));
+        }
+        moves.push(Self::Tool(!layouts.tools[i].below));
+        if panes.iter().any(Option::is_some) {
+            moves.push(Self::DockAll);
+        }
+        if undo {
+            moves.push(Self::Undo);
+        }
+        moves
+    }
+    fn title(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Window(g, out) => (
+                match g {
+                    Group::Hierarchy => "Hierarchy",
+                    Group::Inspector => "Inspector",
+                    Group::Assets => "Project and Console",
+                },
+                if out {
+                    "Separate window"
+                } else {
+                    "Return to dock"
+                },
+            ),
+            Self::Rails(true) => ("Swap sides", "Inspector left · Hierarchy right"),
+            Self::Rails(false) => ("Swap sides", "Hierarchy left · Inspector right"),
+            Self::Tool(below) => (
+                "Tool panel",
+                if below { "Below Scene" } else { "Beside Scene" },
+            ),
+            Self::DockAll => ("Dock all windows", "Main window"),
+            Self::Undo => ("Undo layout change", "Previous arrangement"),
+        }
+    }
+    fn preview(self, prefs: Layouts, prior: Option<&Snapshot>) -> Layouts {
+        let mut next = prefs;
+        let i = next.active as usize;
+        match self {
+            Self::Window(g, on) => {
+                next.windows[i][g as usize] = on.then(floating::Placement::centered)
+            }
+            Self::Rails(swapped) => next.swapped[i] = swapped,
+            Self::Tool(below) => next.tools[i].below = below,
+            Self::DockAll => next.windows[i] = Default::default(),
+            Self::Undo => {
+                if let Some(previous) = prior {
+                    previous.apply(&mut next);
+                }
+            }
+        }
+        next
+    }
+}
+
+pub(super) struct Menu {
+    focus: FocusHandle,
+    token: Arc<()>,
+    origin: Snapshot,
+    prior: Option<Snapshot>,
+    tab: Tab,
+    scroll: gpui::ScrollHandle,
+    pub(super) entries: Vec<Move>,
+    pub(super) selected: usize,
+}
+
+impl Menu {
+    fn current(&self, e: &Editor, tab: Tab) -> bool {
+        self.tab == tab
+            && self.origin == Snapshot::new(String::new(), e.layouts)
+            && self.prior == e.library.previous
+            && self.origin.mode == e.mode
+    }
+    fn diagram(&self, prefs: Layouts) -> gpui::Div {
+        let target = self.entries[self.selected];
+        let after = target.preview(prefs, self.prior.as_ref());
+        let slot = after.active as usize;
+        let hidden = after.windows[slot];
+        let tile = |name: &'static str, accent: bool| {
+            div()
+                .min_w_0()
+                .flex_1()
+                .rounded_sm()
+                .bg(rgb(if accent { 0x28549b } else { 0x303b4d }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .child(name)
+        };
+        let mut diagram = shell::row()
+            .items_stretch()
+            .h(px(68.))
+            .flex_none()
+            .p_1()
+            .bg(rgb(0x151920))
+            .rounded_md();
+        if matches!(target, Move::Tool(_)) {
+            let mut group = div().flex().gap_1().flex_1();
+            if after.tools[slot].below {
+                group = group.flex_col();
+            }
+            return diagram.child(group.child(tile("Scene", false)).child(tile("Tool", true)));
+        }
+        if after.active == Mode::Playtest {
+            return diagram.child(tile("Playtest", false)).child(tile(
+                if hidden.iter().any(Option::is_some) {
+                    "Floating panels"
+                } else {
+                    "All docked"
+                },
+                true,
+            ));
+        }
+        let swapped = after.swapped[slot];
+        let mut panels = vec![];
+        let mut center = tile("Scene", false);
+        if hidden[Group::Assets as usize].is_none() {
+            center = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(center)
+                .child(tile(
+                    "Project",
+                    matches!(target, Move::Window(Group::Assets, false)),
+                ));
+        }
+        if hidden[0].is_none() {
+            panels.push(tile("Hierarchy", true));
+        }
+        panels.push(center);
+        if hidden[1].is_none() {
+            panels.push(tile("Inspector", true));
+        }
+        if swapped {
+            panels.reverse();
+        }
+        diagram = diagram.children(panels);
+        let floating = hidden.iter().flatten().count();
+        if floating > 0 {
+            diagram = diagram.child(
+                div()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(ACCENT))
+                    .text_xs()
+                    .child(format!("{floating} floating")),
+            );
+        }
+        diagram
+    }
+}
+
+impl StudioApp {
+    fn move_window(&self, w: &Window) -> bool {
+        let e = &self.editor;
+        self.editor_visible()
+            && e.windows.main == Some(w.window_handle())
+            && w.is_window_active()
+            && !e.capture
+            && e.drag.is_none()
+            && e.camera_drag.is_none()
+            && e.resizing.is_none()
+            && !self.palette_open
+            && !e.components.field_open()
+            && e.keyboard.is_none()
+            && e.rename.is_none()
+            && e.delete_review.is_none()
+    }
+
+    pub(super) fn layout_input_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(profile::resolve(&ev.keystroke), Some(Command::Traverse(_))) {
+            return;
+        }
+        let Some(f) = &self.editor.library.form else {
+            return;
+        };
+        if !f.input.read(cx).focus_handle().is_focused(w) || f.input.read(cx).composition_pending()
+        {
+            return;
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        if !ev.is_held && !ev.prefer_character_input {
+            self.open_panel_moves(w, cx);
+        }
+    }
+
+    pub(super) fn open_panel_moves(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.move_window(w) {
+            return;
+        }
+        let e = &mut self.editor;
+        let f = match &mut e.library.form {
+            Some(f) if f.rename.is_none() && f.remove.is_none() && f.moves.is_none() => f,
+            _ => return,
+        };
+        if f.input.read(cx).composition_pending() {
+            return;
+        }
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        f.moves = Some(Menu {
+            focus,
+            token: Arc::new(()),
+            origin: Snapshot::new(String::new(), e.layouts),
+            prior: e.library.previous.clone(),
+            tab: self.tab,
+            scroll: gpui::ScrollHandle::new(),
+            entries: Move::choices(e.layouts, self.tab, e.library.previous.is_some()),
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    fn move_choice(
+        &mut self,
+        token: &Arc<()>,
+        choice: Option<Move>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.move_window(w) {
+            return;
+        }
+        let e = &mut self.editor;
+        let Some(menu) = e
+            .library
+            .form
+            .as_ref()
+            .and_then(|f| f.moves.as_ref())
+            .filter(|m| Arc::ptr_eq(token, &m.token) && m.focus.is_focused(w))
+        else {
+            return;
+        };
+        let valid = menu.current(e, self.tab) && choice.is_none_or(|v| menu.entries.contains(&v));
+        let f = e.library.form.as_mut().unwrap();
+        f.moves = None;
+        f.focus = true;
+        cx.notify();
+        if !valid {
+            f.error = Some("The layout changed. Reopen Move panel to review it.".into());
+            return;
+        }
+        let Some(choice) = choice else { return };
+        if choice == Move::Undo {
+            self.layout_action(Action::Revert, cx);
+            return;
+        }
+        let keep_name = !f.input.read(cx).text.trim().is_empty();
+        let old = e.layouts;
+        e.layouts = choice.preview(old, None);
+        e.maximized = false;
+        if matches!(choice, Move::Tool(_)) {
+            e.dock.expanded = false;
+        }
+        e.windows.retire_pending_bounds();
+        e.save_layout();
+        e.library.remember(old, e.layouts);
+        if !keep_name {
+            self.layout_action(Action::Cancel, cx);
+        }
+    }
+
+    pub(super) fn move_panel_overlay(
+        &self,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let menu = self.editor.library.form.as_ref()?.moves.as_ref()?;
+        let mut list = div()
+            .id("move-panel-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll);
+        for (i, &entry) in menu.entries.iter().enumerate() {
+            let (title, destination) = entry.title();
+            let token = menu.token.clone();
+            list = list.child(
+                shell::row()
+                    .id(("move-panel-target", i))
+                    .px_2()
+                    .py_2()
+                    .flex_none()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(i == menu.selected, |d| d.bg(rgb(0x244778)))
+                    .hover(|d| d.bg(rgb(0x354868)))
+                    .child(div().min_w_0().flex_1().child(title))
+                    .child(div().text_xs().text_color(rgb(0xbed4f7)).child(destination))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.move_choice(&token, Some(entry), w, cx)),
+                    ),
+            );
+        }
+        let token = menu.token.clone();
+        let cancel = token.clone();
+        let header = shell::row()
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Move panel"),
+            )
+            .child(
+                button("back-to-layouts", "Back to layouts", MUTED)
+                    .on_click(cx.listener(move |s, _, w, cx| s.move_choice(&cancel, None, w, cx))),
+            );
+        let body = div()
+            .id("move-panel-menu")
+            .track_focus(&menu.focus)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w(px(466.))
+            .max_w_full()
+            .max_h(px((f32::from(w.viewport_size().height) - 58.).max(130.)))
+            .bg(rgb(0x20242c))
+            .border_1()
+            .border_color(rgb(0x465269))
+            .rounded_lg()
+            .shadow_lg()
+            .text_sm()
+            .child(header)
+            .child(menu.diagram(self.editor.layouts))
+            .child(list)
+            .child(shell::label("↑ ↓ choose · Enter moves · Esc returns to layouts").text_xs())
+            .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
+                if !s.move_window(w) || ev.prefer_character_input {
+                    return;
+                }
+                let Some(menu) = s
+                    .editor
+                    .library
+                    .form
+                    .as_mut()
+                    .and_then(|f| f.moves.as_mut())
+                    .filter(|m| Arc::ptr_eq(&token, &m.token) && m.focus.is_focused(w))
+                else {
+                    return;
+                };
+                let n = menu.entries.len();
+                let key = &ev.keystroke;
+                let back = matches!(profile::resolve(key), Some(Command::Traverse(_)));
+                if !back && key.modifiers != Default::default() {
+                    return;
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                if ev.is_held {
+                    return;
+                }
+                let choice = match key.key.as_str() {
+                    _ if back => None,
+                    "escape" => None,
+                    "enter" | "space" => Some(menu.entries[menu.selected]),
+                    "up" | "down" | "home" | "end" => {
+                        menu.selected = match key.key.as_str() {
+                            "up" => (menu.selected + n - 1) % n,
+                            "down" => (menu.selected + 1) % n,
+                            "home" => 0,
+                            _ => n - 1,
+                        };
+                        menu.scroll.scroll_to_item(menu.selected);
+                        cx.notify();
+                        return;
+                    }
+                    _ => return,
+                };
+                s.move_choice(&token, choice, w, cx);
+            }));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .pt(px(40.))
+                .pr_2()
+                .flex()
+                .justify_end()
+                .items_start()
+                .child(body),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn swap_keeps_each_width_and_mirrors_only_the_home_splitters() {
+        let initial = Layouts::default();
+        let moved = Move::Rails(true).preview(initial, None);
+        assert_eq!(initial.current(), moved.current());
+        assert!(moved.reversed(Tab::Home));
+        assert!(!moved.reversed(Tab::Tools));
+        assert_eq!(moved.rail_x(Tab::Home, 750., 1000.), 250.);
+        assert_eq!(moved.rail_x(Tab::Tools, 750., 1000.), 750.);
+        let saved = Snapshot::new("Modeling".into(), moved);
+        let mut reloaded = Layouts::default();
+        saved.apply(&mut reloaded);
+        assert_eq!(moved, reloaded);
+        reloaded.active = Mode::Playtest;
+        assert!(!reloaded.reversed(Tab::Home));
+        assert!(!Move::choices(reloaded, Tab::Home, false).contains(&Move::Rails(true)));
+        assert_eq!(Move::Rails(false).preview(moved, None), initial);
+    }
+    #[test]
+    fn choose_destinations_without_inverting_already_moved_panels() {
+        let initial = Layouts::default();
+        let mut next = initial;
+        for group in [Group::Hierarchy, Group::Inspector, Group::Assets] {
+            let to_window = Move::Window(group, true);
+            assert!(Move::choices(next, Tab::Home, false).contains(&to_window));
+            next = to_window.preview(next, None);
+            assert_eq!(to_window.preview(next, None), next);
+            assert!(Move::choices(next, Tab::Home, false).contains(&Move::Window(group, false)));
+            assert!(Move::choices(next, Tab::Home, false).contains(&Move::DockAll));
+        }
+        assert_eq!(Move::DockAll.preview(next, None), initial);
+        let saved = Snapshot::new(String::new(), next);
+        let below = Move::Tool(true).preview(next, None);
+        assert!(below.tools[0].below);
+        assert_eq!(Move::Undo.preview(below, Some(&saved)), next);
+    }
+}

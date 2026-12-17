@@ -38,6 +38,10 @@ def run(args):
             raise ValueError("Layout schema or project isolation failed")
         return rows, [(r["name"], r["mode"]) for r in data["rows"]]
 
+    if args.recovery:
+        from layout_recovery import verify
+        verify(replay, lab, local, args.floating)
+        return
     save, names = replay("save")
     if (len(save) != 22 or not save[4]["panel"] or save[4]["palette"]
             or "already exists" not in (save[11]["error"] or "")
@@ -65,4 +69,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
-    run(parser.parse_args())
+    parser.add_argument("--recovery", action="store_true", help="Test keyboard docking, resizing, backup repair and restart")
+    parser.add_argument("--floating", action="store_true", help="Also open and redock a real Hierarchy window")
+    args = parser.parse_args()
+    if args.floating and not args.recovery:
+        parser.error("--floating requires --recovery")
+    run(args)

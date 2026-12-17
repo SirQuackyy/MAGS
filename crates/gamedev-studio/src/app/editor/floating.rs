@@ -42,6 +42,9 @@ impl Group {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Placement([f32; 4]);
 impl Placement {
+    pub(super) fn centered() -> Self {
+        Self([0.; 4])
+    }
     fn from_bounds(b: Bounds<Pixels>) -> Self {
         Self([
             b.origin.x.into(),
@@ -141,7 +144,7 @@ impl Editor {
     }
     pub(super) fn toggle_window(&mut self, g: Group) {
         let slot = &mut self.layouts.windows[self.mode as usize][g as usize];
-        *slot = slot.is_none().then_some(Placement([0.; 4]));
+        *slot = slot.is_none().then(Placement::centered);
         self.maximized = false;
         self.save_layout();
     }

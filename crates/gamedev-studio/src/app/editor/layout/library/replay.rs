@@ -5,6 +5,38 @@ use gpui::{
     PlatformInput,
 };
 
+impl Editor {
+    pub(in crate::app::editor) fn measure_layout_rails(
+        &self,
+        left: gpui::Div,
+        right: gpui::Div,
+    ) -> (gpui::Div, gpui::Div) {
+        if self.lab.is_none()
+            || std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("layout-library")
+        {
+            return (left, right);
+        }
+        let measure = |panel: gpui::Div, name: &'static str| {
+            let hit = self.lab_targets.clone();
+            panel.relative().child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        hit.borrow_mut().insert(name, bounds);
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+        };
+        (
+            measure(left, "layout-tree"),
+            measure(right, "layout-details"),
+        )
+    }
+}
+
 impl StudioApp {
     pub(in crate::app::editor) fn check_layout_library(&mut self, cx: &mut Context<Self>) {
         let Some(lab) = self.editor.lab.as_ref() else {
@@ -25,6 +57,67 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let steps: &[&str] = match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+        Ok("move") => &[
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "draft",
+            "tab",
+            "down",
+            "down",
+            "down",
+            "escape",
+            "tab",
+            "down",
+            "down",
+            "down",
+            "enter",
+            "enter",
+            "resize-rail",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "tab",
+            "up",
+            "enter",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "move-panel",
+            "down",
+            "down",
+            "down",
+            "down",
+            "enter",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "second",
+            "enter",
+            "finish",
+        ],
+        Ok("repair") => &[
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "repair-presets",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "repair-shelf",
+            "finish",
+        ],
+        Ok("check") => &["ctrl-k", "layouts", "enter", "escape", "finish"],
+        Ok("float") => &["ctrl-k", "layouts", "enter", "tab", "enter", "finish"],
+        Ok("dock") => &[
+            "focus-main",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "tab",
+            "enter",
+            "finish",
+        ],
         Ok("save") => &[
             "ctrl-1",
             "ctrl-k",
@@ -107,14 +200,24 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let input = form
                 .map(|f| f.input.clone())
                 .unwrap_or_else(|| app.palette_input.clone());
+            let menu=form.and_then(|f|f.moves.as_ref());
+            let tree=e.lab_targets.borrow().get("layout-tree").copied();
+            let details=e.lab_targets.borrow().get("layout-details").copied();
             let state = json!({"step":step,"panel":form.is_some(),"mode":format!("{:?}",e.mode),
+                "move":menu.map(|m|format!("{:?}",m.entries[m.selected])),
+                "swap":e.layouts.reversed(app.tab), "below":e.layouts.tools[e.mode as usize].below,
+                "split":e.split,"right":e.right,
+                "treeX":tree.map(|v|f32::from(v.origin.x)), "inspectorX":details.map(|v|f32::from(v.origin.x)),
+                "unsaved":e.library.unsaved, "floating":e.windows.panes.iter().flatten().count(),
+                "presetsRecovery":e.layouts.source.repairable(),
+                "namedRecovery":form.and_then(|f|f.shelf.as_ref()).is_some_and(|v|v.source.repairable()),
                 "error":form.and_then(|f|f.error.as_deref()),"palette":app.palette_open,
                 "selected":form.map(|f|f.selected),"renaming":form.and_then(|f|f.rename),
                 "name":input.read(cx).text, "previous":e.library.previous.is_some(),
                 "remove":form.and_then(|f|f.remove),
                 "n":form.and_then(|f|f.shelf.as_ref()).map(|s|s.rows.len())});
             println!("MAGS_LAYOUT {state}");
-            let hit = e.lab_targets.borrow_mut().remove(step);
+            let hit = if step=="resize-rail"{tree}else{e.lab_targets.borrow_mut().remove(step)};
             Some((e.windows.main?, hit, input))
         }) else {
             break;
@@ -124,7 +227,11 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
         if matches!(
             step,
-            "remove-layout"
+            "move-panel"
+                | "resize-rail"
+                | "repair-shelf"
+                | "repair-presets"
+                | "remove-layout"
                 | "cancel-removal"
                 | "confirm-removal"
                 | "layout-playtest"
@@ -138,6 +245,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
         let _ = cx.update_window(handle, |_, w, cx| {
             let text = match step {
+                "draft" => Some("Panorama"),
                 "layouts" => Some("Manage layouts"),
                 "new" => Some("Lighting"),
                 "duplicate" => Some("LIGHTING"),
@@ -145,12 +253,17 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "renamed" => Some("Daylight"),
                 _ => None,
             };
-            if let Some(s) = text {
+            if step == "focus-main" {
+                w.activate_window();
+            } else if let Some(s) = text {
                 if input.read(cx).focus_handle().is_focused(w) {
                     input.update(cx, |v, cx| v.replace_text_in_range(None, s, w, cx));
                 }
             } else if let Some(bounds) = hit {
-                let position = bounds.center();
+                let mut position = bounds.center();
+                if step == "resize-rail" {
+                    position.x = bounds.origin.x - px(2.5);
+                }
                 let button = MouseButton::Left;
                 w.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
@@ -170,6 +283,17 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     }),
                     cx,
                 );
+                if step == "resize-rail" {
+                    position.x -= px(29.);
+                    w.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(button),
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                }
                 w.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
                         position,

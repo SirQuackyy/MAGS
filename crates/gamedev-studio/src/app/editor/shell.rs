@@ -1834,26 +1834,20 @@ impl StudioApp {
                         )
                     })
                 });
-            row()
-                .flex_1()
-                .min_h_0()
-                .gap_0()
-                .items_stretch()
-                .when(
-                    (!e.maximized || solo_left) && !e.detached(Group::Hierarchy),
-                    |d| d.child(left),
-                )
-                .when(!e.maximized && !e.detached(Group::Hierarchy), |d| {
-                    d.child(divider(cx, 0))
-                })
-                .when(!solo_left && !solo_right, |d| d.child(center))
-                .when(!e.maximized && !e.detached(Group::Inspector), |d| {
-                    d.child(divider(cx, 2))
-                })
-                .when(
-                    (!e.maximized || solo_right) && !e.detached(Group::Inspector),
-                    |d| d.child(right),
-                )
+            #[cfg(debug_assertions)]
+            let (left, right) = e.measure_layout_rails(left, right);
+            let mut panes = Vec::with_capacity(5);
+            if (!e.maximized || solo_left) && !e.detached(Group::Hierarchy) {
+                panes.push(left.into_any_element());
+                if !e.maximized { panes.push(divider(cx, 0).into_any_element()); }
+            }
+            if !solo_left && !solo_right { panes.push(center.into_any_element()); }
+            if (!e.maximized || solo_right) && !e.detached(Group::Inspector) {
+                if !e.maximized { panes.push(divider(cx, 2).into_any_element()); }
+                panes.push(right.into_any_element());
+            }
+            if e.layouts.reversed(self.tab) { panes.reverse(); }
+            row().flex_1().min_h_0().gap_0().items_stretch().children(panes)
         };
         let status = row()
             .h(px(25.))
@@ -1903,11 +1897,12 @@ impl StudioApp {
                         ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.28, 0.68)
                 }
                 Some(0) => {
-                    e.split =
-                        (f32::from(ev.position.x) / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))
+                    let x = e.layouts.rail_x(s.tab, ev.position.x.into(), width);
+                    e.split = (x / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))
                 }
                 Some(2) => {
-                    e.right = (1. - f32::from(ev.position.x) / width)
+                    let x = e.layouts.rail_x(s.tab, ev.position.x.into(), width);
+                    e.right = (1. - x / width)
                         .clamp(0.17, 0.38_f32.min(0.68 - e.split))
                 }
                 Some(1) => {

@@ -1,6 +1,7 @@
 //! Named snapshots live beside the v1 presets. Older installations can still
 //! read the presets and cannot overwrite the user's named copies.
 use super::*;
+mod moves;
 #[cfg(debug_assertions)]
 mod replay;
 use super::storage::Source;
@@ -19,6 +20,8 @@ struct Snapshot {
     mode: Mode,
     ratios: Ratios,
     tool: tool_dock::Placement,
+    #[serde(default)]
+    swapped: bool,
     windows: [Option<floating::Placement>; 3],
 }
 impl Snapshot {
@@ -29,6 +32,7 @@ impl Snapshot {
             mode: prefs.active,
             ratios: prefs.current(),
             tool: prefs.tools[i],
+            swapped: prefs.swapped[i],
             windows: prefs.windows[i],
         }
     }
@@ -36,6 +40,7 @@ impl Snapshot {
         let i = self.mode as usize;
         prefs.ratios[i] = self.ratios;
         prefs.tools[i] = self.tool;
+        prefs.swapped[i] = self.swapped;
         prefs.windows[i] = self.windows;
         prefs.active = self.mode;
     }
@@ -117,6 +122,7 @@ pub(in crate::app::editor) struct Library {
 }
 struct Form {
     input: Entity<TextInput>,
+    moves: Option<moves::Menu>,
     shelf: Option<Shelf>,
     selected: usize,
     rename: Option<usize>,
@@ -174,7 +180,7 @@ impl StudioApp {
                 .library
                 .form
                 .as_mut()
-                .filter(|f| f.input == field)
+                .filter(|f| f.input == field && f.moves.is_none())
             else {
                 return;
             };
@@ -215,6 +221,7 @@ impl StudioApp {
             .then(|| "Cannot read saved layouts. Your file is untouched.".into());
         self.editor.library.form = Some(Form {
             input,
+            moves: None,
             shelf,
             selected: 0,
             rename: None,
@@ -439,6 +446,9 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         use shell::{label, row};
+        if self.editor.library.form.as_ref()?.moves.is_some() {
+            return self.move_panel_overlay(w, cx);
+        }
         let form = self.editor.library.form.as_mut()?;
         if std::mem::take(&mut form.focus) {
             w.focus(&form.input.read(cx).focus_handle(), cx);
@@ -573,7 +583,19 @@ impl StudioApp {
                             cx,
                         )),
                 )
-                .child(presets)
+                .child(presets.when(remove.is_none() && rename.is_none(), |d| {
+                    d.child(div().flex_1()).child(
+                        self.layout_target(
+                            "move-panel",
+                            button(
+                                "move-panel",
+                                format!("Move panel · {}", profile::current("tab")),
+                                ACCENT,
+                            ),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| s.open_panel_moves(w, cx))),
+                    )
+                }))
                 .when(remove.is_none() && rename.is_none(), |d| {
                     let source = self.editor.layouts.source;
                     let mut d = d;
@@ -732,6 +754,7 @@ impl StudioApp {
                 .flex()
                 .justify_end()
                 .items_start()
+                .on_key_down(cx.listener(Self::layout_input_key))
                 .child(panel),
         )
     }

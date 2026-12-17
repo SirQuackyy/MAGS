@@ -35,6 +35,8 @@ pub(super) struct Layouts {
     #[serde(default)]
     pub(super) tools: [tool_dock::Placement; 3],
     #[serde(default)]
+    swapped: [bool; 3],
+    #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
 }
 
@@ -46,6 +48,7 @@ impl Default for Layouts {
             source: storage::Source::New,
             windows: Default::default(),
             tools: Default::default(),
+            swapped: [false; 3],
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -89,6 +92,18 @@ impl Layouts {
         let (previous, source) = storage::commit(path, self.source, self, repair)?;
         self.source = source;
         Ok(previous)
+    }
+    // Widths belong to panels, not to screen edges. Tool and split Playtest
+    // views have separate rail arrangements and keep their original splitters.
+    pub(super) fn reversed(&self, tab: Tab) -> bool {
+        tab == Tab::Home && self.active != Mode::Playtest && self.swapped[self.active as usize]
+    }
+    pub(super) fn rail_x(&self, tab: Tab, x: f32, width: f32) -> f32 {
+        if self.reversed(tab) {
+            width - x
+        } else {
+            x
+        }
     }
     pub fn current(&self) -> Ratios {
         self.ratios[self.active as usize]
@@ -170,6 +185,7 @@ impl Editor {
         if reset {
             self.layouts.windows[mode as usize] = Default::default();
             self.layouts.tools[mode as usize] = Default::default();
+            self.layouts.swapped[mode as usize] = false;
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.install_layout(mode);
