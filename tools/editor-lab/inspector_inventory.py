@@ -2,8 +2,10 @@
 
     python3 -B tools/editor-lab/inspector_inventory.py /path/to/NEW_CLONE/Lab
 
-Requires the corresponding PreviewInspectorInventoryTests case in a fresh disposable
-Editor suite. Outcomes describe the empty-object picker, never component writes.
+For the separate census, copy inspector/PreviewInspectorInventoryTests.cs into
+Assets/Tests of a closed disposable North Pier clone prepared with the Inspector
+probe. Full suites without this opt-in should omit the file. Outcomes describe
+the empty-object picker, never component writes.
 """
 import argparse
 from collections import Counter
@@ -17,7 +19,7 @@ from review_inputs import need
 HERE = Path(__file__).resolve().parent
 TEST = "Assets/Tests/PreviewInspectorInventoryTests.cs"
 BRIDGE = "Packages/com.studio.agentbridge/Editor/Commands/"
-FILES = {"testSha256": (TEST, HERE / "Tests" / Path(TEST).name)}
+FILES = {"testSha256": (TEST, HERE / "inspector" / Path(TEST).name)}
 for key, name in (("catalogSha256", "InspectorCatalog.cs"), ("editSha256", "EditorInspectorEdit.cs")):
     FILES[key] = (BRIDGE + name, HERE.parents[1] / "crates/studio-templates/bundle" / BRIDGE / name)
 SCOPE = "loaded-public-components-empty-object"

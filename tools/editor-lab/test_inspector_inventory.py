@@ -26,6 +26,12 @@ def fixture():
 
 
 class InventoryTests(unittest.TestCase):
+    def test_full_suites_never_discover_the_optional_test_without_explicit_install(self):
+        relative, source = FILES["testSha256"]
+        self.assertEqual(relative, "Assets/Tests/PreviewInspectorInventoryTests.cs")
+        self.assertEqual(source.parent.name, "inspector")
+        self.assertFalse((source.parents[1] / "Tests" / source.name).exists())
+
     def test_unindexed_and_blocked_public_components_are_distinct_from_offers(self):
         result = verify(fixture())
         self.assertEqual(result["publicOutcomes"]["offered"], 7)
