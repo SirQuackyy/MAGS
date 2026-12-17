@@ -80,27 +80,38 @@ impl Studio {
             Some(&repo.find_commit(pin)?.tree()?),
             None,
         )?;
+        let reviews = self.db.review_items(None)?;
+        let mut accepted = HashSet::<String>::new();
         for delta in diff.deltas() {
             for file in [delta.old_file(), delta.new_file()] {
                 let path = file
                     .path()
                     .and_then(Path::to_str)
                     .context("invalid input path")?;
+                if !accepted.contains(path) {
+                    for r in reviews.iter().filter(|r| r.idea_id == idea
+                        && guards.iter().any(|g| g.role == r.role)) {
+                        if crate::engine::manifest::reviewed_input(&repo, pin, r, path)? {
+                            accepted.insert(path.to_owned());
+                            break;
+                        }
+                    }
+                }
                 ensure!(
                     matches!(
                         file.mode(),
                         git2::FileMode::Unreadable
                             | git2::FileMode::Blob
                             | git2::FileMode::BlobExecutable
-                    ) && guards
+                    ) && (accepted.contains(path) || guards
                         .iter()
-                        .any(|g| forge::gate_allows(g, idea, &[], path)),
-                    "protected input needs final merge"
+                        .any(|g| forge::gate_allows(g, idea, &[], path))),
+                    "protected input needs final merge: {path}"
                 );
             }
         }
         ensure!(
-            !self.db.review_items(None)?.iter().any(|r| r.idea_id == idea
+            !reviews.iter().any(|r| r.idea_id == idea
                 && matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)),
             "pending producer review"
         );

@@ -249,11 +249,30 @@ impl Studio {
                     journals.push((t.id.clone(),proof));
                     true
                 });
+                // Older deployments refused even explicitly accepted imports.
+                // Admit only a pre-turn handoff error after revalidating every
+                // committed predecessor. Fingerprint pins to prevent retry loops.
+                let repaired_input = policy.auto_resolve_conflicts
+                    && msg == "harness error: Legacy workflow requires a verified predecessor checkpoint: protected input needs final merge"
+                    && self.execution_plan(idea)?.is_none()
+                    && self.db.review_items(None)?.iter().any(|r| r.idea_id == idea
+                        && matches!(r.status, ReviewStatus::Accepted | ReviewStatus::Imported))
+                    && !t.deps.is_empty()
+                    && t.deps.iter().all(|dep| {
+                        let Some((n,_,_)) = tasks.iter().find(|(n,_,_)| &n.id == dep) else {return false};
+                        if n.status != TaskStatus::Done { return false; }
+                        if !n.role.needs_worktree() && !crate::coordination::admission::needs_doc_checkout(n) {
+                            return true;
+                        }
+                        let Ok(pin) = self.task_input(idea,dep) else { return false };
+                        journals.push((format!("{}:{dep}",t.id),pin));
+                        true
+                    });
                 let capacity =
                     msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
                 let metadata=policy.auto_resolve_conflicts && t.deps.iter().any(|d|msg.strip_prefix(&format!("harness error: merge conflict pulling {d} into {}: ",t.id))
                     .and_then(|v|v.strip_suffix(". Both branches preserved.")).is_some_and(|v|v.split(", ").all(|p|p.starts_with("Assets/")&&p.ends_with(".cs.meta"))));
-                if !(capacity || notes || metadata || (queue && crate::unity::batch_available()?)) {
+                if !(capacity || notes || metadata || repaired_input || (queue && crate::unity::batch_available()?)) {
                     safe = false;
                     break;
                 }
@@ -262,7 +281,7 @@ impl Studio {
                     t.id.clone(),
                     if capacity {
                         "capacity"
-                    } else if metadata { "script-import" } else if notes {
+                    } else if repaired_input { "reviewed-checkpoint" } else if metadata { "script-import" } else if notes {
                         "notes"
                     } else {
                         "unity"
