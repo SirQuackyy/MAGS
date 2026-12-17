@@ -480,7 +480,11 @@ fn late_origin_tree_replacement_or_local_risk_change_retires_the_whole_receipt()
         let tip = tree_object(id);
         let result = plan.read(&p.root, || match case {
             0 => {
-                fs::copy(tree_object(p.base), &tip).unwrap();
+                // Loose Git objects are read-only. Replace the directory entry
+                // without opening the old object for writing or chmodding it.
+                let replacement = p.path.join("replacement-tree");
+                fs::copy(tree_object(p.base), &replacement).unwrap();
+                fs::rename(replacement, &tip).unwrap();
             }
             1 => {
                 let linked = p.path.join("retained-tree");
