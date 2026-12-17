@@ -440,7 +440,7 @@ public class PreviewInspectorEditTests
         Assert.AreEqual(group,Undo.GetCurrentGroup());
     }
 
-    public class SelectorAttribute : PropertyAttribute
+    public class SelectorAttribute : UnityEngine.PropertyAttribute
     {
         public static int Created;
         public SelectorAttribute() { Created++; }
