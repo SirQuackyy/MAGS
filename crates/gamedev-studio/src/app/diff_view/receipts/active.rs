@@ -384,13 +384,34 @@ async fn replay(
             .timer(Duration::from_millis(130))
             .await;
     }
-    this.update(cx, |app, _| -> Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        let finished = this.update(cx, |app, _| -> Result<bool> {
+            ensure!(owned(app, active, window), ReplayStop("owner"));
+            let Some(r) = &app.diff_review else {
+                return Ok(true);
+            };
+            ensure!(
+                !active.discard
+                    && r.idea == *id
+                    && r.generation == generation
+                    && r.applying
+                    && r.busy,
+                ReplayStop("decision")
+            );
+            Ok(false)
+        })??;
+        if finished {
+            break;
+        }
         ensure!(
-            owned(app, active, window) && app.diff_review.is_none(),
+            started.elapsed() < Duration::from_secs(360),
             ReplayStop("decision")
         );
-        Ok(())
-    })??;
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+    }
     let merge = studio.main_merge_commit(id);
     let discarded = studio.db.meta_get(&format!("discarded:{id}"))?.is_some();
     ensure!(merge.is_some() != active.discard && discarded == active.discard);

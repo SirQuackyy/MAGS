@@ -83,6 +83,8 @@ pub struct ReviewUi {
     rotation: rotation_compare::View,
     confirm_revert: Option<String>,
     busy: bool,
+    applying: bool,
+    loading_stage: &'static str,
     rechecking: bool,
     retryable: bool,
     /// Files can be reverted until the feature is merged into your project.
@@ -176,6 +178,7 @@ impl AssetData {
 }
 
 mod snapshot;
+mod apply;
 mod blocker;
 mod receipts;
 #[cfg(debug_assertions)]
@@ -527,6 +530,8 @@ impl StudioApp {
             rotation: Default::default(),
             confirm_revert: None,
             busy: false,
+            applying: false,
+            loading_stage: "Comparing files and scene changes…",
             rechecking: false,
             retryable: false,
             can_revert,
@@ -578,6 +583,8 @@ impl StudioApp {
             rotation: Default::default(),
             confirm_revert: None,
             busy: false,
+            applying: false,
+            loading_stage: "Comparing files and scene changes…",
             rechecking: false,
             retryable: false,
             can_revert: false,
@@ -630,6 +637,20 @@ impl StudioApp {
         rv.expanded.clear();
         let idea = rv.idea.clone();
         let range = rv.range.clone();
+        let generation = rv.generation;
+        rv.loading_stage = if range.is_some() { "Comparing files and scene changes…" } else { "Checking the reviewed commit and verification records…" };
+        let (progress, mut changes) = tokio::sync::mpsc::channel::<&'static str>(2);
+        cx.spawn(async move |this, cx| {
+            while let Some(label) = changes.recv().await {
+                let active = this.update(cx, |app, cx| {
+                    let Some(r) = app.diff_review.as_mut().filter(|r| r.generation == generation && matches!(r.diff, Load::Loading)) else {return false};
+                    r.loading_stage = label;
+                    cx.notify();
+                    true
+                });
+                if !matches!(active, Ok(true)) {break;}
+            }
+        }).detach();
         self.review_task(
             cx,
             move || {
@@ -637,7 +658,9 @@ impl StudioApp {
                     Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None, None),
                     None => {
                         let before = s.checked_merge_review(&idea).ok();
+                        let _ = progress.try_send("Comparing files and scene changes…");
                         let diff = s.review_diff(&idea);
+                        let _ = progress.try_send("Rechecking the branch and compiler evidence…");
                         let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
                             if before.as_ref().map(|(checked, _)| checked) == Some(&target)
                                 && diff.as_ref().is_ok_and(|d| d.head == target.head && d.base == target.base) {
@@ -1000,7 +1023,7 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
-            .when(rv.busy, |d| d.child(chip("reverting…", WARN)));
+            .when(rv.busy && !rv.applying, |d| d.child(chip("reverting…", WARN)));
         let partner = if f.path.ends_with(".meta") { f.path.trim_end_matches(".meta").to_owned() } else { format!("{}.meta", f.path) };
         let with_meta = self.review_ready().is_some_and(|d| d.files.iter().any(|x| x.path == partner));
         let confirm_row = confirm.then(|| {
@@ -1125,6 +1148,7 @@ impl StudioApp {
     }
 
     pub(super) fn cancel_diff_review(&mut self, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) { return; }
         if let Some(r) = &mut self.diff_review {
             if !std::mem::take(&mut r.confirm_discard) && r.confirm_revert.take().is_none() && r.inspected_run.take().is_none() {
                 self.diff_review = None;
@@ -1184,7 +1208,7 @@ impl StudioApp {
                 }
                 cx.notify();
             }))))
-            .when(!rv.busy && !rv.rechecking && !rv.is_receipt_archive(), |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
+            .when(!rv.busy && !rv.rechecking && !matches!(rv.diff, Load::Loading) && !rv.is_receipt_archive(), |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
             }))))
@@ -1194,7 +1218,7 @@ impl StudioApp {
                 && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
                 d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation) {
+                        if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation && !r.busy && !r.rechecking) {
                             r.confirm_discard = true;
                             cx.notify();
                         }
@@ -1202,47 +1226,22 @@ impl StudioApp {
             .when(actions && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
                 && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
-                d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK)).on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(rv) = this.diff_review.as_ref() else { return };
-                    if rv.generation != generation || rv.confirm_discard || rv.busy || rv.rechecking || rv.confirm_revert.is_some() { return; }
-                    let Some(Ok(target)) = rv.target.clone() else { return };
-                    let idea = rv.idea.clone();
-                    if let Some(studio) = this.backend.studio() {
-                        if !rv.owner.ptr_eq(&Arc::downgrade(&studio)) { return; }
-                        let upgrade = rv.upgrade;
-                        match studio.merge_reviewed_target(&idea, &target) {
-                            Ok(_) => {
-                                if upgrade { this.backend.reconfigure_unity(); }
-                                let commit = studio.main_merge_commit(&idea);
-                                this.model.ideas.entry(idea).or_default().merged_commit = commit;
-                                this.diff_review = None;
-                            }
-                            Err(e) => {
-                                if let Some(review) = this.diff_review.as_mut() {
-                                    // A moved branch invalidates a once-green review. Offer the
-                                    // same explicit check as Refresh, without reissuing Merge.
-                                    review.retryable = review.range.is_none()
-                                        && studio.can_recheck_finished_merge(&idea).is_ok()
-                                        && studio.checked_merge_target(&idea).is_err();
-                                    review.target = Some(Err(e.to_string()));
-                                    review.inspected_run = None;
-                                }
-                            }
-                        }
-                        this.uncommitted = studio_core::bootstrap::uncommitted_changes(&studio.paths.root);
-                    }
-                    cx.notify();
-                })))
+                let Some(Ok(shown)) = rv.target.clone() else {return d};
+                d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK))
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_review(generation, shown.clone(), cx))))
             })
+            .when(rv.applying, |d| d.child(chip(if rv.quick { "Checking and applying edit…" } else { "Checking and merging…" }, ACCENT)))
             .when(merged, |d| d.child(chip("merged into your project", OK)))
-            .child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(|this, _, _, cx| {
-                this.diff_review = None;
-                cx.notify();
-            })));
+            .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(|this, _, _, cx| {
+                if this.diff_review.as_ref().is_some_and(|r| r.generation == generation && !r.applying) {
+                    this.diff_review = None;
+                    cx.notify();
+                }
+            }))));
         #[cfg(debug_assertions)]
         let top = top.when_some(rv.archived_receipt.as_ref(), |d, archive| d.child(archive.panel(rv, cx)));
         let body = match &rv.diff {
-            Load::Loading => div().text_sm().text_color(rgb(MUTED)).child("Computing the diff (hunks, word diffs, scene summaries)…").into_any_element(),
+            Load::Loading => div().text_sm().text_color(rgb(MUTED)).child(rv.loading_stage).into_any_element(),
             Load::Failed(e) => div().text_sm().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
             Load::Ready(d) if d.files.is_empty() => div().text_sm().text_color(rgb(MUTED)).child("No changes against your project.").into_any_element(),
             Load::Ready(d) => {
