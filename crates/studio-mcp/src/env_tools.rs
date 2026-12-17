@@ -327,11 +327,7 @@ async fn probes(ctx: &Ctx, a: &Value) -> Result<Value> {
     }
     base["save"] = json!(b(a, "save", true));
     match s(a, "action").unwrap_or("place") {
-        "clear" => {
-            let mut args = base.clone();
-            args["action"] = json!("clear");
-            Ok(bridge.call("lighting_probes", args, &ctx.bridge_opts(120)).await?.into_result()?)
-        }
+        "clear" => lighting::clear_probes(&bridge, &ctx.bridge_opts(120), base).await,
         "place" => {
             let heights: Vec<f32> = a.get("heights").and_then(Value::as_array).map(|h| h.iter().filter_map(Value::as_f64).map(|v| v as f32).collect()).unwrap_or_default();
             let mut r = lighting::place_probes(

@@ -93,6 +93,14 @@ Close only the Editor that owns this fixture lease. Any dirty scratch scene must
 python3 -B "$fixture/close.py" "$lab" --pid "$pid"
 ```
 
+If shutdown times out, keep the original PID, request, fixture directory and log. The Editor may still be exiting. Never resend the close request or remove a marker. After exit, check the existing evidence with the same PID and clone.
+
+```sh
+python3 -B "$fixture/close.py" "$lab" --pid "$pid" --reconcile
+```
+
+This command reads the original launch and close requests, prepared inputs, lease, PID, nonce and `closing.json`. It verifies the process has exited, the Unity lock is absent and any required scratch recovery matches its SHA-256. It needs no live heartbeat, sends no command and does not create `closed.json`. Preserve the JSON printed to stdout separately. A stale lock, a reused live PID or missing evidence leaves shutdown unconfirmed. Keep the clone intact. A successful exit check says nothing about the replay or saved animation, which require their own receipts.
+
 For offline checks of the driver and forged-receipt rejection, run the following from the repository root. These use temporary files and never start either application.
 
 ```sh

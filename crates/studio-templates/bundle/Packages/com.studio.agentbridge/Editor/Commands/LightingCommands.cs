@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -481,59 +482,39 @@ namespace Studio.AgentBridge
         public static object Probes(JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before placing probes");
-            Scene scene = ResolveScene(args);
             string action = CliArgs.Str(args, "action", "bounds");
-            var assets = new JArray();
-            switch (action)
+            if (action != "bounds") return ManageProbes(args, action);
+            Scene scene = ResolveScene(args);
+            if (!SceneBounds(scene, out Bounds b, out int cols, out int rends)) throw new CliException("the scene has no colliders or renderers to place probes on");
+            var rooms = new JArray();
+            foreach (Transform t in SceneComponents<Transform>(scene))
             {
-                case "bounds":
+                if (rooms.Count >= 64) break;
+                string n = t.name;
+                bool isRoom = n.StartsWith("Room", StringComparison.OrdinalIgnoreCase) || n.StartsWith("Area", StringComparison.OrdinalIgnoreCase) || t.tag == "Room";
+                if (!isRoom) continue;
+                bool any = false;
+                var rb = new Bounds();
+                foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
                 {
-                    if (!SceneBounds(scene, out Bounds b, out int cols, out int rends)) throw new CliException("the scene has no colliders or renderers to place probes on");
-                    var rooms = new JArray();
-                    foreach (Transform t in SceneComponents<Transform>(scene))
-                    {
-                        if (rooms.Count >= 64) break;
-                        string n = t.name;
-                        bool isRoom = n.StartsWith("Room", StringComparison.OrdinalIgnoreCase) || n.StartsWith("Area", StringComparison.OrdinalIgnoreCase) || t.tag == "Room";
-                        if (!isRoom) continue;
-                        bool any = false;
-                        var rb = new Bounds();
-                        foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
-                        {
-                            if (SkipRenderer(r)) continue;
-                            if (!any) { rb = r.bounds; any = true; }
-                            else rb.Encapsulate(r.bounds);
-                        }
-                        foreach (Collider c in t.GetComponentsInChildren<Collider>(false))
-                        {
-                            if (!any) { rb = c.bounds; any = true; }
-                            else rb.Encapsulate(c.bounds);
-                        }
-                        if (any) rooms.Add(BoundsJson(rb));
-                    }
-                    return new JObject { ["bounds"] = BoundsJson(b), ["rooms"] = rooms, ["colliders"] = cols, ["renderers"] = rends, ["scene"] = scene.path };
+                    if (SkipRenderer(r)) continue;
+                    if (!any) { rb = r.bounds; any = true; }
+                    else rb.Encapsulate(r.bounds);
                 }
-                case "clear":
+                foreach (Collider c in t.GetComponentsInChildren<Collider>(false))
                 {
-                    int removed = 0;
-                    foreach (string n in new[] { ProbesName, ReflectionRootName })
-                    {
-                        GameObject go = FindRoot(scene, n);
-                        if (go != null) { Undo.DestroyObjectImmediate(go); removed++; }
-                    }
-                    bool savedC = SaveScene(scene, args, assets);
-                    return new JObject { ["removed"] = removed, ["saved"] = savedC, ["assets"] = assets };
+                    if (!any) { rb = c.bounds; any = true; }
+                    else rb.Encapsulate(c.bounds);
                 }
-                case "place":
-                    return Place(scene, args, assets);
-                default:
-                    throw new CliException("action must be bounds, place or clear");
+                if (any) rooms.Add(BoundsJson(rb));
             }
+            return new JObject { ["bounds"] = BoundsJson(b), ["rooms"] = rooms, ["colliders"] = cols, ["renderers"] = rends, ["scene"] = scene.path };
         }
 
         static JObject Place(Scene scene, JObject args, JArray assets)
         {
             if (!(args["plan"] is JObject plan)) throw new CliException("plan is required (from the studio's probe planner)");
+            CheckProbeGrid(plan);
             if (!SceneBounds(scene, out Bounds b, out int colliders, out _)) throw new CliException("the scene has no colliders or renderers to place probes on");
             var heights = new List<float>();
             if (plan["heights"] is JArray hs) foreach (JToken h in hs) heights.Add(Mathf.Clamp((float)JUtil.Double(h, 1), 0f, 50f));
@@ -605,26 +586,32 @@ namespace Studio.AgentBridge
                     }
                 }
             }
+            if (positions.Count == 0) throw new CliException("No safe probe positions were found.");
+            MatchProbeReview(ProbeReview(scene, false, args), args["review"]);
+            pendingProbes = null;
             GameObject old = FindRoot(scene, ProbesName);
+            GameObject oldR = FindRoot(scene, ReflectionRootName);
             if (old != null) Undo.DestroyObjectImmediate(old);
+            if (oldR != null) Undo.DestroyObjectImmediate(oldR);
             var go = new GameObject(ProbesName);
             SceneManager.MoveGameObjectToScene(go, scene);
             var group = go.AddComponent<LightProbeGroup>();
             group.probePositions = positions.ToArray();
             Undo.RegisterCreatedObjectUndo(go, "Studio light probes");
 
-            GameObject oldR = FindRoot(scene, ReflectionRootName);
-            if (oldR != null) Undo.DestroyObjectImmediate(oldR);
+            var created = new List<GameObject> { go };
             int reflections = 0;
             if (plan["reflection"] is JArray rs && rs.Count > 0)
             {
                 var root = new GameObject(ReflectionRootName);
+                created.Add(root);
                 SceneManager.MoveGameObjectToScene(root, scene);
                 foreach (JToken r in rs)
                 {
                     if (reflections >= 64) break;
                     if (!(r is JObject box) || !(box["center"] is JArray c) || !(box["size"] is JArray s) || c.Count < 3 || s.Count < 3) continue;
                     var p = new GameObject("Reflection Probe " + (reflections + 1));
+                    created.Add(p);
                     p.transform.SetParent(root.transform, false);
                     p.transform.position = new Vector3((float)JUtil.Double(c[0], 0), (float)JUtil.Double(c[1], 0), (float)JUtil.Double(c[2], 0));
                     var probe = p.AddComponent<ReflectionProbe>();
@@ -637,8 +624,16 @@ namespace Studio.AgentBridge
                 }
                 Undo.RegisterCreatedObjectUndo(root, "Studio reflection probes");
             }
-            bool saved = SaveScene(scene, args, assets);
+            if (!ProbeNodes(scene).SequenceEqual(created)) throw new CliException(ProbeConflict);
+            bool saved = SaveProbes(scene, args, assets);
+            if (saved)
+            {
+                if (scene != SceneManager.GetActiveScene() || scene.isDirty || !ProbeNodes(scene).SequenceEqual(created))
+                    throw new CliException("Probe ownership after save is unconfirmed. Inspect the scene in Unity.");
+                ProbeOwnership(scene, register: true);
+            }
             var warnings = new JArray();
+            if (!saved) warnings.Add("Unsaved probes have no ownership receipt. Manage them in Unity.");
             if (fallback) warnings.Add("no collider was hit: probes were placed on a flat grid at the bottom of the scene — add colliders to floors for floor-following probes");
             else if (missed > 0) warnings.Add(missed + " of " + columns + " columns hit no collider (outside the level or holes)");
             if (positions.Count >= maxProbes) warnings.Add("probe cap (" + maxProbes + ") reached");

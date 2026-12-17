@@ -623,25 +623,8 @@ pub fn probe_plan(bounds: &Bounds3, spacing: f32, heights: &[f32], max_probes: u
     Ok(ProbePlan { columns, heights, spacing: s, max_probes, reflection })
 }
 
-/// Bridge flow shared by the `lighting_probes` MCP tool and the Lighting tab: ask the Editor
-/// for the scene/room bounds, plan the grid here, then let it ray-cast and place.
-/// `base` carries `scenePath` / `save`.
-pub async fn place_probes(bridge: &crate::unity::UnityBridge, opts: &crate::unity::CallOptions, base: Value, spacing: f32, heights: &[f32], max_probes: usize, reflection_cell: f32) -> Result<Value> {
-    let mut q = base.clone();
-    q["action"] = json!("bounds");
-    let info = bridge.call("lighting_probes", q, opts).await?.into_result()?;
-    let bounds: Bounds3 = serde_json::from_value(info["bounds"].clone()).context("the Editor returned no scene bounds")?;
-    let rooms: Vec<Bounds3> = serde_json::from_value(info["rooms"].clone()).unwrap_or_default();
-    let plan = probe_plan(&bounds, spacing, heights, max_probes, &rooms, reflection_cell)?;
-    let mut args = base;
-    args["action"] = json!("place");
-    args["plan"] = serde_json::to_value(&plan)?;
-    let mut r = bridge.call("lighting_probes", args, opts).await?.into_result()?;
-    r["spacing"] = json!(plan.spacing);
-    r["columns"] = json!(plan.columns.len());
-    r["rooms"] = json!(rooms.len());
-    Ok(r)
-}
+mod probes;
+pub use probes::{clear_probes, edit_attached_probes, place_probes};
 
 // ------------------------------------------------------------------ bake
 

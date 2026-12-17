@@ -350,21 +350,18 @@ impl StudioApp {
         }
     }
 
-    fn lighting_probes(&mut self, clear: bool, cx: &mut Context<Self>) {
+    fn lighting_probes(&mut self, expected: &Arc<()>, clear: bool, cx: &mut Context<Self>) {
         let Some(root) = self.lighting_root() else { return };
-        let editor = self.backend.config().unity.editor_path.clone();
-        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking || self.lighting.study.is_some() { return; }
+        if !self.owns_lighting(expected) || self.lighting.busy.is_some() || self.lighting.baking || self.lighting.study.is_some() { return; }
         let owner = self.lighting.owner.clone();
         let spacing = self.lighting.probe_spacing;
         self.lighting.busy = Some(if clear { "Removing probes…".into() } else { format!("Placing probes every {spacing} m…") });
         self.env_bg(
             async move {
-                let b = bridge(&root, editor)?;
+                let r = lighting::edit_attached_probes(&root, (!clear).then_some(spacing)).await?;
                 if clear {
-                    let r = b.call("lighting_probes", json!({"action": "clear", "save": true}), &opts(120)).await?.into_result()?;
-                    return Ok(format!("removed {} probe object(s)", r["removed"]));
+                    return Ok(format!("removed {} generated probe object(s) and saved", r["removed"]));
                 }
-                let r = lighting::place_probes(&b, &opts(300), json!({"save": true}), spacing, &[1.0, 3.0], 3000, 30.0).await?;
                 let warn: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default();
                 Ok(format!("{} light probes on up to {} floor(s), {} reflection probes (spacing {} m){}", r["lightProbes"], r["maxFloors"], r["reflectionProbes"], r["spacing"], if warn.is_empty() { String::new() } else { format!(" — {}", warn.join("; ")) }))
             },
@@ -586,9 +583,11 @@ impl StudioApp {
             })));
         }
         if can {
+            let place = ui.owner.clone();
+            let clear = ui.owner.clone();
             probe_row = probe_row
-                .child(primary("lt-probes", "Place probes", ACCENT).on_click(cx.listener(|this, _, _, cx| this.lighting_probes(false, cx))))
-                .child(button("lt-probes-x", "Remove probes", MUTED).on_click(cx.listener(|this, _, _, cx| this.lighting_probes(true, cx))));
+                .child(primary("lt-probes", "Place probes & save", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.lighting_probes(&place, false, cx))))
+                .child(button("lt-probes-x", "Remove Studio probes & save", MUTED).on_click(cx.listener(move |this, _, _, cx| this.lighting_probes(&clear, true, cx))));
         }
         let mut bake_row = div().flex().flex_wrap().gap_1().items_center();
         for (m, label) in [(BakeMode::Realtime, "Realtime"), (BakeMode::Mixed, "Mixed"), (BakeMode::Baked, "Fully baked")] {
