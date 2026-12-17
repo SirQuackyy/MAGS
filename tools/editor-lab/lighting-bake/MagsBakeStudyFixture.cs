@@ -20,6 +20,10 @@ public static class MagsBakeStudyFixture
     const string Ready = "Library/MagsBakeStudyReady.json";
     const string Stop = "Library/MagsBakeStudyRead";
     const string Final = "Library/MagsBakeStudyFinal.json";
+    const string NativeRead = "Library/MagsBakeStudyNativeRead";
+    const string NativeFinal = "Library/MagsBakeStudyNativeFinal.json";
+    const string Close = "Library/MagsBakeStudyClose";
+    const string Closing = "Library/MagsBakeStudyClosing.json";
 
     [Serializable]
     sealed class Lease
@@ -115,7 +119,7 @@ public static class MagsBakeStudyFixture
         Require(left > 0 && left <= 3600000 && Guid.TryParseExact(lease.nonce, "N", out _) &&
             lease.root == Hash(Encoding.UTF8.GetBytes(root.FullName)) &&
             lease.source == Hash(File.ReadAllBytes(Source)));
-        foreach (string marker in new[] {Issued, Ready, Stop, Final})
+        foreach (string marker in new[] {Issued, Ready, Stop, Final, NativeRead, NativeFinal, Close, Closing})
             Require(!Directory.EnumerateFileSystemEntries("Library", Path.GetFileName(marker)).Any());
         EmptyAssets();
         Require(SceneManager.sceneCount <= 1);
@@ -188,6 +192,25 @@ public static class MagsBakeStudyFixture
             v.assigned = Lightmapping.TryGetLightingSettings(out var assigned) && assigned;
             Require(v.clean && !v.running && !v.hasData && !v.assigned);
         }
+        // Keep observing after the protocol check, so an optional native pass
+        // and the explicit close can independently attest the same scene.
+        Snapshot();
+        string baseline = JsonUtility.ToJson(v);
+        string leaseHash = Hash(File.ReadAllBytes(LeasePath));
+        bool inspected = false, native = false;
+        void Unchanged()
+        {
+            Snapshot();
+            int observations = v.observations;
+            v.observations = 0;
+            bool same = JsonUtility.ToJson(v) == baseline;
+            v.observations = observations;
+            Require(same && Local(LeasePath, 2048) && Hash(File.ReadAllBytes(LeasePath)) == leaseHash &&
+                Local(Issued, 32) && File.ReadAllText(Issued) == lease.nonce &&
+                Local(Ready, 8192) && File.ReadAllText(Ready) == baseline &&
+                Local(Source, 65536) && Hash(File.ReadAllBytes(Source)) == lease.source &&
+                Local(".mags-disposable", 0) && !File.Exists(".git") && !Directory.Exists(".git"));
+        }
         void Saving(Scene _, string path) { v.saves++; }
         void Started() { v.starts++; }
         void Dirty(Scene _) { v.dirtyEvents++; }
@@ -206,13 +229,38 @@ public static class MagsBakeStudyFixture
                 EditorApplication.isPlayingOrWillChangePlaymode || scene != SceneManager.GetActiveScene())
             { End(); return; }
             v.observations++;
-            if (!Local(Stop, 32) || File.ReadAllText(Stop) != lease.nonce) return;
+            if (!inspected && Local(Stop, 32) && File.ReadAllText(Stop) == lease.nonce)
+            {
+                inspected = true;
+                Unchanged();
+                WriteOnce(Final, JsonUtility.ToJson(v));
+            }
+            if (inspected && !native && Local(NativeRead, 32) && File.ReadAllText(NativeRead) == lease.nonce)
+            {
+                native = true;
+                Unchanged();
+                WriteOnce(NativeFinal, JsonUtility.ToJson(v));
+            }
+            if (!Local(Close, 128)) return;
+            // One dispatch only. Any unverified state permanently disarms the
+            // exit callback for this session, even if a later update is clean.
             End();
-            Snapshot();
-            WriteOnce(Final, JsonUtility.ToJson(v));
+            string intent = lease.nonce + ":" + v.pid + ":" + v.sceneHash;
+            Require(inspected && File.ReadAllText(Close) == intent &&
+                v.pid == System.Diagnostics.Process.GetCurrentProcess().Id &&
+                !EditorApplication.isUpdating && !EditorApplication.isCompiling && !BuildPipeline.isBuildingPlayer &&
+                !AnimationMode.InAnimationMode() && PrefabStageUtility.GetCurrentPrefabStage() == null &&
+                StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()) &&
+                !Directory.EnumerateFileSystemEntries("Library/AgentBridge/inbox").Any() &&
+                !Directory.EnumerateFileSystemEntries("Library/AgentBridge/jobs", "*.json").Any());
+            Unchanged();
+            Require(!Resources.FindObjectsOfTypeAll<UnityEngine.Object>().Any(a => a &&
+                EditorUtility.IsPersistent(a) && EditorUtility.IsDirty(a) &&
+                AssetDatabase.GetAssetPath(a)?.StartsWith("Assets/", StringComparison.Ordinal) == true));
+            WriteOnce(Closing, JsonUtility.ToJson(v));
+            EditorApplication.Exit(0);
         }
-        Snapshot();
-        WriteOnce(Ready, JsonUtility.ToJson(v));
+        WriteOnce(Ready, baseline);
         EditorSceneManager.sceneSaving += Saving;
         EditorSceneManager.sceneDirtied += Dirty;
         Lightmapping.bakeStarted += Started;

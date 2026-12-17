@@ -28,6 +28,13 @@ ISSUED = "Library/MagsBakeStudyIssued"
 READY = "Library/MagsBakeStudyReady.json"
 STOP = "Library/MagsBakeStudyRead"
 FINAL = "Library/MagsBakeStudyFinal.json"
+VERIFIED = "Library/MagsBakeStudyVerified.json"
+NATIVE_READ = "Library/MagsBakeStudyNativeRead"
+NATIVE_FINAL = "Library/MagsBakeStudyNativeFinal.json"
+NATIVE = "Library/MagsBakeStudyNative.json"
+NATIVE_PROOF = "Library/MagsBakeStudyNativeVerified.json"
+CLOSE = "Library/MagsBakeStudyClose"
+CLOSING = "Library/MagsBakeStudyClosing.json"
 PACKAGE = "Packages/com.studio.agentbridge/Editor/"
 BRIDGE = ["Core/Bridge.cs", *["Commands/" + n + ".cs" for n in
           ["EditorSceneDocuments", "LightingCommands", "LightingReview", "LightingBakeReview", "LightingBakeGuards"]]]
@@ -95,13 +102,18 @@ def prepare(root):
                 explicitMethod="MagsBakeStudyFixture.Create", requiredFlag="-magsBakeCreate one-new-scene")
 
 
-def identity(root, pid):
+def launch(root, pid, active=True):
     setup_pins(root)
     lease = read(root, FLAG, 2048)
     need(type(pid) is int and pid > 0 and valid_hex(lease["nonce"]) and lease["root"] == sha(str(root).encode())
          and lease["source"] == sha(checked(root, SOURCE).read_bytes())
-         and 0 < lease["expires"] - now() <= 3_600_000
+         and (not active or 0 < lease["expires"] - now() <= 3_600_000)
          and checked(root, ISSUED, 32).read_text() == lease["nonce"], "Expired, moved or unissued fixture")
+    return lease
+
+
+def identity(root, pid):
+    lease = launch(root, pid)
     for name in ("inbox", "outbox"):
         directory = root / "Library/AgentBridge" / name
         need(directory.is_dir() and directory.resolve(strict=True) == directory, "Linked mailbox")
@@ -156,6 +168,27 @@ def scene_state(snapshot, epoch):
     return {k: snapshot[k] for k in ("selection", "sceneSet", "revision", "rows")}
 
 
+def revision(epoch, state, ready, files):
+    def fingerprint(data):
+        return sha(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+    return dict(epoch=epoch, pid=ready["pid"], nonce=ready["nonce"], scene=ready["sceneHash"],
+                revision=state["revision"], scope=state["sceneSet"], snapshot=fingerprint(state),
+                assets=fingerprint(files))
+
+
+def publish(root, rel, text):
+    # Link the complete file into place once. A conflicting or uncertain
+    # request can never be overwritten or republished by this helper.
+    path = root / rel
+    tmp = path.with_name(path.name + ".tmp")
+    need(path.parent.resolve(strict=True) == root / "Library"
+         and not os.path.lexists(path) and not os.path.lexists(tmp), "Reused request or linked Library")
+    with tmp.open("x") as stream:
+        stream.write(text)
+    os.link(tmp, path)
+    tmp.unlink()
+
+
 def preset(mode, quality):
     res, size, direct, indirect = PROFILES[quality]
     return dict(mode=mode.lower(), lightBakeType=mode, mixedBakeMode="Shadowmask", bakedGI=True,
@@ -180,7 +213,7 @@ def verify(root, pid, out):
     need(__debug__, "Run with normal Python checks")
     fresh(out)
     lease = identity(root, pid)
-    need(not out.is_relative_to(root) and not any(os.path.lexists(root / p) for p in (STOP, FINAL)),
+    need(not out.is_relative_to(root) and not any(os.path.lexists(root / p) for p in (STOP, FINAL, VERIFIED, NATIVE, CLOSE, CLOSING)),
          "Use a new one-shot lab and separate evidence folder")
     files = assets(root)
     ready = read(root, READY)
@@ -219,8 +252,7 @@ def verify(root, pid, out):
             dependency = check_review(review, plan, epoch, ready, before["sceneSet"], tickets, dependency)
             plans.append(dict(mode=mode, quality=quality, settings=plan))
     need(state() == before and assets(root) == files, "A review changed the scene, selection, revision or files")
-    with (root / STOP).open("x") as stream:
-        stream.write(lease["nonce"])
+    publish(root, STOP, lease["nonce"])
     end = time.monotonic() + 12
     while not (root / FINAL).is_file() and time.monotonic() < end:
         time.sleep(.08)
@@ -236,6 +268,7 @@ def verify(root, pid, out):
                  plans=plans, calls=calls)
     with (out / "verified.json").open("x") as stream:
         json.dump(proof, stream, indent=2)
+    publish(root, VERIFIED, json.dumps(revision(epoch, before, ready, files)))
     return proof
 
 
