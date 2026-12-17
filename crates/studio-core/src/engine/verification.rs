@@ -411,6 +411,8 @@ impl Studio {
     }
 }
 #[cfg(test)]
+mod quick_compile;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -420,6 +422,10 @@ mod tests {
             std::env::var_os("MAGS_FIXTURE_XML"),
         ) {
             assert!(Path::new("ProjectSettings/ProjectVersion.txt").exists());
+            if Path::new(quick_compile::MARKER).try_exists().unwrap() {
+                quick_compile::compile_export(Path::new(&log)).unwrap();
+                return;
+            }
             fs::write(log, "Compilation completed successfully").unwrap();
             fs::write(xml,r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="Fixture"/></test-run>"#).unwrap();
         }
