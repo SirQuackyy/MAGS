@@ -122,6 +122,16 @@ pub(in crate::app::editor::repository) async fn run(
         !stale || (push && !refresh),
         "Recovery needs a distinct Push replay"
     );
+    let blocked = match std::env::var("MAGS_ORIGIN_BLOCKED").as_deref() {
+        Ok("conflict") => Some(OriginIssue::Conflicts),
+        Ok("lock") => Some(OriginIssue::Busy),
+        Ok(_) => anyhow::bail!("Unexpected blocked origin fixture"),
+        Err(_) => None,
+    };
+    ensure!(
+        blocked.is_none() || (push && !refresh && !stale),
+        "Independent refusal replay required"
+    );
     let ahead = if pull {
         (0, 2)
     } else if push {
@@ -130,7 +140,11 @@ pub(in crate::app::editor::repository) async fn run(
         (0, 0)
     };
     let mut previously_checked = None;
-    let mut steps = vec!["ctrl-0", "left", "preview", "recheck", "receipt"];
+    let mut steps = if blocked.is_some() {
+        vec!["ctrl-0", "left", "preview", "blocked", "refreshed"]
+    } else {
+        vec!["ctrl-0", "left", "preview", "recheck", "receipt"]
+    };
     if refresh || stale {
         steps.extend([
             if stale { "recover" } else { "refresh" },
@@ -235,6 +249,20 @@ pub(in crate::app::editor::repository) async fn run(
                     };
                     if impact {
                         let painted = b.origin.change_paint.borrow_mut().take();
+                        if key == "blocked" {
+                            let Some((ticket, reason)) = painted else { return Ok(None) };
+                            let expected = blocked.ok_or_else(||anyhow::anyhow!("Missing refusal type"))?;
+                            ensure!(
+                                Arc::ptr_eq(&ticket, &b.origin.generation)
+                                && data["tip"].is_null() && data["recover"] == true
+                                && b.origin.last.as_ref().is_some_and(|v| v.3.as_ref().err() == Some(&expected))
+                                && e.repo.as_ref().and_then(|r|r.conflicts) == Some(if expected == OriginIssue::Conflicts {1} else {0}),
+                                "Expected a fresh visible refusal on the exact checkout"
+                            );
+                            data["net"] = reason;
+                            previously_checked = e.repo_checked;
+                            return Ok(Some(Some((bounds, data))));
+                        }
                         data["net"] = if data["tip"].is_null() {
                             ensure!(painted.is_none(), "Stale path warning after origin reset");
                             Value::Null
@@ -321,7 +349,7 @@ pub(in crate::app::editor::repository) async fn run(
                         "Clipped preview"
                     );
                     println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":data}));
-                    if matches!(key, "preview" | "recheck" | "refresh" | "recover") {
+                    if matches!(key, "preview" | "recheck" | "refresh" | "recover" | "blocked") {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
