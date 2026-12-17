@@ -100,6 +100,30 @@ Times start at the cut. Supply up to 256 strictly increasing keys per shot, at l
 
 For an optional Animator transition, choose **+ Animator trigger** on the shot card. Enter the exact hierarchy path and time from the cut. With the corresponding scene open in Unity Edit Mode, choose **Check in Unity** to read the attached controller’s Trigger names. A transition such as *Idle → Lit* describes where the parameter appears. Other conditions or exit times may affect the outcome. Choose a Trigger to recheck the snapshot and fill the parameter field. You can also enter its case-sensitive name manually while offline. Review the cue and apply it to the open script. Use **Save script** before building. The attached Unity Editor checks the path and the actual controller. The controller determines whether the transition fires, which state follows and how long the blend takes. MAGS leaves the controller graph intact. The builder preserves developer reactions, warns about invalid or conflicting links and skips unsafe bindings. A matching generated root and director are required before replacing an existing Timeline. Shared playables on other loaded directors are protected.
 
+In the Signals lane, a diamond marks an Animator Trigger. Select it to
+see the target, parameter, exact Timeline time and time since the shot cut.
+**Go to Shot** selects the owning camera cut. You can still use ordinary
+signals or clips without linking a controller. Two cues for the same
+target and Trigger cannot fire on the same Timeline millisecond.
+
+### Protecting work in Unity
+
+Save any outstanding scene edits in Unity before you build. The desktop
+and animation tools check the same script again before sending a request.
+Open the matching project in Unity Edit Mode with the current AgentBridge.
+If the script, project or compiled plan has changed, review it again before
+building or requesting a contact sheet.
+
+If Unity reports an ownership conflict, leave the original in place. Give
+the new script and file a unique name to produce a separate Timeline.
+This also works for a legacy Timeline without a saved ownership record.
+Rebuild checks cover the saved playable, generated tree, owning scene,
+loaded directors and persistent reactions that would lose their targets.
+An unchanged hierarchy does not prove that every property is unchanged.
+Keep a separate named version when hand-tuning generated components.
+After a missing build receipt, inspect the scene and generated asset
+before deciding whether another build is needed.
+
 **What gets built**
 
 - The Timeline asset is `Assets/_Project/Cutscenes/<name>/<name>.playable`, on

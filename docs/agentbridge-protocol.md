@@ -665,14 +665,29 @@ Omitting it retains the original automatic tangents. The script stores
 millisecond-rounded keys on the clip clock, including incoming overlap
 and boundary holds. Custom motion does not apply to a tracking camera.
 
-For `linear` or `hold`, the normal desktop or role-scoped `cutscene_build`
-action checks for a fresh matching Edit Mode heartbeat with
-`cameraInterpolation: 1`. It sends the internal command
-`cutscene_build_curves` once to that live mailbox. An older bridge cannot
-process this command as an automatic curve build. The custom command
-requires at least one non-default shot and preflights all modes before
-opening a scene. Neither this command nor controller inspection starts
-batch Unity.
+The desktop and role-scoped tools require an attached Edit Mode Editor
+advertising `cutsceneProvenance: 1`. Linear and Hold also require
+`cameraInterpolation: 1`. The public tool names remain unchanged. The
+internal requests are `cutscene_build_verified` and
+`cutscene_preview_verified`. Neither starts a batch Editor. Legacy
+`cutscene_build_curves` still requires a non-default mode. Legacy previews
+are identified as unverified.
+
+Both protected requests carry `planSha256`, the lowercase SHA-256 digest of
+the compact JSON build plan with recursively sorted object keys. The host
+checks the source path, unique name and exact script bytes again just before
+publication. The bridge persists the supplied digest alongside the generated
+playable identity, file hash, scene identity and ordered rig structure. A
+verified preview also requires the exact `timelinePath`. Successful replies
+must include `planVerified: true` and the requested digest. This is an
+edit-conflict check between cooperating processes. It provides no authentication.
+A missing receipt after dispatch calls for inspection before any retry.
+
+Verified contact sheets accept 1–100 shot samples, including one per shot
+when the public count is zero. Explicitly spaced samples remain limited
+to 64. The camera move and shot bindings are checked before evaluation.
+An evaluated camera mismatch rejects the request. The reader checks the
+frame count, order, requested shot, time and any frame error.
 
 An attached Editor can advertise `cutscene_animator` in `ping.commands`.
 This read requires desktop role `studio`, the main stage and idle Edit Mode.
