@@ -1,7 +1,10 @@
 """Install the optional custom Inspector probe or run its 14 attached EditMode tests.
 
 Use prepare on a closed, fresh North Pier clone. Install the matching bridge
-separately. The run command never opens Unity or retries an unknown outcome.
+separately. For the optional 16-case run, also install the current lab's
+Tests/PreviewInspectorReadTests.cs, Pier.Tests.asmdef and PierWalk.cs. Use
+run LAB --pid PID --scripts instead of the 14-case run. The two modes share
+one receipt and can never run twice. This helper never launches Unity.
 """
 import argparse
 import hashlib
@@ -27,6 +30,15 @@ BRIDGE = tuple(COMMANDS + name for name in (
 ASSEMBLY = "Pier.Tests"
 REQUEST = {"mode": "EditMode", "assemblies": [ASSEMBLY], "filter": "MagsInspectorProbeTests"}
 COUNTS = dict(passed=14, failed=0, skipped=0, inconclusive=0)
+# The bridge maps semicolon-separated groups to a single OR filter. Anchor
+# both extra method names so future cases in the class cannot enter this run.
+SCRIPT_FILTER = ";".join((
+    r"^MagsInspectorProbeTests\.",
+    r"^PreviewInspectorReadTests\.ScriptFilterUsesLiveTypesAndPreservesExactSlotsAcrossMissingAndHiddenTwins$",
+    r"^PreviewInspectorReadTests\.InstalledSearchFindsClassAndAssemblyWithoutAcceptingAnAlternateAddIdentity$",
+))
+SCRIPT_FILES = ("Assets/PierWalk.cs", "Assets/Tests/Pier.Tests.asmdef", "Assets/Tests/PreviewInspectorReadTests.cs")
+SCRIPT_BRIDGE = "Packages/com.studio.agentbridge/Editor/Core/Bridge.cs"
 
 
 def need(ok, why):
@@ -72,11 +84,14 @@ def prepare(root):
         pass
 
 
-def verify_inputs(root):
+def verify_inputs(root, *, scripts=False):
     check_lab(root)
     need(local(root, MARKER).read_bytes() == b"", "Missing or changed probe marker")
     files = {name: HERE / Path(name).name for name in PROBE}
     files.update({name: HERE.parents[2] / "crates/studio-templates/bundle" / name for name in BRIDGE})
+    if scripts:
+        files.update({name: HERE.parent / name.removeprefix("Assets/") for name in SCRIPT_FILES})
+        files[SCRIPT_BRIDGE] = HERE.parents[2] / "crates/studio-templates/bundle" / SCRIPT_BRIDGE
     for name, source in files.items():
         installed = local(root, name)
         need(installed.is_file() and installed.read_bytes() == source.read_bytes(),
@@ -146,22 +161,28 @@ def write(path, row):
         json.dump(row, stream, sort_keys=True, indent=2)
 
 
-def run(root, pid):
+def run(root, pid, *, scripts=False):
     need(type(pid) is int and pid > 0, "Explicit Editor PID required")
     directory = fresh(root, RECORD)
-    before = verify_inputs(root)
+    before = verify_inputs(root, scripts=scripts)
     send, snapshot = session(root, pid)
     initial = snapshot()
+    request = REQUEST.copy()
+    counts = COUNTS
+    if scripts:
+        request.update(filter=SCRIPT_FILTER, editorEpoch=initial["epoch"])
+        counts = dict(COUNTS, passed=16)
     directory.mkdir()
     ticket = uuid.uuid4().hex
-    write(directory / "issued.json", dict(ticket=ticket, pid=pid, request=REQUEST, assetsSha256=before))
-    tests = send("run_tests", REQUEST.copy())
+    write(directory / "issued.json", dict(ticket=ticket, pid=pid, request=request, assetsSha256=before))
+    tests = send("run_tests", request)
     # Never copy Unity failure stacks, machine paths or arbitrary messages.
     receipt = dict(ticket=ticket, mode="EditMode" if tests.get("mode") == "EditMode" else "unexpected",
-                   **{k: tests[k] if type(tests.get(k)) is int else None for k in COUNTS})
+                   **{k: tests[k] if type(tests.get(k)) is int else None for k in counts})
     write(directory / "tests.json", receipt)
     need(tests.get("mode") == "EditMode" and all(type(tests.get(k)) is int and tests[k] == v
-         for k, v in COUNTS.items()) and tests.get("failures") == [], "Expected exactly 14 clean Inspector cases")
+         for k, v in counts.items()) and tests.get("failures") == [],
+         f"Expected exactly {counts['passed']} clean Inspector cases")
     # The runner acknowledges before Unity finishes restoring the scene.
     # Only a dirty bit on the identical scene/selection can settle. Never
     # retry a failed read, identity mismatch, missing receipt or test command.
@@ -173,7 +194,7 @@ def run(root, pid):
             break
     else:
         raise RuntimeError("North Pier remained dirty after Inspector tests")
-    need(verify_inputs(root) == before, "Scene, prefab, probe, bridge or other lab assets changed")
+    need(verify_inputs(root, scripts=scripts) == before, "Scene, prefab, probe, bridge or other lab assets changed")
     result = dict(receipt, finalSnapshotAttempts=attempt, assetsSha256=before, assetsUnchanged=True, selectionUnchanged=True,
                   hierarchyUnchanged=True, scope="attached Unity EditMode")
     write(directory / "result.json", result)
@@ -188,9 +209,10 @@ if __name__ == "__main__":
         action.add_argument("lab", type=Path)
         if name == "run":
             action.add_argument("--pid", type=int, required=True)
+            action.add_argument("--scripts", action="store_true", help="Include the two script navigation tests")
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(args.lab.absolute())
         print("Inspector probe installed. No Editor launch or test dispatch.")
     else:
-        print(json.dumps(run(args.lab.absolute(), args.pid), sort_keys=True))
+        print(json.dumps(run(args.lab.absolute(), args.pid, scripts=args.scripts), sort_keys=True))

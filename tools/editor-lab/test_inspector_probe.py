@@ -1,5 +1,6 @@
 """No Editor, game, live mailbox or native app is used by these fixture checks."""
 import json
+import re
 from pathlib import Path
 import tempfile
 import time
@@ -33,6 +34,7 @@ class Probe(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         self.requests = []
+        self.expected_request = dict(mode="EditMode", assemblies=["Pier.Tests"], filter="MagsInspectorProbeTests")
         self.changed = {}
         self.transient = []
         self.before = {}
@@ -61,7 +63,7 @@ class Probe(unittest.TestCase):
                 snapshot.update(self.before)
             return snapshot
         self.assertEqual(command, "run_tests")
-        self.assertEqual(args, dict(mode="EditMode", assemblies=["Pier.Tests"], filter="MagsInspectorProbeTests"))
+        self.assertEqual(args, self.expected_request)
         self.assertTrue((root / check.RECORD / "issued.json").is_file())
         if self.result is None:
             raise TimeoutError("unknown")
@@ -70,6 +72,56 @@ class Probe(unittest.TestCase):
         if self.result.get("drawerChanged"):
             (root / check.COMMANDS / "EditorInspectorDrawers.cs").write_bytes(b"changed during test")
         return self.result
+
+    def matching_scripts(self):
+        for name in check.SCRIPT_FILES:
+            (self.root / name).write_bytes((check.HERE.parent / name.removeprefix("Assets/")).read_bytes())
+        bridge = self.root / check.SCRIPT_BRIDGE
+        bridge.parent.mkdir(exist_ok=True)
+        bridge.write_bytes((check.HERE.parents[2] / "crates/studio-templates/bundle" / check.SCRIPT_BRIDGE).read_bytes())
+        check.prepare(self.root)
+        self.expected_request.update(filter=check.SCRIPT_FILTER, editorEpoch="original")
+
+    def test_single_exact_scripts_request_and_shared_ticket(self):
+        self.matching_scripts()
+        self.result["passed"] = 16
+        result = check.run(self.root, 37, scripts=True)
+        self.assertEqual(result["passed"], 16)
+        self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
+        self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
+        issued = json.loads((self.root / check.RECORD / "issued.json").read_text())
+        self.assertEqual(issued["request"], self.expected_request)
+        groups = [re.compile(part) for part in issued["request"]["filter"].split(";")]
+        self.assertEqual(len(groups), 3)
+        tests = (self.root / "Assets/Tests/PreviewInspectorReadTests.cs").read_text()
+        hits = [name for name in re.findall(r"public void (\w+)\(", tests)
+                if any(g.search("PreviewInspectorReadTests." + name) for g in groups)]
+        self.assertEqual(hits, ["ScriptFilterUsesLiveTypesAndPreservesExactSlotsAcrossMissingAndHiddenTwins",
+                                "InstalledSearchFindsClassAndAssemblyWithoutAcceptingAnAlternateAddIdentity"])
+        for name in ("MagsInspectorProbeTests.Hidden(1)", "MagsInspectorProbeTests.Visible"):
+            self.assertTrue(groups[0].search(name))
+        for name in ("X.MagsInspectorProbeTests.Method", "MagsInspectorProbeTestsExtra.Method",
+                     "PreviewInspectorReadTests." + hits[0] + "Invalid"):
+            self.assertFalse(any(g.search(name) for g in groups))
+        for scripts in [True, False]:
+            with self.assertRaises(RuntimeError):
+                check.run(self.root, 37, scripts=scripts)
+        self.assertEqual(self.requests.count("run_tests"), 1)
+
+    def test_scripts_require_current_sources_and_reject_old_count(self):
+        self.matching_scripts()
+        for name in (*check.SCRIPT_FILES, check.SCRIPT_BRIDGE):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.assertRaises(RuntimeError):
+                check.run(self.root, 37, scripts=True)
+            path.write_bytes(original)
+        self.assertEqual(self.requests, [])
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37, scripts=True)
+        self.assertEqual(self.requests.count("run_tests"), 1)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_one_filtered_submission_preserves_assets_and_rejects_replay(self):
         check.prepare(self.root)
