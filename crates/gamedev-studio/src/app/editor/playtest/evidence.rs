@@ -4,6 +4,8 @@
 use super::*;
 
 #[cfg(debug_assertions)]
+pub(super) mod reload;
+#[cfg(debug_assertions)]
 pub(in crate::app::editor) mod replay;
 #[cfg(test)]
 mod tests;
@@ -356,7 +358,7 @@ impl Frames {
                 Image::NoFrame => body.child(label("No frame")),
             };
             #[cfg(debug_assertions)]
-            let body = if matches!(slot.image, Image::Ready(_)) {
+            let body = if matches!(slot.image, Image::Ready(_)) || reload::enabled() {
                 replay::measure(body, id, side, enlarged, cx)
             } else {
                 body
