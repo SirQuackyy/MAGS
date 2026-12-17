@@ -7,6 +7,9 @@ use studio_core::{
     engine::Studio,
 };
 
+#[cfg(debug_assertions)]
+pub(super) mod replay;
+
 const PAGE: usize = 6;
 
 #[derive(Default)]
@@ -149,6 +152,13 @@ impl StudioApp {
         action: Action,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        #[cfg(debug_assertions)]
+        let lab_action=match &action {
+            Action::Inspect=>Some("restore-review"),
+            Action::Confirm(_)=>Some("restore-confirm"),
+            Action::Cancel=>Some("restore-cancel"),
+            _=>None,
+        };
         let shown = source.clone();
         let handler = move |s: &mut StudioApp, w: &mut Window, cx: &mut Context<Self>| {
             if !w.is_window_active()
@@ -191,7 +201,7 @@ impl StudioApp {
             }
         };
         let key = handler.clone();
-        button(id, title, color)
+        let view=button(id, title, color)
             .tab_index(0)
             .focus(|d| d.border_color(rgb(TEXT)))
             .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
@@ -202,7 +212,12 @@ impl StudioApp {
                     }
                 }
             }))
-            .on_click(cx.listener(move |s, _, w, cx| handler(s, w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| handler(s, w, cx)));
+        #[cfg(debug_assertions)]
+        if let Some(name)=lab_action.filter(|_|replay::enabled()){
+            return replay::measure(name,view,cx);
+        }
+        view
     }
 
     fn inspect_checkpoint(
@@ -252,6 +267,11 @@ impl StudioApp {
         plan: Arc<Review>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(debug_assertions)]
+        if std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("thread-switch"){
+            eprintln!("MAGS_RESTORE_BLOCKED");
+            return;
+        }
         // Consume this UI ticket before queueing. Repeated key or pointer
         // input can never be delivered as another restore request.
         self.checkpoint_review = State::Restoring(source.clone());
