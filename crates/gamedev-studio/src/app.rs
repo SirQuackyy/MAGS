@@ -716,15 +716,6 @@ impl StudioApp {
         }
     }
 
-    fn save_point(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            if let Err(e) = s.save_point(None) {
-                self.backend.log(Level::Error, "git", format!("{e:#}"));
-            }
-            self.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
-        }
-    }
-
     fn undo_merge(&mut self, idea: String) {
         if let Some(s) = self.backend.studio() {
             if s.undo_merge(&idea).is_ok() {
@@ -1201,7 +1192,7 @@ impl StudioApp {
                             .gap_2()
                             .child(primary("approve", "Approve plan", OK).on_click(self.plan_click(decisions::PlanAction::Approve,cx)))
                             .when(uncommitted > 0, |d| {
-                                d.child(primary("sp-approve", format!("💾 Save point & approve ({uncommitted} changes)"), WARN)
+                                d.child(primary("sp-approve", format!("Review save point & approve… ({uncommitted} changes)"), WARN)
                                     .on_click(self.plan_click(decisions::PlanAction::SaveAndApprove,cx)))
                             })
                             .child(button("reject", "Reject", ERR).on_click(self.plan_click(decisions::PlanAction::Reject,cx))),

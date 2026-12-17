@@ -99,7 +99,7 @@ impl Studio {
         }
         Ok(active.len())
     }
-    pub(super) fn checked_inputs(&self, id: &str, auto: bool, bp: &FeatureBlueprint) -> Result<()> {
+    pub(super) fn checked_inputs(&self, id: &str, auto: bool, bp: &FeatureBlueprint, saved_head: Option<&str>) -> Result<()> {
         self.ensure_open_workflow(id)?;
         let g = Graph::load(self, &self.db.backlog_items()?)?;
         let d = g.inspect(self, &g.key(id))?;
@@ -127,7 +127,7 @@ impl Studio {
                 "Planning failed"
             );
         }
-        self.seed_inputs(id, &d)
+        self.seed_inputs(id, &d, saved_head)
     }
 
     fn note(&self, item: Option<i64>, text: &str) -> Result<()> {

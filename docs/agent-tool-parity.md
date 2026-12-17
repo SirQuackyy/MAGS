@@ -158,6 +158,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | engine plumbing (startup, config, sessions, reports) | `running_count` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `save_point` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | discard / undo merge / merge into project / rewind / save point | `save_point_and_approve` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Save point and approve reviewed Blueprint | `save_reviewed_and_approve` (engine.rs) | — | human-only | commits the reviewed tree, then checks the new HEAD and exact Blueprint before Tier 1 approval |
 | engine plumbing (startup, config, sessions, reports) | `server` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_config` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_secret_env` (engine.rs) | — | n/a | not a user action |

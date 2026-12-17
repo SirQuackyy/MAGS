@@ -120,6 +120,7 @@ impl StudioApp {
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
             self.retire_workflow_controls();
+            self.retire_save_review();
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;
@@ -282,6 +283,9 @@ impl StudioApp {
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.refresh_workspace(false, cx);
+        if !self.editor_visible() {
+            if let Some(panel)=self.save_panel(cx) {return panel}
+        }
         if self.editor_visible() {
             match self.workspace_ui.section {
                 Section::Repository => return self.repository_panel(cx),

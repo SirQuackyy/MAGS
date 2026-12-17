@@ -30,6 +30,7 @@ pub(super) struct Browser {
     transfers: lfs::Transfers,
     origin: origin::Preview,
     save: save_point::Save,
+    save_scope: Option<Arc<save_point::Scope>>,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
     // A Project handoff is tied to content, never to a list offset.

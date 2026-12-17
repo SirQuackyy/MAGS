@@ -101,9 +101,12 @@ impl Studio {
         Ok(pin.to_string())
     }
 
-    pub(super) fn seed_inputs(&self, idea: &str, d: &Dependencies) -> Result<()> {
+    pub(super) fn seed_inputs(&self, idea: &str, d: &Dependencies, saved_head: Option<&str>) -> Result<()> {
         let repo = Repository::open(&self.paths.root)?;
         let head = repo.head()?.peel_to_commit()?;
+        if let Some(expected) = saved_head {
+            ensure!(head.id().to_string() == expected, "Project moved after the reviewed save point");
+        }
         let branch = worktree::integration_branch(idea);
         let target = format!("refs/heads/{branch}");
         let mut next = head.clone();

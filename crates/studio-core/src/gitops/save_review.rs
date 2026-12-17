@@ -466,6 +466,32 @@ pub fn prepare(path: &Path) -> Result<Preview> {
 }
 
 impl Preview {
+    /// A local save and Tier 1 approval are separate transactions. Never
+    /// approve a different checkout following a successful save.
+    pub(crate) fn require_published(&self, active: &Path, id: &str) -> Result<()> {
+        if active.canonicalize().ok().as_ref() != Some(&self.root) {
+            return Err(Failure::Changed);
+        }
+        let current = base(&self.root)?;
+        if current.head != id || current.git_dir != self.base.git_dir
+            || current.branch != self.base.branch || id == self.head()
+        {
+            return Err(Failure::Changed);
+        }
+        journal::clear(&self.root, &current)?;
+        let repo = Repository::open(&self.root).map_err(|_| Failure::Changed)?;
+        let oid = git2::Oid::from_str(id).map_err(|_| Failure::Changed)?;
+        let commit = repo.find_commit(oid).map_err(|_| Failure::Changed)?;
+        if commit.tree_id().to_string() != self.tree
+            || commit.parent_count() != 1
+            || commit.parent_id(0).map_err(|_| Failure::Changed)?.to_string() != self.base.head
+            || !snapshot(&self.root, &current)?.is_empty()
+        {
+            return Err(Failure::Changed);
+        }
+        Ok(())
+    }
+
     /// Re-stage in a private index using the real object store only after
     /// confirmation. Standard Git commits keep configured signing and hooks.
     pub fn commit(&self, active: &Path) -> Result<String> {
