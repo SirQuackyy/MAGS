@@ -26,6 +26,21 @@ pub(super) fn hit(frame: &Frame, duration: f64, x: f32, y: f32, width: f32) -> O
     Some(Action::Seek(cursor))
 }
 
+// Unity builds a float curve per axis. Boundary holds contribute real
+// keyframes and therefore change the tangent mode of a moving two-key edit.
+pub(super) fn interpolation(keys: &[CameraKey]) -> &'static str {
+    if keys
+        .windows(2)
+        .all(|pair| pair[0].offset.map(|v| v as f32) == pair[1].offset.map(|v| v as f32))
+    {
+        "Unity holds position"
+    } else if keys.len() == 2 {
+        "Unity uses ease in/out"
+    } else {
+        "Unity uses clamped auto tangents"
+    }
+}
+
 impl Transport {
     pub(in crate::app::cutscenes::transport) fn camera_button(
         &self,
@@ -76,8 +91,13 @@ impl Transport {
             .exact
             .as_ref()
             .filter(|_| !draft.stale)
-            .and_then(|form| form.preview(c, cx));
-        let f = preview.as_ref().unwrap_or(&c.frame);
+            .and_then(|form| form.preview(c, cx).ok());
+        let f = preview.as_ref().map_or(&c.frame, |p| &p.frame);
+        let planned = &self.source.as_ref()?.2.shots[c.index].camera.keys;
+        let effective = preview
+            .as_ref()
+            .and_then(|p| p.projected.as_deref())
+            .unwrap_or(planned);
         let selected = &f.keys[f.selected];
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(&c.frame);
@@ -103,11 +123,7 @@ impl Transport {
         } else {
             "Subject offset · X right, Y up, Z forward"
         };
-        let interpolation = match f.keys.len() {
-            1 => "Unity holds this position",
-            2 => "Unity uses ease in/out",
-            _ => "Unity uses clamped auto tangents",
-        };
+        let interpolation = interpolation(effective);
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
@@ -338,7 +354,8 @@ impl Transport {
                         .child(c.plot(f, enabled, cx)),
                 )
                 .child(format!(
-                    "Linear guide   ·   {interpolation}   ·   30 fps ruler"
+                    "Linear guide   ·   {} clip keys   ·   {interpolation}   ·   30 fps ruler",
+                    effective.len()
                 ))
                 .child(controls),
         )

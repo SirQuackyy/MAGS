@@ -316,7 +316,10 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
     }
     let mut ids = BTreeSet::new();
     let mut signals = 0usize;
+    let mut elapsed = 0.0;
     for (i, shot) in s.shots.iter().enumerate() {
+        let start = elapsed;
+        elapsed += shot.duration;
         let w = if shot.id.is_empty() { format!("shot #{}", i + 1) } else { format!("shot `{}`", shot.id) };
         if !valid_name(&shot.id) {
             e.push(format!("{w}: id must be 1–64 characters of A–Z a–z 0–9 - _"));
@@ -361,6 +364,11 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
         }
         if let Err(reason) = keyframes::validate_keys(shot) {
             e.push(format!("{w}: {reason}"));
+        } else if !shot.camera_keys.is_empty() {
+            let clip_start = (start - blend_into(s, i)).max(0.);
+            if let Err(reason) = keyframes::planned(shot, start, clip_start, elapsed) {
+                e.push(format!("{w}: {reason}"));
+            }
         }
         let b = shot.blend.unwrap_or(s.default_blend);
         if shot.blend.is_some_and(|v| !v.is_finite() || v < 0.0) {
@@ -652,7 +660,7 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
         let end = t + shot.duration;
         let clip_start = (start - blend).max(0.0);
         let space = if shot.subject.is_some() { "subject" } else { "world" };
-        let keys = keyframes::planned(shot, start - clip_start, end - clip_start);
+        let keys = keyframes::planned(shot, start, clip_start, end)?;
         let look_forward = shot.camera == CameraPreset::OverShoulder && shot.look_at.is_none();
         shots.push(ShotPlan {
             id: shot.id.clone(),

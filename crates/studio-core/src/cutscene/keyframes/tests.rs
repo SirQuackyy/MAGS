@@ -26,6 +26,72 @@ fn key(t: f64, x: f64) -> CameraKey {
 }
 
 #[test]
+fn adjacent_half_millisecond_keys_stay_distinct_after_blend_and_roundtrip() -> Result<()> {
+    let mut script = parse(TEXT)?;
+    script.default_blend = 0.5;
+    let authored = [key(0.1165, 1.), key(0.1175, 2.)];
+    script.shots[1].camera_keys = authored.to_vec();
+    let p = plan(&script, "demo")?;
+    let clip = &p.shots[1];
+    assert_eq!(
+        clip.camera.keys,
+        [key(0., 1.), key(0.617, 1.), key(0.618, 2.), key(2.5, 2.)]
+    );
+    assert_eq!(clip.project_camera_keys(&authored, 2.)?, clip.camera.keys);
+    assert_eq!(parse(&to_toml(&script)?)?.shots[1].camera_keys, authored);
+    Ok(())
+}
+
+#[test]
+fn start_and_end_holds_contribute_only_distinct_clip_ticks() -> Result<()> {
+    let mut script = parse(TEXT)?;
+    for (first, last, expected) in [
+        (0., 1., vec![0., 1.]),
+        (0.1, 1., vec![0., 0.1, 1.]),
+        (0., 0.9, vec![0., 0.9, 1.]),
+        (0.1, 0.9, vec![0., 0.1, 0.9, 1.]),
+        (0.0001, 0.9999, vec![0., 1.]),
+    ] {
+        script.shots[0].camera_keys = vec![key(first, 1.), key(last, 2.)];
+        let p = plan(&script, "demo")?;
+        let keys = &p.shots[0].camera.keys;
+        assert_eq!(keys.iter().map(|k| k.t).collect::<Vec<_>>(), expected);
+        assert_eq!(keys.first().unwrap().offset[0], 1.);
+        assert_eq!(keys.last().unwrap().offset[0], 2.);
+    }
+    Ok(())
+}
+
+#[test]
+fn fractional_cuts_use_the_published_clip_length_and_refuse_collapsed_neighbors() -> Result<()> {
+    let mut s = parse(TEXT)?;
+    s.shots[0].duration = 0.1006;
+    s.shots[1].duration = 0.1006;
+    s.shots[1].triggers.clear();
+    s.default_blend = 0.05;
+    s.shots[1].camera_keys = vec![key(0., 1.), key(0.1006, 2.)];
+    let p = plan(&s, "demo")?;
+    let shot = &p.shots[1];
+    assert_eq!(
+        (shot.clip_start, shot.start, shot.end),
+        (0.051, 0.101, 0.201)
+    );
+    assert_eq!(
+        shot.camera.keys,
+        [key(0., 1.), key(0.05, 1.), key(0.15, 2.)]
+    );
+    // Local 100 and 101 ms cannot both occupy the end of this 100 ms shot.
+    let collision = [key(0.0996, 1.), key(0.1006, 2.)];
+    assert!(shot.project_camera_keys(&collision, 0.1006).is_err());
+    s.shots[1].camera_keys = collision.to_vec();
+    assert!(validate(&s, "demo")
+        .iter()
+        .any(|p| p.contains("millisecond clock")));
+    assert!(plan(&s, "demo").is_err());
+    Ok(())
+}
+
+#[test]
 fn edits_preserve_director_cues_markdown_and_crlf() -> Result<()> {
     let text = format!("# Notes\n\n\u{60}\u{60}\u{60}toml\n{TEXT}\u{60}\u{60}\u{60}\n\n後記")
         .replace('\n', "\r\n");

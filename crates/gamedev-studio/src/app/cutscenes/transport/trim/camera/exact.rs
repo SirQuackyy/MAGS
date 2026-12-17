@@ -39,7 +39,27 @@ fn display(value: f64) -> String {
     }
 }
 
+pub(super) struct Preview {
+    pub frame: Frame,
+    // None preserves the current plan, including procedural blend motion.
+    pub projected: Option<Vec<CameraKey>>,
+}
+
 impl Session {
+    pub(super) fn preview_exact(&self, key: CameraKey) -> Result<Preview> {
+        let mut frame = self.frame.clone();
+        let changed = frame.keys[frame.selected] != key;
+        frame.cursor = key.t;
+        frame.keys[frame.selected] = key;
+        frame.custom |= changed;
+        let projected = changed
+            .then(|| {
+                self.original.shots[self.index].project_camera_keys(&frame.keys, self.duration)
+            })
+            .transpose()?;
+        Ok(Preview { frame, projected })
+    }
+
     pub(super) fn validate_exact(&self, time: f64, offset: [f64; 3]) -> Result<CameraKey> {
         ensure!(
             time.is_finite() && (0.0..=self.duration).contains(&time),
@@ -88,12 +108,8 @@ impl Form {
         c.validate_exact(n(0)?, [n(1)?, n(2)?, n(3)?])
     }
 
-    pub(super) fn preview(&self, c: &Session, cx: &App) -> Option<Frame> {
-        let key = self.values(c, cx).ok()?;
-        let mut preview = c.frame.clone();
-        preview.cursor = key.t;
-        preview.keys[self.selected] = key;
-        Some(preview)
+    pub(super) fn preview(&self, c: &Session, cx: &App) -> Result<Preview> {
+        c.preview_exact(self.values(c, cx)?)
     }
 
     pub(super) fn error(&self, t: &Transport, c: &Session, cx: &App) -> Option<String> {
@@ -103,7 +119,7 @@ impl Form {
         if self.composing(cx) {
             return None;
         }
-        self.values(c, cx).err().map(|e| e.to_string())
+        self.preview(c, cx).err().map(|e| e.to_string())
     }
 }
 
@@ -354,10 +370,11 @@ impl StudioApp {
                 return;
             }
             let Some(form) = &c.exact else { return };
-            let Ok(key) = form.values(c, cx) else {
+            let Ok(preview) = form.preview(c, cx) else {
                 cx.notify();
                 return;
             };
+            let key = &preview.frame.keys[preview.frame.selected];
             match c.apply(Action::Exact(key.t, key.offset)) {
                 Ok(Some(updated)) => *plan = updated,
                 Ok(None) => {}

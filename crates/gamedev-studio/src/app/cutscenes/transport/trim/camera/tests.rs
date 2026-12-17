@@ -283,3 +283,63 @@ fn single_world_key_accepts_shot_end_and_uses_world_radius() {
         .unwrap();
     assert_eq!(camera(&t).frame.cursor, 0.);
 }
+
+#[test]
+fn exact_preview_and_applied_plan_agree_about_blend_holds_without_changing_presets() {
+    let body = BODY.replace(
+        "subject=\"Plaza\"",
+        "subject=\"Plaza\"\ncamera=\"dolly-in\"\nblend=0.4",
+    );
+    let (_dir, path, mut t) = timeline(&body, Lane::Camera);
+    t.seek(90);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.index, 1);
+    let mut key = c.frame.keys[0].clone();
+    assert!(c.preview_exact(key.clone()).unwrap().projected.is_none());
+    let original = &c.original.shots[1].camera.keys;
+    assert_eq!(original.len(), 2);
+    assert_eq!(panel::interpolation(original), "Unity uses ease in/out");
+    key.offset[0] = 1.;
+    let preview = c.preview_exact(key.clone()).unwrap();
+    assert!(preview.frame.custom);
+    assert_eq!(preview.frame.keys.len(), 2);
+    let projected = preview.projected.unwrap();
+    assert_eq!(projected.len(), 3);
+    assert_eq!(projected[0].offset, projected[1].offset);
+    assert_eq!(projected[1].t, 0.4);
+    assert_eq!(
+        panel::interpolation(&projected),
+        "Unity uses clamped auto tangents"
+    );
+    assert!(c.undo.is_empty());
+    t.adjust_camera(Action::Exact(key.t, key.offset)).unwrap();
+    assert_eq!(t.source.as_ref().unwrap().2.shots[1].camera.keys, projected);
+    t.adjust(Command::Undo).unwrap();
+    assert_eq!(t.source.as_ref().unwrap().2.shots[1].camera.keys.len(), 2);
+    assert_eq!(fs::read_to_string(path).unwrap(), body);
+}
+
+#[test]
+fn interpolation_uses_unity_float_positions_including_fixed_and_fractional_world_coordinates() {
+    let k = |t, x| CameraKey {
+        t,
+        offset: [x, 0., 0.],
+    };
+    assert_eq!(
+        panel::interpolation(&[k(0., 1.), k(0.5, 1.), k(1., 1.)]),
+        "Unity holds position"
+    );
+    assert_eq!(
+        panel::interpolation(&[k(0., 900_000.), k(1., 900_000.01)]),
+        "Unity holds position"
+    );
+    assert_eq!(
+        panel::interpolation(&[k(0., 1.), k(1., 2.)]),
+        "Unity uses ease in/out"
+    );
+    assert_eq!(
+        panel::interpolation(&[k(0., 1.), k(0.8, 2.), k(1., 2.)]),
+        "Unity uses clamped auto tangents"
+    );
+}

@@ -31,8 +31,8 @@ pub(super) fn validate_keys(shot: &Shot) -> Result<()> {
             k.t.is_finite() && (0.0..=shot.duration).contains(&k.t),
             "camera key {n} must fall inside the shot"
         );
-        // The existing protocol rounds clip-local times to milliseconds.
-        // Preserve at least one representable step under any blend offset.
+        // The script keeps its source precision. The clip uses integer
+        // milliseconds, with a final check against the published end below.
         if let Some(last) = prev {
             ensure!(
                 k.t - last >= 0.001 - 1e-12 && round3(k.t) > round3(last),
@@ -91,34 +91,91 @@ pub fn editable_camera_keys(s: &CutsceneScript, index: usize) -> Result<Vec<Came
     Ok(keys)
 }
 
-pub(super) fn planned(shot: &Shot, blend: f64, duration: f64) -> Vec<CameraKey> {
+pub(super) fn planned(
+    shot: &Shot,
+    start: f64,
+    clip_start: f64,
+    end: f64,
+) -> Result<Vec<CameraKey>> {
     if shot.camera_keys.is_empty() {
-        return preset(shot, duration);
+        // Preserve the original procedural motion over the entire blend.
+        return Ok(preset(shot, end - clip_start));
     }
-    let mut keys = Vec::with_capacity(shot.camera_keys.len() + 2);
-    let end = round3(duration);
-    for k in &shot.camera_keys {
-        let t = round3(blend + k.t).min(end);
-        if keys.is_empty() && t > 0.0 {
+    project(&shot.camera_keys, shot.duration, start, clip_start, end)
+}
+
+impl ShotPlan {
+    /// Project authored shot-local keys onto this clip without parsing or writing
+    /// the script. Pass the unrounded source duration to identify its endpoint.
+    pub fn project_camera_keys(&self, keys: &[CameraKey], duration: f64) -> Result<Vec<CameraKey>> {
+        project(keys, duration, self.start, self.clip_start, self.end)
+    }
+}
+
+// Quantize before translating to clip time. Adding a floating blend first can
+// collapse adjacent keys: with 0.5 s pre-roll, 0.1165 and 0.1175 both round to
+// 0.617. Unity's AnimationCurve drops a second point at the same timestamp.
+fn project(
+    authored: &[CameraKey],
+    duration: f64,
+    start: f64,
+    clip_start: f64,
+    end: f64,
+) -> Result<Vec<CameraKey>> {
+    ensure!(
+        !authored.is_empty() && authored.len() <= MAX_CAMERA_KEYS,
+        "Invalid camera key count."
+    );
+    ensure!(
+        (MIN_SHOT_S..=MAX_SHOT_S).contains(&duration)
+            && (0.0..=MAX_TOTAL_S + 0.001).contains(&end)
+            && clip_start >= 0.0
+            && clip_start <= start
+            && start < end,
+        "Invalid camera clip bounds."
+    );
+    let ms = |seconds: f64| (seconds * 1000.).round() as i64;
+    let lead = ms(start) - ms(clip_start);
+    let length = ms(end) - ms(clip_start);
+    let mut keys = Vec::with_capacity(authored.len() + 2);
+    let mut previous = -1;
+    for (i, k) in authored.iter().enumerate() {
+        ensure!(
+            (0.0..=duration).contains(&k.t),
+            "Camera key outside the shot."
+        );
+        // The displayed clip bounds were rounded independently. A key authored
+        // at the end must reach that endpoint, even on a fractional-ms cut.
+        let tick = if k.t == duration {
+            length
+        } else {
+            (lead + ms(k.t)).min(length)
+        };
+        ensure!(
+            tick > previous,
+            "Camera keys {} and {} overlap on Unity's millisecond clock. Move them farther apart.",
+            i,
+            i + 1
+        );
+        if keys.is_empty() && tick > 0 {
             keys.push(CameraKey {
                 t: 0.0,
                 offset: k.offset,
             });
         }
         keys.push(CameraKey {
-            t,
+            t: tick as f64 / 1000.,
             offset: k.offset,
         });
+        previous = tick;
     }
-    if let Some(last) = keys.last() {
-        if last.t < end {
-            keys.push(CameraKey {
-                t: end,
-                offset: last.offset,
-            });
-        }
+    if previous < length {
+        keys.push(CameraKey {
+            t: length as f64 / 1000.,
+            offset: authored.last().unwrap().offset,
+        });
     }
-    keys
+    Ok(keys)
 }
 
 #[derive(Deserialize)]
