@@ -156,6 +156,15 @@ enum Reply {
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
+    SceneAborted,
+    SceneReady {
+        action: &'static str,
+        preview: PreviewGate,
+        snapshot: Value,
+        message: &'static str,
+        changed: bool,
+        start: Instant,
+    },
     SaveReceipt {
         action: &'static str,
         message: &'static str,
@@ -365,6 +374,28 @@ async fn work(
                     ensure!(save_origin(&root), "Project changed. Reconnect before using Scene controls.");
                 }
                 if let Operation::Objects(args) = &op {
+                    if EditorSession::scene_dialog(args) {
+                        ensure!(save_origin(&root), "Project changed. Reconnect before changing scenes.");
+                        if !scene_focus.take_document(start) {
+                            tx.send(Reply::SceneAborted).await?;
+                            continue;
+                        }
+                        #[cfg(unix)]
+                        preview_tx.send_replace(PreviewGate::saving());
+                        let result = editor.change_scene(args.clone()).await;
+                        if rx.is_closed() { break; }
+                        ensure!(save_origin(&root), "Project changed. Check the scene in Unity.");
+                        let (snapshot, message, changed) = result.map_err(|_| anyhow::anyhow!(
+                            "Scene change unconfirmed. Check Unity and reconnect before continuing."
+                        ))?;
+                        let preview = PreviewGate::resumed(now());
+                        let action = if args["action"] == "newScene" { "newScene" } else { "openScene" };
+                        tx.send(Reply::SceneReady { action, preview, snapshot, message, changed, start }).await?;
+                        #[cfg(unix)]
+                        preview_tx.send_replace(preview);
+                        interval.reset();
+                        continue;
+                    }
                     if EditorSession::save_dialog(args) {
                         ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
@@ -406,6 +437,12 @@ async fn work(
                         if let Err(error)=validate_camera_target(&mut payload,generation)
                             .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
+                    }
+                    Operation::Objects(args) if args["action"]=="deleteObject"=>{
+                        match scene_focus.validate(args,start) {
+                            Ok(())=>editor.request("editor_objects",args.clone()).await,
+                            Err(error)=>Err(error),
+                        }
                     }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
                     Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
@@ -549,6 +586,7 @@ pub(super) struct Editor {
     keyboard: Option<Box<profile::Panel>>,
     tree: hierarchy::Hierarchy,
     rename: Option<Box<rename::Draft>>,
+    delete_review: Option<Box<rename::delete::Review>>,
     tree_revision: Value,
     follow_motion: Option<(u64, u64)>,
     align_paint: std::rc::Rc<std::cell::Cell<Option<align::PaintedView>>>,
@@ -557,6 +595,7 @@ pub(super) struct Editor {
     lab_align_revision: Option<u64>,
     scene_focus: scene_dispatch::SceneFocus,
     scene_watch: Option<[gpui::Subscription; 2]>,
+    document_watch: Option<[gpui::Subscription; 2]>,
     reference: Option<Value>,
     state: Value,
     version: String,
@@ -690,7 +729,8 @@ impl Editor {
         if self.busy || !self.connected {
             return;
         }
-        let dialog = matches!(&op, Operation::Objects(args) if EditorSession::save_dialog(args));
+        let scene_dialog = matches!(&op, Operation::Objects(args) if EditorSession::scene_dialog(args));
+        let dialog = scene_dialog || matches!(&op, Operation::Objects(args) if EditorSession::save_dialog(args));
         if dialog && self.drag.is_some() {
             self.message = "Finish the transform before saving.".into();
             return;
@@ -723,7 +763,9 @@ impl Editor {
                 // Dispatch of another command says nothing about an unresolved save.
                 if dialog {
                     self.hold_preview();
-                    self.message = if self.picture.is_some() {
+                    self.message = if scene_dialog {
+                        "Waiting for Unity’s scene dialog…"
+                    } else if self.picture.is_some() {
                         "Camera paused · waiting for Unity’s save dialog…"
                     } else {
                         "Waiting for Unity’s save dialog…"
@@ -895,6 +937,32 @@ impl Editor {
                     }
                 }
             }
+            Reply::SceneAborted => {
+                self.document_watch = None;
+                self.preview_gate = PreviewGate::resumed(now());
+                self.busy = false;
+                self.message = "Scene request expired or focus changed. No dialog was opened.".into();
+            }
+            Reply::SceneReady { action, preview, snapshot, message, changed, start } => {
+                if self.lab.is_some() {
+                    println!("MAGS_RECEIPT {action:?} ok={changed} ms={}", start.elapsed().as_millis());
+                }
+                self.document_watch = None;
+                self.busy = false;
+                self.preview_gate = preview;
+                self.tree.clear_requests();
+                if changed || snapshot["activeScene"] != self.state["activeScene"] {
+                    self.reference = None;
+                    self.components = Default::default();
+                    self.tree = Default::default();
+                    self.still = None;
+                    self.follow_motion = None;
+                    self.align_paint.set(None);
+                    self.last_scene_motion = None;
+                }
+                self.received(Reply::Snapshot(snapshot));
+                self.message = message.into();
+            }
             Reply::SaveReceipt {
                 action,
                 message,
@@ -931,6 +999,7 @@ impl Editor {
                 }
             }
             Reply::Lost(s) => {
+                self.document_watch = None;
                 self.tree.clear_requests();
                 self.connected = false;
                 self.busy = false;
@@ -957,6 +1026,9 @@ impl Editor {
                     );
                 }
                 if let Operation::Objects(args) = &op {
+                    if args["action"] == "reviewDelete" {
+                        self.delete_receipt(args, &result);
+                    }
                     if args["action"] == "inspect" {
                         self.components.receipt(args, &result);
                         if result.is_err() {
@@ -999,6 +1071,13 @@ impl Editor {
                             self.tree_revision = v["treeRevision"].clone();
                         }
                         self.state = v;
+                        if args["action"] == "deleteObject" {
+                            self.message = if self.state["objectDeleted"] == true {
+                                "GameObject deleted · Undo in Unity or MAGS".into()
+                            } else {
+                                "Deletion unconfirmed. Check Unity before acting again.".into()
+                            };
+                        }
                         if args["action"] == "alignToView" {
                             self.align_paint.set(None);
                             self.message = "Aligned to Scene view · Undo in Unity or MAGS".into();
@@ -1032,6 +1111,7 @@ impl Editor {
                                 "save"
                                     | "saveAs"
                                     | "rename"
+                                    | "deleteObject"
                                     | "duplicate"
                                     | "paste"
                                     | "createChild"
@@ -1510,6 +1590,16 @@ impl StudioApp {
             .detach();
         }
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
+            if matches!(&update, Reply::SceneReady { changed, snapshot, .. }
+                if *changed || snapshot["activeScene"] != e.state["activeScene"])
+            {
+                // The first frame from a new scene must replace an empty view.
+                // Retire old atlas entries explicitly even when hidden.
+                e.dismiss_cached(cx);
+                for picture in [e.picture.take(), e.game.take()].into_iter().flatten() {
+                    cx.drop_image(picture.image, None);
+                }
+            }
             e.received(update);
             e.components.update(&e.state, e.connected);
             cx.notify();

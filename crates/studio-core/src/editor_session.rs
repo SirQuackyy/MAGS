@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod document;
+
 const SAVE_DIALOG_SECONDS: u64 = 120;
 const SAVE_RECOVERY_SECONDS: u64 = 12;
 
@@ -161,6 +163,10 @@ impl EditorSession {
     }
 
     pub async fn request(&self, name: &str, mut args: Value) -> Result<Value> {
+        ensure!(
+            name != "editor_objects" || !Self::scene_dialog(&args),
+            "Use the guarded scene dialog."
+        );
         self.validate()?;
         ensure!(self.supports(name), "Unsupported by attached AgentBridge");
         if let Some(epoch) = &self.epoch {

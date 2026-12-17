@@ -2,6 +2,8 @@
 use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollEvent};
 
+mod restore;
+
 fn live_source() -> &'static str {
     if std::env::var("MAGS_FORGE_TEST").is_ok_and(|s| s.starts_with("impact-")) {
         "Assets/00  Forge impact.glb"
@@ -74,7 +76,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
     }
     let rapid = task.starts_with("catalog-rapid-");
+    let restore = task.starts_with("catalog-restore");
     let seed = match task.as_str() {
+        "catalog-restore-base" | "catalog-restore-replace" | "catalog-restore-remove" => Some(restore::WEST),
+        "catalog-restore-insert" => Some("Assets/East/Lantern.glb"),
         "catalog-rapid-west" | "catalog-rapid-discard" => Some("Assets/West/Lantern.glb"),
         "catalog-rapid-tower" | "catalog-rapid-import" => Some("Assets/Tower/Signal.glb"),
         "catalog-rapid-port" => Some("Assets/Port/Beacon.glb"),
@@ -100,6 +105,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         .lab
                         .as_ref()
                         .is_some_and(|p| p.join(".git/mags-catalog-fixture").is_file()
+                            && (!restore || restore::fixture(p))
                             && (!rapid || p.join(".git/mags-rapid-fixture").is_file()))
                 {
                     return false;
@@ -116,7 +122,15 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             return;
         }
     }
+    if task == "catalog-restore" && !restore::prepare(&this, cx).await {
+        cx.update(|app| app.quit());
+        return;
+    }
     let steps: &[&str] = match task.as_str() {
+        "catalog-restore" => restore::STEPS,
+        "catalog-restore-base" | "catalog-restore-insert" => &["first", "variant-stage", "finish"],
+        "catalog-restore-replace" => &["variant-discard", "variant-confirm", "second", "variant-stage", "finish"],
+        "catalog-restore-remove" => &["variant-discard", "variant-confirm", "finish"],
         "catalog-rapid-west" => &[
             "first", "variant-stage", "variant-approve", "cancel",
             "variant-discard", "cancel", "finish",
@@ -430,6 +444,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     || e.lab_targets.borrow().contains_key(k);
                 v.error
                     || (painted
+                        && (task != "catalog-restore" || step != "finish"
+                            || e.lab_targets.borrow().contains_key("staged-removed"))
                         && v.audit.as_ref().is_none_or(|a| a.result.is_some())
                         && v.busy.is_none()
                         && (v.set.is_none() || v.ready(cx)))
@@ -440,6 +456,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
+        }
+        if task == "catalog-restore" && step == "back-to-staged" && !restore::wait(n, cx).await {
+            break;
         }
         if task == "catalog-stale" && step == "inspect-approval" && n == 3 {
             println!("MAGS_WAIT_FOR_SECOND_EDITOR");
@@ -556,17 +575,25 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             trace["stage_bottom"] = json!(targets.get("variant-stage").map(|b|f32::from(b.origin.y + b.size.height)));
             trace["approve_bottom"] = json!(targets.get("variant-approve").map(|b|f32::from(b.origin.y + b.size.height)));
             trace["confirm_bottom"] = json!(targets.get("variant-confirm").map(|b|f32::from(b.origin.y + b.size.height)));
-            if rapid {
+            if rapid || restore {
                 trace["staged_list"] = json!(v.shelf.as_ref().and_then(|s| s.staged_sample()));
                 trace["prompt"] = json!(v.decision.pending.map(|a| format!("{a:?}")));
                 trace["pending_id"] = json!(v.history.pending.as_ref().map(|p| p.item.id));
                 trace["next_staged"] = json!(targets.contains_key("next-staged"));
                 trace["prev_staged"] = json!(targets.contains_key("prev-staged"));
             }
+            if restore {
+                trace["revision"] = json!(v.history.pending.as_ref().map(|p| p.item.revision));
+                trace["viewed"] = json!(targets.contains_key("staged-viewed"));
+                trace["updated"] = json!(targets.contains_key("staged-updated"));
+                trace["removed"] = json!(targets.contains_key("staged-removed"));
+                trace["back"] = json!(targets.contains_key("back-to-staged"));
+            }
             println!("MAGS_FORGE {trace}");
             targets.clear();
             if catalog {
                 if !e.lab.as_ref()?.join(".git/mags-catalog-fixture").is_file()
+                    || (restore && !restore::fixture(e.lab.as_ref()?))
                     || (rapid && !e.lab.as_ref()?.join(".git/mags-rapid-fixture").is_file())
                     || seed.is_some_and(|p|v.source.as_deref()!=Some(Path::new(p))) {return None;}
             } else if matches!(task.as_str(), "missing-original" | "missing-payload" | "retry-payload") {
@@ -602,6 +629,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }) else {
             break;
         };
+        if task == "catalog-restore" && step == "resume" {
+            if !restore::resume(&this, cx, n).await { break; }
+            continue;
+        }
         let _ = cx.update_window(handle, |_, w, cx| {
             let button = MouseButton::Left;
             let mov = |position, pressed_button| {

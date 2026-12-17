@@ -1,5 +1,24 @@
 use super::*;
 #[test]
+fn delete_review_respects_the_platform_key_and_the_profile() {
+    let raw = REGISTRY.iter().find(|e| e.0 == Command::ReviewDelete).unwrap().2;
+    let mut key = Keystroke::parse("backspace").unwrap();
+    assert_ne!(command_chord(&key).as_deref(), Some(raw));
+    if cfg!(target_os = "macos") {
+        key.modifiers.platform = true;
+    } else {
+        key.key = "delete".to_owned();
+    }
+    let chord = command_chord(&key).unwrap();
+    assert_eq!(chord, raw);
+    assert_eq!(owner(&Remaps::new(), &chord), Some(raw));
+    let map = Remaps::from([(raw.to_owned(), "alt-f10".to_owned())]);
+    assert!(valid(&map));
+    assert_eq!(owner(&map, &chord), None);
+    assert_eq!(owner(&map, "alt-f10"), Some(raw));
+}
+
+#[test]
 fn reject_ambiguous_or_unsafe_profile() {
     assert!(parse(br#"{"w":"e","e":"w"}"#).is_some());
     for data in [
@@ -292,4 +311,23 @@ fn align_preserves_a_preexisting_binding_without_masking_follow_or_frame() {
     }
     assert!(parse(br#"{"w":"ctrl-shift-f","ctrl-shift-f":"w"}"#).is_some());
     assert!(parse(br#"{"w":"ctrl-shift-f","e":"ctrl-shift-f"}"#).is_none());
+}
+
+#[test]
+fn scene_documents_yield_to_prior_custom_bindings_and_support_imported_swaps() {
+    let existing = parse(br#"{"w":"ctrl-o","e":"ctrl-n"}"#).unwrap();
+    assert_eq!(owner(&existing, "ctrl-o"), Some("w"));
+    assert_eq!(owner(&existing, "ctrl-n"), Some("e"));
+    assert_eq!(binding(&existing, "ctrl-n"), "");
+    assert_eq!(binding(&existing, "ctrl-o"), "");
+    let mut map = Remaps::new();
+    let bytes = input(vec![
+        entry("Main Menu/File/New Scene", 111, 2),
+        entry("File/Open Scene...", 110, 2),
+    ]);
+    let report = import::apply(&bytes, &mut map, false, "").unwrap();
+    assert_eq!(report.accepted.len(), 2);
+    assert_eq!(owner(&map, "ctrl-o"), Some("ctrl-n"));
+    assert_eq!(owner(&map, "ctrl-n"), Some("ctrl-o"));
+    assert!(valid(&map));
 }

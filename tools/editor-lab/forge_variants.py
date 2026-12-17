@@ -151,7 +151,10 @@ def run(args):
     originals = {name: sha((assets / name).read_bytes()) for name in names}
     sources = {"west": "West/Lantern.glb", "tower": "Tower/Signal.glb",
                "port": "Port/Beacon.glb", "east": "East/Lantern.glb"}
-    if args.catalog_only or args.rapid_only:
+    if args.restore_only:
+        sources = {"west": sources["west"], "east": sources["east"],
+                   **{i: f"District-{i:02}/Lantern.glb" for i in range(26)}}
+    if args.catalog_only or args.rapid_only or args.restore_only:
         for name in sources.values():
             path = assets / name
             path.parent.mkdir()
@@ -177,8 +180,10 @@ def run(args):
 
     git("init", "-q", "--template=", "-b", "art/forge")
     (root / ".git/mags-allow-forge").touch()
-    if args.catalog_only or args.rapid_only:
+    if args.catalog_only or args.rapid_only or args.restore_only:
         (root / ".git/mags-catalog-fixture").touch()
+    if args.restore_only:
+        (root / ".git/mags-restore-fixture").touch()
     if args.rapid_only:
         (root / ".git/mags-rapid-fixture").touch()
     (root / ".gitignore").write_text("/_Staging/\n/Library/\n/.mags-*\n")
@@ -193,10 +198,13 @@ def run(args):
         with log.open("x") as stream:
             command = dict(cwd=out, env=dict(env, MAGS_FORGE_TEST=task),
                            stdout=stream, stderr=subprocess.STDOUT)
-            if task == "catalog-replace":
+            if task == "catalog-replace" or task.startswith("catalog-restore-"):
                 command["env"]["XDG_CONFIG_HOME"] = str(out / "prefs-second")
             if on_retry is None:
                 subprocess.run([binary], **command, timeout=35, check=True)
+            elif task == "catalog-restore":
+                from forge_restore import coordinate
+                coordinate(binary, command, log, out, on_retry)
             else:
                 marker, signal = (("MAGS_WAIT_FOR_SECOND_EDITOR", "second-editor-ready")
                                   if task == "catalog-stale" else
@@ -240,6 +248,11 @@ def run(args):
         need({p.relative_to(root).as_posix() for p in (root / "_Staging").rglob("*") if p.is_file()}
              == set(remaining), "Unexpected staging files")
         return root / target
+
+    if args.restore_only:
+        from forge_restore import verify
+        verify(root, replay, head, git)
+        return
 
     if args.rapid_only:
         releases = []
@@ -707,6 +720,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--geometry-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
+    mode.add_argument("--restore-only", action="store_true",
+                      help="Follow a staged take through ten pages and three offline peer changes")
     mode.add_argument("--rapid-only", action="store_true",
                       help="Repeat original confirmation and staging page clicks before repaint")
     mode.add_argument("--texture-only", action="store_true")

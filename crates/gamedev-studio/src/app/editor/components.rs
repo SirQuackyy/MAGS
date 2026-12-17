@@ -26,6 +26,7 @@ pub(super) struct Components {
     stamp: Value,
     field: Option<field::Draft>,
     picker: ui::catalog::Picker,
+    reveal_slot: std::rc::Rc<std::cell::Cell<Option<u64>>>,
 }
 fn identity(state: &Value) -> Value {
     if state["componentInspector"] != 1
@@ -42,6 +43,7 @@ fn identity(state: &Value) -> Value {
 }
 impl Components {
     fn renew(&mut self) {
+        self.reveal_slot.set(None);
         self.token = Some(Arc::new(()));
     }
     fn accepts(&self, ticket: &Option<Arc<()>>) -> bool {
@@ -95,7 +97,11 @@ impl Components {
         self.confirm = None;
         self.renew();
         let Ok(state) = result else {
-            self.notice = "Change or read not confirmed. Refresh before trying again.".into();
+            self.notice = if args["op"] == "read" && args.get("expectedSlots").is_some() {
+                "The component list could not be verified. Refresh and search again.".into()
+            } else {
+                "Change or read not confirmed. Refresh before trying again.".into()
+            };
             self.data = Value::Null;
             self.catalog = Value::Null;
             return;
@@ -118,12 +124,18 @@ impl Components {
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
         if args["op"] == "catalog"
-            || (args["op"] == "read" && self.data["detail"]["key"] != args["key"])
+            || (args["op"] == "read"
+                && (self.data["detail"]["key"] != args["key"]
+                    || self.data["browse"].is_object()
+                    || args["browse"].is_object()))
         {
             self.scroll.scroll_to_top_of_item(1);
         }
         if args["op"] != "catalog" {
             self.data = state["inspector"].clone();
+            if args["op"] == "read" && args["focusSlot"] == self.data["focusSlot"] {
+                self.reveal_slot.set(args["focusSlot"].as_u64());
+            }
         }
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
@@ -180,6 +192,29 @@ impl Components {
         q["page"] = self.data["page"].as_u64().unwrap_or(0).into();
         Ok(q)
     }
+
+    fn confirmed(&self, reviewed: Value) -> Result<Value> {
+        // Check the exact card and signature shown in the confirmation. A fresh
+        // call to prepare alone would silently substitute a newer signature.
+        let mut request = self.prepare(reviewed.clone())?;
+        ensure!(
+            request == reviewed
+                && ui::review_target(&reviewed, &self.data, &self.catalog).is_some(),
+            "Component changed. Reopen it before confirming."
+        );
+        // Unity removes exactly one slot and uses page only for readback.
+        // If the reviewed card was alone on the last page, that page will no
+        // longer exist. Keep the original ordinal visible until confirmation.
+        if request["op"] == "remove"
+            && self.data["components"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 1)
+        {
+            let page = request["page"].as_u64().unwrap_or(0);
+            request["page"] = page.saturating_sub(1).into();
+        }
+        Ok(request)
+    }
 }
 
 impl StudioApp {
@@ -229,8 +264,10 @@ impl StudioApp {
         } else if c.confirm.is_some() {
             return;
         }
-        if !matches!(q["op"].as_str(), Some("read" | "catalog" | "search"))
-            && e.state["playing"] != false
+        if !matches!(
+            q["op"].as_str(),
+            Some("read" | "catalog" | "search" | "findAttached")
+        ) && e.state["playing"] != false
         {
             c.notice = "Components are read-only in Play Mode.".into();
             return;
@@ -239,11 +276,16 @@ impl StudioApp {
             e.find_component_reference(q);
             return;
         }
-        if matches!(op.as_str(), "edit" | "search") {
+        if matches!(op.as_str(), "edit" | "search" | "findAttached") {
             self.edit_component_field(q, cx);
             return;
         }
-        let request = match c.prepare(q) {
+        let prepared = if op == "confirm" {
+            c.confirmed(q)
+        } else {
+            c.prepare(q)
+        };
+        let request = match prepared {
             Ok(v) => v,
             Err(err) => {
                 c.notice = err.to_string();
@@ -315,6 +357,78 @@ mod tests {
         );
         assert!(c.confirm.is_none());
     }
+    fn removal_page(page: u64, count: u64) -> (Components, Value) {
+        let rows = (page * 8..count.min(page * 8 + 8))
+            .map(|i| {
+                json!({"key":format!("key-{i}"),"name":"Box Collider",
+                "type":"UnityEngine.BoxCollider","removable":true,"missing":false,"hidden":false})
+            })
+            .collect::<Vec<_>>();
+        let key = rows[0]["key"].clone();
+        let mut c = Components::default();
+        c.data = json!({"signature":"before","count":count,"page":page,"pages":count.div_ceil(8),
+            "components":rows,"detail":{"key":key,"page":1,"properties":[]}});
+        let review = c
+            .prepare(json!({"op":"remove","key":key,"label":"Box Collider"}))
+            .unwrap();
+        (c, review)
+    }
+
+    #[test]
+    fn confirmed_removal_reads_the_last_surviving_page_without_retargeting() {
+        for (page, count, after) in [
+            (1, 9, 0u64),
+            (2, 17, 1),
+            (3, 25, 2),
+            (2, 18, 2),
+            (1, 17, 1),
+            (0, 8, 0),
+        ] {
+            let (c, mut reviewed) = removal_page(page, count);
+            assert_eq!(reviewed["page"], page);
+            let request = c.confirmed(reviewed.clone()).unwrap();
+            reviewed["page"] = after.into();
+            assert_eq!(request, reviewed);
+        }
+    }
+
+    #[test]
+    fn final_confirmation_cannot_adopt_a_new_signature_or_a_different_slot() {
+        let (mut c, reviewed) = removal_page(2, 17);
+        c.data["signature"] = json!("after");
+        assert!(c.confirmed(reviewed.clone()).is_err());
+        c.data["signature"] = json!("before");
+        c.data["count"] = json!(18);
+        assert!(c.confirmed(reviewed.clone()).is_err());
+        c.data["count"] = json!(17);
+        c.data["components"][0]["key"] = json!("same-label");
+        assert!(c.confirmed(reviewed).is_err());
+
+        c.catalog = json!({"signature":"list","items":[{"name":"Light","type":"Light, Unity","reason":""}]});
+        let add = c
+            .prepare(json!({"op":"add","type":"Light, Unity","label":"Light"}))
+            .unwrap();
+        assert_eq!(c.confirmed(add.clone()).unwrap(), add);
+        c.catalog["signature"] = json!("new-list");
+        assert!(c.confirmed(add).is_err());
+    }
+
+    #[test]
+    fn ambiguous_removal_retires_the_review_and_pending_reveal() {
+        let (mut c, reviewed) = removal_page(2, 17);
+        c.renew();
+        let ticket = c.token.clone();
+        c.pending = true;
+        c.reveal_slot.set(Some(17));
+        let request = c.confirmed(reviewed.clone()).unwrap();
+        c.receipt(&request, &Err(anyhow::anyhow!("lost receipt")));
+        assert!(!c.pending && !c.accepts(&ticket));
+        assert!(c.data.is_null() && c.catalog.is_null() && c.confirm.is_none());
+        assert!(c.reveal_slot.get().is_none());
+        assert!(c.confirmed(reviewed).is_err());
+        assert!(c.notice.contains("not confirmed"));
+    }
+
     #[test]
     fn catalog_change_does_not_adopt_new_stamp_for_an_old_expanded_card() {
         let mut state = json!({"componentInspector":1,"epoch":"one","playing":false,

@@ -47,7 +47,7 @@ fn name(before: &str) -> Option<&'static str> {
 
 fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
     // A new default must yield to a pre-existing explicit assignment.
-    if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f")
+    if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f" | "ctrl-n" | "ctrl-o")
         && !map.contains_key(before)
         && map.values().any(|key| key == before)
     {
@@ -281,8 +281,18 @@ pub(super) fn current(chord: &str) -> String {
     binding(&map.effective, chord).to_owned()
 }
 
+fn command_chord(k: &Keystroke) -> Option<String> {
+    let mut chord = normalize(k)?;
+    // The key labeled Delete on Mac keyboards reports Backspace. Respect a
+    // remap by translating the physical key before looking up the profile.
+    if cfg!(target_os = "macos") && k.modifiers.platform && chord == "ctrl-backspace" {
+        chord = "ctrl-delete".to_owned();
+    }
+    Some(chord)
+}
+
 pub(super) fn resolve(k: &Keystroke) -> Option<Command> {
-    let chord = normalize(k)?;
+    let chord = command_chord(k)?;
     if !cfg!(target_os = "macos") && chord == "ctrl-y" {
         return Some(Command::Redo);
     }

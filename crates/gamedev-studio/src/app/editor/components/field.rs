@@ -103,7 +103,13 @@ impl StudioApp {
         };
         let c = &mut self.editor.components;
         let search = command["op"] == "search";
-        let initial = if search {
+        let attached = command["op"] == "findAttached";
+        let initial = if attached {
+            c.data["browse"]["query"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        } else if search {
             c.catalog["query"].as_str().unwrap_or_default().to_owned()
         } else {
             text_for(&command["value"])
@@ -111,7 +117,9 @@ impl StudioApp {
         let input = cx.new(|cx| {
             let mut f = TextInput::new(
                 cx,
-                if search {
+                if attached {
+                    "Name, type or #slot"
+                } else if search {
                     "Search installed components"
                 } else {
                     "Property value"
@@ -167,7 +175,9 @@ impl StudioApp {
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."
                 );
-                if request["op"] == "search" {
+                if request["op"] == "findAttached" {
+                    request = c.browse_attached("all", text.trim(), 0)?;
+                } else if request["op"] == "search" {
                     ensure!(
                         text.trim().encode_utf16().count() <= 96,
                         "Search with up to 96 characters."
@@ -231,12 +241,17 @@ impl StudioApp {
             w.focus(&draft.input.read(cx).focus_handle(), cx);
         }
         let search = draft.command["op"] == "search";
-        let title = if search {
+        let attached = draft.command["op"] == "findAttached";
+        let title = if attached {
+            "Find on this object"
+        } else if search {
             "Add Component"
         } else {
             draft.command["label"].as_str().unwrap_or("Edit property")
         };
-        let hint = if search {
+        let hint = if attached {
+            "Search attached components by name, type or #slot. Leave blank for all."
+        } else if search {
             "Search by name or category. Leave blank to browse all."
         } else {
             match draft.command["kind"].as_str() {
@@ -278,7 +293,11 @@ impl StudioApp {
                     .child(
                         button(
                             "component-field-apply",
-                            if search { "Search" } else { "Apply" },
+                            if search || attached {
+                                "Search"
+                            } else {
+                                "Apply"
+                            },
                             ACCENT,
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {

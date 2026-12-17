@@ -35,6 +35,28 @@ fn groups() -> Vec<Value> {
 }
 
 #[test]
+fn review_delete_needs_an_unambiguous_visible_leaf() {
+    let mut t = Hierarchy::default();
+    t.rebuild(&groups(), false);
+    assert!(t.delete_candidate("first"));
+    assert!(!t.delete_candidate("unknown"));
+    assert!(!t.delete_candidate("root"));
+    assert!(!t.delete_candidate("second"));
+    t.toggle("root");
+    assert!(!t.delete_candidate("first"));
+    t.toggle("root");
+    t.scene_cursor = Some(0);
+    assert!(!t.delete_candidate("first"));
+    t.scene_cursor = None;
+    t.pending_select = Some("other".into());
+    assert!(!t.delete_candidate("first"));
+    t.clear_requests();
+    assert!(t.delete_candidate("first"));
+    t.rebuild(&groups(), true);
+    assert!(!t.delete_candidate("first"));
+}
+
+#[test]
 fn qualified_search_does_not_change_folds_or_select_descendants_by_accident() {
     let mut t = Hierarchy::default();
     t.rebuild(&groups(), false);

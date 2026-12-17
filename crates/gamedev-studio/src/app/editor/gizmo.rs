@@ -62,7 +62,33 @@ pub(super) struct Gizmo {
     tool: usize,
     active: Option<usize>,
 }
+impl StudioApp {
+    // Modifier-only events follow the focused window's dispatch path. The
+    // painted camera surface may have no focused element under the cursor.
+    pub(in crate::app) fn scene_drag_modifiers(
+        &mut self,
+        event: &gpui::ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.windows.main == Some(window.window_handle())
+            && self.editor.cancel_unsupported_move(event.modifiers)
+        {
+            cx.notify();
+        }
+    }
+}
+
 impl Editor {
+    fn cancel_unsupported_move(&mut self, modifiers: gpui::Modifiers) -> bool {
+        // A stationary pointer can miss an entire Ctrl/Cmd+Shift press and
+        // release. A modifier pressed *after* a completed mouse-up must not
+        // rewrite that decision while the begin receipt is still in flight.
+        self.moving_handle()
+            && self.drag.as_ref().is_some_and(|d| d.finish.is_none())
+            && self.reject_unsupported_snap(modifiers)
+    }
+
     pub(super) fn moving_handle(&self) -> bool {
         self.drag
             .as_ref()
@@ -395,6 +421,85 @@ mod tests {
             e.finish(true);
             assert_eq!(e.drag.unwrap().finish, Some(!blocked));
         }
+    }
+
+    #[test]
+    fn stationary_surface_snap_cancels_exactly_once_before_or_after_begin_receipt() {
+        for control in [false, true] {
+            for acknowledged in [false, true] {
+                let (send, operations) = async_channel::bounded(2);
+                let mut e = moving_editor();
+                e.modern = true;
+                e.connected = true;
+                e.link = Some(Connection {
+                    root: PathBuf::new(),
+                    send,
+                    updates: async_channel::bounded(1).1,
+                    frames: async_channel::bounded(1).1,
+                    game: async_channel::bounded(1).1,
+                });
+                e.state = json!({"selection":{"id":"bell"},"revision":7,"gesture":"ticket"});
+                if acknowledged {
+                    e.drag.as_mut().unwrap().token = Some("ticket".into());
+                } else {
+                    e.busy = true;
+                }
+                let chord = gpui::Modifiers {
+                    shift: true,
+                    control,
+                    platform: !control,
+                    ..Default::default()
+                };
+                assert!(e.cancel_unsupported_move(chord));
+                assert!(!e.cancel_unsupported_move(chord));
+                assert!(!e.cancel_unsupported_move(Default::default()));
+                e.finish(true);
+                if !acknowledged {
+                    assert!(operations.is_empty());
+                    assert_eq!(e.drag.as_ref().unwrap().finish, Some(false));
+                    e.received(Reply::Result(
+                        Operation::Objects(json!({"action":"begin"})),
+                        Ok(e.state.clone()),
+                        Instant::now(),
+                    ));
+                }
+                let (Operation::Objects(args), _) = operations.try_recv().unwrap() else {
+                    panic!("Only a gesture cancellation may be sent");
+                };
+                assert_eq!(args["action"], "cancel");
+                assert_eq!(args["gesture"], "ticket");
+                assert_eq!(args["id"], "bell");
+                assert_eq!(args["revision"], 7);
+                assert!(operations.is_empty() && e.drag.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn stationary_surface_snap_does_not_hijack_other_gestures_or_completed_releases() {
+        let chord = gpui::Modifiers {
+            shift: true,
+            control: true,
+            ..Default::default()
+        };
+        let mut e = moving_editor();
+        assert!(!e.cancel_unsupported_move(gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        }));
+        e.finish(true);
+        assert!(!e.cancel_unsupported_move(chord));
+        assert_eq!(e.drag.unwrap().finish, Some(true));
+        for field in ["rotation", "scale"] {
+            let mut e = moving_editor();
+            e.drag.as_mut().unwrap().field = field;
+            assert!(!e.cancel_unsupported_move(chord));
+            assert_eq!(e.drag.unwrap().finish, None);
+        }
+        let mut e = moving_editor();
+        e.drag.as_mut().unwrap().handle = None;
+        assert!(!e.cancel_unsupported_move(chord));
+        assert_eq!(e.drag.unwrap().finish, None);
     }
 
     #[test]

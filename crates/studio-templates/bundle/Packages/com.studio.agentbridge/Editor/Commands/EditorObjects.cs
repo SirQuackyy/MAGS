@@ -136,8 +136,9 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
+                ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
-                ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
+                ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
@@ -348,6 +349,22 @@ namespace Studio.AgentBridge
                 revision++;
                 return State();
             }
+            if (op=="newScene" || op=="openScene")
+            {
+                if ((string)args["id"]!=(string)((state["selection"] as JObject)?["id"]))
+                    throw new CliException("Selection changed. Refresh before continuing.");
+                var outcome=EditorSceneDocuments.Switch(args,()=>revision,()=>treeRevision);
+                if (outcome=="created" || outcome=="opened")
+                {
+                    objects.Clear(); transient.Clear(); previous=null;
+                    revision++; treeRevision++;
+                }
+                var completed=State();
+                completed["documentAction"]=op;
+                completed["documentOutcome"]=outcome;
+                completed["sourceSceneSet"]=args["sceneSet"];
+                return completed;
+            }
             if (op=="save" || op=="saveAs")
             {
                 var scene=selected && selected.scene.isLoaded ? selected.scene : SceneManager.GetActiveScene();
@@ -362,6 +379,23 @@ namespace Studio.AgentBridge
             if (!selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
+            if (op=="reviewDelete" || op=="deleteObject")
+            {
+                if ((string)args["expectedEpoch"]!=Bridge.Epoch || (long?)args["treeRevision"]!=treeRevision ||
+                    (string)args["original"]!=selected.name || (string)args["scene"]!=selected.scene.path ||
+                    !objects.TryGetValue(Id(selected),out var listed) || listed!=selected)
+                    throw new CliException("Hierarchy changed. Review the selection again.");
+                if (op=="reviewDelete")
+                {
+                    state["deleteReview"]=EditorObjectDelete.Review(selected,revision,treeRevision);
+                    return state;
+                }
+                EditorObjectDelete.Confirm(selected,revision,treeRevision,CliArgs.RequireStr(args,"token"));
+                revision++; treeRevision++;
+                var deleted=State();
+                deleted["objectDeleted"]=true;
+                return deleted;
+            }
             if (op=="rename")
             {
                 // A dialog can remain open across selection changes, project reloads

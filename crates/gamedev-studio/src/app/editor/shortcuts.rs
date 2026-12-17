@@ -1,4 +1,5 @@
 use super::*;
+mod documents;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -13,6 +14,8 @@ pub enum Command {
     Redo,
     Save,
     SaveAs,
+    NewScene,
+    OpenScene,
     Play,
     Pause,
     PreviewPlayback,
@@ -32,6 +35,7 @@ pub enum Command {
     HandleGlobal,
     AlignSelection,
     Duplicate,
+    ReviewDelete,
     Rename,
     Copy,
     Paste,
@@ -78,6 +82,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Redo, "Unity Redo", "ctrl-shift-z"),
     (Command::Save, "Save scene", "ctrl-s"),
     (Command::SaveAs, "Save scene as…", "ctrl-shift-s"),
+    (Command::NewScene, "New scene…", "ctrl-n"),
+    (Command::OpenScene, "Open scene…", "ctrl-o"),
     (Command::Play, "Play / Stop", "ctrl-p"),
     (Command::Playtests, "Playtest events", ""),
     (Command::Pause, "Pause / Resume", "ctrl-shift-p"),
@@ -131,6 +137,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Rename, "Rename selected object or asset", "f2"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
+    (Command::ReviewDelete, "Review GameObject deletion…", if cfg!(target_os = "macos") { "ctrl-delete" } else { "delete" }),
     (Command::SelectAllAssets, "Select all filtered Project assets", "ctrl-a"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
@@ -211,6 +218,8 @@ pub fn install(cx: &mut gpui::App) {
             Command::Palette | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
             Command::Save
             | Command::SaveAs
+            | Command::NewScene
+            | Command::OpenScene
             | Command::Undo
             | Command::Redo
             | Command::Copy
@@ -218,6 +227,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::CreateChild
             | Command::Rename
             | Command::SelectAllAssets
+            | Command::ReviewDelete
             | Command::Duplicate => 1,
             Command::Play
             | Command::Pause
@@ -288,6 +298,8 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
                 .to_owned()
             } else if k == "alt" {
                 if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
+            } else if k == "delete" {
+                "Delete".to_owned()
             } else if k == "tab" {
                 "Tab".to_owned()
             } else if k == "shift" {
@@ -488,7 +500,7 @@ impl StudioApp {
             }
             return;
         }
-        if action.0 == Command::AlignSelection && !w.is_window_active() {
+        if matches!(action.0, Command::AlignSelection | Command::NewScene | Command::OpenScene) && !w.is_window_active() {
             return;
         }
         if matches!(action.0, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
@@ -509,6 +521,10 @@ impl StudioApp {
                 cx.notify();
                 return;
             }
+        }
+        if action.0 == Command::ReviewDelete && (!w.is_window_active() || !self.focus.is_focused(w)
+            || self.editor.windows.main != Some(w.window_handle()) || self.editor.panel != Panel::Hierarchy) {
+            return;
         }
         if action.0 == Command::Rename && self.editor.panel == Panel::Project {
             if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
@@ -586,6 +602,10 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editor.delete_review.is_some() {
+            self.delete_review_key(ev, w, cx);
+            return;
+        }
         // Plain Tab bubbles from focused text fields. GPUI only traverses
         // stops painted in this window, including a detached Inspector.
         if ev.keystroke.key == "tab" && self.editor_visible() {
@@ -681,7 +701,7 @@ impl StudioApp {
             }
             return;
         }
-        if cmd == Command::AlignSelection && (ev.prefer_character_input || !w.is_window_active()) {
+        if matches!(cmd, Command::AlignSelection | Command::NewScene | Command::OpenScene) && (ev.prefer_character_input || !w.is_window_active()) {
             return;
         }
         if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal | Command::AlignSelection)
@@ -707,6 +727,7 @@ impl StudioApp {
             && (hierarchy || project && self.editor.can_rename_asset()) && profile::current("f2")=="f2" {
                 Command::Rename
             } else { cmd };
+        if cmd==Command::ReviewDelete && (!hierarchy || ev.prefer_character_input || ev.is_held) { return; }
         if cmd==Command::Rename && !hierarchy && !project {return;}
         if (matches!(cmd, Command::OpenAsset | Command::SelectAllAssets)
             || (self.editor.panel==Panel::Project && self.tab==Tab::Home
@@ -745,6 +766,8 @@ impl StudioApp {
                 Tool(_)
                     | Command::Save
                     | Command::SaveAs
+                    | Command::NewScene
+                    | Command::OpenScene
                     | Command::Undo
                     | Command::Redo
                     | Command::Copy
@@ -769,6 +792,10 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
+            return;
+        }
+        if matches!(cmd, Command::NewScene | Command::OpenScene) {
+            self.scene_document(cmd, cx);
             return;
         }
         // Palette and menu actions share the keyboard's Scene ownership guards.
@@ -797,6 +824,11 @@ impl StudioApp {
                 e.message = "Reconnect the Scene preview to this project.".into();
             }
             cx.notify();
+            return;
+        }
+        if self.editor.delete_review.is_some() { return; }
+        if cmd == Command::ReviewDelete {
+            self.review_object_delete(cx);
             return;
         }
         // The palette also dispatches here. Never release captured Game input

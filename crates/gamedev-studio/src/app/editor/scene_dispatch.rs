@@ -21,14 +21,19 @@ pub(super) fn same_project<T>(
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect"))
+        if matches!(args["action"].as_str(), Some("select" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
         || (args["action"] == "begin" && args.get("projection").is_some()))
 }
 
 #[derive(Clone, Default)]
-pub(super) struct SceneFocus(Arc<Mutex<Option<Instant>>>);
+pub(super) struct SceneFocus(Arc<Mutex<Option<Instant>>>, Arc<Mutex<Option<Instant>>>);
 
 impl SceneFocus {
+    pub(super) fn take_document(&self, queued: Instant) -> bool {
+        self.1.lock().ok().and_then(|mut armed| armed.take())
+            .is_some_and(|at| at <= queued && at.elapsed() <= Duration::from_millis(500))
+    }
+
     // Re-activating a window permits a new command, never one queued before
     // a blur. The queue's existing monotonic timestamp is the dispatch ticket.
     fn changed(&self, active: bool, at: Instant) {
@@ -46,7 +51,10 @@ impl SceneFocus {
                 "Align expired. Check the displayed camera pose."
             );
         }
-        if align || (args["action"] == "frame" && args.get("follow").is_some()) {
+        if align
+            || args["action"] == "deleteObject"
+            || (args["action"] == "frame" && args.get("follow").is_some())
+        {
             ensure!(
                 self.0
                     .lock()
@@ -59,6 +67,25 @@ impl SceneFocus {
 }
 
 impl StudioApp {
+    // A queued scene change belongs to one activation of exactly one pane.
+    // Switching focus consumes the ticket, including blur then re-activation.
+    pub(super) fn watch_document_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.pane_focus(w);
+        let activation = self.editor.scene_focus.1.clone();
+        let blur = activation.clone();
+        if let Ok(mut armed) = activation.lock() {
+            *armed = Some(Instant::now());
+        }
+        self.editor.document_watch = Some([
+            cx.observe_window_activation(w, move |_, _, _| {
+                if let Ok(mut armed) = activation.lock() { *armed = None; }
+            }),
+            cx.on_blur(&owner, w, move |_, _, _| {
+                if let Ok(mut armed) = blur.lock() { *armed = None; }
+            }),
+        ]);
+    }
+
     pub(super) fn watch_scene_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editor.scene_watch.is_some() && self.editor.windows.main == Some(w.window_handle())
         {
@@ -68,8 +95,14 @@ impl StudioApp {
         active.changed(w.is_window_active(), Instant::now());
         let blur = active.clone();
         self.editor.scene_watch = Some([
-            cx.observe_window_activation(w, move |_, w, _| {
+            cx.observe_window_activation(w, move |app, w, cx| {
                 active.changed(w.is_window_active(), Instant::now());
+                if !w.is_window_active() && app.editor.delete_review.take().is_some() {
+                    app.editor.message =
+                        "Delete review cancelled when the window lost focus.".into();
+                    w.focus(&app.focus, cx);
+                    cx.notify();
+                }
             }),
             cx.on_blur(&self.focus, w, move |_, w, _| {
                 blur.changed(w.is_window_active(), Instant::now());
@@ -96,6 +129,8 @@ mod tests {
             json!({"action":"select"}),
             json!({"action":"alignToView"}),
             json!({"action":"pick"}),
+            json!({"action":"reviewDelete"}),
+            json!({"action":"deleteObject"}),
         ] {
             assert!(scoped(&Operation::Objects(args)));
         }
@@ -125,6 +160,35 @@ mod tests {
             None,
             Some((root, &replaced))
         ));
+    }
+
+    #[test]
+    fn scene_documents_expires_on_blur_timeout_or_second_delivery() {
+        let f = SceneFocus::default();
+        let now = Instant::now();
+        assert!(!f.take_document(now));
+        *f.1.lock().unwrap() = Some(now);
+        assert!(f.take_document(now));
+        assert!(!f.take_document(now));
+        *f.1.lock().unwrap() = Some(now + Duration::from_millis(1));
+        assert!(!f.take_document(now));
+        *f.1.lock().unwrap() = Some(now - Duration::from_secs(1));
+        assert!(!f.take_document(now));
+    }
+
+    #[test]
+    fn queued_delete_cannot_cross_a_window_or_focus_change() {
+        let focus = SceneFocus::default();
+        let worker = focus.clone();
+        let args = json!({"action":"deleteObject"});
+        let t = Instant::now();
+        assert!(worker.validate(&args, t).is_err());
+        focus.changed(true, t);
+        assert!(worker.validate(&args, t).is_ok());
+        focus.changed(false, t);
+        assert!(worker.validate(&args, t).is_err());
+        focus.changed(true, t + Duration::from_millis(1));
+        assert!(worker.validate(&args, t).is_err());
     }
 
     #[test]

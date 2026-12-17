@@ -100,6 +100,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         "grip-shift-v",
         "grip-release",
         "grip-allow",
+        "grip-mod-ctrl",
+        "grip-mod-cmd",
         "finish",
     ];
     for (i, &step) in steps.iter().enumerate() {
@@ -250,6 +252,25 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         }),
                         cx,
                     );
+                    if matches!(key, "grip-mod-ctrl" | "grip-mod-cmd") {
+                        // No mouse sample contains the chord. The modifier
+                        // listener alone must prevent free-move release.
+                        let chord = Modifiers {
+                            shift: true,
+                            control: key == "grip-mod-ctrl",
+                            platform: key == "grip-mod-cmd",
+                            ..Default::default()
+                        };
+                        for modifiers in [chord, Modifiers::default()] {
+                            w.dispatch_event(
+                                PlatformInput::ModifiersChanged(gpui::ModifiersChangedEvent {
+                                    modifiers,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        }
+                    }
                     let modifiers = if key == "grip-release" {
                         Modifiers {
                             control: true,
