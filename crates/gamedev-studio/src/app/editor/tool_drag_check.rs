@@ -4,6 +4,7 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point};
 use std::{cell::Cell, fs, path::Path, rc::Rc};
 
+mod blur;
 mod quiet;
 mod tabs;
 type Rect = Bounds<Pixels>;
@@ -400,7 +401,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-remap"
     );
     ensure!(
-        center || matches!(phase.as_str(), "move" | "reopen"),
+        center || matches!(phase.as_str(), "move" | "move-blur" | "reopen"),
         "phase"
     );
     let hold = std::env::var("MAGS_TOOL_DRAG_HOLD")
@@ -506,7 +507,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     let typed = Rc::new(Cell::new(false));
     let flag = typed.clone();
     let _keyboard = cx.update(|app| app.observe_keystrokes(move |_, _, _| flag.set(true)));
-    let trials: &[(&str, &[&str])] = if phase == "move" {
+    let trials: &[(&str, &[&str])] = if matches!(phase.as_str(), "move" | "move-blur") {
         &[
             ("right", &["start"]),
             (
@@ -574,6 +575,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             })?;
             if let Err(e) = result {
                 anyhow::bail!("{edge} {step}: {e}");
+            }
+            if phase == "move-blur" && (edge, step) == ("cancel", "placed") {
+                blur::check(&owner, &this, &typed, cx).await?;
             }
             if matches!((edge, step), ("bottom", "placed" | "reopened")) {
                 cx.background_executor()

@@ -142,6 +142,26 @@ def verify(rows, resumed=False):
     return rows[-1]["saved"]
 
 
+def verify_focus(rows, probe):
+    """The first real left drop must still work after a stale release is rejected."""
+    verify(rows)
+    need([r["focusStep"] for r in probe] ==
+         ["down", "grip", "activate", "hover", "blur", "return", "late-up", "unchanged"],
+         "Missing or repeated pane focus transition")
+    # Validate the held gesture against the same measured geometry as a valid drop.
+    verify(rows[:7] + probe[:5] + rows[12:])
+    before = rows[6]
+    for i, row in enumerate(probe):
+        need(row["focused"] is (i != 5) and row["edge"] == "left", "Unexpected pane focus")
+        need(all(row[k] == before[k] for k in ("layout", "saved", "modified", "viewport")),
+             "Preference changed during the canceled drag")
+        if i >= 5:
+            need(row["step"] == "placed" and not check_paint(row, "right", row["focusStep"])
+                 and row["position"] is None, "Panel moved or overlay survived blur")
+        need(("lateAt" in row) == (i == 6), "Unexpected mouse release")
+    need(probe[6]["lateAt"] == probe[3]["position"], "Release missed the old drop target")
+
+
 def parse(log):
     lines = [line for line in log.read_text(errors="replace").splitlines() if line.startswith("MAGS_TOOL_DRAG")]
     need(lines and lines[-1] == "MAGS_TOOL_DRAG_DONE"
@@ -208,6 +228,10 @@ def launch(args, binary, out, root, phase):
     rows = parse(log)
     if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap"):
         return rows
+    if phase == "move-blur":
+        probe = [json.loads(line.removeprefix("MAGS_DOCK_FOCUS ")) for line in log.read_text().splitlines()
+                 if line.startswith("MAGS_DOCK_FOCUS ")]
+        verify_focus(rows, probe)
     saved = verify(rows, phase == "reopen")
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved
          and not os.path.lexists(root/PREFS/"editor-named-layouts.json"), "Final layout or shelf mismatch")
@@ -242,7 +266,8 @@ def run(args):
         (root/".mags-tool-tabs").touch(exist_ok=False)
     before = files(root)
     exe = digest(binary)
-    moved = launch(args, binary, out, root, "move")
+    blur = getattr(args, "focus_loss", False)
+    moved = launch(args, binary, out, root, "move-blur" if blur else "move")
     need(before == files(root) and exe == digest(binary), "Project or binary changed while dragging")
     pref = root/ACTIVE
     prior = (pref.stat().st_mtime_ns, digest(pref))
@@ -252,7 +277,7 @@ def run(args):
     need(again[0]["saved"] == moved[-1]["saved"] and prior == (pref.stat().st_mtime_ns, digest(pref))
          and files(root) == before and digest(binary) == exe and digest(root/STILL) == digest(args.still),
          "Relaunch did not restore the same project, layout and build")
-    extra = {}
+    extra = {"heldFocusCancellation": True} if blur else {}
     if getattr(args, "tabs", False):
         import tool_tabs
         extra["center"] = tool_tabs.run(args, binary, out, root, again[0], exe, before)
@@ -269,6 +294,8 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--hold-seconds", type=int, default=4)
+    cli.add_argument("--focus-loss", action="store_true",
+                     help="Blur and refocus a held panel before releasing over a former drop target")
     cli.add_argument("--tabs", action="store_true", help="Also rehearse center drops, saved tabs and named restore")
     cli.add_argument("--tab-keys", action="store_true", help="Include --tabs then exercise direct tab shortcuts, wrong focus, menu, Undo and restart")
     cli.add_argument("--tab-order", action="store_true", help="Include --tabs then move a tab, cancel, undo, reopen and restore")

@@ -118,5 +118,27 @@ class DockDrag(unittest.TestCase):
                     lab.verify(lab.parse(log))
 
 
+
+class FocusLoss(unittest.TestCase):
+    def test_focus_probe_needs_the_exact_hit_and_a_fresh_successful_drop(self):
+        trace = rows()
+        probe = deepcopy(trace[7:12] + [trace[6]] * 3)
+        for i, step in enumerate(("down", "grip", "activate", "hover", "blur", "return", "late-up", "unchanged")):
+            if i >= 5:
+                probe[i] = deepcopy(trace[6])
+            probe[i].update(focusStep=step, focused=i != 5, edge="left")
+        probe[6]["lateAt"] = probe[3]["position"].copy()
+        lab.verify_focus(trace, probe)
+        for index, key, value in [(5, "focused", True), (7, "modified", "3"), (6, "lateAt", [0., 0.]),
+                                  (4, "position", [1., 2.]), (7, "edge", "right"),
+                                  (5, "overlay", probe[4]["overlay"]), (3, "focusStep", "return")]:
+            with self.subTest(index=index, key=key), self.assertRaises(ValueError):
+                bad = deepcopy(probe)
+                bad[index][key] = value
+                lab.verify_focus(trace, bad)
+        with self.assertRaises(ValueError):
+            lab.verify_focus(trace[:-1], probe)
+
+
 if __name__ == "__main__":
     unittest.main()
