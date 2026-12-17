@@ -165,10 +165,15 @@ final class WorkspaceUITests:XCTestCase {
         let task=labelled("Show owner")
         if !task.isHittable { app.swipeUp() }
         task.tap()
-        let check=button("Check execution record")
-        if !check.isHittable { app.swipeUp() }
+        let check=app.buttons["Check execution record"].firstMatch
+        for _ in 0..<3 {
+            if check.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(check.isHittable)
         check.tap()
         let receipt=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "An operator closed this attempt")).firstMatch
+        if !receipt.waitForExistence(timeout:5) { app.swipeUp() }
         XCTAssertTrue(receipt.waitForExistence(timeout:12))
     }
     func testPlan(){
