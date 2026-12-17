@@ -18,7 +18,13 @@ fn enumeration(p: &Value) -> Option<(usize, &[Value])> {
 }
 
 fn can_edit(key: &str, p: &Value) -> bool {
-    if key.is_empty() || text(p, "path").is_empty() || p["editable"] != true {
+    if key.is_empty() || text(p, "path").is_empty() {
+        return false;
+    }
+    if p["kind"] == "summary" {
+        return coordinate_edit(p).is_some();
+    }
+    if p["editable"] != true {
         return false;
     }
     let value = &p["value"];
@@ -44,6 +50,10 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
         return None;
     }
     let path = text(p, "path");
+    if let Some(kind) = coordinate_edit(p) {
+        return Some(json!({"op":"edit","key":key,"path":path,"kind":kind,
+            "label":p["label"],"value":p["displayValues"]}));
+    }
     let kind = text(p, "kind");
     let value = match kind {
         "bool" => json!(!p["value"].as_bool()?),
@@ -137,13 +147,20 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
         return None;
     }
     let mut saved = p.clone();
-    saved["value"] = preview["value"].clone();
+    let coordinate = coordinate_edit(p);
+    saved[if coordinate.is_some() {
+        "displayValues"
+    } else {
+        "value"
+    }] = preview["value"].clone();
     if !can_edit(key, &saved) {
         return None;
     }
     // Quote strings so empty, multiline and padded text stays distinguishable.
     let display = |field: &Value| {
-        if field["kind"] == "string" {
+        if let Some(preview) = coordinates::read(field) {
+            preview.copy_text().replace('\n', "  ·  ")
+        } else if field["kind"] == "string" {
             field["value"].to_string()
         } else {
             formatted(field)
@@ -151,7 +168,7 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
     };
     Some(
         json!({"op":"revert","key":key,"path":path,"label":item["name"],"field":p["label"],
-        "slot":slot,"type":item["type"],"kind":p["kind"],"source":source,"proof":proof,
+        "slot":slot,"type":item["type"],"kind":coordinate.unwrap_or_else(|| text(p,"kind")),"source":source,"proof":proof,
         "before":display(p),"after":display(&saved),"signature":data["signature"],
         "page":data["page"].as_u64()?,"propertyPage":detail["page"].as_u64()?}),
     )
@@ -267,7 +284,7 @@ impl Cards<'_> {
             let title = text(p, "label");
             let path = text(p, "path");
             let name = if title.is_empty() { path } else { title };
-            let kind = text(p, "kind");
+            let kind = coordinate_edit(p).unwrap_or_else(|| text(p, "kind"));
             let reason = text(p, "reason");
             let preview = coordinates::read(p);
             let value = preview
@@ -322,7 +339,7 @@ impl Cards<'_> {
                         .tooltip(tip("RGB preview clipped to 0–1. Values are RGBA.")),
                 );
             }
-            if !editable {
+            if !editable || preview.is_some() {
                 let read = div()
                     .id(("property-text", index))
                     .flex_1()
@@ -336,6 +353,24 @@ impl Cards<'_> {
                         None => div().whitespace_nowrap().child(caption),
                     });
                 field = field.child(read);
+                if editable {
+                    if let Some(mut action) = request(key, p, true) {
+                        if let Some(slot) = slot {
+                            action["label"] = json!(format!("#{slot}  ·  {}", compact_name(name)));
+                        }
+                        field = field.child(
+                            self.control(
+                                "property-edit",
+                                index,
+                                "Edit…",
+                                format!("Edit {name}  ·  {kind}"),
+                                action,
+                                cx,
+                            )
+                            .flex_none(),
+                        );
+                    }
+                }
                 if let Some(action) = browse {
                     field = field.child(
                         self.control(
@@ -492,7 +527,7 @@ impl Cards<'_> {
                                 json!({"op":"unity"}), cx).flex_none());
                     }
                 }
-                if !nested && preview.is_some() && p["override"] != true {
+                if !editable && !nested && preview.is_some() && p["override"] != true {
                     note = note.child(
                         self.control(
                             "property-preview-unity",
@@ -531,6 +566,42 @@ mod tests {
             item[blocked] = json!(true);
             assert!(!can_expand(&item) && !has_detail(&item, &detail));
             item[blocked] = json!(false);
+        }
+    }
+
+    #[test]
+    fn coordinate_edits_require_a_complete_grant_on_the_correct_visible_field() {
+        for (kind, coords) in [
+            ("Vector2Int", json!([i32::MIN, i32::MAX])),
+            ("Vector3Int", json!([-2, 0, 4])),
+            ("Rect", json!([-0.25, 0.5, 0.75, 1])),
+            ("RectInt", json!([-5, 0, 8, 2])),
+            ("Bounds", json!([-0.5, 2, 3, 4, 6, 8])),
+            ("BoundsInt", json!([-4, 2, 3, 0, 1, 2])),
+        ] {
+            let row = json!({"path":"area","depth":0,"kind":"summary","label":"Area","value":kind,
+                "coordinateEdit":kind,"editable":false,"displayValues":coords});
+            assert_eq!(
+                request("anchor", &row, true).unwrap(),
+                json!({"op":"edit","key":"anchor",
+                "path":"area","kind":kind,"value":coords,"label":"Area"})
+            );
+            for (key, changed) in [
+                ("depth", json!(1)),
+                ("path", json!("list.Array.data[0]")),
+                ("editable", json!(true)),
+                ("coordinateEdit", Value::Null),
+                ("coordinateEdit", json!("Quaternion")),
+                ("displayValues", json!([1])),
+                ("value", json!("LayerMask")),
+            ] {
+                let mut malformed = row.clone();
+                malformed[key] = changed;
+                assert!(
+                    request("anchor", &malformed, true).is_none(),
+                    "{kind} {key}"
+                );
+            }
         }
     }
 

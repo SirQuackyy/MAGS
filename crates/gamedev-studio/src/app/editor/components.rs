@@ -205,11 +205,22 @@ impl Components {
                 "Component changed. Reopen it."
             );
             if action == "set" {
+                let mut matches = detail["properties"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["path"] == q["path"]);
+                let row = matches.next();
                 ensure!(
-                    q["path"].is_string()
-                        && detail["properties"].as_array().is_some_and(|p| p
-                            .iter()
-                            .any(|v| v["path"] == q["path"] && v["editable"] == true)),
+                    q["path"].as_str().is_some_and(|s| !s.is_empty())
+                        && matches.next().is_none()
+                        && row.is_some_and(|v| {
+                            if v["kind"] == "summary" {
+                                ui::coordinate_edit(v).is_some_and(|kind| q["kind"] == kind)
+                            } else {
+                                v["editable"] == true
+                            }
+                        }),
                     "Field changed. Refresh the component."
                 );
             }
@@ -372,6 +383,36 @@ mod tests {
             data,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn coordinate_review_compares_numbers_and_refuses_replaced_or_ambiguous_controls() {
+        let mut c = prefab_panel();
+        c.data["detail"]["properties"][0] = json!({"label":"Area","path":"area","kind":"summary",
+            "value":"RectInt","coordinateEdit":"RectInt","displayValues":[-5,2,3,4],"editable":false,
+            "override":true,"depth":0,"prefabOrigin":"override","revert":{"value":[1,0,2,3],
+            "source":"Lantern.prefab","proof":"a".repeat(64)}});
+        let edit =
+            json!({"op":"set","key":"A.42","path":"area","kind":"RectInt","value":[1,2,3,4]});
+        assert_eq!(c.prepare(edit.clone()).unwrap()["propertyPage"], 2);
+        let review = ui::revert_request(&c.data, "area").unwrap();
+        assert_eq!(review["kind"], "RectInt");
+        assert_eq!(review["before"], "Origin  X -5   Y 2  ·  Size  W 3   H 4");
+        assert_eq!(review["after"], "Origin  X 1   Y 0  ·  Size  W 2   H 3");
+        assert!(c.confirmed(review.clone()).is_ok());
+        c.data["detail"]["properties"][0]["displayValues"][0] = json!(1);
+        assert!(c.confirmed(review).is_err());
+        c.data["detail"]["properties"][0]["revert"]["value"] = json!([1, 2]);
+        assert!(ui::revert_request(&c.data, "area").is_none());
+        let mut wrong_kind = edit.clone();
+        wrong_kind["kind"] = json!("Rect");
+        assert!(c.prepare(wrong_kind).is_err());
+        let duplicate = c.data["detail"]["properties"][0].clone();
+        c.data["detail"]["properties"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(c.prepare(edit).is_err());
     }
 
     #[test]

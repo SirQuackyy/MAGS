@@ -81,6 +81,42 @@ public class PreviewInspectorEditTests
         Assert.AreEqual(before,box.center);
     }
 
+    [Test]
+    public void ViewportEditRequiresTheAdvertisedTypeAndOneUndoRestoresTheWholeRect()
+    {
+        var camera=go.AddComponent<Camera>();
+        camera.enabled=false;
+        var original=camera.rect;
+        const string path="m_NormalizedViewPortRect", raw="[0.125,0.25,0.75,0.5]";
+        using var so=new SerializedObject(camera);
+        using var viewport=so.FindProperty(path);
+        Assert.IsNotNull(viewport);
+        var row=(JObject)Call(read,"Property",viewport);
+        Assert.AreEqual("Rect",(string)row["coordinateEdit"]);
+        Assert.AreEqual("summary",(string)row["kind"]);
+        Assert.IsFalse((bool)row["editable"],"Legacy summary stays read-only.");
+        object Edit(string kind,string text) =>
+            Request(camera,"set",",\"kind\":"+Quote(kind)+",\"path\":"+Quote(path)+",\"value\":"+text);
+        var request=Edit("Rect",raw);
+        int group=Undo.GetCurrentGroup();
+        Rejected(()=>Apply(Set(camera,path,raw)));
+        Rejected(()=>Apply(Edit("RectInt",raw)));
+        Rejected(()=>Apply(Edit("Rect","[0,0,1,-0.25]")));
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(original,camera.rect);
+        Apply(request);
+        Assert.AreEqual(new Rect(.125f,.25f,.75f,.5f),camera.rect);
+        Rejected(()=>Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(original,camera.rect);
+        camera.hideFlags|=HideFlags.NotEditable;
+        using var locked=new SerializedObject(camera);
+        using var field=locked.FindProperty(path);
+        Assert.IsNull(((JObject)Call(read,"Property",field))["coordinateEdit"]);
+        Rejected(()=>Apply(Edit("Rect",raw)));
+        Assert.AreEqual(original,camera.rect);
+    }
+
     [TestCase("m_Enabled","false")]
     [TestCase("m_GameObject","null")]
     [TestCase("m_Center.x","5")]
@@ -329,6 +365,62 @@ public class PreviewInspectorEditTests
         public Vector3 triple;
         public Vector4 quad;
         public Color tint;
+        public Vector2Int tile;
+        [Min(-2)] public Vector3Int cell;
+        public Rect viewport;
+        public RectInt pixels;
+        public Bounds volume;
+        public BoundsInt grid;
+        public Vector2Int[] offsets = { Vector2Int.one };
+        public Quaternion rotation;
+        public LayerMask mask;
+    }
+
+    [Test]
+    public void CoordinatesPreserveSignedIntegersAndTheDifferentBoundsOrigins()
+    {
+        var values=ScriptableObject.CreateInstance<Values>();
+        try
+        {
+            using var so=new SerializedObject(values);
+            void Assign(string path,string kind,string raw)
+            {
+                using var p=so.FindProperty(path);
+                Assert.IsNotNull(p,path);
+                Call(edit,"Assign",p,kind,Value(raw));
+            }
+            foreach (string path in new[] { "offsets.Array.data[0]", "rotation", "mask" })
+            {
+                using var p=so.FindProperty(path);
+                Assert.IsNotNull(p,path);
+                Assert.IsNull(((JObject)Call(read,"Property",p))["coordinateEdit"],path);
+            }
+            Rejected(()=>Assign("tile","Vector2Int","[0,1.25]"));
+            Rejected(()=>Assign("tile","Vector2Int","[0,2147483648]"));
+            Rejected(()=>Assign("cell","Vector3Int","[-3,0,1]"));
+            Rejected(()=>Assign("viewport","RectInt","[1,2,3,4]"));
+            Rejected(()=>Assign("viewport","Rect","[3e38,0,3e38,1]"));
+            Rejected(()=>Assign("pixels","RectInt","[2147483647,1,1,1]"));
+            Rejected(()=>Assign("volume","Bounds","[0,0,0,1,2]"));
+            Rejected(()=>Assign("volume","Bounds","[0,0,0,1,-1,2]"));
+            Rejected(()=>Assign("volume","Bounds","[0,0,0,1,1e-48,2]"));
+            Rejected(()=>Assign("grid","BoundsInt","[1,2,3,4,5,2147483647]"));
+            Assert.IsFalse(so.hasModifiedProperties);
+            Assign("tile","Vector2Int","[-2147483648,2147483647]");
+            Assign("cell","Vector3Int","[-2,0,4]");
+            Assign("viewport","Rect","[-0.25,0.5,0.75,1]");
+            Assign("pixels","RectInt","[-16,8,1920,1080]");
+            Assign("volume","Bounds","[-1,2,3,4,6,8]");
+            Assign("grid","BoundsInt","[-5,6,7,1,3,5]");
+            Assert.IsTrue(so.ApplyModifiedPropertiesWithoutUndo());
+            Assert.AreEqual(new Vector2Int(int.MinValue,int.MaxValue),values.tile);
+            Assert.AreEqual(new Vector3Int(-2,0,4),values.cell);
+            Assert.AreEqual(new Rect(-.25f,.5f,.75f,1f),values.viewport);
+            Assert.AreEqual(new RectInt(-16,8,1920,1080),values.pixels);
+            Assert.AreEqual(new Bounds(new Vector3(-1,2,3),new Vector3(4,6,8)),values.volume);
+            Assert.AreEqual(new BoundsInt(-5,6,7,1,3,5),values.grid);
+        }
+        finally { Object.DestroyImmediate(values); }
     }
 
     [Test]
