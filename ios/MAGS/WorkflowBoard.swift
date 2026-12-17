@@ -2662,6 +2662,10 @@ struct WorkflowMergeChecks:View {
             }
             if let offer=current?.mergeOffer(on:device,feed:feed),let session=device?.session {
                 if embedded,loaded==version,let verified {
+                    if let rows=verified.checks {
+                        Text("Required checks").font(.headline)
+                        MergeCheckRows(rows:rows)
+                    }
                     VerifiedChanges(detail:verified,review:ReviewThread(scope:scope,feed:feed,revision:offer.digest))
                         .id(offer.digest)
                 }
@@ -2711,7 +2715,7 @@ struct WorkflowMergeChecks:View {
                     DesktopTaskSummary(run:active,feed:feed,task:task,current:current != nil)
                 }
             }label:{Label("Completed tasks · \(active.tasks.count)",systemImage:"checkmark.circle").font(.subheadline)}
-        }.listRowBackground(Color.ink).task(id:version){await load()}
+        }.listRowBackground(Color.ink).task(id:version+"/"+studio.foregroundEpoch.uuidString){await load()}
     }
     private func refresh()async{
         guard !refreshing else{return}
@@ -2724,15 +2728,31 @@ struct WorkflowMergeChecks:View {
     }
     private func load() async {
         let key=version
-        do {
-            let report=try await studio.mergeEvidence(scope:scope,feed:feed,idea:run.id)
-            guard !Task.isCancelled,key==version else{return}
-            snapshot=report?.snapshot
-            problem=false;loaded=key
-        } catch {
-            guard !Task.isCancelled,key==version else{return}
-            snapshot=nil;problem=true;loaded=key
+        let epoch=studio.foregroundEpoch
+        let offer=embedded ? current?.mergeOffer(on:device,feed:feed):nil
+        verified=nil
+        var report:(snapshot:MergeSnapshot,captured:Int64)?
+        var preview:MacMerge.Detail?
+        var failed=false
+        do {report=try await studio.mergeEvidence(scope:scope,feed:feed,idea:run.id)}
+        catch {failed=true}
+        guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+        if let offer {
+            do {
+                let api=try await studio.client()
+                guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+                let detail=try offer.verified(await api.object(scope,offer.digest))
+                guard report.map({!$0.snapshot.conflicts(with:detail,captured:$0.captured)}) ?? true else {
+                    throw Issue.stale
+                }
+                preview=detail
+            } catch {failed=true}
         }
+        guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+        snapshot=report?.snapshot
+        verified=preview
+        problem=failed
+        loaded=key
     }
 }
 

@@ -123,20 +123,45 @@ enum SimulatorStudy {
                 bytes=try JSONEncoder().encode(Pointer(revision:3,digest:tree.digest))
             } else if url.path.contains("/desktop-requests/"),
                       let body=request.httpBody,
-                      let query=try? JSONSerialization.jsonObject(with:body) as? [String:Any],query["op"] as? String=="comment-list" {
-                bytes=Data(#"{"comments":[]}"#.utf8)
+                      let query=try? JSONSerialization.jsonObject(with:body) as? [String:Any] {
+                if query["op"] as? String=="comment-list" {
+                    bytes=Data(#"{"comments":[]}"#.utf8)
+                } else if query["op"] as? String=="devices" {
+                    let device:[String:Any]=[
+                        "feed":mac,"label":"Studio Mac","session":session,"age":1,"online":true,
+                        "messageVersion":1,"pauseVersion":1,"reviewVersion":2,
+                        "merges":["local":0,"items":[["id":mergeOffer.id,"digest":mergeOffer.digest]]],
+                        "assets":["local":0,"items":[["id":asset.id,"body":asset.body,"digest":asset.digest]]],
+                    ]
+                    bytes=try JSONSerialization.data(withJSONObject:["devices":[device]])
+                } else {throw Issue.disabledPreview}
             } else if url.path.hasSuffix("/tool-directory") {
                 let list:[[String:Any]]=tools.map{["tool":$0.0,"role":$0.1,"available":$0.0 != "unity_run_tests","schema":[:]]}
                 bytes=try JSONSerialization.data(withJSONObject:list)
             } else if url.path.contains("/repository/") {
-                let merged=request.httpBody.flatMap{String(data:$0,encoding:.utf8)}?.contains("labels")==true
-                let task=merged ? readyToMerge():run()
-                let nodes=task.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}
-                let encoded=try JSONEncoder().encode(nodes)
-                let row:[String:Any]=["id":"mac-"+mac+"/"+task.id,"source":"mac-"+mac,"state":merged ? "ready to merge":"running","title":task.title,"stamp":time,"nodes":try JSONSerialization.jsonObject(with:encoded)]
                 let query=request.httpBody.flatMap{try? JSONSerialization.jsonObject(with:$0) as? [String:Any]}
-                let after=query?["after"] as? Int64 ?? 0
-                bytes=try JSONSerialization.data(withJSONObject:["runs":[row],"branch":"main","events":after>0 || merged ? []:events])
+                let source="mac-"+mac
+                let list=[(run(),"running"),(run(plan:true),"awaiting approval"),(readyToMerge(),"ready to merge")]
+                let rows=try list.map { (task,state) -> [String:Any] in
+                    let nodes=try JSONEncoder().encode(task.liveNodes)
+                    return ["id":source+"/"+task.id,"source":source,"state":state,"title":task.title,
+                            "stamp":task.updated,"nodes":try JSONSerialization.jsonObject(with:nodes)]
+                }
+                if let id=query?["run"] as? String {
+                    let selected=rows.filter{($0["id"] as? String)==id}
+                    let after=query?["after"] as? Int64 ?? 0
+                    let history=after==0 && id==source+"/salvage" ? events:[]
+                    bytes=try JSONSerialization.data(withJSONObject:[
+                        "runs":selected,"sourceSession":session,"events":history,
+                    ])
+                } else {
+                    let now=Int64(Date().timeIntervalSince1970*1000)
+                    let publisher:[String:Any]=["source":source,"running":1,"total":3,"observed":now,"session":session]
+                    bytes=try JSONSerialization.data(withJSONObject:[
+                        "runs":rows,"total":3,"sources":[publisher],"revision":String(repeating:"a",count:32),
+                        "observed":now,"hasMore":false,"events":[],
+                    ])
+                }
             } else {throw Issue.disabledPreview}
             return (bytes,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }

@@ -1220,6 +1220,7 @@ extension Studio {
         let result=Studio()
         let mac=SimulatorStudy.mac,session=SimulatorStudy.session
         result.workspaceName="Heartjack";result.profile=SimulatorStudy.profile
+        result.paired=true
         result.space=SimulatorStudy.space
         let list=[SimulatorStudy.run(),SimulatorStudy.run(plan:true),SimulatorStudy.readyToMerge()]
         let activity=DesktopActivity(v:1,feed:mac,items:list)
