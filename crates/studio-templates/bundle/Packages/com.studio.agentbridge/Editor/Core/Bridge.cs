@@ -525,7 +525,7 @@ namespace Studio.AgentBridge
                     throw new CliException("Inspector revert requires the attached desktop.");
                 if ((req.Command=="lighting_study" || req.Command=="lighting_apply_reviewed" ||
                     req.Command=="lighting_restore_reviewed" ||
-                    (req.Command=="lighting_snapshot" && req.Args["reviewPlan"]!=null)) &&
+                    (req.Command=="lighting_snapshot" && (req.Args["reviewPlan"]!=null || req.Args["reviewFrame"]!=null))) &&
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Lighting comparison requires the attached desktop.");
                 if (req.Command=="cutscene_cue_read" && (req.Role!="studio" || exitOnComplete))
