@@ -18,10 +18,14 @@ use studio_mesh::scene::Scene;
 
 mod uv_review;
 mod clip_grid;
+#[cfg(debug_assertions)]
+mod clip_probe;
 mod levels;
 pub(crate) use uv_review::ModelViewChanged;
 
 pub struct MeshState {
+    #[cfg(debug_assertions)]
+    probe: clip_probe::Probe,
     levels: Option<studio_mesh::render::NamedLevels>,
     level: Option<usize>,
     uv: uv_review::Panel,
@@ -116,6 +120,8 @@ impl AssetPreview {
             params.clip = Some(0);
         }
         Content::Mesh(Box::new(MeshState {
+            #[cfg(debug_assertions)]
+            probe: Default::default(),
             levels: studio_mesh::render::NamedLevels::detect(&scene),
             level: None,
             uv: uv_review::Panel::new(uv),
@@ -484,9 +490,17 @@ impl AssetPreview {
                 transport.push(button(id, label, MUTED)
                     .when(!enabled, |d| d.opacity(0.45).cursor_default())
                     .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| {
-                        if this.generation != generation { return; }
+                        if this.generation != generation {
+                            #[cfg(debug_assertions)]
+                            if let Content::Mesh(m) = &mut this.content { m.probe.stale_source += 1; }
+                            return;
+                        }
                         let Content::Mesh(m) = &mut this.content else { return; };
-                        if m.params.clip != selected_clip || m.uv.showing_map() { return; }
+                        if m.params.clip != selected_clip || m.uv.showing_map() {
+                            #[cfg(debug_assertions)]
+                            { m.probe.stale_clip += 1; }
+                            return;
+                        }
                         if let Some(t) = grid.step(m.params.time_s, forward) {
                             m.params.time_s = t;
                             m.playing = false;
@@ -510,6 +524,8 @@ impl AssetPreview {
                 }
             })));
         }
+        #[cfg(debug_assertions)]
+        let (clip_buttons, transport) = m.probe.targets(clip_buttons, transport);
         let scrub = Self::scrubber(p.time_s, dur, selected_clip, generation, cx);
         div()
             .flex()
@@ -563,6 +579,10 @@ impl AssetPreview {
         canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _cx| {
+                #[cfg(debug_assertions)]
+                if let Some(owner) = entity.upgrade() {
+                    owner.read(_cx).scrub_hit(bounds, window);
+                }
                 window.paint_quad(fill(bounds, rgb(PANEL2)));
                 if dur > 0.0 {
                     let x = bounds.origin.x + bounds.size.width * (t / dur).clamp(0.0, 1.0);
