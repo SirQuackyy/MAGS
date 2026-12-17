@@ -657,7 +657,7 @@ impl StudioApp {
                                     }
                                     cx.notify();
                                 })))
-                                .child(button("vfx-gif", "Preview + GIF (ffmpeg)", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                .child(button("vfx-gif", "Preview + GIF", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                     if this.vfx_ui.busy.is_none() {
                                         this.preview_vfx(true, cx);
                                     }

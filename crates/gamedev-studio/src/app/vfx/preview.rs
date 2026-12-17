@@ -1,11 +1,14 @@
 use anyhow::{ensure, Context, Result};
+use image::{
+    codecs::gif::{GifEncoder, Repeat},
+    Delay, Frame as ImageFrame,
+};
 use serde_json::Value;
 use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 pub(super) const SAMPLES: usize = 8;
@@ -138,14 +141,22 @@ fn copy_png(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn create_gif(directory: &Path, frames: &[PathBuf]) -> Result<PathBuf> {
-    let ffmpeg = studio_media::trailer::Ffmpeg::resolve(None)?;
-    let sequence = tempfile::tempdir_in(directory)?;
-    for (index, frame) in frames.iter().enumerate() {
-        fs::copy(frame, sequence.path().join(format!("frame_{index:03}.png")))?;
-    }
     let gif = directory.join("preview.gif");
-    let args = studio_media::vfx_textures::gif_from_frames_args(sequence.path(), 10, &gif);
-    ffmpeg.run(&args, Duration::from_secs(60))?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    {
+        let mut encoder = GifEncoder::new(file.as_file_mut());
+        encoder.set_repeat(Repeat::Infinite)?;
+        for path in frames {
+            let image = image::open(path)?.into_rgba8();
+            encoder.encode_frame(ImageFrame::from_parts(
+                image,
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            ))?;
+        }
+    }
+    file.persist_noclobber(&gif)?;
     Ok(gif)
 }
 
@@ -205,6 +216,28 @@ mod tests {
             .path()
             .join("Library/AgentBridge/shots/test_02.png")
             .is_file());
+    }
+
+    #[test]
+    fn gif_keeps_all_eight_frames_and_a_tenth_of_a_second_per_frame() {
+        use image::{codecs::gif::GifDecoder, AnimationDecoder};
+
+        let root = tempfile::tempdir().unwrap();
+        let (times, reply) = capture(root.path());
+        let preview = Preview::compose(root.path(), PREFAB.into(), &times, reply, true).unwrap();
+        let gif = preview.files().last().unwrap();
+        assert!(preview.gif_error.is_none());
+        assert!(gif.ends_with("preview.gif"));
+        let decoder = GifDecoder::new(io::BufReader::new(File::open(gif).unwrap())).unwrap();
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), SAMPLES);
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.delay().numer_denom_ms(), (100, 1));
+            assert_eq!(
+                frame.buffer().get_pixel(0, 0).0,
+                [i as u8 * 26, 80, 160, 255]
+            );
+        }
     }
 
     #[test]
