@@ -710,9 +710,9 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let file = Path::new("Assets/Lantern.glb");
-        for root in [first.path(), other.path()] {
+        for (root, bytes) in [(first.path(), "one"), (other.path(), "other project")] {
             std::fs::create_dir(root.join("Assets")).unwrap();
-            std::fs::write(root.join(file), b"one").unwrap();
+            std::fs::write(root.join(file), bytes).unwrap();
         }
 
         let mut browser = super::super::Browser::default();
