@@ -233,12 +233,13 @@ The live hierarchy, mesh picking, Frame, transform fields, increment rotation, l
 - [x] Rename one selected prefab instance through F2 and the attached Editor, cancel a draft, Undo, Redo, save and reopen. Check the same-name sibling, pose, overrides and scene identity.
 - [x] In the disposable Mac lab, verify Follow by keyboard, menu and palette. Confirm Center/Pivot and Global/Local with the attached Editor. Preserve identity, scene hashes and clean state.
 - [ ] Complete reparent, reorder, lock, hide, mixed values, override comparison, reset, Save As across multiple loaded scenes and unsupported handoff.
+- [x] In a disposable attached Editor, read the installed component catalog and properties, search for a project script, distinguish Rigidbody and Rigidbody 2D, and cancel a proposed addition. Verify one Box Collider field edit through GPUI and one Unity Undo, including the original signature, source hashes and dirty state.
 - [ ] Match the Unity Inspector across installed components and custom scripts. Verify ordered component and field pages, missing scripts, enable, edit, reset, add, remove, dependency checks, prefab overrides, multi-object editing, native drawers and one Undo per action. Preserve a labeled Unity handoff when a drawer cannot run in GPUI.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
-**Evidence**  combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -248,13 +249,14 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 
 - [x] In a live Unity lab, exercise Ctrl and Cmd Create Child, one Undo per operation, both Save As chords, cancel and reopening the original scene. Verify the same 47 stable IDs and original file hashes.
 - [x] Use F2 in Hierarchy and Project. Exercise draft cancellation and Unity Undo for a prefab, then use Return and Escape during a Project asset move review.
+- [x] In the Mac lab, align the saved Pier to a fresh Scene frame using Ctrl+Shift+F and Cmd+Shift+F. Check one Unity Undo per action, pose and dirty-state restoration, and no writes from Inspector focus, held keys or IME input.
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
 - [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
 - [ ] Test a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus. Repeat menu history with an active native drag.
 
 **Acceptance**  One gesture equals one Undo. Verify Ctrl+Z, Ctrl+Shift+Z and macOS Command equivalents in both directions. No accidental save point or stale write.
 
-**Evidence**  combined64/nav69/dev69g/child.log · combined64/nav69/confirmed.log · combined64/nav69/final-check.log · combined64/nav69/return.log · combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
+**Evidence**  combined64/nav74/studio75a-align/verified.json · combined64/nav74/studio75a-align-cmd/verified.json · combined64/nav69/dev69g/child.log · combined64/nav69/confirmed.log · combined64/nav69/final-check.log · combined64/nav69/return.log · combined64/assetkey/dev69a.log · combined64/rename-unity/native1/input.log · scene58/fourth.log · scene58/fourth/verified.json · input-c.log · clip1.log · panels-final.log · scene30/fly1/input.log
 
 ### M09 · Playtest and QA
 
@@ -947,7 +949,7 @@ For every applicable platform record enabled, disabled and wrong-focus input, th
 | K28 | Scene · Lock view to selection | Shift+F | Shift+F | Toggle following the selection. Clear on selection loss. | partial · combined64/nav72/studio72b-follow/verified.json · Shift+F, menu and palette passed 19 live steps, including Inspector and text exclusions. Disconnect preserved the 47 saved IDs and clean scene. |
 | K29 | Scene · Center / pivot | Z | Z | Toggle handle position. Never consume Modified Z. | partial · combined64/nav72/studio72b-handles/verified.json · Z switched Center and Pivot on Unity-confirmed projections. Held and Inspector input left the modes unchanged. No Scene writes. |
 | K30 | Scene · Global / local | X | X | Toggle handle orientation. Never consume cut. | partial · combined64/nav72/studio72b-handles/verified.json · X switched Global and Local in the same 23-step replay. Scale remained local and the nonuniform parent guard blocked unsafe World rotation. |
-| K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | guard only · combined64/studio67/keyboard_guards/input.log · Wrong-focus or disabled input did not submit a Unity action. Positive operation still open. |
+| K31 | Scene · Align selected to view | Ctrl+Shift+F | Cmd+Shift+F | Move the selected object to the editor camera pose. Undoable. Never modify a locked object. | partial · combined64/nav74/studio75a-align/verified.json and studio75a-align-cmd/verified.json · Both bindings moved the saved object once. One Unity Undo restored it. |
 | K32 | Scene · Pan | MMB drag | MMB drag | Support trackpad or one-button alternative. Remappable for accessibility. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
 | K33 | Scene · Pan alternate | Alt+Ctrl+LMB drag | Option+Cmd+LMB drag | Use Option+Cmd on macOS. | partial · scene30/fly1/input.log · GPUI pointer, six fly keys, boost and release checks |
 | K34 | Scene · Orbit | Alt+LMB drag | Option+LMB drag | Orbit around pivot. Respect 2D mode. | partial · scene30/movement2/input.log · 28 acknowledged camera inputs and 7 resets |
