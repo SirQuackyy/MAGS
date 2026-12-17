@@ -64,6 +64,22 @@ public static class MagsBakeStudyFixture
         if (!valid) throw new InvalidOperationException("Bake review needs a fresh, explicitly armed, empty Lab.");
     }
 
+    // Unity 6 creates these root assets on the first URP import, before -executeMethod.
+    // No general .asset exception. Verify both the main object type and its local metadata.
+    static bool PipelineDefault(string path)
+    {
+        string name = path.Replace('\\', '/');
+        string expected = name switch
+        {
+            "Assets/DefaultVolumeProfile.asset" => "UnityEngine.Rendering.VolumeProfile",
+            "Assets/UniversalRenderPipelineGlobalSettings.asset" =>
+                "UnityEngine.Rendering.Universal.UniversalRenderPipelineGlobalSettings",
+            _ => null
+        };
+        return expected != null && Local(path + ".meta", 65536) &&
+            AssetDatabase.GetMainAssetTypeAtPath(name)?.FullName == expected;
+    }
+
     static void EmptyAssets()
     {
         // Reject unrelated inputs, output folders, case variants, broken links and orphan metadata.
@@ -86,7 +102,7 @@ public static class MagsBakeStudyFixture
                     var baseName = entry.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
                         ? entry.Substring(0, entry.Length - 5) : entry;
                     Require(Directory.Exists(baseName) || (File.Exists(baseName) &&
-                        new[] {".cs", ".asmdef"}.Contains(Path.GetExtension(baseName))));
+                        (new[] {".cs", ".asmdef"}.Contains(Path.GetExtension(baseName)) || PipelineDefault(baseName))));
                 }
             }
         }

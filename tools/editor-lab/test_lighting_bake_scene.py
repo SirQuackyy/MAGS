@@ -55,6 +55,31 @@ class FirstBake(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bake.prepare(other / "Lab")
 
+    def test_urp_first_import_defaults_are_paired_and_fingerprinted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "Assets").mkdir()
+            for name in (bake.SCENE, *bake.PIPELINE_DEFAULTS):
+                (root / name).write_bytes(b"fixture")
+                (root / (name + ".meta")).write_bytes(b"metadata")
+            first = bake.assets(root)
+            for name in bake.PIPELINE_DEFAULTS:
+                (root / name).write_bytes(b"changed")
+                self.assertNotEqual(first[name], bake.assets(root)[name])
+            for name in ("Assets/Other.asset", "Assets/defaultVolumeProfile.asset.meta",
+                         "Assets/Bake Study.lighting", "Assets/Lost.cs.meta"):
+                # Case-only variants may resolve to the same file on a Mac.
+                target = root / name
+                if target.exists():
+                    continue
+                target.write_bytes(b"unexpected")
+                with self.assertRaises(RuntimeError):
+                    bake.assets(root)
+                target.unlink()
+            (root / (bake.PIPELINE_DEFAULTS[0] + ".meta")).unlink()
+            with self.assertRaises((RuntimeError, FileNotFoundError)):
+                bake.assets(root)
+
     def test_read_only_wire_and_late_observer(self):
         with tempfile.TemporaryDirectory() as temp:
             parent = Path(temp).resolve()

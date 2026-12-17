@@ -21,6 +21,7 @@ from probe import call
 HERE = Path(__file__).resolve().parent
 BUNDLE = HERE.parents[1] / "crates/studio-templates/bundle"
 SCENE = "Assets/Bake Study.unity"
+PIPELINE_DEFAULTS = ("Assets/DefaultVolumeProfile.asset", "Assets/UniversalRenderPipelineGlobalSettings.asset")
 SEED = "MagsBakeStudyFixture.cs"
 SOURCE = "Assets/Editor/" + SEED
 FLAG = ".mags-bake-study"
@@ -135,7 +136,13 @@ def assets(root):
             need(name in ("Assets/Editor", "Assets/Tests", "Assets/PlayMode"), "New output folder")
             entries[name] = "folder"
         else:
-            need(name == SCENE or p.suffix in (".cs", ".asmdef", ".meta"), "Unexpected generated asset")
+            base = name.removesuffix(".meta")
+            need(base == SCENE or base in PIPELINE_DEFAULTS or Path(base).suffix in (".cs", ".asmdef")
+                 or base in ("Assets/Editor", "Assets/Tests", "Assets/PlayMode"), "Unexpected generated asset")
+            if name != base:
+                need((root / base).exists() and not (root / base).is_symlink(), "Orphan fixture metadata")
+            if base in PIPELINE_DEFAULTS:
+                checked(root, base + ".meta", 65536)
             data = checked(root, name).read_bytes()
             size += len(data)
             need(size < 32 * 1024 * 1024, "Oversized lab")
