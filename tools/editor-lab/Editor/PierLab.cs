@@ -29,7 +29,33 @@ public static class PierLab
         return go;
     }
 
-    public static void Create()
+    public static void Create() => CreateCore(false);
+
+    // Dedicated geometry fixture only. Never alter the PlayMode fixture to make
+    // it pass static-mesh visibility checks or remove a body from an open scene.
+    public static void CreateSnap()
+    {
+        const string flag = ".mags-snap-geometry";
+        if (Application.isBatchMode || Application.unityVersion != "6000.5.10f1" ||
+            EditorApplication.isPlayingOrWillChangePlaymode || !File.Exists(flag) ||
+            File.ReadAllText(flag) != "static-north-pier-v1" ||
+            new DirectoryInfo(Application.dataPath).Parent?.Name != "Lab" ||
+            Directory.Exists(".git") || File.Exists(".git") ||
+            (File.GetAttributes("Assets") & FileAttributes.ReparsePoint) != 0 ||
+            !File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/PierWalk.cs"))
+            throw new System.InvalidOperationException("Use a fresh, explicitly marked geometry lab.");
+        foreach (var path in new[] { "Lantern.prefab", "PierRenderer.asset", "PierPipeline.asset", "Oak.mat",
+            "Iron.mat", "Amber.mat", "Water.mat", "North Pier.unity", "Harbour.unity" })
+            if (File.Exists("Assets/" + path) || File.Exists("Assets/" + path + ".meta"))
+                throw new System.InvalidOperationException("The geometry lab must be empty.");
+        CreateCore(true);
+        if (SceneManager.sceneCount != 1 || SceneManager.GetActiveScene().isDirty ||
+            SceneManager.GetActiveScene().path != "Assets/North Pier.unity" || GameObject.Find("Player"))
+            throw new System.InvalidOperationException("Invalid geometry fixture.");
+        Debug.Log("MAGS_STATIC_PIER_READY");
+    }
+
+    static void CreateCore(bool geometryOnly)
     {
         if (!File.Exists(".mags-disposable") || File.Exists("Assets/North Pier.unity") ||
             Directory.GetFiles("Assets","*.unity",SearchOption.AllDirectories).Length != 0)
@@ -84,20 +110,26 @@ public static class PierLab
         for(int i=-6;i<18;i++)
             Block("Board",deck,new Vector3(0,-.15f,i*.55f),new Vector3(4.3f,.22f,.52f),wood);
         Block("Sea",null,new Vector3(0,-.7f,0),new Vector3(120,.1f,120),Paint("Water",new Color(.07f,.34f,.5f)));
-        var player = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-        player.name = "Player";
-        player.transform.position = new Vector3(0,1,-2);
-        player.AddComponent<Rigidbody>().isKinematic = true;
-        player.AddComponent<PierWalk>();
-        player.AddComponent<AudioSource>();
+        if (!geometryOnly)
+        {
+            var player = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            player.name = "Player";
+            player.transform.position = new Vector3(0,1,-2);
+            player.AddComponent<Rigidbody>().isKinematic = true;
+            player.AddComponent<PierWalk>();
+            player.AddComponent<AudioSource>();
+        }
         var gate = new GameObject("Bell").AddComponent<BoxCollider>();
         gate.isTrigger = true;
         gate.size = new Vector3(3,4,.35f);
         gate.transform.position = Vector3.forward;
         EditorSceneManager.SaveScene(scene,"Assets/North Pier.unity");
-        var extra = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-        EditorSceneManager.SaveScene(extra,"Assets/Harbour.unity");
-        SceneManager.SetActiveScene(scene);
+        if (!geometryOnly)
+        {
+            var extra = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            EditorSceneManager.SaveScene(extra,"Assets/Harbour.unity");
+            SceneManager.SetActiveScene(scene);
+        }
         AssetDatabase.SaveAssets();
         Debug.Log("MAGS_LAB_READY");
     }
