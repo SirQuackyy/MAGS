@@ -17,12 +17,21 @@ const LIMIT: u64 = 3_000_000;
 const COMMAND: &str = "lighting_study";
 
 #[derive(Clone, Debug, Deserialize)]
+struct Instance {
+    id: String,
+    asset: String,
+    count: usize,
+    overrides: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Receipt {
     epoch: String,
     scene: String,
     ticket: String,
     selection: bool,
+    instance: Option<Instance>,
     camera: String,
     sun: String,
     meshes: usize,
@@ -59,6 +68,16 @@ impl Receipt {
                 && label(&self.sun)
                 && !self.sun.is_empty()
                 && label(&self.reason)
+                && self
+                    .instance
+                    .as_ref()
+                    .is_none_or(|link| link.id.starts_with("GlobalObjectId_")
+                        && label(&link.id)
+                        && label(&link.asset)
+                        && link.asset.ends_with(".prefab")
+                        && !link.asset.contains(['\\', '/', ':'])
+                        && link.count > 0
+                        && link.overrides <= 128)
                 && hex(&self.ticket, 32)
                 && hex(&self.before, 64)
                 && hex(&self.after, 64)
@@ -75,6 +94,10 @@ impl Receipt {
             hex(ticket, 32)
                 && r["epoch"] == self.epoch
                 && r["scene"] == self.scene
+                && match &self.instance {
+                    Some(link) => r["instanceId"] == link.id,
+                    None => r.get("instanceId").is_none_or(|v| v.as_str() == Some("")),
+                }
                 && r["op"] == action
                 && r["ticket"] == ticket
                 && r["saved"] == false,
@@ -307,7 +330,7 @@ impl StudioApp {
                     "The Editor session changed."
                 );
                 let r = editor
-                    .request(COMMAND, json!({"op":op,"ticket":ticket}))
+                    .request(COMMAND, json!({"op":op,"ticket":ticket, "instanceId":receipt.instance.as_ref().map_or("",|link|link.id.as_str())}))
                     .await?;
                 receipt.checked_change(r, op, &ticket)
             },
@@ -401,6 +424,12 @@ impl StudioApp {
                         .wipe_picture(Some(study.frames.clone()), true, cx),
                 )
                 .child(note(study.stats.clone(), MUTED));
+            if let Some(link) = &r.instance {
+                panel = panel.child(note(format!(
+                    "{} · 1 of {} scene instances · {} existing light overrides · Prefab asset stays unchanged",
+                    link.asset, link.count, link.overrides
+                ), ACCENT));
+            }
             for (index, id, label, position) in [
                 (1, "lt-sun-a", "A · Scene", 1.),
                 (2, "lt-sun-split", "Wipe", 0.5),
@@ -444,10 +473,11 @@ impl StudioApp {
             if idle {
                 if let Some((op, ticket)) = study.phase.action(r, unchanged) {
                     let key = token.clone();
-                    let (label, color) = if op == "restore" {
-                        ("Restore sun", WARN)
-                    } else {
-                        ("Apply sun only", OK)
+                    let (label, color) = match (op, r.instance.is_some()) {
+                        ("restore", true) => ("Restore instance", WARN),
+                        ("restore", false) => ("Restore sun", WARN),
+                        (_, true) => ("Apply to this instance", OK),
+                        (_, false) => ("Apply sun only", OK),
                     };
                     controls = controls.child(
                         primary("lt-sun-change", label, color)
@@ -592,6 +622,30 @@ mod tests {
             Phase::Restored
         );
         assert!(r.checked_change(done, "restore", &r.ticket).is_err());
+    }
+
+    #[test]
+    fn linked_receipt_is_bound_to_one_saved_instance_not_the_asset_or_its_twin() {
+        let mut r = sample();
+        r.instance = Some(Instance {
+            id: "GlobalObjectId_A".into(),
+            asset: "Evening sun.prefab".into(),
+            count: 2,
+            overrides: 2,
+        });
+        r.check("editor", 3.).unwrap();
+        let mut v = json!({"epoch":"editor","scene":r.scene,"op":"apply","ticket":r.ticket,
+            "instanceId":"GlobalObjectId_A","saved":false,"restore":"b".repeat(32)});
+        r.checked_change(v.clone(), "apply", &r.ticket).unwrap();
+        for id in [json!("GlobalObjectId_B"), json!(""), Value::Null] {
+            v["instanceId"] = id;
+            assert!(r.checked_change(v.clone(), "apply", &r.ticket).is_err());
+        }
+        r.instance.as_mut().unwrap().asset = "../Other.prefab".into();
+        assert!(r.check("editor", 3.).is_err());
+        r.instance.as_mut().unwrap().asset = "Evening sun.prefab".into();
+        r.instance.as_mut().unwrap().count = 0;
+        assert!(r.check("editor", 3.).is_err());
     }
 
     #[test]

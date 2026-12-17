@@ -19,7 +19,7 @@ namespace Studio.AgentBridge
     // A camera-matched static study. Only the two explicit, ticket-bound
     // actions below may address the real Light and Transform. Preview never
     // edits a scene object, changes Selection, unlocks anything, or calls Undo.
-    internal static class LightingStudy
+    internal static partial class LightingStudy
     {
         const int Width = 960, Height = 540;
 
@@ -79,6 +79,7 @@ namespace Studio.AgentBridge
             internal Scene scene;
             internal Camera camera;
             internal Light sun;
+            internal LinkedSun instance;
             internal string id, stamp, path;
             internal Sun before, after;
         }
@@ -137,8 +138,8 @@ namespace Studio.AgentBridge
         static string Restricted(Study s)
         {
             var go = s.sun.gameObject;
-            if (PrefabUtility.IsPartOfPrefabInstance(go))
-                return "Linked sun · Compare here. Use Unity to review and edit instance overrides.";
+            if (PrefabUtility.IsPartOfPrefabInstance(go) && s.instance == null)
+                return "Complex linked sun · Compare here. Review instance overrides in Unity.";
             if ((go.hideFlags | s.sun.hideFlags | s.sun.transform.hideFlags) != HideFlags.None ||
                 SceneVisibilityManager.instance.IsPickingDisabled(go, true) || SceneVisibilityManager.instance.IsHidden(go, true))
                 return "Hidden or locked sun · Compare only.";
@@ -161,6 +162,7 @@ namespace Studio.AgentBridge
                 for (var node = component.transform; node; node = node.parent)
                     text.Append(EditorJsonUtility.ToJson(node)).Append('\n');
             }
+            if (s.instance != null) text.Append(s.instance.Content()).Append('\n');
             text.Append(AssetDatabase.GetAssetDependencyHash(s.path)).Append('\n');
             return Hash(Encoding.UTF8.GetBytes(text.ToString()));
         }
@@ -168,7 +170,9 @@ namespace Studio.AgentBridge
         static bool Current(Study s, Scene scene)
         {
             return s != null && s.scene == scene && s.path == scene.path && s.sun && s.camera &&
-                s.sun == Key(scene) && s.camera == View(scene) && s.stamp == Stamp(s);
+                s.sun == Key(scene) && s.camera == View(scene) &&
+                (s.instance == null || s.instance.Current()) &&
+                s.stamp == Stamp(s);
         }
 
         [CliCommand("lighting_study", Description = "Review a matched URP sun study or apply and restore one verified scene instance.")]
@@ -178,16 +182,18 @@ namespace Studio.AgentBridge
             switch ((string)args["op"])
             {
                 case "compare": return Compare(scene, args["sun"] as JObject);
-                case "apply": return Change(scene, (string)args["ticket"], false);
-                case "restore": return Change(scene, (string)args["ticket"], true);
+                case "apply": return Change(scene, args, false);
+                case "restore": return Change(scene, args, true);
                 default: throw new CliException("Choose compare, apply or restore.");
             }
         }
 
-        static JObject Change(Scene scene, string ticket, bool restore)
+        static JObject Change(Scene scene, JObject args, bool restore)
         {
+            string ticket = (string)args["ticket"];
             var study = restore ? applied : pending;
             if (study == null || study.id != ticket || scene.isDirty != restore ||
+                (study.instance?.Id ?? "") != ((string)args["instanceId"] ?? "") ||
                 !Current(study, scene) || Restricted(study) != "")
                 throw new CliException("The scene, camera, light or review changed. Inspect Unity before continuing.");
             // Consume first. A lost acknowledgement cannot replay the edit.
@@ -204,6 +210,7 @@ namespace Studio.AgentBridge
                 // undoing the last change to a previously clean scene.
                 Undo.RecordObjects(new Object[] { study.sun, study.sun.transform }, label);
                 (restore ? study.before : study.after).Write(study.sun);
+                study.instance?.Record(restore);
                 Undo.FlushUndoRecordObjects();
                 var stamp = Stamp(study);
                 if (Undo.GetCurrentGroup() != group || !scene.isDirty || stamp == study.stamp)
@@ -224,6 +231,7 @@ namespace Studio.AgentBridge
             }
             finally { if (Undo.GetCurrentGroup() == group) Undo.IncrementCurrentGroup(); }
             return new JObject { ["epoch"] = Bridge.Epoch, ["scene"] = scene.path, ["ticket"] = ticket,
+                ["instanceId"] = study.instance?.Id ?? "",
                 ["restore"] = restore ? "" : study.id, ["op"] = restore ? "restore" : "apply", ["saved"] = false };
         }
 
@@ -232,6 +240,7 @@ namespace Studio.AgentBridge
             if (scene.isDirty) throw new CliException("Save the scene before comparing the sun.");
             var study = new Study { scene = scene, path = scene.path, camera = View(scene), sun = Key(scene),
                 id = Guid.NewGuid().ToString("N") };
+            study.instance = LinkedSun.Inspect(study.sun);
             study.before = Sun.Capture(study.sun);
             study.after = Sun.Proposed(study.sun, sun);
             study.stamp = Stamp(study);
@@ -259,6 +268,7 @@ namespace Studio.AgentBridge
             Save(study.id + "-b.png", after);
             pending = study;
             return new JObject { ["epoch"] = Bridge.Epoch, ["scene"] = scene.path, ["ticket"] = study.id,
+                ["instance"] = study.instance?.Describe(),
                 ["selection"] = Selection.activeGameObject == study.camera.gameObject,
                 ["camera"] = JsonValue.HierarchyPath(study.camera.transform), ["sun"] = JsonValue.HierarchyPath(study.sun.transform),
                 ["meshes"] = meshes, ["skipped"] = skipped, ["reason"] = reason, ["fixedExposure"] = true,
