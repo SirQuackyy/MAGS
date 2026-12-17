@@ -154,6 +154,8 @@ enum SimulatorStudy {
                     bytes=try JSONSerialization.data(withJSONObject:[
                         "runs":selected,"sourceSession":session,"events":history,
                     ])
+                } else if ProcessInfo.processInfo.arguments.contains("--check-live-list") {
+                    bytes=try JSONSerialization.data(withJSONObject:["runs":rows,"events":[]])
                 } else {
                     let now=Int64(Date().timeIntervalSince1970*1000)
                     let publisher:[String:Any]=["source":source,"running":1,"total":3,"observed":now,"session":session]

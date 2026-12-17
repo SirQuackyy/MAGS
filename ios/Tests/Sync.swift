@@ -106,6 +106,51 @@ struct SignIn {
         precondition(PreferencePage.accepts("parallelJobs",0,feed:PreferencePage.cloud))
         print("PASS • scoped preference edits, cached offline changes, pending state and stale snapshots")
     }
+    @MainActor static func activityPolling(_ profile:Profile) async throws {
+        let studio=Studio()
+        let feed=UUID().uuidString.lowercased()
+        let scope=String(repeating:"a",count:40)
+        let session=UUID().uuidString.lowercased()
+        func mac(_ session:String,age:Int=1)->DesktopDevice {
+            DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Mac",session:session,online:true,age:age,last:nil)
+        }
+        studio.space=Workspace(scope:scope,head:Pointer(revision:1,digest:Data("1".utf8).digest),
+                               manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        studio.devices=[mac(session)]
+        studio.deviceCheck=Date()
+        let source="mac-"+feed
+        var state="approved"
+        var fail=false
+        studio.testTransport=Transport(profile:profile,token:"fixture"){ request in
+            if fail {throw Issue.server(503)}
+            let row:[String:Any]=["id":source+"/work","title":"Work","source":source,"state":state,"stamp":123]
+            let bytes=try JSONSerialization.data(withJSONObject:["runs":[row],"events":[]] as [String:Any])
+            return (bytes,HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        await studio.pollWorkflows()
+        precondition(studio.hasMacUpdates && studio.confirmedDesktopCount==nil)
+        precondition(studio.runningDesktops.isEmpty)
+        let queued=studio.desktopProgress[0]
+        precondition(studio.hasUpdate(for:queued))
+        state="running"
+        await studio.pollWorkflows()
+        precondition(studio.runningDesktops.count==1 && !studio.hasUpdate(for:queued))
+        let running=studio.runningDesktops[0]
+        precondition(studio.hasUpdate(for:running))
+        studio.devices=[mac(UUID().uuidString.lowercased())]
+        precondition(!studio.hasMacUpdates && !studio.hasUpdate(for:running))
+        await studio.pollWorkflows()
+        precondition(studio.hasMacUpdates)
+        studio.deviceCheck=Date().addingTimeInterval(-76)
+        precondition(!studio.hasMacUpdates)
+        studio.deviceCheck=Date()
+        fail=true
+        await studio.pollWorkflows()
+        precondition(!studio.hasMacUpdates && studio.liveDelayed)
+        studio.suspendDesktops()
+        precondition(!studio.hasMacUpdates && studio.liveIndex==nil)
+        print("PASS • live list transitions, session replacement, stale heartbeat, failed refresh and suspension")
+    }
     @MainActor static func reviewBoard(_ profile:Profile) async throws {
         let app=Studio()
         let scope=String(repeating:"a",count:40)
@@ -263,6 +308,7 @@ struct SignIn {
         try await repairProgress(p)
         try await desktopControlRecovery(journal)
         try await reviewBoard(p)
+        try await activityPolling(p)
         try await syncPreferences(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)

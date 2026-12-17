@@ -202,6 +202,32 @@ extension TimelineContract {
         precondition(sourceView(devices,elapsed:74).visibility(rows[0]) == .unavailable)
         precondition(sourceView(devices,down:true).visibility(rows[1]) == .unavailable)
         precondition(first.active(devices:devices,elapsed:0)==2)
+        precondition(fresh.hasDesktopUpdates)
+        // A legacy page can confirm these rows per session without
+        // supplying an authoritative fleet-wide running total.
+        let legacy=LiveIndex(runs:Array(rows.prefix(2)),total:nil,sources:nil,
+                             revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
+        let polledSessions=Dictionary(uniqueKeysWithValues:devices.compactMap { peer in
+            peer.session.map{(peer.feed,$0)}
+        })
+        let legacyPeers=devices.map { peer in
+            DesktopDevice(reviewVersion:2,tool:nil,feed:peer.feed,label:peer.label,
+                          session:peer.session,online:true,age:1,last:nil)
+        }
+        let legacyView=WorkflowSources(legacyPeers,index:legacy,liveChecked:checked,deviceCheck:checked,
+                                       delayed:false,deviceError:false,now:checked,polledSessions:polledSessions)
+        precondition(legacyView.hasDesktopUpdates && legacy.active(devices:legacyPeers,elapsed:0)==nil)
+        precondition(legacyView.visibility(rows[0]) == .current && legacyView.visibility(rows[1]) == .current)
+        let firstPeer=legacyPeers[0]
+        let renewed=DesktopDevice(reviewVersion:2,tool:nil,feed:firstPeer.feed,label:firstPeer.label,
+                                  session:UUID().uuidString.lowercased(),online:true,age:1,last:nil)
+        let changed=WorkflowSources([renewed,legacyPeers[1]],index:legacy,liveChecked:checked,deviceCheck:checked,
+                                    delayed:false,deviceError:false,now:checked,polledSessions:polledSessions)
+        precondition(changed.visibility(rows[0]) == .checking && changed.visibility(rows[1]) == .current)
+        let unbound=WorkflowSources(legacyPeers,index:legacy,liveChecked:checked,deviceCheck:checked,
+                                    delayed:false,deviceError:false,now:checked)
+        precondition(!unbound.hasDesktopUpdates)
+
         let initial=window.next
         do {try window.receive(page(250,swap:true),after:initial);preconditionFailure("reversed tie accepted")} catch {}
         precondition(window.runs.count==250 && window.next==initial)

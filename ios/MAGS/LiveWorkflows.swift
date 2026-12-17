@@ -295,12 +295,19 @@ enum WorkflowVisibility:Equatable {
 struct WorkflowSources {
     private var feeds:[String:WorkflowVisibility]=[:]
     private var confirmedActive:Set<String>?
+    private var legacyRows:[String:LiveRun]?
+    var hasDesktopUpdates:Bool {feeds.values.contains(.current)}
     private var identities:[String:WorkflowSource]=[:]
     private var mismatches=Set<String>()
     init(_ devices:[DesktopDevice],index:LiveIndex?,liveChecked:Date?,deviceCheck:Date?,
-         delayed:Bool,deviceError:Bool,now:Date=Date()) {
+         delayed:Bool,deviceError:Bool,now:Date=Date(),polledSessions:[String:String]=[:]) {
         let sources=Dictionary((index?.sources ?? []).map{($0.source,$0)},uniquingKeysWith:{first,_ in first})
         identities=sources.mapValues(\.origin)
+        if let index,index.sources==nil {
+            legacyRows=Dictionary(index.runs.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+        }
+        let reporting=Set((legacyRows?.values.map(\.source) ?? []))
+
         if let rows=index?.runs,index?.sources != nil,sources.values.reduce(0,{$0+$1.running})<=250 {
             confirmedActive=Set(rows.filter(\.active).map(\.id))
         }
@@ -314,6 +321,12 @@ struct WorkflowSources {
             if !device.sourceValid || deviceError || !(0..<75).contains(deviceAge) {feeds[source] = .unavailable;continue}
             if !device.online {feeds[source] = .offline;continue}
             if delayed || device.age<0 || Double(device.age)+deviceAge>=75 {feeds[source] = .unavailable;continue}
+            if legacyRows != nil {
+                let confirmed=device.sourceInfo==nil && device.session != nil &&
+                    polledSessions[device.feed]==device.session && reporting.contains(source) && (0..<75).contains(liveAge)
+                feeds[source] = confirmed ? .current:.checking
+                continue
+            }
             guard let info=sources[source],!mismatches.contains(source),
                   let server=index?.observed,let at=info.observed else {feeds[source] = .checking;continue}
             feeds[source] = at>0 && at<=server && liveAge>=0 && Double(server-at)/1000+liveAge<75 ? .current:.unavailable
@@ -342,6 +355,10 @@ struct WorkflowSources {
         case .desktop:break
         }
         let state=feeds[row.source] ?? .unavailable
+        if state == .current,let legacyRows {
+            guard let current=legacyRows[row.id],current.source==row.source,current.state==row.state,
+                  current.active==row.active,current.stamp>=row.stamp else{return .checking}
+        }
         if state == .current,row.active,confirmedActive?.contains(row.id)==false {return .checking}
         return state
     }
@@ -448,6 +465,10 @@ struct RunEntry:Identifiable {
         switch source {
         case .desktop(let item,let saved):
             if let saved,item.row.stamp==saved.updated,saved.gate=="planning-failed",item.row.state=="failed" {return "Planning failed"}
+            if item.row.state=="approved",let saved,saved.gate=="approved",!saved.allDone,
+               saved.tasks.contains(where:{$0.status=="pending" || $0.status=="ready"}) {
+                return saved.stateLabel
+            }
             return Self.readable(item.row.state)
         case .cloud(let flow):return flow.value.stateLabel
         case .job(let job):return job.statusLabel
@@ -515,7 +536,7 @@ import SwiftUI
 
 extension Studio {
     var workflowSources:WorkflowSources {
-        WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError)
+        WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError,polledSessions:polledSessions)
     }
 }
 
@@ -547,13 +568,13 @@ struct RunningStrip:View {
                     .foregroundStyle(Color.quiet)
             } else {
                 let confirmed=studio.confirmedDesktopCount
-                let delayed=confirmed==nil
+                let delayed=confirmed==nil && !studio.hasMacUpdates
                 let offline=runs.filter{!studio.onlineFeeds.contains($0.feed)}.count
                 HStack {
                     Label(delayed ? "Last known" : "Running",systemImage:delayed ? "clock" : "waveform")
                         .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
                     Spacer()
-                    Text((confirmed.map{"\($0) on desktop"} ?? (runs.isEmpty ? "Desktop pending" : "\(runs.count) last seen"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
+                    Text((confirmed.map{"\($0) on desktop"} ?? (delayed ? "Desktop pending" : "\(runs.filter{studio.hasUpdate(for:$0)}.count) reported on Mac"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
                 }
                 if delayed {
                     Text(studio.liveFailure ?? (studio.deviceError ? "Desktop connection unavailable" : "Waiting for current desktop status"))

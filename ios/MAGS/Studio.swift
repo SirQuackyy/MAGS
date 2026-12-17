@@ -220,6 +220,18 @@ struct BoardTiming {
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
     var onlineFeeds:Set<String> {Set(devices.filter(\.connected).map(\.id))}
+    private(set) var polledSessions:[String:String]=[:]
+    private var onlineSessions:[String:String] {
+        Dictionary(devices.compactMap { device -> (String,String)? in
+            guard device.connected,let session=device.session,WorkflowSource.isID(session) else{return nil}
+            return (device.feed,session)
+        },uniquingKeysWith:{first,_ in first})
+    }
+    var hasMacUpdates:Bool {workflowSources.hasDesktopUpdates}
+    func hasUpdate(for item:DesktopProgress)->Bool {
+        workflowSources.visibility(item.row) == .current
+    }
+
     var confirmedDesktopCount:Int? {
         guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex else{return nil}
         // A connected desktop may have reported 74 seconds ago. A phone
@@ -276,6 +288,7 @@ struct BoardTiming {
     }
     private func fetchWorkflows(scope:String,account:UUID) async -> Duration {
         let requested=Date(),token=liveToken,start=ContinuousClock.now
+        let sessions=onlineSessions
         do {
             var query:[String:Any]=["action":"live","after":0]
             if let token {query["ifBoardToken"]=token}
@@ -286,6 +299,7 @@ struct BoardTiming {
                 boardTiming.received(start:start,changed:liveIndex?.revision != revision)
             } else {boardTiming.interrupt()}
             liveToken=result.token
+            polledSessions=result.page.sources==nil ? sessions:[:]
             liveFailures=0
             liveIndex=result.page
             liveChecked=result.checked
@@ -322,7 +336,7 @@ struct BoardTiming {
     }
     func workflowCadence(focused:Bool)->Duration {
         if liveDelayed {return .zero} // The shared reader enforces the failure backoff.
-        if liveToken==nil {return .seconds(runningDesktops.isEmpty ? 20:10)}
+        if liveToken==nil {return .seconds(focused && !runningDesktops.isEmpty ? 5 : (runningDesktops.isEmpty ? 20:10))}
         if focused {return .milliseconds(1500)}
         return .seconds(runningDesktops.isEmpty ? 15:4)
     }
@@ -356,6 +370,7 @@ struct BoardTiming {
         boardRead.reset()
         presenceRead.reset()
         liveToken=nil
+        polledSessions=[:]
         liveFailures=0
         liveIndex=nil
         liveChecked=nil
@@ -562,9 +577,20 @@ struct BoardTiming {
             do {
                 let rows=try await self.client().desktops(in:base)
                 guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
+                let previous=self.onlineSessions
                 self.devices=rows
+                self.reconcileRequests(rows)
                 self.deviceCheck=requested
                 self.deviceError=false
+                if self.paired,!self.onlineSessions.isEmpty,previous != self.onlineSessions {
+                    let epoch=self.foregroundEpoch
+                    // The board can already be awaiting this presence read.
+                    Task { [weak self] in
+                        guard let self,self.generation==account,self.foregroundEpoch==epoch,
+                              self.space?.scope==base.scope else{return}
+                        await self.readWorkflows(.hint)
+                    }
+                }
                 return .zero
             } catch {
                 guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
@@ -1230,6 +1256,10 @@ extension Studio {
         result.liveDesktop=result.desktopProgress.map(\.row)
         let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
         result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:3,sources:[source],revision:nil,observed:SimulatorStudy.time,hasMore:false,reset:false,next:nil)
+        if ProcessInfo.processInfo.arguments.contains("--check-live-list") {
+            result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:nil,sources:nil,revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
+            result.polledSessions=result.onlineSessions
+        }
         return result
     }
 }
