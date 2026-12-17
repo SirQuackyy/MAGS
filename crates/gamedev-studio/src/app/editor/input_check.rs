@@ -23,6 +23,15 @@ impl StudioApp {
         Some((self.editor.windows.main?, self.editor.cached.is_some()))
     }
 
+    pub(in crate::app) fn animator_lab_window(&self, root: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        (e.lab.as_deref() == Some(root) && self.tab == Tab::Cutscenes
+            && self.editor_visible() && self.editor_unobstructed()
+            && !e.connected && !e.busy && e.picture.is_none()
+            && e.link.as_ref().is_some_and(|link| link.root == root))
+            .then_some(e.windows.main?)
+    }
+
     pub(super) fn check_inputs(&mut self, cx: &mut Context<Self>) {
         if self.editor.lab.is_none() || std::env::var_os("MAGS_CHECK_INPUT").is_none() {
             return;
@@ -101,6 +110,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("lighting-trial") {
             self.check_light_trial(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-animator") {
+            self.check_story_animator(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-scrub") {

@@ -134,6 +134,8 @@ impl StudioApp {
     }
 
     fn save_cutscene(&mut self, revision: &Arc<Revision>, field: &Entity<TextInput>, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if animator::check::reject_dispatch("save") { return; }
         let Some(s) = self.cutscene_action(revision) else { return };
         let Some(ed) = self.cutscene_ui.editor.as_ref().filter(|e| e.field.entity_id() == field.entity_id()) else { return };
         let text = field.read(cx).text.clone();
@@ -200,6 +202,8 @@ impl StudioApp {
     }
 
     fn cutscene_job(&mut self, action: document::Action, revision: &Arc<Revision>, name: &str, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if animator::check::reject_dispatch("job") { return; }
         use document::Action;
         let Some(s) = self.cutscene_action(revision) else { return };
         if self.cutscene_ui.editor.as_ref().is_some_and(|ed| ed.dirty(cx)) {
@@ -430,7 +434,11 @@ impl StudioApp {
                 }
                 detail = detail
                     .child(section(SharedString::from(format!("SCRIPT ({})", e.path))))
-                    .child(div().min_h(px(160.)).child(ed))
+                    .child(div().min_h(px(160.)).child({
+                        #[cfg(debug_assertions)]
+                        let ed = animator::check::field("cs-trigger-script", ed, cx);
+                        ed
+                    }))
                     .child(button("cs-save", "Save script", OK).on_click(cx.listener(move |this, _, _, cx| {
                         this.save_cutscene(&revision, &field, cx);
                         cx.notify();

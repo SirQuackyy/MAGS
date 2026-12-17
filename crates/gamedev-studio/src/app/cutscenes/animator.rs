@@ -1,5 +1,7 @@
 //! Optional Animator cues live in the open script. Only the existing, explicit
 //! Save script and Build in Unity actions can publish or dispatch anything.
+#[cfg(debug_assertions)]
+pub(super) mod check;
 use super::*;
 use crate::widgets::InputEvent;
 use anyhow::{ensure, Context as _, Result};
@@ -383,7 +385,10 @@ impl Draft {
             Step::Cancel => ("cs-trigger-cancel", "Cancel", MUTED),
         };
         let key = self.key.clone();
-        button(id, label, color).on_click(cx.listener(move |app, _, w, cx| app.trigger_step(&key, step, w, cx)))
+        let b = button(id, label, color);
+        #[cfg(debug_assertions)]
+        let b = check::button(id, b, cx);
+        b.on_click(cx.listener(move |app, _, w, cx| app.trigger_step(&key, step, w, cx)))
     }
 
     fn form(&self, cx: &mut Context<StudioApp>) -> Div {
@@ -421,7 +426,16 @@ impl Draft {
                     .flex_1()
                     .gap_1()
                     .child(note(label, TEXT))
-                    .child(self.fields[index].clone())
+                    .child({
+                        let field = self.fields[index].clone();
+                        #[cfg(debug_assertions)]
+                        let field = check::field(
+                            ["cs-trigger-target", "cs-trigger-name", "cs-trigger-time"][index],
+                            field,
+                            cx,
+                        );
+                        field
+                    })
             };
             body = body
                 .child(input(0, "Animator hierarchy path".into()))
@@ -529,8 +543,14 @@ impl Cards {
             };
             let key = ((i as u64) << 32) | edit.slot().unwrap_or_default() as u64;
             let source = src.clone();
-            button((kind, key), label, color)
-                .on_click(cx.listener(move |s, _, w, cx| s.start_trigger(&source, i, edit, w, cx)))
+            let b = button((kind, key), label, color);
+            #[cfg(debug_assertions)]
+            let b = if i == 1 && id == "gate" {
+                check::button(kind, b, cx)
+            } else {
+                b
+            };
+            b.on_click(cx.listener(move |s, _, w, cx| s.start_trigger(&source, i, edit, w, cx)))
         };
         let mut panel = panel;
         if !shot.triggers.is_empty() {
