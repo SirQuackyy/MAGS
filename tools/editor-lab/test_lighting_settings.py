@@ -1,5 +1,7 @@
 """Offline receipt tests for the disposable full-preset workflow."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from PIL import Image
 import unittest
 import lighting_settings as lab
 
@@ -27,6 +29,48 @@ class LightingSettings(unittest.TestCase):
                            ("settings",dict(self.applied["settings"],reflectionIntensity=.438))]:
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 check(**{key:value})
+
+    def test_frames_require_one_exact_camera_ticket_digest_and_bounded_png(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root/"Library/AgentBridge/shots"
+            directory.mkdir(parents=True)
+            path = directory/(self.applied["restoreTicket"] + "-after.png")
+            Image.new("RGB",(960,540),(22,45,78)).save(path)
+            camera = "a"*64
+            frame = dict(ticket=self.applied["restoreTicket"],epoch="editor",camera=camera,
+                         scene=lab.NORTH,side="after",sha256=lab.digest(path))
+            def check(**updates):
+                return lab.verify_frame(root,dict(frame,**updates),self.applied,"after",camera)
+            self.assertEqual(check(),path.read_bytes())
+            for key,value in [("ticket",self.applied["ticket"]),("scene","Another"),("epoch","old"),
+                              ("camera","b"*64),("side","before"),("sha256","c"*64),("path",str(path))]:
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    check(**{key:value})
+            Image.new("RGB",(96,54),(22,45,78)).save(path)
+            with self.assertRaisesRegex(RuntimeError, "dimensions"):
+                check(sha256=lab.digest(path))
+            with path.open("wb") as f:
+                f.truncate(3_000_001)
+            with self.assertRaisesRegex(RuntimeError, "comparison file"):
+                check()
+
+    def test_repeated_apply_must_copy_the_existing_profile_and_change_the_settings(self):
+        new = lab.PROFILE[:-6] + "_" + "3"*32 + ".asset"
+        staged = dict(self.staged,ticket="5"*32,settings=self.applied["settings"],isolatedProfiles=True)
+        def check(destination=new, **updates):
+            result = dict(self.applied, ticket=staged["ticket"],restoreTicket="6"*32,assets=[lab.NORTH,destination],
+                          volume=dict(self.applied["volume"],profile=destination),
+                          settings=dict(staged["settings"],reflectionIntensity=.7625))
+            return lab.verify_repeat(self.applied,staged,dict(result,**updates),"editor")
+        self.assertEqual(check(),new)
+        for target in [lab.PROFILE, "Assets/Other.asset", new.replace("PierReview", "Other")]:
+            with self.subTest(target=target), self.assertRaises(RuntimeError):
+                check(target)
+        with self.assertRaises(RuntimeError):
+            check(assets=[lab.NORTH,lab.PROFILE])
+        with self.assertRaises(RuntimeError):
+            check(settings=self.applied["settings"])
 
     def test_restore_must_be_exact_and_unsaved(self):
         def check(**updates):
