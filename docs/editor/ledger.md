@@ -1604,3 +1604,13 @@ The tested source was `b31f3714b48bc16947478184215aedc0495dd88e`. In the saved t
 - M23 · The locked desktop build and 38 focused Python tests passed. The first build hit a full disk. The identical source built after retiring 1.37 GiB of obsolete local test executables by recorded hash. See impact54/studio100bn-retry.log, pass100/bn-python.log, pass100/bn-verified.json and pass100/superseded-local-bins-bn.jsonl.
 
 The checklist remains at 121 of 175 verified groups. Arbitrary pane trees, moves across independently docked groups and physical multi-monitor recovery remain open.
+
+## 2026-12-17 · Cross-panel tool tabs and named layout recovery
+
+The tested source was `4e5b3d5e4c2bd1645d1015f3910fdd35ff533ff8`. Saved tool tabs can move between the Tool dock and the Context dock. A drop on another tab inserts at that position. A drop on a dock label appends to the destination strip. The active route renders once, in its saved dock, with Scene visible. The other pane shows Inputs, Inspector or Codex. Existing v1 layouts open with an empty Context strip. Presets and named snapshots store both tab orders. Duplicate membership is invalid.
+
+- M06 · A macOS GPUI replay moved Lighting from the lower dock to the right dock, verified that its tool body was inside the right dock, rejected a late release after blur, restarted with both strips in the same order and applied the original named layout. The live replay passed its assertions before an out-of-space error opening its receipt. A separate read-only audit rechecked both layouts, all interaction events, the original named snapshot and unchanged fixture files. See pass100/bp-cross-audited.json, pass100/tab-cross-bp.log, pass100/tab-cross-bp/drag.png-small.png and pass100/tab-cross-bp/restored.png-small.png.
+- M06 · The existing single-strip native pointer replay also passed. Rust covered atomic insertion and capacity, named two-dock restore, rejection of stale writes and preservation of the verified recovery copy and damaged original. See pass100/tab-pointer-bp/result.json, pass100/bp-layout-unit-retry.log and pass100/bp-dock-unit.log.
+- M23 · The locked offline desktop suite passed 1,029 tests. The signed local test payload was built after reclaiming unused local test copies and old branch build products. No Unity peer was connected during these native layout tests. See impact54/studio100bp-desktop.log, impact54/studio100bp-link2.log and pass100/bp-local-cache-retirement.jsonl.
+
+This covers two dock strips and a single active tool route. Arbitrary pane trees, simultaneous independent tool bodies, termination during every preference write, and physical multi-monitor recovery remain open. The checklist count remains 121 of 175.
