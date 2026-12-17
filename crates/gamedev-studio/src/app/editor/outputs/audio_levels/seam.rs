@@ -1,7 +1,6 @@
 //! A single marked, offline review. Every click comes from that window's
 //! measured controls. There is no Play input and the level lab blocks devices.
 use super::*;
-use anyhow::Context as _;
 use gpui::{AnyWindowHandle, AppContext, Bounds, EntityId};
 use std::io::Write;
 

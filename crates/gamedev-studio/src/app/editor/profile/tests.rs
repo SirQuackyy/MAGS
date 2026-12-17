@@ -397,9 +397,21 @@ fn tool_column_key_has_one_owner_and_yields_to_existing_custom_bindings() {
     map.insert(raw.into(), "alt-f9".into());
     assert!(valid(&map));
     assert_eq!(owner(&map, "alt-f9"), Some(raw));
-    for reserved in ["ctrl-tab", "ctrl-shift-alt-right", "ctrl-pageup"] {
+    for reserved in ["ctrl-tab", "ctrl-shift-tab", "ctrl-alt-left", "ctrl-alt-right"] {
         map.insert(raw.into(), reserved.into());
-        assert!(!valid(&map));
+        assert!(!valid(&map), "{reserved}");
+    }
+    // A remapped column binding owns a newer default, even after reloading
+    // the profile. Two explicit assignments to one chord must still fail.
+    for inherited in ["ctrl-shift-alt-left", "ctrl-shift-alt-right", "ctrl-pageup", "ctrl-pagedown"] {
+        map.insert(raw.into(), inherited.into());
+        let restored = parse(&serde_json::to_vec(&map).unwrap()).unwrap();
+        assert_eq!(owner(&restored, inherited), Some(raw));
+        assert_eq!(binding(&restored, inherited), "");
+        assert_eq!(owner(&restored, raw), Some("w"));
+        let mut colliding = restored;
+        colliding.insert("e".into(), inherited.into());
+        assert!(parse(&serde_json::to_vec(&colliding).unwrap()).is_none());
     }
 }
 
