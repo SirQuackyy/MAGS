@@ -81,11 +81,34 @@ impl Placement {
     }
 }
 
+// Windows live across project reconnects, but an in-flight open belongs to
+// exactly one editor session, layout mode, placement and request.
+struct Opening {
+    owner: Arc<AtomicU8>,
+    mode: Mode,
+    placement: Placement,
+}
+impl Opening {
+    fn wanted(&self, owner: &Arc<AtomicU8>, mode: Mode, placement: Option<Placement>) -> bool {
+        Arc::ptr_eq(&self.owner, owner) && self.mode == mode && placement == Some(self.placement)
+    }
+    fn current(
+        self: &Arc<Self>,
+        pending: &Option<Arc<Self>>,
+        owner: &Arc<AtomicU8>,
+        mode: Mode,
+        placement: Option<Placement>,
+    ) -> bool {
+        pending.as_ref().is_some_and(|p| Arc::ptr_eq(self, p))
+            && self.wanted(owner, mode, placement)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Windows {
     pub main: Option<AnyWindowHandle>,
     pub panes: [Option<Pane>; 3],
-    opening: [bool; 3],
+    opening: [Option<Arc<Opening>>; 3],
     changed: Option<Instant>,
 }
 impl Windows {
@@ -111,7 +134,7 @@ impl Render for Floating {
         let focus = self.focus.clone();
         self.owner
             .update(cx, |s, cx| {
-                if !s.editor_visible() {
+                if !s.editor_visible() || !s.editor.owns_pane(group, w.window_handle()) {
                     return div();
                 }
                 div().size_full().child(
@@ -137,12 +160,19 @@ impl Render for Floating {
 }
 
 impl Editor {
+    fn owns_pane(&self, g: Group, handle: AnyWindowHandle) -> bool {
+        self.layouts.windows[self.mode as usize][g as usize].is_some()
+            && self.windows.panes[g as usize]
+                .as_ref()
+                .is_some_and(|p| p.handle == handle && p.mode == self.mode)
+    }
     pub(super) fn detached(&self, g: Group) -> bool {
         self.windows.panes[g as usize]
             .as_ref()
             .is_some_and(|p| p.mode == self.mode)
     }
     pub(super) fn toggle_window(&mut self, g: Group) {
+        self.windows.opening[g as usize] = None;
         let slot = &mut self.layouts.windows[self.mode as usize][g as usize];
         *slot = slot.is_none().then(Placement::centered);
         self.maximized = false;
@@ -163,6 +193,12 @@ impl Editor {
             let i = group as usize;
             let mode = self.mode;
             let placement = self.layouts.windows[mode as usize][i].filter(|_| visible);
+            if self.windows.opening[i]
+                .as_ref()
+                .is_some_and(|p| !p.wanted(&self.keys, mode, placement))
+            {
+                self.windows.opening[i] = None;
+            }
             if let Some(p) = &self.windows.panes[i] {
                 if p.mode == mode && placement.is_some() {
                     continue;
@@ -176,10 +212,18 @@ impl Editor {
                 cx.notify();
             }
             let Some(placement) = placement else { continue };
-            if self.windows.opening[i] {
+            if self.windows.opening[i].is_some()
+                || (group == Inspector && self.components.field_open())
+            {
                 continue;
             }
-            self.windows.opening[i] = true;
+            let request = Arc::new(Opening {
+                owner: self.keys.clone(),
+                mode,
+                placement,
+            });
+            let queued = request.clone();
+            self.windows.opening[i] = Some(request.clone());
             let (width, height) = group.size();
             let fallback = Bounds::centered(None, gpui::size(px(width), px(height)), cx);
             let displays = cx
@@ -202,23 +246,45 @@ impl Editor {
                 move |w, cx| {
                     let focus = cx.focus_handle().tab_stop(true);
                     let handle = w.window_handle();
-                    w.focus(&focus, cx);
-                    let _ = owner.update(cx, |s, cx| {
-                        // A late window-open callback can race an edit that began
-                        // in the dock while the new Inspector was being created.
-                        if group == Inspector {
-                            if let Some(main) = s.editor.windows.main {
-                                s.editor.components.retire_window(main);
+                    let accepted = owner
+                        .update(cx, |s, cx| {
+                            let e = &s.editor;
+                            if !s.editor_visible()
+                                || e.windows.panes[i].is_some()
+                                || !queued.current(
+                                    &e.windows.opening[i],
+                                    &e.keys,
+                                    e.mode,
+                                    e.layouts.windows[e.mode as usize][i],
+                                )
+                                || (group == Inspector && e.components.field_open())
+                            {
+                                return false;
                             }
-                        }
-                        s.editor.windows.panes[i] = Some(Pane {
-                            handle,
-                            focus: focus.clone(),
-                            mode,
+                            // A draft opened after dispatch keeps its dock and focus.
+                            // Only retire a picker when we really take the Inspector.
+                            if group == Inspector {
+                                if let Some(main) = s.editor.windows.main {
+                                    s.editor.components.retire_window(main);
+                                }
+                            }
+                            s.editor.windows.panes[i] = Some(Pane {
+                                handle,
+                                focus: focus.clone(),
+                                mode,
+                            });
+                            s.editor.release();
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if accepted {
+                        w.focus(&focus, cx);
+                    } else {
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, w, _| w.remove_window());
                         });
-                        s.editor.release();
-                        cx.notify();
-                    });
+                    }
                     cx.new(|cx: &mut Context<Floating>| {
                         let mut subscriptions = Vec::new();
                         if let Some(parent) = owner.upgrade() {
@@ -236,10 +302,8 @@ impl Editor {
                             ));
                             let _ = this.owner.update(cx, |s, _| {
                                 let e = &mut s.editor;
-                                if e.windows.panes[i]
-                                    .as_ref()
-                                    .is_some_and(|pane| pane.handle == handle)
-                                    && e.layouts.windows[mode as usize][i].is_some()
+                                if e.owns_pane(group, handle)
+                                    && e.layouts.windows[mode as usize][i] != Some(bounds)
                                 {
                                     e.layouts.windows[mode as usize][i] = Some(bounds);
                                     e.windows.changed = Some(Instant::now());
@@ -250,6 +314,9 @@ impl Editor {
                             let active = w.is_window_active();
                             let _ = this.owner.update(cx, |s, cx| {
                                 let e = &mut s.editor;
+                                if !e.owns_pane(group, handle) {
+                                    return;
+                                }
                                 if active {
                                     e.release();
                                     e.panel = match group {
@@ -270,8 +337,13 @@ impl Editor {
                                     .as_ref()
                                     .is_some_and(|p| p.handle == handle)
                                 {
+                                    let current = e.owns_pane(group, handle);
                                     e.components.retire_window(handle);
                                     e.windows.panes[i] = None;
+                                    if !current {
+                                        cx.notify();
+                                        return;
+                                    }
                                     e.layouts.windows[mode as usize][i] = None;
                                     if group == Inspector {
                                         e.finish(false);
@@ -294,11 +366,22 @@ impl Editor {
                 let opened = task.await;
                 let _ = this.update(cx, |s, cx| {
                     let e = &mut s.editor;
-                    e.windows.opening[i] = false;
-                    if opened.is_err() {
+                    if !e.windows.opening[i]
+                        .as_ref()
+                        .is_some_and(|pending| Arc::ptr_eq(&request, pending))
+                    {
+                        return;
+                    }
+                    e.windows.opening[i] = None;
+                    if opened.is_err()
+                        && request.wanted(&e.keys, e.mode, e.layouts.windows[e.mode as usize][i])
+                        && e.windows.panes[i].is_none()
+                    {
                         e.layouts.windows[mode as usize][i] = None;
-                        e.message = "Window unavailable · restored to dock".into();
-                        e.save_layout();
+                        if !e.save_unconfirmed {
+                            e.message = "Window unavailable · restored to dock".into();
+                        }
+                        e.persist_layout(false);
                     }
                     cx.notify();
                 });
@@ -336,4 +419,31 @@ fn disconnected_displays_and_negative_origins() {
             .x,
         px(-900.)
     );
+}
+
+#[test]
+fn pending_window_is_scoped_to_the_editor_mode_geometry_and_latest_request() {
+    let owner = Arc::new(AtomicU8::new(0));
+    let requested = Placement([-600., 35., 380., 620.]);
+    let create = || {
+        Arc::new(Opening {
+            owner: owner.clone(),
+            mode: Mode::Studio,
+            placement: requested,
+        })
+    };
+    let old = create();
+    let pending = Some(old.clone());
+    assert!(old.current(&pending, &owner, Mode::Studio, Some(requested)));
+    assert!(!old.current(&Some(create()), &owner, Mode::Studio, Some(requested)));
+    assert!(!old.current(&None, &owner, Mode::Studio, Some(requested)));
+    assert!(!old.current(
+        &pending,
+        &Arc::new(AtomicU8::new(0)),
+        Mode::Studio,
+        Some(requested)
+    ));
+    assert!(!old.current(&pending, &owner, Mode::Playtest, Some(requested)));
+    assert!(!old.current(&pending, &owner, Mode::Studio, None));
+    assert!(!old.current(&pending, &owner, Mode::Studio, Some(Placement::centered())));
 }
