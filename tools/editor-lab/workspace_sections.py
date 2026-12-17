@@ -61,14 +61,16 @@ def run(binary, out, capture=None, sync=False):
             deadline.start()
             try:
                 for line in app.stdout:
+                    if sync:
+                        need(env["MAGS_WORKSPACE_SYNC"] not in line, "Private fixture identifier in trace")
                     if line.startswith("MAGS_WORKSPACE_SYNC "):
                         need(sync, "Unexpected sync fixture in ordinary Workspace")
                         manual.append((len(rows), json.loads(line.split(" ", 1)[1])))
                         continue
                     if sync:
                         need(not line.startswith(("MAGS_RECEIPT", "MAGS_GIT_COMPARE", "MAGS_LOCAL_LFS",
-                                                  "MAGS_QUEUED", "MAGS_SYNCED", "MAGS_CONNECTED"))
-                             and env["MAGS_WORKSPACE_SYNC"] not in line, "Unexpected action or fixture identifier")
+                                                  "MAGS_QUEUED", "MAGS_SYNCED", "MAGS_CONNECTED", "MAGS_PHONE",
+                                                  "MAGS_HEAD", "MAGS_ROUTE", "MAGS_JOBS")), "Unexpected adapter or Git action")
                     if not line.startswith("MAGS_WORKSPACE "):
                         continue
                     row = json.loads(line.split(" ", 1)[1])
@@ -100,6 +102,9 @@ def run(binary, out, capture=None, sync=False):
                 print(json.dumps(dict(beforeKey=index, **row)), file=log)
         need(not any((root/path).exists() for path in (".mags-workspace.json", "ProjectSettings",
                  ".git/index.lock", ".git/mags-save.pending")), "Unrequested project or service changes")
+        diagnostics=(out/"stderr.log").read_text()
+        need("MAGS_WORKSPACE_GUARD" not in diagnostics and env["MAGS_WORKSPACE_SYNC"] not in diagnostics,
+             "Workspace guard failed or fixture identifier leaked")
         verify_manual(manual)
         print("PASS offline Sync once panel, pending click ignored, five simulated outcomes and retained receipt")
     verify(rows, bool(capture))
@@ -119,7 +124,8 @@ def verify_manual(manual):
         need(before == (11 if step == "return" else 2), "Input reached the wrong Workspace panel")
         target = dict(state=status, attempts=attempts, disabled=status == "pending",
                       receipt=status not in ("idle", "pending"), connected=False)
-        need(row == dict(step=step, observed=target, mainFocus=True, online=False, source="simulation"),
+        wanted = dict(step=step, observed=target, mainFocus=True, online=False, source="simulation")
+        need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
              f"Unexpected Sync once simulation outcome at {i} ({step})")
 
 

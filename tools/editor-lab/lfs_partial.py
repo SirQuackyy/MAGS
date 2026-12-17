@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 import uuid
+from typing import NamedTuple
 
 from review_inputs import need
 
@@ -50,18 +51,61 @@ def verify(data, head, digests, before_repair=False):
         wanted = wanted[:12]
     need(len(rows) == len(wanted), f'Expected {len(wanted)} LFS observations, received {len(rows)}')
     for i, (row, expected) in enumerate(zip(rows, wanted)):
-        need(row == expected, f'Changed identity, cache state, retry count or approval at step {i}')
+        need(json.dumps(row, sort_keys=True) == json.dumps(expected, sort_keys=True),
+             f'Changed identity, cache state, retry count or approval at step {i}')
     checks = ['Missing', 'Missing'] if before_repair else ['Missing', 'Missing', 'Matched', 'Missing', 'Matched', 'Matched']
     need(re.findall(r'^MAGS_LOCAL_LFS (\w+)$', data, re.M) == checks, 'Unexpected local check or missing recheck')
+    # Counts alone would accept a click replayed at the wrong point, or a
+    # cache result delivered before the new user-initiated check.
+    evidence = [line.split(' ', 1)[0] if line.startswith(PREFIX) else line for line in data.splitlines()
+                if line.startswith((PREFIX, 'MAGS_LFS_CONFIRM', 'MAGS_LOCAL_LFS'))]
+    sequence = []
+    for i, row in enumerate(wanted):
+        sequence.append('MAGS_LFS_PARTIAL')
+        if row['key'] == 'ctrl-alt-l':
+            sequence.append('MAGS_LOCAL_LFS ' + wanted[i+1]['check'])
+        if row['key'] == 'fetch-object':
+            sequence.append(f"MAGS_LFS_CONFIRM index={row['index']}")
+    need(evidence == sequence, 'LFS check or approval appeared outside its exact input step')
     return rows
+
+
+class Identity(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    mode: int
+    uid: int
+    gid: int
+    links: int
+    digest: str
+    ctime_ns: int
 
 
 def identity(path, digest):
     need(path.resolve(strict=True) == path and path.is_file() and path.stat().st_size <= 512,
          'Not an isolated small fixture cache entry')
-    s = path.stat()
-    need(hashlib.sha256(path.read_bytes()).hexdigest() == digest, 'Unexpected LFS cache bytes')
-    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+    before = path.stat()
+    with path.open('rb') as stream:
+        s = os.fstat(stream.fileno())
+        actual = hashlib.sha256(stream.read(513)).hexdigest()
+    need(before == s == path.stat() and s.st_size <= 512 and s.st_nlink == 1 and actual == digest,
+         'Replaced, multiply linked or incorrect LFS payload')
+    return Identity(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_mode,
+                    s.st_uid, s.st_gid, s.st_nlink, actual, s.st_ctime_ns)
+
+
+def after_local_fetch(before, source, cached):
+    # The file transport can temporarily link the origin payload into its
+    # scratch cache. Creation/removal changes ctime even after all temporary
+    # links close. All content, inode, permissions and final link count must
+    # still match. Outside this first fetch, include ctime in equality too.
+    need(before._replace(ctime_ns=source.ctime_ns) == source,
+         'Origin payload changed during its approved download')
+    need((source.device, source.inode) != (cached.device, cached.inode)
+         and source.digest == cached.digest and source.size == cached.size,
+         'Cache object aliases the origin or does not contain its verified payload')
 
 
 def run_partial(binary, out, env, state, objects, repair_data):
@@ -87,7 +131,7 @@ def run_partial(binary, out, env, state, objects, repair_data):
     before = state()
     head = before[0].decode().strip()
     origin_one = identity(remote/objects[0], digests[0])
-    original = None
+    original = paused_origin = origin_two = None
     log = out/'input.log'
     stop = time.monotonic()+75
     with log.open('xb') as stream, subprocess.Popen([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT) as app:
@@ -100,12 +144,14 @@ def run_partial(binary, out, env, state, objects, repair_data):
                            if line.endswith('\n')):
                         verify(data, head, digests, before_repair=True)
                         original = identity(first, digests[0])
+                        paused_origin = identity(remote/objects[0], digests[0])
+                        after_local_fetch(origin_one, paused_origin, original)
                         need(not os.path.lexists(second) and state() == before, 'Partial result touched other files')
                         need(restored.parent.resolve(strict=True) == restored.parent and cache.resolve() == cache,
                              'Repair paths changed')
                         with restored.open('xb') as data_file:
                             data_file.write(repair_data)
-                        identity(restored, missing)
+                        origin_two = identity(restored, missing)
                         with (cache/'mags-lfs-repaired').open('x') as ack:
                             ack.write(token)
                 time.sleep(.03)
@@ -116,10 +162,16 @@ def run_partial(binary, out, env, state, objects, repair_data):
     need(app.returncode == 0 and token not in data, 'Desktop failed or leaked fixture token')
     rows = verify(data, head, digests)
     need(state() == before and original == identity(first, digests[0]), 'Replayed object one or changed the checkout')
-    need(origin_one == identity(remote/objects[0], digests[0]), 'First origin object changed')
-    identity(second, digests[1])
+    need(paused_origin == identity(remote/objects[0], digests[0]),
+         'First origin object changed after the partial result')
+    need(origin_two is not None, 'Missing repair identity')
+    completed_origin = identity(restored, missing)
+    after_local_fetch(origin_two, completed_origin, identity(second, digests[1]))
     payloads = sorted(path.relative_to(cache) for path in (cache/'lfs/objects').rglob('*') if path.is_file())
     need(payloads == sorted(objects), 'Unexpected cache additions')
     (out/'verified.json').write_text(json.dumps(dict(source='local Git LFS fixture', steps=len(rows),
-         partial=rows[11]['receipts'], completed=rows[-1]['receipts'], firstUnchanged=True, checkoutUnchanged=True), indent=2))
+         partial=rows[11]['receipts'], completed=rows[-1]['receipts'], firstUnchanged=True, checkoutUnchanged=True,
+         firstSourceStableAfterRepair=True, sourceAndCacheDistinct=True,
+         originCtimeChangedDuringFetch=[origin_one.ctime_ns != paused_origin.ctime_ns,
+                                        origin_two.ctime_ns != completed_origin.ctime_ns]), indent=2))
     print('PASS two independent transfers, missing-object refusal, explicit retry of object two only, unchanged first object and checkout')

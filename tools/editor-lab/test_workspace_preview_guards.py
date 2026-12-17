@@ -7,8 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from lfs_partial import expected_rows, verify as verify_partial
-from workspace_browser import require_transfer_input
+from lfs_partial import after_local_fetch, expected_rows, identity, verify as verify_partial
+from workspace_browser import require_transfer_input, require_transfer_intervals
 from workspace_sections import verify_manual
 from workspace_conflicts import ARCHIVE_ACTIONS, verify_saved_previews
 from workspace_transfer_peer import TransferPeer
@@ -61,20 +61,22 @@ class TransferPeerTests(unittest.TestCase):
 
 def transfer_sample():
     keys = 'ctrl-0 left ctrl-alt-i down ctrl-alt-i down ctrl-alt-i down ctrl-alt-i ctrl-1 ctrl-alt-i'.split()
-    trace = []
-    for i, key in enumerate(keys):
-        tab = 'Workspace' if i <= 8 else 'Home'
-        view = 'Transfer' if i else 'History'
-        trace.append(f'MAGS_REPOSITORY key={key} tab={tab} view={view} row={max(0, (i-1)//2)} count=Some(4) live=true')
-    trace.append('MAGS_TRANSFER_DELTA ' + json.dumps(dict(incoming=4, outgoing=0, deleted=1, modified=1, types=0)))
-    proof = []
-    for i, risk in enumerate(['NoReportedChange', 'StagedAndWorking', 'Ignored', 'Untracked']):
-        proof.append(dict(index=i, sha256=[f'{i:064x}']*3))
-        trace.append('MAGS_TRANSFER_READ ' + json.dumps(proof[-1]))
-        trace.append('MAGS_TRANSFER_SCENE ' + json.dumps(dict(revision=41+i, dirty=i == 0, selection=i == 1,
-                                                             scope=i != 3)))
-        trace.append('MAGS_TRANSFER_RISK ' + json.dumps(dict(index=i, file=risk, pair='Working' if not i else None,
-                     operation=False, unity=['Dirty', 'Dirty', 'ActiveOnly', 'Unverified'][i])))
+    trace, proof = [], []
+    for n, key in enumerate(keys):
+        tab = 'Workspace' if n <= 8 else 'Home'
+        view = 'Transfer' if n else 'History'
+        i = max(0, (n-1)//2)
+        trace.append(f'MAGS_REPOSITORY key={key} tab={tab} view={view} row={i} count=Some(4) live=true')
+        if n == 1:
+            trace.append('MAGS_TRANSFER_DELTA ' + json.dumps(dict(incoming=4, outgoing=0, deleted=1, modified=1, types=0)))
+        if n in (1, 3, 5, 7):
+            risk = ['NoReportedChange', 'StagedAndWorking', 'Ignored', 'Untracked'][i]
+            proof.append(dict(index=i, sha256=[f'{i:064x}']*3))
+            trace.append('MAGS_TRANSFER_SCENE ' + json.dumps(dict(revision=41+i, dirty=i == 0, selection=i == 1,
+                                                                 scope=i != 3)))
+            trace.append('MAGS_TRANSFER_RISK ' + json.dumps(dict(index=i, file=risk, pair='Working' if not i else None,
+                         operation=False, unity=['Dirty', 'Dirty', 'ActiveOnly', 'Unverified'][i])))
+            trace.append('MAGS_TRANSFER_READ ' + json.dumps(proof[-1]))
     return '\n'.join(trace), proof
 
 
@@ -91,7 +93,7 @@ class SyncFixtureTests(unittest.TestCase):
                                  mainFocus=True, online=False, source='simulation')))
             attempts += int(key == 'click')
         verify_manual(observations)
-        for n, field, value in [(1, 'disabled', False), (2, 'attempts', 2), (3, 'state', 'confirmed'),
+        for n, field, value in [(1, 'disabled', False), (2, 'attempts', 2), (2, 'attempts', True), (3, 'state', 'confirmed'),
                                 (8, 'connected', True), (10, 'receipt', True), (12, 'state', 'idle')]:
             sample = copy.deepcopy(observations)
             sample[n][1]['observed'][field] = value
@@ -104,6 +106,33 @@ class SyncFixtureTests(unittest.TestCase):
 
 
 class PartialTransferTests(unittest.TestCase):
+    def test_only_transient_origin_metadata_may_change_during_the_first_local_fetch(self):
+        import hashlib
+        import os
+        with tempfile.TemporaryDirectory(dir='.') as directory:
+            root = Path(directory).resolve()
+            source, scratch, cached = (root/k for k in ('source', 'scratch', 'cached'))
+            source.write_bytes(b'reviewed')
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            before = identity(source, digest)
+            os.link(source, scratch)
+            with self.assertRaises(ValueError):
+                identity(source, digest)
+            cached.write_bytes(scratch.read_bytes())
+            scratch.unlink()
+            after, copy_id = identity(source, digest), identity(cached, digest)
+            after_local_fetch(before, after, copy_id)
+            after_local_fetch(before, after._replace(ctime_ns=before.ctime_ns+1), copy_id)
+            with self.assertRaises(ValueError):
+                after_local_fetch(before, after, after)
+            for field in ['mode', 'size', 'inode', 'device', 'links', 'uid', 'gid', 'mtime_ns']:
+                changed = after._replace(**{field: getattr(after, field)+1})
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    after_local_fetch(before, changed, copy_id)
+            source.write_bytes(b'replaced')
+            with self.assertRaises(ValueError):
+                identity(source, digest)
+
     def test_only_second_transfer_can_be_retried_after_fresh_missing_check(self):
         head, digests = 'a'*40, ['1'*64, '2'*64]
         rows = expected_rows(head, digests)
@@ -112,10 +141,16 @@ class PartialTransferTests(unittest.TestCase):
         self.assertEqual([r['i'] for r in rows if r['key'] == 'fetch-object'], [6, 10, 19])
 
         def log(sample):
-            checks = ['Missing', 'Missing', 'Matched', 'Missing', 'Matched', 'Matched']
-            return '\n'.join(['MAGS_LOCAL_LFS '+v for v in checks[:2 if len(sample)==12 else 6]]
-                             + [f'MAGS_LFS_CONFIRM index={i}' for i in ([0, 1] if len(sample)==12 else [0, 1, 1])]
-                             + ['MAGS_LFS_PARTIAL '+json.dumps(r) for r in sample])
+            checks = {4:'Missing', 8:'Missing', 14:'Matched', 17:'Missing', 20:'Matched', 22:'Matched'}
+            clicks = {6:0, 10:1, 19:1}
+            lines = []
+            for i, row in enumerate(sample):
+                lines.append('MAGS_LFS_PARTIAL '+json.dumps(row))
+                if i in clicks:
+                    lines.append(f'MAGS_LFS_CONFIRM index={clicks[i]}')
+                if i in checks:
+                    lines.append('MAGS_LOCAL_LFS '+checks[i])
+            return '\n'.join(lines)
 
         verify_partial(log(rows[:12]), head, digests, before_repair=True)
         verify_partial(log(rows), head, digests)
@@ -131,6 +166,12 @@ class PartialTransferTests(unittest.TestCase):
                 verify_partial(log(sample), head, digests)
         with self.assertRaises(ValueError):
             verify_partial(log(rows)+'\nMAGS_LOCAL_LFS Matched', head, digests)
+        for event in ['MAGS_LOCAL_LFS Missing', 'MAGS_LFS_CONFIRM index=0']:
+            lines = log(rows).splitlines()
+            i = lines.index(event)
+            lines[i-1], lines[i] = lines[i], lines[i-1]
+            with self.assertRaisesRegex(ValueError, 'outside its exact input step'):
+                verify_partial('\n'.join(lines), head, digests)
         with self.assertRaisesRegex(ValueError, 'missed button'):
             verify_partial(log(rows).replace('MAGS_LFS_CONFIRM index=1', '', 1), head, digests)
 
@@ -139,7 +180,7 @@ class PreviewVerifierTests(unittest.TestCase):
     def test_transfer_identifies_missing_delivery_before_an_integrity_error(self):
         data, _ = transfer_sample()
         require_transfer_input(data, risk=True)
-        truncated = '\n'.join(data.splitlines()[:3])
+        truncated = '\n'.join([line for line in data.splitlines() if line.startswith("MAGS_REPOSITORY ")][:3])
         with self.assertRaisesRegex(RuntimeError, 'step 3 .*down.*3 of 11'):
             require_transfer_input(truncated, risk=True)
         guard = 'MAGS_TRANSFER_GUARD step=3 key=down reason=inactive window activations=2'
@@ -161,6 +202,23 @@ class PreviewVerifierTests(unittest.TestCase):
                 verify_risk(data.replace(before, after, 1), proof, True)
         with self.assertRaises(RuntimeError):
             verify_risk(data, proof, False)
+
+    def test_transfer_rejects_right_hash_delivered_outside_the_selected_row(self):
+        data, proof = transfer_sample()
+        lines = data.splitlines()
+        i = next(i for i, line in enumerate(lines) if line.startswith('MAGS_TRANSFER_READ '))
+        lines.insert(i+3, lines.pop(i))
+        with self.assertRaisesRegex(RuntimeError, 'Wrong evidence order'):
+            verify_risk('\n'.join(lines), proof, True)
+        rows = []
+        for i in range(28):
+            rows.append('MAGS_REPOSITORY key=example')
+            if i in (16, 19, 20, 23):
+                rows.append('MAGS_TRANSFER_READ {}')
+        require_transfer_intervals('\n'.join(rows))
+        rows.append('MAGS_TRANSFER_READ {}')
+        with self.assertRaisesRegex(RuntimeError, 'outside the selected row'):
+            require_transfer_intervals('\n'.join(rows))
 
     def test_archive_keeps_each_verified_original_and_withholds_a_changed_result(self):
         proofs = [[role, f'{i:040x}', f'{i:064x}'] for i, role in enumerate(['base', 'ours', 'theirs', 'merged'])]
