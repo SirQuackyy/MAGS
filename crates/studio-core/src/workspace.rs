@@ -902,6 +902,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_auto_hold_does_not_follow_the_selected_tab() {
+        let (ui, _rx) = channel();
+        let engines = Engines::new(ui);
+        let a = crate::worktree::tests::init_repo();
+        let b = crate::worktree::tests::init_repo();
+        let open = |root: PathBuf| move |tx: EventTx| async move {
+            Studio::open(&root, StudioConfig::default(), tx).await
+        };
+        let policy = BackgroundPolicy::KeepRunning;
+        let (first, _) = engines.activate(a.path(), policy, 3, open(a.path().into())).await.unwrap();
+        first.db.meta_set("account-auto-enabled", "yes").unwrap();
+        let (second, _) = engines.activate(b.path(), policy, 3, open(b.path().into())).await.unwrap();
+        assert!(first.project_auto_active() && !second.project_auto_active());
+        second.db.meta_set("account-auto-enabled", "yes").unwrap();
+        assert!(first.project_auto_active() && second.project_auto_active());
+        assert!(!paused(&first) && !paused(&second));
+        first.db.meta_set("account-auto-hold", "yes").unwrap();
+        assert!(!first.project_auto_active() && first.project_auto_enabled());
+        assert!(second.project_auto_active());
+        assert!(crate::engine::ProjectLease::try_acquire(a.path()).unwrap().is_none());
+        assert!(crate::engine::ProjectLease::try_acquire(b.path()).unwrap().is_none());
+        engines.shutdown_all().await;
+    }
+
+    #[tokio::test]
     async fn background_engines_are_capped() {
         let (ui, _rx) = channel();
         let engines = Engines::new(ui);

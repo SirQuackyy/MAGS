@@ -368,15 +368,24 @@ impl Backend {
                     .map_err(|_|anyhow::anyhow!("Sign in with the account connected to this folder, then open it from Projects."))?;
                 if this.open_generation.load(Ordering::Acquire)!=generation{return Ok(())}
             }
+            let unattended = std::env::args_os().any(|s|s=="--mags-worker");
             let status = this.scan(Some(&root));
             if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
-            this.auto_configure(&status, Some(&root));
+            // A background worker must not rewrite the UI's selected project,
+            // recent folders, or the settings another process just saved.
+            if !unattended { this.auto_configure(&status, Some(&root)); }
             let mut cfg = this.config();
-            cfg.add_project(&root);
-            this.save_config(cfg.clone());
+            if !unattended {
+                cfg.add_project(&root);
+                this.save_config(cfg.clone());
+            }
             // The workspace keeps one engine per open project; the project being left gets the
             // background policy (keep running / pause / close).
-            let ws = cfg.workspace.clone();
+            let mut ws = cfg.workspace.clone();
+            if this.engines.active_root().as_deref().is_some_and(crate::app::SessionHost::bound) {
+                // Selecting a different view is not a scheduling decision.
+                ws.background = studio_core::workspace::BackgroundPolicy::KeepRunning;
+            }
             let (open_root, open_cfg) = (root.clone(), cfg.clone());
             let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move {
                 match lease {

@@ -396,11 +396,15 @@ extension Transport {
 
 extension Transport {
     func desktops(in space:Workspace) async throws -> [DesktopDevice] {
-        struct ListReply: Decodable { let devices:[DesktopDevice] }
+        struct ListReply: Decodable { let devices:[DesktopDevice]; let next:String? }
         guard space.scope.isRef else { throw Issue.invalid }
-        let body=try JSONEncoder().encode(["op":"devices","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        var all=[DesktopDevice](),cursor=""
+        repeat {
+        try Task.checkCancellation()
+        let body=try JSONEncoder().encode(["op":"devices","afterFeed":cursor,"pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","handoff":"v1","phone":CompanionIdentity.installation])
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
-        let rows=try JSONDecoder().decode(ListReply.self,from:data).devices
+        let page=try JSONDecoder().decode(ListReply.self,from:data)
+        let rows=page.devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   (d.pickups ?? []).allSatisfy(\.valid) && !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
@@ -410,7 +414,13 @@ extension Transport {
                   (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
-        return rows
+        all.append(contentsOf:rows)
+        guard let next=page.next else {break}
+        guard next>cursor,rows.last?.feed==next else{throw Issue.invalid}
+        cursor=next
+        } while true
+        guard Set(all.map(\.feed)).count==all.count else{throw Issue.invalid}
+        return all.sorted{a,b in a.online != b.online ? a.online : a.age<b.age}
     }
 
     func controlWorkflow(_ op:String,run:DesktopActivity.Run,task:String?,device:DesktopDevice,in space:Workspace) async throws -> DesktopDevice.Receipt {

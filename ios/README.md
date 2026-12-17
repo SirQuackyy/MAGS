@@ -1,6 +1,8 @@
 # MAGS for iPhone and iPad
 
-This branch opens with cloud pairing. Start with the [desktop and iPhone walkthrough](../docs/cloud-sync.md). The phone submits work through the cloud, plays verified layouts and keeps drafts and saved results on the device. The Rust engine remains available to the simulator checks.
+Use **Sign in** or **Create account** in Companion, then select or create a project. No pairing file is required. See [account setup](../docs/aws-accounts.md) and [computers, workflow graphs and output](../docs/cloud-sync.md) for build 70.
+
+## Historical release notes
 
 ## Companion 48 on engine-redesign
 

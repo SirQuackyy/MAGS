@@ -209,6 +209,12 @@ impl Studio {
         let root = lease.paths.root.clone();
         let db = Db::open(&paths.db_path())?;
         db.meta_delete("service-drain-v2")?;
+        // Import an existing user's choice once. A later toggle on another
+        // project must never start this checkout's queued work.
+        if crate::config::account_binding_path(&root).is_some_and(|p| p.is_file())
+            && db.meta_get("account-auto-enabled")?.is_none() {
+            db.meta_set("account-auto-enabled", if cfg.autopilot.enabled {"yes"} else {"no"})?;
+        }
         let parallel = cfg.harness.max_parallel_agents.max(1);
         let (cancel_tx, _) = watch::channel(false);
         let studio = Arc::new(Self {
@@ -257,6 +263,27 @@ impl Studio {
             if let Err(e)=crate::unity::prewarm::start(&owner){tracing::warn!("Unity prewarm disabled: {e}");}
         });
         Ok(studio)
+    }
+
+    fn automation_configured(&self, default: bool) -> bool {
+        match self.db.meta_get("account-auto-enabled") {
+            Ok(Some(v)) => v == "yes",
+            Ok(None) => default,
+            Err(_) => false,
+        }
+    }
+
+    pub fn project_auto_enabled(&self) -> bool {
+        self.automation_configured(self.cfg.read().autopilot.enabled)
+    }
+
+    pub fn project_auto_active(&self) -> bool {
+        self.automation_with_default(self.cfg.read().autopilot.enabled)
+    }
+
+    fn automation_with_default(&self, default: bool) -> bool {
+        self.automation_configured(default) && self.db.meta_get("account-auto-hold")
+            .is_ok_and(|v| v.as_deref() != Some("yes"))
     }
 
     pub fn config(&self) -> StudioConfig {
@@ -1390,6 +1417,10 @@ impl Studio {
     /// One pass of the backlog runner: settle running items, auto-approve /
     /// auto-accept per policy, launch the next item, write the report when done.
     async fn autopilot_tick(self: Arc<Self>) -> Result<()> {
+        if self.db.meta_get("account-auto-hold")?.as_deref()==Some("yes") {
+            self.autopilot_detail(false,"Paused from a connected device");
+            return Ok(());
+        }
         let p = self.cfg.read().autopilot.clone();
         let p = self.team_autopilot_policy(p);
         let now = crate::db::now_ms();

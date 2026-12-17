@@ -505,6 +505,9 @@ impl Studio {
 
     /// Autopilot must not approve blueprints / accept assets on the team's behalf.
     pub(crate) fn team_autopilot_policy(&self, mut p: AutopilotConfig) -> AutopilotConfig {
+        // Preserve callers' policy overrides. Never recursively take the configuration
+        // read lock while the caller still holds its guard.
+        p.enabled = self.automation_with_default(p.enabled);
         if p.enabled && (p.auto_approve_blueprints || p.auto_accept_passing_assets) && self.team_settings().enabled {
             p.auto_approve_blueprints = false;
             p.auto_accept_passing_assets = false;

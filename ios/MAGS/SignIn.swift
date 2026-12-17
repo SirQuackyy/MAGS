@@ -133,6 +133,32 @@ import SwiftUI
     @Published var models=[String:ModelChoice]()
     @Published var github:String?
     @Published var localDevices = [[String:String]]()
+    @Published private(set) var runners=[AccountRunner]()
+    @Published private(set) var runnerCheck:Date?
+    private var runnerEpoch=UUID()
+    func loadRunners() async throws {
+        let epoch=UUID()
+        runnerEpoch=epoch
+        guard let expected=owner else{throw Issue.account}
+        let data=try await Self.request("/me",token:token())
+        guard owner==expected,data["accountId"] as? String==expected,KeyStore.load(slot)?.subject==expected else{throw Issue.account}
+        guard epoch==runnerEpoch else{throw CancellationError()}
+        try updateRunners(data)
+    }
+    private func updateRunners(_ data:[String:Any]) throws {
+        guard let records=data["runners"] as? [[String:Any]],let clock=data["serverTime"] as? Int else{
+            runnerCheck=nil;runners=[];return
+        }
+        let items=try JSONDecoder().decode([AccountRunner].self,from:JSONSerialization.data(withJSONObject:records))
+        guard Set(items.map(\.id)).count==items.count else{throw Issue.invalid}
+        runners=items.map{$0.relative(to:clock)}
+        runnerCheck=Date()
+    }
+    func title(_ id:String)->String {projects.first{$0["projectId"]==id}?["name"] ?? "Another project"}
+    var onlineRunners:[AccountRunner] {
+        guard let stamp=runnerCheck,Date().timeIntervalSince(stamp)<45 else{return []}
+        return runners.filter{$0.available}
+    }
     @Published var repository = [String:[String:String]]()
     @Published var projects=[[String:String]]()
     @Published var devices=[String]()
@@ -349,6 +375,7 @@ import SwiftUI
                 repository[id]=value.compactMapValues{$0 as? String}
             }
         }
+        try updateRunners(data)
         localDevices=(data["devices"] as? [[String:Any]] ?? []).compactMap { item in
             guard let pid=item["localProject"] as? String,let id=item["id"] as? String else{return nil}
             return ["project":pid,"id":id,"name":item["name"] as? String ?? "Mac"]
@@ -392,11 +419,42 @@ import SwiftUI
             sessionID=UUID()
             renewal?.cancel();renewal=nil
             workspace?.disconnect();workspace=nil
-            owner=nil;models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
+            owner=nil;runnerEpoch=UUID();runnerCheck=nil;runners=[];models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
             if let grant {
                 do { _ = try await Self.request("/logout",token:grant.access,method:"POST",body:[:]) }
                 catch {notice="Signed out on this device. Couldn’t remove the cloud session."}
             }
         }
+    }
+}
+
+struct AccountRunner:Decodable,Identifiable {
+    struct Copy:Decodable,Identifiable {
+        let project,feed:String
+        var expires:Int
+        let running:Int?
+        let auto:Bool?
+        var id:String {project+"/"+feed}
+        var busy:Bool {(running ?? 0)>0 || auto==true}
+        var live:Bool {expires>Int(Date().timeIntervalSince1970)}
+    }
+    let name,id:String
+    var copies:[Copy]
+    var localProjects:[String]?
+    var expires:Int?
+    var inventory:Bool {(expires ?? 0)>Int(Date().timeIntervalSince1970) && localProjects != nil}
+    var available:Bool {inventory || copies.contains(where:{$0.live})}
+    func status(for project:String)->String {
+        if !available {return "Offline"}
+        if copies.contains(where:{$0.project==project && $0.live}) {return "Connected"}
+        if !inventory {return "Checking local copy"}
+        return localProjects?.contains(project)==true ? "Connecting to project":"No local copy"
+    }
+    func relative(to clock:Int)->Self {
+        var value=self
+        let offset=Int(Date().timeIntervalSince1970)-clock
+        value.expires=expires.map{$0+offset}
+        for i in value.copies.indices {value.copies[i].expires+=offset}
+        return value
     }
 }

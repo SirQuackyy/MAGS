@@ -886,9 +886,17 @@ struct DesktopProgress: Identifiable {
             guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
             if let prior=byID[row.id] {
                 let state=row.state.replacingOccurrences(of:"-",with:" ").lowercased()
-                if prior.row.stamp>=row.stamp || prior.row.state==state {continue}
+                if prior.row.stamp>=row.stamp {continue}
                 // A recorded merge is final even if an old running sample was replayed.
-                if prior.row.state=="merged" && row.state=="running" {continue}
+                if prior.row.state=="merged" && state=="running" {continue}
+                // A list update omits task details. Preserve the last graph
+                // until the detail response for this same Mac and run arrives.
+                if row.nodes?.isEmpty != false {
+                    let merged=LiveRun(id:row.id,title:row.title,state:row.state,source:row.source,
+                                       stamp:row.stamp,nodes:prior.row.nodes)
+                    byID[row.id]=DesktopProgress(feed:feed,row:merged)
+                    continue
+                }
             }
             byID[row.id]=DesktopProgress(feed:feed,row:row)
         }

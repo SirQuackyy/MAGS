@@ -190,7 +190,7 @@ impl StudioApp {
             release_failing: self.home.release.map(|r| r.1),
             uncommitted: self.uncommitted,
             backlog_queued: self.backlog.iter().filter(|i| i.status == studio_core::db::BacklogStatus::Queued).count(),
-            autopilot_on: self.backend.config().autopilot.enabled,
+            autopilot_on: self.project_auto_active(),
         }
     }
 

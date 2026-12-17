@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AgentHome: View {
+    @EnvironmentObject private var account:AccountCloud
     @EnvironmentObject private var studio: Studio
     @EnvironmentObject private var editor: EditorSession
     @State private var pending: AgentRequest?
@@ -127,7 +128,7 @@ struct AgentHome: View {
                 HStack {
                     Button { editor.sheet = .desktops } label: {
                         let online=studio.devices.filter(\.online)
-                        Label(studio.deviceError ? "Status unavailable" : studio.deviceCheck==nil ? "Checking Mac…" : online.isEmpty ? "Mac offline" : online.count==1 ? "Mac connected" : "\(online.count) Macs online",systemImage:"desktopcomputer")
+                        Label(studio.deviceError ? "Status unavailable" : studio.deviceCheck==nil ? "Checking Mac…" : online.isEmpty ? (account.onlineRunners.isEmpty ? "No Mac online" : "Check local copy") : online.count==1 ? "Mac connected" : "\(online.count) Macs online",systemImage:"desktopcomputer")
                             .foregroundStyle(online.isEmpty ? Color.quiet : .signal)
                     }
                     Spacer()
@@ -248,6 +249,11 @@ struct AgentHome: View {
                     Label(mac.name+(mac.ready ? "" : mac.online ? " · Busy":" · Offline"),systemImage:"desktopcomputer")
                 }.disabled(!mac.ready)
             }
+            ForEach(account.onlineRunners.filter{machine in !studio.devices.contains{device in machine.copies.contains{$0.feed==device.feed && $0.live}}}) {machine in
+                Button {editor.sheet = .desktops} label:{
+                    Label(machine.name+" · "+machine.status(for:studio.profile?.projectID ?? ""),systemImage:"desktopcomputer")
+                }
+            }
             Button("Manage devices") {editor.sheet = .desktops}
         } label: {
             HStack(spacing:5) {
@@ -297,6 +303,44 @@ struct AgentHome: View {
 }
 
 private struct AgentConfirmation: View {
+    @EnvironmentObject private var account:AccountCloud
+    @State private var checking=true
+    @State private var issue:String?
+    @State private var pendingChanges=false
+    @State private var conflict:[RunnerConflict]=[]
+    private func check() async {
+        guard let mac=request.mac else{checking=false;return}
+        checking=true
+        do {
+            try await account.loadRunners()
+            guard let owner=account.owner,
+                let runner=account.onlineRunners.first(where:{$0.copies.contains(where:{$0.live && $0.project==request.profile.projectID && $0.feed==mac.feed})})
+            else {throw Issue.stale}
+            var entries=[RunnerConflict]()
+            for copy in runner.copies where copy.project != request.profile.projectID && copy.live {
+                let status=try await account.projectRequest(copy.project,owner,"studio",["target":runner.id,"op":"inspect"])
+                if status["online"] as? Bool != true {continue}
+                let runs=(status["runs"] as? [[String:Any]] ?? []).filter{($0["running"] as? Int ?? 0)>0 && $0["paused"] as? Bool != true}
+                if status["auto"] as? Bool==true || !runs.isEmpty {
+                    entries.append(RunnerConflict(project:copy.project,owner:owner,target:runner.id,auto:status["auto"] as? Bool==true,runs:runs))
+                }
+            }
+            conflict=entries;issue=nil
+        }catch{issue="Couldn’t verify this Mac and its other workflows. Refresh before sending."}
+        checking=false
+    }
+    private func pauseFirst() async {
+        pendingChanges=true
+        defer{pendingChanges=false}
+        do {
+            for row in conflict {
+                if row.auto {try await row.change(account,"pause-auto")}
+                for run in row.runs {try await row.change(account,"pause-workflow",run)}
+            }
+            await check()
+        } catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
+    }
+
     let request: AgentRequest
     let confirm: () -> Void
     @EnvironmentObject var studio: Studio
@@ -308,6 +352,20 @@ private struct AgentConfirmation: View {
                     HStack { StudioMark(); Text("Codex").font(.headline);Spacer();StageLabel(title:request.planning ? "Blueprint":"Direct task") }
                     Label(studio.workspaceName+" · r\(request.workspace.head.revision)",systemImage:"folder")
                     Label(request.mac?.name ?? "Cloud worker",systemImage:request.mac == nil ? "icloud":"desktopcomputer")
+                    if checking {ProgressView("Checking other projects…")}
+                    if let issue {Text(issue).foregroundStyle(.orange);Button("Check again"){Task{await check()}}}
+                    if !conflict.isEmpty {
+                        VStack(alignment:.leading,spacing:8) {
+                            Label("Other projects are active",systemImage:"exclamationmark.triangle").font(.headline)
+                            ForEach(conflict) {group in
+                                Text(account.title(group.project)+(group.auto ? " · Auto mode":"")).font(.subheadline.bold())
+                                ForEach(group.runs.indices,id:\.self){n in Text(group.runs[n]["title"] as? String ?? "Running workflow").font(.callout)}
+                            }
+                            Text("Running together shares this Mac’s resources. You can pause the listed work before starting.").font(.callout)
+                            Button(pendingChanges ? "Waiting for this Mac…" : "Pause other work first"){Task{await pauseFirst()}}
+                                .disabled(pendingChanges || checking || issue != nil)
+                        }.padding().background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:12))
+                    }
                     Text(request.prompt).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
                         .padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:10))
                     Text(request.planning ? "Codex drafts a plan for your approval before implementation." : "A direct task can edit the shared project and use provider credits immediately.").foregroundStyle(request.planning ? Color.quiet : .orange)
@@ -315,10 +373,10 @@ private struct AgentConfirmation: View {
             }.background(Color.ink).navigationTitle("Review request").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel"){dismiss()} }
             .safeAreaInset(edge:.bottom) {
-                Button(request.planning ? "Start planning":"Queue cloud task",action:confirm)
+                Button(!conflict.isEmpty ? "Run both projects" : request.planning ? "Start planning":"Queue cloud task",action:confirm).disabled(checking || pendingChanges || issue != nil)
                     .buttonStyle(EditorButton(primary:true)).padding().background(Color.chrome)
             }
-        }.presentationDetents([.medium,.large])
+        }.task {await check()}.presentationDetents([.large])
     }
 }
 
@@ -386,5 +444,57 @@ private struct PlanCard: View {
             }.padding(13)
         }.background(Color.panel).clipShape(RoundedRectangle(cornerRadius:11))
         .overlay(RoundedRectangle(cornerRadius:11).stroke(Color.edge))
+    }
+}
+
+private struct RunnerConflict:Identifiable {
+    let project,owner,target:String
+    let auto:Bool
+    let runs:[[String:Any]]
+    var id:String {project}
+    @MainActor func change(_ account:AccountCloud,_ op:String,_ run:[String:Any]?=nil) async throws {
+        let ticket=UUID().uuidString.lowercased()
+        let info=["op":"inspect","target":target]
+        let view=try await account.projectRequest(project,owner,"studio",info)
+        guard view["online"] as? Bool==true,let revision=view["revision"] as? Int else{throw Issue.stale}
+        var request:[String:Any]=["op":op,"target":target,"revision":revision,"requestId":ticket]
+        if let run {
+            guard let id=run["idea"] as? String,let hash=run["stamp"] as? String,run["controllable"] as? Bool==true else{throw Issue.stale}
+            request["idea"]=id;request["stamp"]=hash
+        }
+        var answer=try await account.projectRequest(project,owner,"studio",request)
+        for _ in 0..<30 {
+            guard let receipt=answer["request"] as? [String:Any],receipt["id"] as? String==ticket else{throw Issue.stale}
+            if receipt["state"] as? String=="started" {return}
+            guard receipt["state"] as? String=="waiting" else{throw Issue.stale}
+            try await Task.sleep(for:.seconds(2))
+            answer=try await account.projectRequest(project,owner,"studio",info)
+        }
+        throw Issue.stale
+    }
+}
+struct AutomationHold:View {
+    let machine,project,owner:String
+    @EnvironmentObject private var account:AccountCloud
+    @State private var paused=false
+    @State private var progress=false
+    @State private var message:String?
+    var body:some View {
+        Group {
+            if paused {
+                Button("Resume auto mode"){Task{
+                    progress=true
+                    defer{progress=false}
+                    do{
+                        try await RunnerConflict(project:project,owner:owner,target:machine,auto:false,runs:[]).change(account,"resume-auto")
+                        paused=false;message=nil;try? await account.loadRunners()
+                    }catch{message="Couldn’t resume auto mode. Refresh connections."}
+                }}.disabled(progress)
+            }
+            if let message {Text(message).font(.caption)}
+        }.task(id:machine+project){
+            let v=try? await account.projectRequest(project,owner,"studio",["op":"inspect","target":machine])
+            paused=v?["autoCapable"] as? Bool==true && v?["auto"] as? Bool==false && v?["online"] as? Bool==true
+        }
     }
 }

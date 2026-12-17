@@ -16,7 +16,9 @@ Under **Models for new jobs**, save one OpenAI API model for cloud jobs and one 
 
 Changes apply to new jobs across this account’s projects. Save each field separately. If another device saves first, refresh and review its value before trying again. The job review shows the saved model. Existing jobs keep their submitted choices. Model access and pricing depend on your provider account. An unavailable model fails without switching providers.
 
-## MAGS 0.5.0 · build 69
+## MAGS 0.5.0 · build 70
+
+See [Computers and workflows](cloud-sync.md) to choose a Mac, work across projects and inspect live output.
 
 Open a project to enter the original Companion workspace. Use **Account, models and keys** for account settings. GitHub authorization uses GitHub’s own page. Each desktop publishes on a separate feed. Select the intended desktop when responding to a prompt. A disconnected desktop must reconnect before accepting a live decision.
 

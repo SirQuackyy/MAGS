@@ -38,7 +38,7 @@ struct RunningStrip:View {
                     Label(delayed ? "Last synced" : "Running",systemImage:delayed ? "clock" : "waveform")
                         .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
                     Spacer()
-                    Text("\(delayed ? runs.count : active) desktop · \(studio.cloudRunning) cloud").monospacedDigit().font(.footnote)
+                    Text("\(delayed ? runs.count : active) on Mac · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
                 }
                 if offline>0 && !delayed {
                     Text("\(offline) last seen running on offline desktops").font(.caption).foregroundStyle(Color.quiet)
@@ -106,6 +106,14 @@ struct LiveRunView:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
     let initial:LiveRun
+    var additional:AnyView? = nil
+    private var nodes:[LiveNode] {
+        let saved=checkpoint?.workflow
+        if let actual=run, let list=actual.nodes, !list.isEmpty,actual.stamp >= (saved?.updated ?? 0) {return list}
+        if let saved,!saved.tasks.isEmpty {return saved.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}}
+        return run?.nodes ?? initial.nodes ?? []
+    }
+    private var displayed:[LiveMessage] {messages.filter{selected==nil || $0.task==selected}}
     private var checkpoint:(feed:String,workflow:DesktopActivity.Run)? {
         guard initial.source.hasPrefix("mac-") else{return nil}
         let feed=String(initial.source.dropFirst(4))
@@ -130,7 +138,9 @@ struct LiveRunView:View {
                     .onChange(of:mode) {_,value in if value==1 {selected=nil} }
                 if let note { Text(note).foregroundStyle(.orange) }
             }
-            if let saved=checkpoint {
+            if let additional {
+                Section {NavigationLink(destination:additional){Label("Workflow details and actions",systemImage:"slider.horizontal.3")}}
+            } else if let saved=checkpoint {
                 Section {DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:nil)}
                 if let scope=studio.space?.scope {
                     if saved.workflow.showsMergeChecks {
@@ -141,9 +151,23 @@ struct LiveRunView:View {
                     }
                 }
             }
-            if let nodes=run?.nodes ?? initial.nodes,!nodes.isEmpty,mode != 1 {
+            if mode==0 && nodes.isEmpty {
+                Section("Task graph") {
+                    Label(run==nil && note==nil ? "Checking for tasks…" : "No task graph recorded",systemImage:"point.3.connected.trianglepath.dotted")
+                    Text("Planning and agent messages appear in Output as they arrive.").foregroundStyle(.secondary).font(.callout)
+                }
+            }
+            if !nodes.isEmpty,mode != 1 {
                 if mode==0 {
-                    Section { TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets()) }
+                    Section {
+                        TaskGraph(nodes:nodes,selection:$selected).listRowInsets(EdgeInsets())
+                        ForEach(nodes.filter{$0.status=="running" || $0.status=="failed"}) { node in
+                            Button {selected=node.id;mode=2} label:{
+                                Label(node.title,systemImage:node.status=="running" ? "waveform":"exclamationmark.triangle").frame(minHeight:44,alignment:.leading)
+                            }
+                        }
+                    } header:{Text("Tasks · \(nodes.filter{$0.status=="done"}.count) of \(nodes.count) complete")}
+                      footer:{Text("Select a task to see its dependencies, latest result and output.")}
                 }
                 if let node=nodes.first(where:{$0.id==selected}) {
                     Section(node.title){
@@ -156,15 +180,21 @@ struct LiveRunView:View {
                         }
                         if let text=node.summary,!text.isEmpty {Text(node.status=="done" ? "Completion summary":"Latest result").font(.headline);Text(text).textSelection(.enabled)}
                         else {Text("No result recorded yet.").foregroundStyle(.secondary)}
-                        Button("Show all agent output"){selected=nil}
+                        if mode==0 {Button("Open task output"){mode=2}}
+                        Button("Show all output"){selected=nil;mode=2}
                     }
                 }
             }
             Section(mode==1 ? "Timeline" : "Agent output and tool activity"){
-                if messages.filter({selected==nil || $0.task==selected}).isEmpty {
-                    Text(selected==nil ? "Waiting for agent output…" : "No messages from this task yet.").foregroundStyle(.secondary)
+                if displayed.isEmpty {
+                    Text(selected==nil ? ((run ?? initial).state=="running" ? "Waiting for the next agent update…" : "No agent messages were recorded for this workflow.") : "No messages recorded for this task.").foregroundStyle(.secondary)
+                    if mode==2 && selected==nil {
+                        ForEach(nodes.filter{!($0.summary ?? "").isEmpty}) {node in
+                            VStack(alignment:.leading,spacing:4){Text(node.title).font(.headline);Text(node.summary ?? "").textSelection(.enabled)}
+                        }
+                    }
                 }
-                ForEach(messages.filter { selected==nil || $0.task==selected }.reversed()){ item in
+                ForEach(displayed.reversed()){ item in
                     VStack(alignment:.leading,spacing:4){
                         Text(item.role+" · "+Date(timeIntervalSince1970:Double(item.stamp)/1000).formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)
                         Text(item.title).font(.subheadline.bold())
@@ -184,7 +214,11 @@ struct LiveRunView:View {
                 do {
                     let page=try await feed(studio,scope,run:initial.id,after:after)
                     try Task.checkCancellation()
-                    run=page.runs.first ?? run
+                    guard studio.space?.scope==scope else{return}
+                    if let fresh=page.runs.first {
+                        guard fresh.id==initial.id,fresh.source==initial.source else{throw Issue.stale}
+                        if fresh.stamp >= (run?.stamp ?? 0){run=fresh}
+                    }
                     if !page.events.isEmpty {
                         let keys=Set(page.events.map(\.key))
                         messages.removeAll{keys.contains($0.key)}
@@ -194,7 +228,7 @@ struct LiveRunView:View {
                     }
                     note=nil
                 } catch { if !Task.isCancelled{note=error.localizedDescription} }
-                if !full {try? await Task.sleep(for:.seconds(2))}
+                if !full {try? await Task.sleep(for:.seconds(note==nil ? 3:10))}
             }while !Task.isCancelled
         }
     }

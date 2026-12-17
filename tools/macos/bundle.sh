@@ -24,6 +24,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>MAGS</string>
   <key>CFBundleIdentifier</key><string>dev.gamedev-studio.app</string>
   <key>CFBundleExecutable</key><string>gamedev-studio</string>
+  <key>MAGSAccountRunner</key><true/>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION:-0.1.0}</string>
   <key>CFBundleVersion</key><string>${VERSION:-0.1.0}</string>
@@ -34,6 +35,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# Private releases supply the preverified account adapter and Node executable.
+if [[ -d "$BIN/AccountSync" || -e "$BIN/mags-node" ]]; then
+    test -x "$BIN/mags-node"
+    test -f "$BIN/AccountSync/clients/account-companion.mjs"
+    cp "$BIN/mags-node" "$APP/Contents/MacOS/"
+    cp -R "$BIN/AccountSync" "$APP/Contents/Resources/"
+fi
 # Apple Silicon refuses to run unsigned code: sign ad-hoc (no Apple account needed).
 xcrun swiftc -O "$ROOT/tools/macos/ToolLibrary.swift" "$ROOT/ios/MAGS/RepositoryBridge.swift" -o "$APP/Contents/MacOS/mags-workspace"
 mkdir -p "$APP/Contents/Resources"
