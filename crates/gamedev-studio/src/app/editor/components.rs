@@ -339,6 +339,8 @@ impl StudioApp {
             c.picker_request(cx.active_window(), &request);
         }
         if matches!(op.as_str(), "remove" | "add" | "revert") {
+            // A prior success message must not describe this pending review.
+            c.notice.clear();
             c.confirm = Some(request);
             c.renew();
             return;

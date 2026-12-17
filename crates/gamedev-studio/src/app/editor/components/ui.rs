@@ -106,13 +106,55 @@ fn type_hint(value: &str) -> String {
 }
 
 fn type_line(tag: &'static str, ty: &str) -> Stateful<Div> {
+    explained_line(tag, ty, ty)
+}
+
+fn explained_line(tag: &'static str, ty: &str, help: &str) -> Stateful<Div> {
     row()
         .id(tag)
         .min_w_0()
         .overflow_x_scroll()
         .text_color(rgb(MUTED))
-        .tooltip(tip(type_hint(ty)))
+        .tooltip(tip(type_hint(help)))
         .child(div().flex_none().whitespace_nowrap().child(ty.to_owned()))
+}
+
+// Use the same sibling suffix as Hierarchy, but never resolve a target by
+// name. A late tree, ambiguous ID or renamed row cannot supply a label.
+fn confirmation_object(e: &Editor) -> (String, String) {
+    let selection = &e.state["selection"];
+    let name = text(selection, "name");
+    let fallback = || {
+        (
+            format!("On {name}"),
+            format!("{name}  ·  {}", text(selection, "scene")),
+        )
+    };
+    let id = text(selection, "id");
+    if id.is_empty() || e.tree_revision.is_null() || e.tree_revision != e.state["treeRevision"] {
+        return fallback();
+    }
+    let mut rows = e.rows.iter().filter(|r| r["id"] == id);
+    let Some(row) = rows.next() else {
+        return fallback();
+    };
+    if rows.next().is_some() || row["name"] != name || row["scene"] != selection["scene"] {
+        return fallback();
+    }
+    let Some(path) = e.tree.selected_path(Some(id)) else {
+        return fallback();
+    };
+    // Object names may themselves contain the path separators or numbers.
+    let title = match path.rsplit_once("  ·  ") {
+        Some((prefix, number))
+            if number.parse::<usize>().is_ok_and(|n| n > 1)
+                && (prefix == name || prefix.ends_with(&format!("  /  {name}"))) =>
+        {
+            format!("On {name}  ·  {number}")
+        }
+        _ => format!("On {name}"),
+    };
+    (title, path)
 }
 
 // Unity returns assembly-qualified catalog identifiers and ordinary full
@@ -702,7 +744,7 @@ impl Cards<'_> {
         };
         let name = text(action, "label");
         let e = &self.app.editor;
-        let target = text(&e.state["selection"], "name");
+        let (target, full_path) = confirmation_object(e);
         let reviewed = review_target(action, &e.components.data, &e.components.catalog);
         let heading = match reviewed {
             Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
@@ -724,9 +766,10 @@ impl Cards<'_> {
                         d.child(label(catalog_identity(ty)).min_w_0().truncate())
                     })
                     .child(type_line("confirm-component-type", ty))
-                    .child(type_line(
+                    .child(explained_line(
                         "confirm-component-object",
-                        &format!("On {target}"),
+                        &target,
+                        &full_path,
                     ))
                     .when(revert, |d| {
                         d.child(
@@ -877,5 +920,39 @@ impl Cards<'_> {
             }
         }
         button
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn component_review_disambiguates_the_exact_saved_twin_only_on_a_matching_tree() {
+        let mut e = Editor::default();
+        e.rows = vec![
+            json!({"id":"pier","scene":"Assets/Pier.unity","name":"Pier","depth":0}),
+            json!({"id":"a","scene":"Assets/Pier.unity","name":"Lantern","depth":1}),
+            json!({"id":"b","scene":"Assets/Pier.unity","name":"Lantern","depth":1}),
+            json!({"id":"c","scene":"Assets/Pier.unity","name":"Side  /  Lamp  ·  5","depth":1}),
+        ];
+        e.tree.rebuild(&e.rows, false);
+        e.tree_revision = json!(42);
+        e.state = json!({"treeRevision":42,"selection":e.rows[2]});
+        assert_eq!(
+            confirmation_object(&e),
+            (
+                "On Lantern  ·  2".to_owned(),
+                "Pier.unity  /  Pier  /  Lantern  ·  2".to_owned()
+            )
+        );
+        e.state["selection"] = e.rows[3].clone();
+        assert_eq!(confirmation_object(&e).0, "On Side  /  Lamp  ·  5");
+        e.state["selection"] = e.rows[2].clone();
+        e.state["treeRevision"] = json!(43);
+        assert_eq!(confirmation_object(&e).0, "On Lantern");
+        e.state["treeRevision"] = json!(42);
+        e.rows.push(e.rows[2].clone());
+        assert_eq!(confirmation_object(&e).0, "On Lantern");
     }
 }
