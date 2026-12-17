@@ -130,13 +130,17 @@ def verify(text, epoch, pid):
             "reviewReads": 5, "editorWrites": 0, "saves": 0, "bakeStarted": False, "desktopPid": pid}
 
 
-def run(binary, out, preview_seconds):
+def run(binary, out, preview_seconds, *, relay=None):
     need(sys.platform == "darwin" and 0 <= preview_seconds <= 15, "Use a local Mac and bounded preview")
     binary = binary.resolve(strict=True)
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(s) >= 0 for s in (b"MAGS_BAKE_DONE", b"MAGS_BAKE_OBSERVE",
                                                b"MAGS_BAKE_PREVIEW", b"MAGS_BAKE_NONCE")),
              "Use the debug build with the offline bake driver")
+        if relay is not None:
+            need(all(image.find(s) >= 0 for s in (b"MAGS_BAKE_READ_RELAY", b"MAGS READ RELAY",
+                                                  b"live-mixed", b"live-review")),
+                 "The binary lacks the read-only relay driver")
         sha = hashlib.sha256(image).hexdigest()
     out = out.absolute()
     need(not os.path.lexists(out) and out.resolve() == out and out.parent.is_dir(), "Use a new local output folder")
@@ -152,11 +156,17 @@ def run(binary, out, preview_seconds):
     (root / ".mags-disposable").touch(exist_ok=False)
     nonce, epoch = secrets.token_hex(16), secrets.token_hex(16)
     (root / ".mags-bake-read").write_text(nonce)
-    peer = Peer(root, epoch)
+    peer = Peer(root, epoch) if relay is None else relay
+    version = VERSION
+    if relay is not None:
+        version = "MAGS READ RELAY"
+        epoch = peer.bind(root, nonce, sha)
+        with (root / ".mags-bake-relay").open("x") as f:
+            f.write(nonce)
 
     def pulse():
         atomic(mb / "heartbeat.json", dict(protocol=1, pid=os.getpid(), projectPath=str(root),
-               fixture=nonce, unityVersion=VERSION, utcMs=time.time_ns() // 1_000_000,
+               fixture=nonce, unityVersion=version, utcMs=time.time_ns() // 1_000_000,
                isCompiling=False, isPlaying=False, isUpdating=False, busyJobId=None))
 
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(out),
@@ -166,6 +176,8 @@ def run(binary, out, preview_seconds):
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root), MAGS_EDITOR_START="lighting",
                MAGS_CHECK_INPUT="lighting-bake", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_BAKE_PEER=str(os.getpid()), MAGS_BAKE_HOLD=str(preview_seconds), MAGS_BAKE_NONCE=nonce)
+    if relay is not None:
+        env["MAGS_BAKE_READ_RELAY"] = "1"
     log = out / "input.log"
     pulse()
     with log.open("x") as file, subprocess.Popen([binary], env=env, cwd=out, stdout=file,
@@ -187,9 +199,16 @@ def run(binary, out, preview_seconds):
                     request = json.loads(path.read_text())
                     need(path.stem == request["id"], "Request ID mismatch")
                     response = peer.reply(request)
+                    # A real attached read can take longer than an offline
+                    # pulse. Renew only the staging heartbeat after it returns.
+                    if relay is not None:
+                        pulse()
                     path.unlink()
                     atomic(outbox / path.name, response)
                 if not preview and f"MAGS_BAKE_PREVIEW {child.pid}" in log.read_text(errors="replace").splitlines():
+                    if relay is not None:
+                        peer.current()
+                        pulse()
                     preview = True
                     atomic(out / "preview.ready", {"pid": child.pid, "hold": preview_seconds})
                     print("MAGS_BAKE_PREVIEW", child.pid, flush=True)
@@ -203,7 +222,8 @@ def run(binary, out, preview_seconds):
          and not any(os.path.lexists(root / name) for name in ("Assets", "Packages", "ProjectSettings", "Design", ".git"))
          and (root / ".mags-bake-read").read_text() == nonce
          and (root / ".gamedev-studio/studio.db").is_file(), "Unexpected write, unconsumed request or missing Studio")
-    result = verify(log.read_text(errors="strict"), epoch, child.pid)
+    text = log.read_text(errors="strict")
+    result = verify(text, epoch, child.pid) if relay is None else relay.verify(text, child.pid)
     result.update(binary=sha, commands=peer.calls)
     atomic(out / "verified.json", result)
     return result

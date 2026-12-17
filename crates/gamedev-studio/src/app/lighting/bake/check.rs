@@ -1,5 +1,6 @@
-//! GPUI clicks against an empty, marked offline lab. A local fixture peer
-//! accepts only ping and review. There is no Editor, scene or writable tool.
+//! GPUI clicks use an empty, marked staging root. The optional test relay
+//! checks a separate disposable Editor and forwards only two review reads.
+//! The desktop never receives that project's path or any writable capability.
 use super::*;
 use anyhow::{bail, ensure, Context as _};
 use gpui::{
@@ -33,6 +34,10 @@ fn absent(root: &Path, name: &str) -> bool {
     root.join(name)
         .symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub(super) fn relay() -> bool {
+    env::var("MAGS_BAKE_READ_RELAY").as_deref() == Ok("1")
 }
 
 fn guard(root: &Path) -> Result<()> {
@@ -74,8 +79,20 @@ fn guard(root: &Path) -> Result<()> {
     );
     let pulse: Value = serde_json::from_slice(&fs::read(heartbeat)?)?;
     let age = studio_core::db::now_ms().saturating_sub(pulse["utcMs"].as_i64().unwrap_or(0));
+    let version = if relay() {
+        let pin = root.join(".mags-bake-relay");
+        ensure!(
+            pin.canonicalize()? == pin
+                && pin.metadata()?.len() == 32
+                && fs::read_to_string(pin)? == nonce
+        );
+        "MAGS READ RELAY"
+    } else {
+        ensure!(absent(root, ".mags-bake-relay"));
+        "MAGS OFFLINE BAKE"
+    };
     ensure!(
-        pulse["unityVersion"] == "MAGS OFFLINE BAKE"
+        pulse["unityVersion"] == version
             && pulse["fixture"] == nonce
             && pulse["projectPath"] == json!(root)
             && pulse["pid"] == env::var("MAGS_BAKE_PEER")?.parse::<u32>()?
@@ -221,7 +238,8 @@ impl Replay<'_> {
                     "mask":([mask.left(),mask.top(),mask.right(),mask.bottom()].map(f32::from)),
                     "mode":format!("{:?}",ui.bake_mode),"quality":format!("{:?}",ui.bake_quality),
                     "review":review,"notice":result,"ready":ready,"dismiss":hit(7).is_some(),
-                    "confirm":hit(8).is_some(),"reviewButton":hit(6).is_some(),"offline":read_only_lab()
+                    "confirm":hit(8).is_some(),"reviewButton":hit(6).is_some(),"offline":!relay(),
+                    "relay":relay(),"confirmationDisabled":read_only_lab()
                 })))
             })??;
             let Some(state) = next else { continue };
@@ -337,6 +355,22 @@ async fn replay(
         studio,
         window,
     };
+    if relay() {
+        for (step, slot) in [
+            ("live-mixed", 6),
+            ("change-quality", 4),
+            ("live-baked", 2),
+            ("live-review", 6),
+            ("dismiss-ready", 7),
+            ("finish", 6),
+        ] {
+            if let Err(error) = run.step(cx, step, slot, hold).await {
+                eprintln!("MAGS_BAKE_ABORT step={step}");
+                return Err(error);
+            }
+        }
+        return Ok(());
+    }
     for (step, slot) in [
         ("legacy", 6),
         ("upgrade", 6),
