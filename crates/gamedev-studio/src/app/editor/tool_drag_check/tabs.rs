@@ -71,18 +71,17 @@ struct Session<'a> {
 impl Session<'_> {
     fn current(&self, s: &StudioApp, w: &Window, cx: &gpui::App, tool: Tab) -> Result<()> {
         self.owner.owns(s, w, tool)?;
+        self.owner
+            .input_state(w, cx)
+            .idle()
+            .map_err(anyhow::Error::msg)?;
         ensure!(
-            w.is_window_active()
-                && cx.active_window() == Some(self.owner.window)
-                && !w.modifiers().modified()
-                && w.pending_input().is_none()
-                && self
-                    .owner
-                    .root
-                    .join(".mags-tool-tabs")
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == 0),
-            "focus, IME or marker"
+            self.owner
+                .root
+                .join(".mags-tool-tabs")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 0),
+            "missing tab replay marker"
         );
         Ok(())
     }

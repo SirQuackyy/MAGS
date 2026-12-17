@@ -4,6 +4,7 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point};
 use std::{cell::Cell, fs, path::Path, rc::Rc};
 
+mod quiet;
 mod tabs;
 type Rect = Bounds<Pixels>;
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
@@ -100,7 +101,77 @@ fn valid(p: Point<Pixels>, w: &Window) -> bool {
     p.x >= px(6.) && p.y >= px(8.) && p.x <= size.width - px(6.) && p.y <= size.height - px(22.)
 }
 
+fn app_focus() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn mags_preview_replay_foreground() -> std::ffi::c_int;
+        }
+        // SAFETY: only reached from the opt-in GPUI main-thread driver.
+        // The observer latches a process resignation even between samples.
+        unsafe { mags_preview_replay_foreground() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        1
+    } // Window ownership and the activation observer remain mandatory.
+}
+
 impl Owner {
+    fn input_state(&self, w: &Window, cx: &gpui::App) -> quiet::Sample {
+        quiet::Sample {
+            app: app_focus(),
+            active: w.is_window_active(),
+            owner: w.window_handle() == self.window && cx.active_window() == Some(self.window),
+            lost: self.lost.get(),
+            pending: w.pending_input().is_some(),
+            modified: w.modifiers().modified(),
+        }
+    }
+
+    // No event is dispatched from this loop. Once it returns the ordinary
+    // per-step checks run again before the one and only cancel/down delivery.
+    async fn before_first_press(
+        &self,
+        this: &gpui::WeakEntity<StudioApp>,
+        cx: &mut gpui::AsyncApp,
+        typed: &Cell<bool>,
+    ) -> Result<()> {
+        let began = Instant::now();
+        let mut press = quiet::FirstPress::default();
+        let mut checks = 0;
+        loop {
+            checks += 1;
+            let ready = cx.update_window(self.window, |_, w, cx| -> Result<bool> {
+                let state = self.input_state(w, cx);
+                let ready = press
+                    .ready(began.elapsed().as_millis(), state, typed.get())
+                    .map_err(anyhow::Error::msg)?;
+                this.update(cx, |s, _| -> Result<()> {
+                    self.owns(s, w, Tab::Lighting)?;
+                    ensure!(
+                        s.editor_unobstructed() && !s.editor.dock.scene_focus,
+                        "tool covered or Scene focused"
+                    );
+                    Ok(())
+                })??;
+                if !ready {
+                    w.refresh();
+                }
+                Ok(ready)
+            })??;
+            if ready {
+                eprintln!(
+                    "MAGS_DOCK_PREFLIGHT checks={checks} elapsedMs={}",
+                    began.elapsed().as_millis()
+                );
+                return Ok(());
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+        }
+    }
     fn owns(&self, app: &StudioApp, w: &Window, tab: Tab) -> Result<()> {
         let e = &app.editor;
         ensure!(
@@ -397,8 +468,13 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     let began = Instant::now();
     let watch = loop {
         let flag = lost.clone();
+        let foreground = app_focus();
+        ensure!(
+            (0..=2).contains(&foreground),
+            "application resigned during startup"
+        );
         if let Some(watch) = cx.update_window(window, |_, w, cx| {
-            if !w.is_window_active() || cx.active_window() != Some(window) {
+            if foreground != 1 || !w.is_window_active() || cx.active_window() != Some(window) {
                 return None;
             }
             w.resize(gpui::size(px(1310.), px(860.)));
@@ -428,6 +504,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     if center {
         return tabs::run(&owner, &this, cx, &phase, hold).await;
     }
+    let typed = Rc::new(Cell::new(false));
+    let flag = typed.clone();
+    let _keyboard = cx.update(|app| app.observe_keystrokes(move |_, _, _| flag.set(true)));
     let trials: &[(&str, &[&str])] = if phase == "move" {
         &[
             ("right", &["start"]),
@@ -473,15 +552,18 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
+            if edge == "cancel" && step == "down" {
+                owner
+                    .before_first_press(&this, cx, &typed)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("cancel down preflight: {e}"))?;
+            }
             let result = cx.update_window(window, |_, w, cx| -> Result<()> {
-                ensure!(
-                    w.is_window_active()
-                        && cx.active_window() == Some(window)
-                        && !owner.lost.get()
-                        && w.pending_input().is_none()
-                        && !w.modifiers().modified(),
-                    "focus or IME"
-                );
+                owner
+                    .input_state(w, cx)
+                    .idle()
+                    .map_err(anyhow::Error::msg)?;
+                ensure!(!typed.get(), "keyboard input during pointer replay");
                 let (row, pos) =
                     this.update(cx, |app, _| owner.sample(app, w, &mut gesture, step))??;
                 if let Some(at) = pos {
