@@ -12,7 +12,7 @@ pub use snapshot::sync_once::{SyncBlock, SyncImpact};
 pub use snapshot::{inspect_workspace_checked, WorkspaceIssue};
 mod transfer;
 mod origin;
-pub use origin::{OriginChange, OriginIssue, OriginReview, OriginSnapshot, PullPreview};
+pub use origin::{OriginChange, OriginIssue, OriginReview, OriginSnapshot, PullPreview, PushPreview};
 pub use transfer::{
     BranchPreview, BranchRisk, LocalRisk, PushNotice, PushScope, TransferFile, TransferRisk,
 };

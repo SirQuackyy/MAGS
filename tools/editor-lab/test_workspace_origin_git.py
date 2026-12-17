@@ -24,6 +24,24 @@ class LocalOriginTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     fixture(case, pull)
 
+    def test_push_tracks_the_exact_original_destination_and_excludes_drafts(self):
+        with TemporaryDirectory() as tmp:
+            case = Path(tmp) / "run"
+            (base, _, last, _), env, check = fixture(case, push=True)
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "")
+            before = check()
+            self.assertEqual(before, check())
+            local = case / "Workspace/.git/refs"
+            origin = case / "origin.git/refs/heads/pier"
+            self.assertEqual(origin.read_text().strip(), base)
+            self.assertEqual((local / "heads/pier").read_text().strip(), last)
+            self.assertEqual((local / "remotes/origin/pier").read_text().strip(), base)
+            self.assertNotIn("objects/" + last[:2] + "/" + last[2:], before[1])
+            (case / "Workspace/Beacon.txt").write_text("Changed after review")
+            with self.assertRaises(ValueError):
+                check()
+            self.assertEqual(origin.read_text().strip(), base)
+
     def test_one_byte_change_after_setup_invalidates_pull_fixture(self):
         with TemporaryDirectory() as tmp:
             case = Path(tmp) / "run"

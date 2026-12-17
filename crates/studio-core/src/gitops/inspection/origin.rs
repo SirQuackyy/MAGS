@@ -6,7 +6,9 @@ use git2::{BranchType, ObjectType, Oid, Repository};
 use std::path::{Path, PathBuf};
 
 mod net;
+mod push;
 pub use net::OriginChange;
+pub use push::PushPreview;
 
 // Stable on-disk directory identity is required for both repositories.
 #[cfg(unix)]
@@ -30,6 +32,7 @@ pub struct OriginReview {
     root_id: (u64, u64),
     git_id: (u64, u64),
     binding: String,
+    push_binding: Option<super::transfer::PushScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,7 @@ pub struct OriginSnapshot {
     /// Independent of the tracking comparison. None means a linear update
     /// from the checked-out commit was not proved, never "up to date".
     pub pull: Option<PullPreview>,
+    pub push: PushPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +184,7 @@ fn local(repo: &Repository) -> Option<(OriginReview, PathBuf)> {
             root_id,
             git_id,
             binding,
+            push_binding: push::binding(repo, branch),
         },
         path,
     ))
@@ -194,7 +199,7 @@ fn absent(path: &Path) -> bool {
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn supported_bare(path: &Path, branch: &str) -> bool {
+fn supported_store(path: &Path, branch: &str) -> bool {
     // Refuse linked common stores, alternates, symbolic files and changed
     // directories before asking libgit2 to read refs or commit headers.
     let Some((device, _)) = directory(path) else {
@@ -359,7 +364,7 @@ impl OriginReview {
     fn open(&self, path: &Path) -> Result<Source, OriginIssue> {
         use OriginIssue::*;
         let identity = directory(path).ok_or(Unsupported)?;
-        if identity.0 != self.root_id.0 || !supported_bare(path, &self.branch) {
+        if identity.0 != self.root_id.0 || !supported_store(path, &self.branch) {
             return Err(Unsupported);
         }
         let repo = Repository::open_bare(path).map_err(|_| Unsupported)?;
@@ -433,13 +438,14 @@ impl OriginReview {
         // Pull. Never recommend rebasing, merging or forcing either branch.
         let pull_ahead = linear_ahead.and(checkout_distance);
         let files = net::preview(self, root, &path, &source, pull_ahead)?;
+        let push = push::read(self, root, &path, &checked, linear_ahead, checkout_distance);
         between();
         let check = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
         if source.identity != check.identity || source.tip != check.tip {
             return Err(Changed);
         }
         let next = check.repo.odb().map_err(|_| Changed)?;
-        for id in checked {
+        for &id in &checked {
             if !direct_object(&path, check.identity.0, id) || verified_commit(&next, id).is_err() {
                 return Err(Changed);
             }
@@ -451,7 +457,15 @@ impl OriginReview {
         {
             return Err(Changed);
         }
-        if files.is_some() {
+        if push::read(self, root, &path, &checked, linear_ahead, checkout_distance) != push {
+            return Err(Changed);
+        }
+        if files.is_some()
+            || matches!(
+                push,
+                PushPreview::FastForward { .. } | PushPreview::Diverged
+            )
+        {
             let end = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
             if end.identity != source.identity || end.tip != source.tip {
                 return Err(Changed);
@@ -478,6 +492,7 @@ impl OriginReview {
             recent,
             changes,
             pull,
+            push,
         })
     }
 }
