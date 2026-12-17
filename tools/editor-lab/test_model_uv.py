@@ -22,7 +22,8 @@ def trace(change=None):
         if mode == "uv0":
             hits["flagged"] = [280, 40, 70, 24]
         sample = dict(mode=mode, flagged=i == 3, orbit=[54, 26, 1] if i else [30, 20, 1],
-                      hits=hits, mapped=224, faces=224, partial=False, skipped=False)
+                      hits=hits, mapped=224, faces=224, partial=False, skipped=False,
+                      collapsed=3 if mode == "uv0" else 0, tiled=4 if mode == "uv0" else 0)
         row = dict(before=step, sha=HASH, window=[1280, 820], sameLoad=True, sample=sample)
         if change:
             change(i, row)
@@ -37,7 +38,8 @@ class ModelUV(unittest.TestCase):
     def test_drift_and_incomplete_uvs(self):
         for i, key, bad in [(1, "orbit", [30, 20, 1]), (6, "orbit", [54, 25, 1]),
                             (2, "mode", "uv1"), (3, "flagged", False), (4, "flagged", True),
-                            (5, "mapped", 0), (5, "faces", 225), (5, "skipped", True), (2, "partial", True)]:
+                            (5, "mapped", 0), (5, "faces", 225), (5, "skipped", True), (2, "partial", True),
+                            (3, "collapsed", 0), (4, "tiled", 3), (5, "tiled", 1)]:
             with self.subTest(step=i, key=key), self.assertRaises(ValueError):
                 verify(trace(lambda j, r: j == i and r["sample"].update({key: bad})))
 

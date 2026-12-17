@@ -93,6 +93,8 @@ def verify(log):
         else:
             need(sample["mapped"] == sample["faces"] == 224 and sample["partial"] is False
                  and sample["skipped"] is False, "Missing or partial UV mapping")
+            expected = (3, 4) if mode == "uv0" else (0, 0)
+            need((sample["collapsed"], sample["tiled"]) == expected, "Wrong diagnostics on selected UV set")
             if mode == "uv0":
                 required.append("flagged")
             else:
