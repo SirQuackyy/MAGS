@@ -1374,3 +1374,14 @@ The combined source `cf9d5e98b5b84fa0a470f48b3ca3b78891df0732` includes the Quic
 - All 33 focused native input runs, 280 desktop paints and six broader native replays passed. Both required captures that had failed in the earlier run now have proof. See pass100/pilot-am.log, impact54/studio100am-paint/paint.log and combined64/studio100am.
 - The independent AK diagnostic run passed compile and 373 EditMode plus two PlayMode cases. Its five Console observations contained the diagnostic switch warning. The read-only prerequisite did not run. Preserve those failures in pass100/inspector-ak2/verified.json.
 - The gallery has 303 local captures. Its 92 comparisons, search, keyboard and narrow layout checks passed. This is local evidence only. The legacy shell remains available.
+
+## 17 December 2026 · Editor evidence at `41898943`
+
+The tested application source is `4189894353abe2d367992f0b68ad5344bbbae475`. The previous local ledger is `2ce09cfcc04b91404d7885a33b1c65e91c9917fe`. Only evidence files differ from this tested tree when recorded on engine-redesign.
+
+- The locked Mac workspace passed 2,494 Rust tests with 27 ignored. The separate Git and LFS group passed 96 checks and Metal passed 10. Python passed 530 with one skip.
+- All 38 focused native input runs, 280 paint cases in both shells and six broader GPUI replays passed. See pass100/pilot-an.log, impact54/studio100an-paint/paint.log and combined64/studio100an.
+- The disposable local Unity Editor compiled without errors or warnings. Five Console readings were clean. EditMode passed 375 cases and PlayMode passed two. Keyboard and pointer navigation verified FixedJoint requires Rigidbody. The 31 observations included 15 replies, zero edits and no save. See pass100/inspector-an/verified.json.
+- M08 · With a simulated peer, the Inspector distinguished two scripts named Lamp by assembly and refused a stale choice without editing either. The attached Editor separately verified the FixedJoint dependency on Rigidbody by keyboard and pointer. The clean Console readings supersede the earlier diagnostic run for this pin only. See pass100/scripts-an.log.
+- M13 · Rapid clicks on Apply and Merge each produced a single submission in isolated native tests. The stale revert path checked the displayed commit and both parents before continuing. See pass100/apply-burst-an/input.log.
+- M16 · The separate saved-controller run at cf9d5e98 verified Beacon’s Idle → Lit transition, 0.25 second duration, normalized offset 0.125 and interruption order. Thirteen GPUI clicks covered 12 observed states without changing the source. Runtime Animator playback remains open. See pass100/blends-am/verified.json.
