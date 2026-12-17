@@ -21,7 +21,7 @@ pub(super) fn same_project<T>(
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::BuildOrder(_)) || matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "hierarchyView" | "pick" | "frame" | "handleMode" | "alignToView" | "snapQuery" | "inspect" | "reviewDelete" | "deleteObject"))
+        if matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "pick" | "frame" | "handleMode" | "alignToView" | "snapQuery" | "inspect" | "reviewDelete" | "deleteObject"))
         || matches!(args["action"].as_str(), Some("begin" | "commit")))
 }
 

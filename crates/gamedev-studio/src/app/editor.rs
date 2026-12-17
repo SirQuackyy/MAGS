@@ -497,6 +497,13 @@ async fn work(
                             Err(anyhow::anyhow!("Window focus changed. Check the Hierarchy selection."))
                         }
                     }
+                    Operation::Objects(args) if args["action"]=="editGroupBoolean" && args["stage"]=="apply"=>{
+                        if scene_focus.take_document(start) {
+                            editor.request("editor_objects",args.clone()).await
+                        } else {
+                            Err(anyhow::anyhow!("Window focus changed. Review the components again."))
+                        }
+                    }
                     Operation::Objects(args) if args["action"]=="editGroupLights" && args["stage"]=="apply"=>{
                         if scene_focus.take_document(start) {
                             editor.request("editor_objects",args.clone()).await
@@ -684,6 +691,7 @@ pub(super) struct Editor {
     scene_focus: scene_dispatch::SceneFocus,
     scene_watch: Option<[gpui::Subscription; 2]>,
     document_watch: Option<[gpui::Subscription; 2]>,
+    group_boolean_window: Option<gpui::AnyWindowHandle>,
     reference: Option<Value>,
     state: Value,
     version: String,
@@ -1194,7 +1202,7 @@ impl Editor {
                         Self::report_group_failure(args, &result);
                     }
                     if args["action"] == "hierarchyView"
-                        || (args["action"] == "editGroupLights" && args["stage"] == "apply") {
+                        || (matches!(args["action"].as_str(), Some("editGroupLights" | "editGroupBoolean")) && args["stage"] == "apply") {
                         self.document_watch = None;
                     }
                     if args["action"] == "reviewDelete" {
@@ -1280,6 +1288,9 @@ impl Editor {
                         }
                         if args["action"] == "editGroupLights" {
                             self.group_light_receipt(&args);
+                        }
+                        if args["action"] == "editGroupBoolean" {
+                            self.group_boolean_receipt(&args);
                         }
                         if args["action"] == "select" {
                             self.selection_receipt(&args);

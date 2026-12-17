@@ -205,6 +205,7 @@ impl Editor {
                 .light_review
                 .as_ref()
                 .is_some_and(|r| r.current(self))
+                || self.tree.boolean_review.as_ref().is_some_and(|r| r.valid(self))
             {
                 return None;
             }

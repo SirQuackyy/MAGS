@@ -221,7 +221,7 @@ pub(super) fn parse(kind: &str, text: &str) -> Result<Value> {
 }
 
 impl StudioApp {
-    pub(super) fn active_inspector_window(&self, cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
+    pub(in crate::app::editor) fn active_inspector_window(&self, cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
         let e = &self.editor;
         let detached = e.windows.panes[Group::Inspector as usize]
             .as_ref()

@@ -3,6 +3,7 @@
 use super::*;
 use gpui::InteractiveElement;
 
+pub(in crate::app::editor) mod boolean;
 mod component_comparison;
 mod light_values;
 mod lights;
@@ -326,7 +327,7 @@ impl StudioApp {
             };
             body = body.child(row().child(label(name)).child(div().flex_1()).child(value));
         }
-        if let Some(components) = component_comparison::panel(e, group, rows.len()) {
+        if let Some(components) = component_comparison::panel(self, group, rows.len(), cx) {
             body = body.child(components);
         }
         body = body.child(label(

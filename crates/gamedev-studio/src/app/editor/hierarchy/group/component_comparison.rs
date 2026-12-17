@@ -100,7 +100,7 @@ impl Row<'_> {
     }
 }
 
-pub(super) fn panel(_e: &Editor, group: &Value, selected: usize) -> Option<Div> {
+pub(super) fn panel(app: &StudioApp, group: &Value, selected: usize, cx: &mut Context<StudioApp>) -> Option<Div> {
     let data = &group["componentComparison"];
     if data.is_null() {
         return None;
@@ -121,11 +121,12 @@ pub(super) fn panel(_e: &Editor, group: &Value, selected: usize) -> Option<Div> 
         if let Some(state) = item.state() {
             line = line.child(label(state));
         }
-        let line = line.id(("group-component-row", index));
+        let line = line.children(super::boolean::panel(app, item.type_name, cx))
+            .id(("group-component-row", index));
         #[cfg(debug_assertions)]
         let line = match index {
-            0 => measured(_e, "group-component-first", line),
-            1 => measured(_e, "group-component-second", line),
+            0 => measured(&app.editor, "group-component-first", line),
+            1 => measured(&app.editor, "group-component-second", line),
             _ => line,
         };
         body = body.child(line);
@@ -135,7 +136,7 @@ pub(super) fn panel(_e: &Editor, group: &Value, selected: usize) -> Option<Div> 
         let missing = label(format!("Missing scripts · {} {slot_label} on {} of {} objects",
             comparison.missing, comparison.missing_members, selected)).id("group-component-missing");
         #[cfg(debug_assertions)]
-        let missing = measured(_e, "group-component-missing", missing);
+        let missing = measured(&app.editor, "group-component-missing", missing);
         body = body.child(missing);
     }
     Some(body)

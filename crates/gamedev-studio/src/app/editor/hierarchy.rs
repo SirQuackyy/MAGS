@@ -1,6 +1,6 @@
 //! Projection of the bounded Editor snapshot. All commands still target an
 //! Editor ID and revision. Labels and indices are only for presentation.
-mod group;
+pub(super) mod group;
 mod visibility;
 use super::shell::{col, control, label, row, strip};
 use super::*;
@@ -72,6 +72,7 @@ pub(super) struct Hierarchy {
     limited: bool,
     snapshot: u64,
     light_review: Option<Arc<group::Review>>,
+    boolean_review: Option<Arc<group::boolean::Review>>,
 }
 
 fn key(v: &Value) -> &str {
@@ -82,6 +83,7 @@ impl Hierarchy {
     pub(super) fn rebuild(&mut self, rows: &[Value], limited: bool) {
         self.snapshot = self.snapshot.wrapping_add(1);
         self.light_review = None;
+        self.boolean_review = None;
         // Capture the highlighted ID from the previous snapshot. A reordered
         // result list must never turn Enter into selecting a different object.
         let highlighted = self
@@ -628,7 +630,7 @@ fn heading(
 
 pub(super) fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
-    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete" | "hierarchy-selection" | "hierarchy-view" | "group-components")) {
+    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete" | "hierarchy-selection" | "hierarchy-view" | "group-components" | "group-boolean")) {
         let hits = _e.lab_targets.clone();
         return button.relative().child(
             gpui::canvas(

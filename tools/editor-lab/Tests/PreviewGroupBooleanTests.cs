@@ -1,0 +1,172 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
+using Object = UnityEngine.Object;
+
+public sealed class PreviewGroupBooleanTests
+{
+    const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    GameObject first, second, neighbor;
+    Object[] previous;
+    int unrelatedUndo;
+    Type commands, objects;
+
+    static Type Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
+        .Select(a => a.GetType("Studio.AgentBridge." + name)).Single(t => t != null);
+
+    JObject State() => (JObject)objects.GetMethod("State", Static).Invoke(null, null);
+    string Id(GameObject go) => (string)objects.GetMethod("Id", Static).Invoke(null, new object[] { go });
+
+    [UnitySetUp]
+    public IEnumerator Setup()
+    {
+        if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs"))
+            Assert.Ignore("Disposable North Pier EditMode only.");
+        var scene = SceneManager.GetActiveScene();
+        Assert.That(scene.IsValid() && scene.isLoaded && string.IsNullOrEmpty(scene.path) &&
+            !EditorSceneManager.IsPreviewScene(scene));
+        previous = Selection.objects;
+        commands = Find("EditorGroupBoolean");
+        objects = Find("EditorObjects");
+        first = new GameObject("Shared name");
+        second = new GameObject("Shared name");
+        neighbor = new GameObject("Shared name");
+        Undo.IncrementCurrentGroup();
+        unrelatedUndo = Undo.GetCurrentGroup();
+        Undo.RecordObject(neighbor.transform, "An unrelated move");
+        neighbor.transform.localPosition = Vector3.right;
+        Undo.FlushUndoRecordObjects();
+        Undo.IncrementCurrentGroup();
+        // Register before selecting to allow deferred Editor notifications.
+        bool selected = false;
+        void OnSelection() => selected = true;
+        Selection.selectionChanged += OnSelection;
+        try
+        {
+            Selection.objects = new Object[] { first, second };
+            foreach (var item in Updates(4)) yield return item;
+            if (selected)
+                foreach (var item in Updates(2)) yield return item;
+            Assert.That((int)State()["selectionGroup"]["count"], Is.EqualTo(2));
+        }
+        finally { Selection.selectionChanged -= OnSelection; }
+    }
+
+    [TearDown]
+    public void Teardown()
+    {
+        if (!neighbor) return;
+        Undo.RevertAllDownToGroup(unrelatedUndo);
+        Selection.objects = previous;
+        foreach (var go in new[] { first, second, neighbor })
+            if (go) Object.DestroyImmediate(go);
+    }
+
+    static IEnumerable Updates(int count)
+    {
+        int frames = 0;
+        void Increment() => frames++;
+        EditorApplication.update += Increment;
+        var deadline = EditorApplication.timeSinceStartup + 5;
+        try
+        {
+            while (frames < count)
+            {
+                Assert.Less(EditorApplication.timeSinceStartup, deadline, "Missing Editor updates");
+                yield return null;
+            }
+        }
+        finally { EditorApplication.update -= Increment; }
+    }
+
+    JObject Run(JObject args)
+    {
+        var map = new[] { first, second, neighbor }.ToDictionary(Id);
+        long tree = (long)State()["treeRevision"];
+        return (JObject)commands.GetMethod("Run", Static)
+            .Invoke(null, new object[] { args, (Func<JObject>)State, map, tree });
+    }
+
+    void Reject(JObject args) => Assert.That(Assert.Throws<TargetInvocationException>(() => Run(args))
+        .InnerException?.GetType().Name, Is.EqualTo("CliException"));
+
+    JObject Request(Type type, string field, bool value)
+    {
+        var state = State();
+        return new JObject
+        {
+            ["stage"] = "review", ["type"] = type.FullName, ["field"] = field, ["value"] = value,
+            ["revision"] = state["revision"], ["treeRevision"] = state["treeRevision"],
+            ["expectedEpoch"] = state["epoch"],
+            ["expected"] = new JArray(state["selectionGroup"]["members"].Select(o => o["id"]))
+        };
+    }
+
+    JObject Review(JObject args, string stage)
+    {
+        var receipt = Run(args);
+        Assert.That(((string)receipt["token"]).Length, Is.EqualTo(32));
+        args["targets"] = receipt["targets"];
+        args["token"] = receipt["token"];
+        args["stage"] = stage;
+        return args;
+    }
+
+    [UnityTest]
+    public IEnumerator MixedTriggerCancelsRejectsReplayAndUndoesOneGroup()
+    {
+        var a = first.AddComponent<BoxCollider>();
+        var b = second.AddComponent<BoxCollider>();
+        var untouched = neighbor.AddComponent<BoxCollider>();
+        b.isTrigger = true;
+        foreach (var item in Updates(4)) yield return item;
+
+        JObject RequestOn() => Request(typeof(BoxCollider), "isTrigger", true);
+        var tooEarly = Review(RequestOn(), "apply");
+        Reject(tooEarly);
+        var cancel = Review(RequestOn(), "cancel");
+        Assert.That((bool)Run(cancel)["cancelled"]);
+        Assert.That(a.isTrigger, Is.False);
+        Assert.That(b.isTrigger, Is.True);
+        var apply = Review(RequestOn(), "apply");
+        var rows = (JArray)apply["targets"];
+        Assert.That((bool)rows.Single(r => (string)r["id"] == Id(first))["before"], Is.False);
+        Assert.That((bool)rows.Single(r => (string)r["id"] == Id(second))["before"], Is.True);
+        foreach (var item in Updates(3)) yield return item;
+        Assert.That((int)Run(apply)["changed"], Is.EqualTo(1));
+        Assert.That(a.isTrigger && b.isTrigger && !untouched.isTrigger);
+        Reject(apply);
+        Undo.PerformUndo();
+        Assert.That(!a.isTrigger && b.isTrigger && !untouched.isTrigger);
+        Assert.That(neighbor.transform.localPosition, Is.EqualTo(Vector3.right));
+    }
+
+    [UnityTest]
+    public IEnumerator GravityRejectsStaleValuesAndAppliesTwoSlots()
+    {
+        var a = first.AddComponent<Rigidbody>();
+        var b = second.AddComponent<Rigidbody>();
+        foreach (var item in Updates(4)) yield return item;
+        var stale = Review(Request(typeof(Rigidbody), "useGravity", false), "apply");
+        foreach (var item in Updates(3)) yield return item;
+        b.useGravity = false;
+        Reject(stale);
+        Assert.That(a.useGravity && !b.useGravity);
+        b.useGravity = true;
+        var apply = Review(Request(typeof(Rigidbody), "useGravity", false), "apply");
+        foreach (var item in Updates(3)) yield return item;
+        Assert.That((int)Run(apply)["changed"], Is.EqualTo(2));
+        Assert.That(!a.useGravity && !b.useGravity);
+        Undo.PerformUndo();
+        Assert.That(a.useGravity && b.useGravity);
+    }
+}

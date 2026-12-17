@@ -523,7 +523,7 @@ namespace Studio.AgentBridge
                 if (req.Command=="build_scene_order" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Scene order requires the attached desktop.");
                 if (req.Command=="editor_objects" &&
-                    ((string)req.Args["action"]=="selectGroup" || (string)req.Args["action"]=="editGroupLights") &&
+                    ((string)req.Args["action"]=="selectGroup" || (string)req.Args["action"]=="editGroupLights" || (string)req.Args["action"]=="editGroupBoolean") &&
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Group selection and editing require the attached desktop.");
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
