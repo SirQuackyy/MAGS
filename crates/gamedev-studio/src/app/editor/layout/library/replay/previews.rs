@@ -138,7 +138,8 @@ impl Lab {
                 && e.windows.main == Some(self.main)
                 && Arc::ptr_eq(&e.keys, &self.keys)
                 && !e.connected
-                && e.link.is_none()
+                && e.link.as_ref().is_some_and(|link| link.root == self.root)
+                && e.peer.is_none()
                 && e.picture.is_none()
                 && e.game.is_none()
                 && e.still.is_none()
@@ -494,9 +495,21 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
     let start = Instant::now();
     let lab = loop {
         delay(cx, 180).await;
-        if let Some(lab) = app.update(cx, |s, _| {
-            let e = &s.editor;
+        if let Some(lab) = app.update(cx, |s, cx| {
+            let e = &mut s.editor;
             let root = e.lab.as_ref()?;
+            if s.backend.studio().is_none()
+                && clean(root)
+                && !e.connected
+                && e.peer.is_none()
+                && e.link.as_ref().is_some_and(|l| l.root == *root)
+                && e.cached.is_none()
+                && e.cache_request.is_none()
+                && !e.missing_capture
+            {
+                e.show_cached(cx);
+                return None;
+            }
             let candidate = Lab {
                 app: app.clone(),
                 root: root.clone(),

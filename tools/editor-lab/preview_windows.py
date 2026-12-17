@@ -178,7 +178,7 @@ def run(args):
          and digest(root/SHELF) == shelf, "Project, binary, source still or saved layout changed")
     with (out/"result.json").open("x") as stream:
         json.dump(dict(scope="Mac GPUI, disconnected Studio with saved Scene and offline Game",
-                       windows=2, states=12, inputProbes=16, escapeCloses=4, namedLayout=NAME, coldRestart=True,
+                       windows=2, states=13, inputProbes=21, escapeCloses=4, namedLayout=NAME, coldRestart=True,
                        noGameInput=True, unchangedProject=True, binary=exe, namedSHA256=shelf), stream, indent=2)
     print("Verified two preview windows, input isolation, four Escape closes, cold restart and named restore")
 

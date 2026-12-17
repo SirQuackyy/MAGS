@@ -342,6 +342,46 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     else {
         anyhow::bail!("unmarked lab")
     };
+    // A local browser connection exists even when no Unity peer is attached.
+    // Open the ordinary Saved still explicitly, after checking the marked root.
+    let ready = Instant::now();
+    loop {
+        if this.update(cx, |app, cx| -> Result<bool> {
+            let e = &mut app.editor;
+            ensure!(
+                app.backend.studio().is_none()
+                    && clean(&root)
+                    && !e.connected
+                    && e.peer.is_none()
+                    && e.lab.as_ref() == Some(&root)
+                    && Arc::ptr_eq(&keys, &e.keys),
+                "changed saved Scene owner"
+            );
+            let Some(link) = &e.link else {
+                return Ok(false);
+            };
+            ensure!(
+                link.root == root && !e.missing_capture,
+                "unavailable saved Scene"
+            );
+            if e.cached.is_some() {
+                return Ok(true);
+            }
+            if e.cache_request.is_none() {
+                e.show_cached(cx);
+            }
+            Ok(false)
+        })?? {
+            break;
+        }
+        ensure!(
+            ready.elapsed() < Duration::from_secs(7),
+            "saved Scene timed out"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+    }
     let lost = Rc::new(Cell::new(false));
     let began = Instant::now();
     let watch = loop {
