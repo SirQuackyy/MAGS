@@ -17,6 +17,7 @@ use studio_mesh::render::{Previewer, RenderParams};
 use studio_mesh::scene::Scene;
 
 mod uv_review;
+mod clip_grid;
 mod levels;
 pub(crate) use uv_review::ModelViewChanged;
 
@@ -419,7 +420,7 @@ impl AssetPreview {
         ))
     }
 
-    fn mesh_controls(m: &MeshState, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mesh_controls(m: &MeshState, generation: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let p = m.params.clone();
         let clips: Vec<(usize, String, f32)> = m.scene.clips.iter().enumerate().map(|(i, c)| (i, c.name.clone(), c.duration_s)).collect();
         let dur = p.clip.and_then(|c| m.scene.clips.get(c)).map(|c| c.duration_s).unwrap_or(0.0);
@@ -451,12 +452,19 @@ impl AssetPreview {
                 cx.notify();
             }
         })));
+        let grid = p.clip.and_then(|i| m.scene.clips.get(i))
+            .and_then(|clip| clip_grid::Grid::new(clip.duration_s, clip.fps));
+        let selected_clip = p.clip;
         let mut clip_buttons = vec![];
         for (i, name, len) in clips.iter().cloned() {
             let selected = p.clip == Some(i);
             clip_buttons.push(button(("clip", i as u64), format!("{name} {len:.2}s"), if selected { WARN } else { MUTED }).on_click(cx.listener(
                 move |this, _, _, cx| {
+                    if this.generation != generation { return; }
                     if let Content::Mesh(m) = &mut this.content {
+                        if m.uv.showing_map() || i >= m.scene.clips.len() { return; }
+                        m.last_tick = None;
+                        m.playing = false;
                         m.params.clip = Some(i);
                         m.params.time_s = 0.0;
                         m.dirty = true;
@@ -466,11 +474,35 @@ impl AssetPreview {
             )));
         }
         let mut transport = vec![button("play", if m.playing { "❚❚ Pause" } else { "▶ Play" }, OK).on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_playback(cx);
+            if this.generation == generation && matches!(&this.content, Content::Mesh(m) if m.params.clip == selected_clip) {
+                this.toggle_playback(cx);
+            }
         }))];
+        if let Some(grid) = grid {
+            for (id, label, forward) in [("clip-previous", "‹ Step", false), ("clip-next", "Step ›", true)] {
+                let enabled = grid.step(p.time_s, forward).is_some();
+                transport.push(button(id, label, MUTED)
+                    .when(!enabled, |d| d.opacity(0.45).cursor_default())
+                    .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                        if this.generation != generation { return; }
+                        let Content::Mesh(m) = &mut this.content else { return; };
+                        if m.params.clip != selected_clip || m.uv.showing_map() { return; }
+                        if let Some(t) = grid.step(m.params.time_s, forward) {
+                            m.params.time_s = t;
+                            m.playing = false;
+                            m.last_tick = None;
+                            m.dirty = true;
+                            cx.notify();
+                        }
+                    }))));
+            }
+        }
         for (i, f) in [0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
             transport.push(button(("key", i as u64), format!("{:.0}%", f * 100.0), MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                if this.generation != generation { return; }
                 if let Content::Mesh(m) = &mut this.content {
+                    if m.params.clip != selected_clip || m.uv.showing_map() { return; }
+                    m.last_tick = None;
                     m.params.time_s = dur * f;
                     m.playing = false;
                     m.dirty = true;
@@ -478,7 +510,7 @@ impl AssetPreview {
                 }
             })));
         }
-        let scrub = Self::scrubber(p.time_s, dur, cx);
+        let scrub = Self::scrubber(p.time_s, dur, selected_clip, generation, cx);
         div()
             .flex()
             .flex_col()
@@ -496,9 +528,11 @@ impl AssetPreview {
                             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("t = {:.3}s / {dur:.2}s", p.time_s))),
                     )
                     .child(scrub)
+                    .when_some(grid, |d, grid| d.child(div().text_xs().text_color(rgb(MUTED))
+                        .child(grid.label(p.time_s))))
             })
             .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                "Source  ·  {} triangles  ·  {} meshes  ·  {} materials",
+                "Triangles {}  ·  Meshes {}  ·  Materials {}",
                 m.scene.triangle_count(), m.scene.meshes.len(), m.scene.materials.len()
             )))
             .when(!m.scene.textures.is_empty(), |d| {
@@ -524,7 +558,7 @@ impl AssetPreview {
     }
 
     /// Click/drag-to-seek timeline drawn on a canvas.
-    fn scrubber(t: f32, dur: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn scrubber(t: f32, dur: f32, clip: Option<usize>, generation: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         canvas(
             |_, _, _| {},
@@ -540,7 +574,10 @@ impl AssetPreview {
                     }
                     let f = ((pos.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
                     let _ = entity.update(cx, |this: &mut AssetPreview, cx| {
+                        if this.generation != generation { return; }
                         if let Content::Mesh(m) = &mut this.content {
+                            if m.params.clip != clip || m.uv.showing_map() { return; }
+                            m.last_tick = None;
                             m.params.time_s = f * dur;
                             m.playing = false;
                             m.dirty = true;
@@ -644,7 +681,10 @@ impl Render for AssetPreview {
                     let viewport = div()
                         .id("viewport")
                         .when(compact, |d| d.relative().flex_1().min_h_0().w_full())
-                        .when(!compact, |d| d.relative().w_full().max_w(px(512.)).aspect_ratio(512. / 400.).flex_none())
+                        .when(!compact, |d| {
+                            let height = if m.scene.clips.is_empty() { 400. } else { 284. };
+                            d.relative().w_full().max_w(px(512.)).aspect_ratio(512. / height).flex_none()
+                        })
                         .rounded_md()
                         .overflow_hidden()
                         .bg(rgb(BG))
@@ -692,7 +732,7 @@ impl Render for AssetPreview {
                     let viewport = viewport.children(m.uv.measure("canvas"));
                     body = body.child(viewport).children(m.detail_bar(generation, compact, cx));
                     if !compact {
-                        body = body.child(Self::mesh_controls(m, cx));
+                        body = body.child(Self::mesh_controls(m, generation, cx));
                     }
                 }
                 body
