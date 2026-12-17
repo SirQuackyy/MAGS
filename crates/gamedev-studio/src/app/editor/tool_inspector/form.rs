@@ -482,14 +482,19 @@ impl Form {
     }
 }
 
-pub(super) fn comparison(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
+pub(super) fn comparison(
+    app: &StudioApp,
+    cx: &mut Context<StudioApp>,
+) -> Option<(Div, Option<gpui::ScrollHandle>)> {
     let form = app.editor.tool_form.as_ref()?;
     if (form.combat.is_some() || form.sound.is_some())
         && form.scope.current(app)
         && form.shown.is_some()
         && form.payload(cx).ok() == form.shown
     {
-        return form.sound_panel(cx).or_else(|| form.combat_panel(cx));
+        let panel = form.sound_panel(cx).or_else(|| form.combat_panel(cx))?;
+        let scroll = form.sound.as_ref().map(|s| s.scroll.clone());
+        return Some((panel, scroll));
     }
     None
 }

@@ -13,6 +13,9 @@ pub(super) struct Preview {
     plan: Result<Plan, &'static str>,
     index: u32,
     ticket: Arc<()>,
+    // The preview is inserted above the form. A new render starts at the
+    // top even if the operator had scrolled down to the last parameter.
+    pub(super) scroll: gpui::ScrollHandle,
     ready: Option<Result<Take, &'static str>>,
     player: Option<AudioPlayer>,
     device_error: bool,
@@ -38,6 +41,7 @@ impl Form {
             plan: Plan::parse(data),
             index: 0,
             ticket: Arc::new(()),
+            scroll: gpui::ScrollHandle::new(),
             ready: None,
             player: None,
             device_error: false,

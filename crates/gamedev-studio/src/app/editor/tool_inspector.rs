@@ -223,8 +223,10 @@ impl StudioApp {
             }
         }
         if let Some(spec) = detail {
-            if let Some(comparison) = form::comparison(self, cx) {
-                contents = contents.child(comparison);
+            if let Some((comparison, scroll)) = form::comparison(self, cx) {
+                contents = contents
+                    .when_some(scroll.as_ref(), |d, scroll| d.track_scroll(scroll))
+                    .child(comparison);
             }
             if spec.id == "texture_tileable" {
                 let path = self
