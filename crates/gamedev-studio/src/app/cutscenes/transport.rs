@@ -1,4 +1,5 @@
 //! Saved storyboard transport. Silent by default, with opt-in local voice playback.
+mod captions;
 mod mix;
 mod tracks;
 pub(super) mod trim;
@@ -23,10 +24,13 @@ pub(super) struct Transport {
     source: Option<(PathBuf, String, Arc<CutscenePlan>)>,
     draft: Option<trim::Draft>,
     mix: mix::Monitor,
+    captions: captions::State,
     saved: Option<Arc<str>>,
     notice: Option<String>,
     #[cfg(debug_assertions)]
     targets: [Rc<Cell<Option<Bounds<Pixels>>>>; TRIGGER_JUMP + 1],
+    #[cfg(debug_assertions)]
+    caption_targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 4],
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,
@@ -47,6 +51,7 @@ impl Transport {
     pub(super) fn park_trim(&mut self) -> Option<Self> {
         self.draft.as_ref()?;
         self.cancel_key_drag();
+        self.captions = captions::State::default();
         self.park_camera_review();
         self.park_cue_review();
         self.mix = mix::Monitor::default();
@@ -96,10 +101,14 @@ impl Transport {
             self.tracks = Arc::new(Tracks::from_plan(&id.2));
             self.selected = None;
             self.waves = waves::Waves::default();
+            self.captions = captions::State::default();
             self.source = Some(id);
         }
         let previous = self.saved.clone();
         self.remember();
+        if previous != self.saved {
+            self.captions = captions::State::default();
+        }
         if previous != self.saved && self.mix.open {
             self.mix = mix::Monitor::default();
             self.notice = Some("Script changed · Voice mix stopped".into());
@@ -581,8 +590,14 @@ impl StudioApp {
 
     pub(super) fn storyboard_transport(&mut self, cx: &mut Context<Self>) -> Div {
         #[cfg(debug_assertions)]
-        self.cutscene_ui.transport.targets[TRIGGER_JUMP].set(None);
+        {
+            self.cutscene_ui.transport.targets[TRIGGER_JUMP].set(None);
+            for target in &self.cutscene_ui.transport.caption_targets {
+                target.set(None);
+            }
+        }
         let epoch = self.cutscene_ui.epoch.clone();
+        let can_preview = self.editor_visible();
         let t = &mut self.cutscene_ui.transport;
         let Some((root, _, plan)) = &t.source else {
             return div();
@@ -596,6 +611,11 @@ impl StudioApp {
         let running = t.started.is_some() || t.mix.playing();
         let inspection = t.mix.inspection(plan);
         let trigger = t.selected_event().and_then(|m| m.trigger(plan));
+        let show_cc = can_preview
+            && trigger.is_none()
+            && inspection.is_none()
+            && !t.mix.open
+            && plan.signals.iter().any(|s| s.kind == "line");
         let mut details = if let Some(cue) = &trigger {
             t.trigger_card(cue, plan, epoch, cx)
         } else {
@@ -605,12 +625,28 @@ impl StudioApp {
                 .gap_1()
                 .min_w_0()
                 .flex_1()
-                .child(div().text_color(rgb(ACCENT)).text_xs().child(format!(
-                    "SHOT {:02} / {:02}    ·    {}",
-                    index + 1,
-                    plan.shots.len(),
-                    shot.camera.preset.name()
-                )))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_color(rgb(ACCENT))
+                                .text_xs()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(format!(
+                                    "SHOT {:02} / {:02}    ·    {}",
+                                    index + 1,
+                                    plan.shots.len(),
+                                    shot.camera.preset.name()
+                                )),
+                        )
+                        .when(show_cc, |d| d.child(t.subtitle_toggle(cx))),
+                )
                 .child(
                     div()
                         .text_sm()
@@ -641,6 +677,11 @@ impl StudioApp {
             .max_by(|a, b| a.time.total_cmp(&b.time))
         {
             details = details.child(chip(format!("Voice cue   {}", line.line), OK));
+        }
+        if show_cc {
+            if let Some(card) = t.caption_card(plan, cx) {
+                details = card;
+            }
         }
         let board = div()
             .w(relative(0.52))

@@ -91,6 +91,7 @@ impl Transport {
         if source::read(owner, rel).ok().as_deref() != Some(d.base()) {
             d.stale = true;
             self.cancel_key_drag();
+            self.captions = captions::State::default();
             self.notice = Some(STALE.into());
         }
         true
