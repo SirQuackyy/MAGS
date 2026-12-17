@@ -436,7 +436,8 @@ extension Transport {
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
-                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil,
+                      authorize:(@MainActor () -> Bool)? = nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
@@ -484,7 +485,7 @@ extension Transport {
             payload["op"]="start"
             payload["prompt"]=text
         } else { throw Issue.invalid }
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST")
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST",authorize:authorize)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
         guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
             else { throw Issue.invalid }

@@ -65,7 +65,17 @@ import SwiftUI
             do {try await Task.sleep(for:.seconds(liveDelayed ? 30 : (runningDesktops.isEmpty ? 20 : 10)))} catch {return}
         }
     }
+    // A switch away and back to the same scope must also retire an in-flight review.
+    private(set) var desktopReviewVisit=UUID()
+    func reviewHost(_ selected:DesktopDevice,base:Workspace,visit:UUID)->DesktopDevice? {
+        guard !Task.isCancelled,visit==desktopReviewVisit,!deviceError,
+              space?.scope==base.scope,space?.head==base.head,selected.ready else{return nil}
+        let hosts=devices.filter{$0.feed==selected.feed}
+        guard hosts.count==1,let host=hosts.first,host.ready,host.session==selected.session else{return nil}
+        return host
+    }
     func suspendDesktops() {
+        desktopReviewVisit=UUID()
         repairLoads.values.forEach { $0.task.cancel() }
         repairLoads.removeAll()
         repairCache.removeAll()

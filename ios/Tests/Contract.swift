@@ -751,6 +751,54 @@ func rejects(_ block:() throws -> Void) {
         print("PASS • merge approval rejects missing Git IDs and duplicate live offers before submission")
         check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
         check(devices[0].pendingReviews==3)
+        do {
+            let suite="preflight-"+UUID().uuidString
+            let prefs=UserDefaults(suiteName:suite)!
+            defer{prefs.removePersistentDomain(forName:suite)}
+            let decision=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:merge.digest,defaults:prefs)
+            let plan=DecisionIdentity(scope:space.scope,feed:screen,idea:idea.id,kind:"plan",digest:Data(review.utf8).digest,defaults:prefs)
+            let limited=try Profile(api:"https://mags-approval-limit.example.workers.dev",origin:profile.origin,clientId:profile.clientId,commit:commit).checked()
+            let quota=Transport(profile:limited,token:"fixture") {req in
+                check(req.httpMethod=="GET")
+                return (Data("<title>Error 1027</title>".utf8),HTTPURLResponse(url:req.url!,statusCode:429,httpVersion:nil,
+                    headerFields:["Content-Type":"text/html; charset=UTF-8"])!)
+            }
+            do{_=try await quota.events(after:0);fatalError()} catch Issue.dailyLimit {}
+            let ticket=UUID(),peer=devices[0]
+            do{_=try await quota.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff) {
+                decision.reserve(ticket,action:.merge,on:peer)
+            };fatalError()} catch Issue.dailyLimit {}
+            do{_=try await quota.runOnDesktop(peer,in:space,id:ticket,approve:idea) {
+                plan.reserve(ticket,action:.approve,on:peer)
+            };fatalError()} catch Issue.dailyLimit {}
+            check(!decision.pending(on:nil) && !plan.pending(on:nil))
+            let forbidden=Transport(profile:profile,token:"fixture"){_ in fatalError("Unexpected desktop submission")}
+            do{_=try await forbidden.runOnDesktop(peer,in:space,id:ticket,approve:idea,decision:.revise,feedback:" ") {
+                fatalError("Invalid draft reached authorization")
+            };fatalError()} catch Issue.invalid {}
+            do{_=try await forbidden.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff){false};fatalError()} catch Issue.stale {}
+            let cancel=Task { @MainActor in
+                withUnsafeCurrentTask{$0?.cancel()}
+                _=try await forbidden.runOnDesktop(peer,in:space,id:ticket,approve:idea) {fatalError("Cancelled input reserved")}
+            }
+            do{try await cancel.value;fatalError()} catch is CancellationError {}
+            check(!decision.pending(on:nil) && !plan.pending(on:nil))
+            var posts=0
+            let lost=Transport(profile:profile,token:"fixture"){ req in
+                check(req.httpMethod=="POST")
+                posts+=1
+                throw URLError(.networkConnectionLost)
+            }
+            do{_=try await lost.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff){
+                decision.reserve(ticket,action:.merge,on:peer)
+            };fatalError()} catch let error as URLError {check(error.code == .networkConnectionLost)}
+            check(posts==1 && decision.pending(on:nil))
+            do{_=try await lost.runOnDesktop(peer,in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff){
+                decision.reserve(UUID(),action:.merge,on:peer)
+            };fatalError()} catch Issue.stale {}
+            check(posts==1)
+            print("PASS • no approval hold before dispatch, one persistent merge hold after an uncertain send")
+        }
         let confirmation=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff)
         check(confirmation.op=="merge" && confirmation.state=="queued")
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff+Data([0]));fatalError() } catch Issue.stale {}

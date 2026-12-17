@@ -238,6 +238,24 @@ struct SignIn {
             app.space=base;app.devices=[owner()]
             return app
         }
+        do {
+            let app=make(),host=owner()
+            let visit=app.desktopReviewVisit
+            precondition(app.reviewHost(host,base:base,visit:visit) != nil)
+            app.deviceError=true
+            precondition(app.reviewHost(host,base:base,visit:visit)==nil)
+            app.deviceError=false
+            app.devices=[owner(peer:UUID().uuidString.lowercased())]
+            precondition(app.reviewHost(host,base:base,visit:visit)==nil)
+            app.devices=[host,host]
+            precondition(app.reviewHost(host,base:base,visit:visit)==nil)
+            app.devices=[host];app.space=project(scope,2)
+            precondition(app.reviewHost(host,base:base,visit:visit)==nil)
+            app.space=nil;app.space=base;app.devices=[host]
+            precondition(app.reviewHost(host,base:base,visit:visit)==nil)
+            precondition(app.reviewHost(host,base:base,visit:app.desktopReviewVisit) != nil)
+            print("PASS • approval rejects workspace round trips, changed checkpoints and replaced or ambiguous desktops")
+        }
         @MainActor func dispatch(_ app:Studio) {
             let device=app.devices[0]
             app.sendRepair("repair-apply",offer:offer,owner:device,target:device,base:base)

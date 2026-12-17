@@ -1514,15 +1514,22 @@ struct DesktopReview: View {
     }
     private func decide(_ action:DesktopDecision) async {
         guard !sending,receipt==nil,matches,let selected=device,selected.ready,let base=studio.space,base.scope==scope else { return }
+        let visit=studio.desktopReviewVisit,request=ticket,note=feedback
         sending=true
         defer { sending=false }
         do {
             let api=try await studio.client()
-            guard matches,studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
-            guard let device,device.ready,identity.reserve(ticket,action:action,on:device) else{throw Issue.stale}
-            receipt=try await api.runOnDesktop(device,in:base,id:ticket,approve:run,decision:action,feedback:feedback)
+            guard matches,let host=studio.reviewHost(selected,base:base,visit:visit) else{throw Issue.stale}
+            receipt=try await api.runOnDesktop(host,in:base,id:request,approve:run,decision:action,feedback:note) { [self] in
+                guard sending,receipt==nil,ticket==request,feedback==note,matches,
+                      let live=studio.reviewHost(selected,base:base,visit:visit) else{return false}
+                return identity.reserve(request,action:action,on:live)
+            }
             message=nil
-        } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
+        } catch {
+            message=identity.pending(on:device) ? "Couldn’t confirm this decision. Check the latest plan and desktop status."
+                : "Decision held before sending. "+error.localizedDescription
+        }
         await studio.pollDesktops()
     }
 }
@@ -2397,15 +2404,22 @@ private struct MacMergeReview: View {
     }
     private func decide() async {
         guard enabled,let mac=device,let base=studio.space,let reviewed else{return}
+        let visit=studio.desktopReviewVisit,request=ticket
         sending=true
         defer {sending=false}
         do {
             let link=try await studio.client()
-            guard current,base.scope==studio.space?.scope,let latest=device,latest.ready,latest.session==mac.session,
-                  identity.reserve(ticket,action:.merge,on:latest) else {throw Issue.stale}
-            receipt=try await link.runOnDesktop(latest,in:base,id:ticket,decision:.merge,merge:offer,reviewed:reviewed)
+            guard current,let latest=studio.reviewHost(mac,base:base,visit:visit) else{throw Issue.stale}
+            receipt=try await link.runOnDesktop(latest,in:base,id:request,decision:.merge,merge:offer,reviewed:reviewed) { [self] in
+                guard sending,receipt==nil,ticket==request,current,self.reviewed==reviewed,
+                      let live=studio.reviewHost(mac,base:base,visit:visit) else{return false}
+                return identity.reserve(request,action:.merge,on:live)
+            }
             problem=nil
-        } catch {problem="Couldn’t confirm the merge. Check Recent requests on this Mac before trying again."}
+        } catch {
+            problem=identity.pending(on:device) ? "Couldn’t confirm the merge. Check Recent requests on this Mac before trying again."
+                : "Merge held before sending. "+error.localizedDescription
+        }
         await studio.pollDesktops()
     }
 }
