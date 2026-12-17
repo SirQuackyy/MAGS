@@ -9,15 +9,16 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object=UnityEngine.Object;
 
-// Only in a newly created, unsaved additive scene in the marked lab.
+// Only in an isolated, newly created subtree of the test runner's untitled
+// active scene. A preview scene would bypass the production main-stage guard.
 // The real editor_objects route separately checks epoch, role and hierarchy.
 public class PreviewObjectDeleteTests
 {
     const BindingFlags Static=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static;
     Type api;
-    Scene previous, scene;
+    Scene scene;
     Object[] priorSelection;
-    GameObject lamp, twin;
+    GameObject fixture, lamp, twin;
 
     object Call(string name,params object[] args) => api.GetMethod(name,Static).Invoke(null,args);
     string Review()
@@ -42,12 +43,15 @@ public class PreviewObjectDeleteTests
         api=AppDomain.CurrentDomain.GetAssemblies()
             .Select(a=>a.GetType("Studio.AgentBridge.EditorObjectDelete")).FirstOrDefault(t=>t!=null);
         Assert.IsNotNull(api,"Expected the reviewed deletion bridge");
-        previous=SceneManager.GetActiveScene();
+        scene=SceneManager.GetActiveScene();
+        Assert.IsTrue(scene.IsValid() && scene.isLoaded && string.IsNullOrEmpty(scene.path)
+            && !EditorSceneManager.IsPreviewScene(scene),"Expected the test runner's unsaved scratch scene");
         priorSelection=Selection.objects;
-        scene=EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Additive);
-        Assert.IsTrue(SceneManager.SetActiveScene(scene));
+        fixture=new GameObject("Disposable delete fixture");
         lamp=new GameObject("Lantern");
+        lamp.transform.SetParent(fixture.transform);
         twin=new GameObject("Lantern");
+        twin.transform.SetParent(fixture.transform);
         Assert.IsTrue(lamp.scene==scene && twin.scene==scene && scene.path=="");
         lamp.AddComponent<BoxCollider>();
         Selection.activeGameObject=lamp;
@@ -56,26 +60,25 @@ public class PreviewObjectDeleteTests
     [TearDown]
     public void TearDown()
     {
-        if (!scene.IsValid()) return;
+        if (!fixture) return;
         Selection.objects=priorSelection;
-        if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
-        foreach (var obj in scene.GetRootGameObjects()) Undo.ClearUndo(obj);
-        EditorSceneManager.CloseScene(scene,true);
+        foreach (var child in fixture.GetComponentsInChildren<Transform>(true)) Undo.ClearUndo(child.gameObject);
+        Object.DestroyImmediate(fixture);
     }
 
     [Test]
     public void DeleteOnlyTheReviewedLeafAndUndoOnce()
     {
         var token=Review();
-        Assert.AreEqual(2,scene.rootCount);
+        Assert.AreEqual(2,fixture.transform.childCount);
         Confirm(token);
         Assert.IsTrue(!lamp && twin && scene.isDirty);
-        Assert.AreEqual(1,scene.rootCount);
+        Assert.AreEqual(1,fixture.transform.childCount);
         Reject(()=>Confirm(token));
         Undo.PerformUndo();
-        Assert.AreEqual(2,scene.rootCount);
+        Assert.AreEqual(2,fixture.transform.childCount);
         Assert.IsTrue(twin);
-        Assert.AreEqual(1,scene.GetRootGameObjects().Count(o=>o.GetComponent<BoxCollider>()!=null));
+        Assert.AreEqual(1,fixture.GetComponentsInChildren<BoxCollider>(true).Length);
     }
 
     [Test]
@@ -95,7 +98,7 @@ public class PreviewObjectDeleteTests
         lamp.GetComponent<BoxCollider>().size=Vector3.one*2f;
         Reject(()=>Confirm(modified));
         Assert.IsTrue(lamp && twin);
-        Assert.AreEqual(2,scene.rootCount);
+        Assert.AreEqual(2,fixture.transform.childCount);
     }
 
     [Test]
@@ -107,7 +110,7 @@ public class PreviewObjectDeleteTests
         Reject(()=>Confirm(token));
         Reject(()=>Review());
         twin.hideFlags=HideFlags.None;
-        twin.transform.SetParent(null);
+        twin.transform.SetParent(fixture.transform);
         Selection.objects=new Object[]{lamp,twin};
         Reject(()=>Review());
         Selection.activeGameObject=lamp;
