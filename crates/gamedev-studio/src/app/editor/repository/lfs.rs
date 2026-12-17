@@ -324,7 +324,21 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let handle = cx.update(|cx| cx.windows()[0]);
             let project = std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("project-lfs");
-            let steps: &[&str] = if !project {
+            let partial = std::env::var("MAGS_LFS_PARTIAL").ok();
+            let mut activations=0;
+            let mut session=None;
+            let steps: &[&str] = if partial.is_some() {
+                &[
+                    "ctrl-0", "right", "right", "right", "ctrl-alt-l",
+                    "ctrl-shift-alt-l", "fetch-object", "down", "ctrl-alt-l",
+                    "ctrl-shift-alt-l", "fetch-object", "hold-repair",
+                    // Neither a failed nor a matched object can be fetched
+                    // again from a prior check. Only review missing object 2.
+                    "ctrl-shift-alt-l", "up", "ctrl-alt-l", "ctrl-shift-alt-l",
+                    "down", "ctrl-alt-l", "ctrl-shift-alt-l", "fetch-object",
+                    "ctrl-alt-l", "up", "ctrl-alt-l", "finish",
+                ]
+            } else if !project {
                 &[
                     "ctrl-0",
                     "right",
@@ -374,7 +388,44 @@ impl StudioApp {
                     .await;
                 let mut click = None;
                 let mut observed = false;
-                for _ in 0..80 {
+                let mut requested=false;
+                for attempt in 0..160 {
+                    if partial.is_some() {
+                        let focused = cx.update_window(handle, |_, w, cx| {
+                            let eligible=this.update(cx,|app,_|{
+                                let e=&app.editor;
+                                let lab=e.lab.as_ref()?;
+                                let marker=lab.join(".git/mags-lfs-partial");
+                                let token=partial.as_ref()?;
+                                if project || e.connected || app.backend.studio().is_some()
+                                    || e.windows.main!=Some(handle) || w.window_handle()!=handle
+                                    || token.len()!=32 || !token.bytes().all(|v|v.is_ascii_hexdigit())
+                                    || !lab.join(".mags-disposable").is_file()
+                                    || !lab.join(".git/mags-lfs-fixture").is_file()
+                                    || lab.join("ProjectSettings").exists()
+                                    || !marker.symlink_metadata().is_ok_and(|m|m.is_file()&&m.len()==32)
+                                    || !std::fs::read(marker).is_ok_and(|s|s==token.as_bytes())
+                                    || !Arc::ptr_eq(session.get_or_insert_with(||e.keys.clone()),&e.keys)
+                                    || e.capture || e.drag.is_some() || !app.editor_unobstructed()
+                                    || std::env::var("MAGS_DISABLE_STREAM").as_deref()!=Ok("1") {
+                                    return None;
+                                }
+                                Some(app.focus.is_focused(w))
+                            }).ok().flatten();
+                            if !w.is_window_active() && eligible.is_some() && attempt>=4
+                                && !requested && activations<4 {
+                                activations+=1;
+                                requested=true;
+                                cx.activate(true);
+                                w.activate_window();
+                            }
+                            w.is_window_active() && eligible==Some(true)
+                        }).unwrap_or(false);
+                        if !focused {
+                            cx.background_executor().timer(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    }
                     let ready = this
                         .update(cx, |app, _| {
                             let e = &app.editor;
@@ -416,6 +467,17 @@ impl StudioApp {
                                 Download::Saved => "saved",
                                 Download::Working(..) => "busy",
                             };
+                            if partial.is_some() {
+                                let target=e.repo.as_ref().and_then(|r|r.details.as_ref())
+                                    .filter(|_|b.view==3).and_then(|d|d.pointers.get(b.index));
+                                let receipts=e.repo.as_ref().map(|r|b.transfers.evidence(r)).unwrap_or_default();
+                                let checked=b.checked.as_ref().filter(|v|Some(&v.0)==target).map(|v| format!("{:?}",v.1));
+                                println!("MAGS_LFS_PARTIAL {}",json!({
+                                    "i":i,"key":key,"view":b.view,"index":b.index,"status":status,
+                                    "target":target.map(|p|&p.sha256),"check":checked,"receipts":receipts
+                                }));
+                                let _=std::io::Write::flush(&mut std::io::stdout());
+                            }
                             if project {
                                 let linked = b.from_project.as_ref();
                                 let shown = e
@@ -456,10 +518,34 @@ impl StudioApp {
                         .timer(Duration::from_millis(50))
                         .await;
                 }
-                if !observed || key == "finish" {
+                if !observed {
+                    eprintln!("MAGS_LFS_GUARD step={i} key={key}");
                     break;
                 }
+                if key=="finish" {break;}
+                if key=="hold-repair" {
+                    let mut repaired=false;
+                    for _ in 0..100 {
+                        repaired=this.update(cx,|app,_| {
+                            let Some(lab)=&app.editor.lab else {return false};
+                            let marker=lab.join(".git/mags-lfs-repaired");
+                            marker.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==32)
+                                && partial.as_ref().is_some_and(|s|std::fs::read(marker).is_ok_and(|v|v==s.as_bytes()))
+                        }).unwrap_or(false);
+                        if repaired {break}
+                        cx.background_executor().timer(Duration::from_millis(75)).await;
+                    }
+                    if !repaired {
+                        eprintln!("MAGS_LFS_GUARD repair timeout");
+                        break;
+                    }
+                    continue;
+                }
                 let _ = cx.update_window(handle, |_, w, cx| {
+                    if partial.is_some() && !w.is_window_active() {
+                        eprintln!("MAGS_LFS_GUARD inactive at step {i}");
+                        return;
+                    }
                     if let Some(position) = click {
                         let button = MouseButton::Left;
                         w.dispatch_event(
