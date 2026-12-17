@@ -27,7 +27,7 @@ def fixture():
             step=step, query={"anchor": None, "find": ""}.get(step, QUERY), revision=revision, dirty=False,
             tree=23, selection=None if multiple else anchor, group=group if multiple else None,
             position=["Mixed", "1.6", "Mixed"] if multiple else None, light="3" if multiple else None,
-            summary=multiple)))
+            summary=multiple, single=not multiple, paintRevision=revision)))
 
     state("anchor", 9)
     trace.append("MAGS_GROUP_CLICK search-tree shift=false ctrl=false cmd=false")
@@ -84,6 +84,9 @@ class GroupReplayTests(unittest.TestCase):
             ('"dirty": false', '"dirty": true'),
             ('"primary": "GlobalObjectId_3"', '"primary": "GlobalObjectId_2"'),
             ('"summary": true', '"summary": false'),
+            ('"summary": false', '"summary": true'),
+            ('"paintRevision": 11', '"paintRevision": 10'),
+            ('"single": true', '"single": false'),
             ('"Mixed"', '"1.4"'),
             ('"light": "3"', '"light": "Mixed"'),
             ('"query": "Pier Lantern"', '"query": "Pier"'),

@@ -190,10 +190,22 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 start.elapsed() < Duration::from_secs(10),
                 "missing paint or response at {step}"
             );
-            app.update(cx, |s, cx| {
-                s.editor.lab_targets.borrow_mut().clear();
+            // The last busy paint can land after the previous click but before
+            // the Unity receipt. Start a fresh paint only after that receipt,
+            // and never mix bounds from two different selection revisions.
+            let painted = app.update(cx, |s, cx| {
+                let e = &s.editor;
+                if e.busy {
+                    return None;
+                }
+                e.lab_targets.borrow_mut().clear();
                 cx.notify();
+                e.state["revision"].as_u64()
             })?;
+            let Some(painted) = painted else {
+                wait(cx, 35).await;
+                continue;
+            };
             wait(cx, 160).await;
             let ready=app.update(cx,|s,cx|->Result<_>{
                 let e=&s.editor;
@@ -213,8 +225,17 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 },"unexpected selection at {step}");
                 let current=e.state["revision"].as_u64().ok_or_else(||anyhow::anyhow!("missing revision"))?;
                 ensure!(if matches!(step,"find"|"filtered"){current==revision}else{current>revision},"unexpected revision at {step}");
+                ensure!(current==painted,"selection changed during paint at {step}");
                 let hits=e.lab_targets.borrow();
                 let summary=hits.get("group-summary").is_some_and(|b|b.size.width>px(30.) && b.size.height>px(5.));
+                let single=hits.get("single-object-title").is_some_and(|b|b.size.width>px(30.) && b.size.height>px(5.));
+                if !group && (!single || summary || hits.contains_key("group-object-title")
+                    || hits.contains_key("inspector-first") || hits.contains_key("inspector-second")) {
+                    e.components.scroll.scroll_to_top_of_item(0);
+                    cx.notify();
+                    return Ok(None);
+                }
+                if group && single {return Ok(None);}
                 if step=="range" && !summary {e.components.scroll.scroll_to_top_of_item(0);cx.notify();return Ok(None);}
                 let hit=hits.get(target).copied();
                 if !target.is_empty() && hit.is_none() {
@@ -231,7 +252,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                     }
                 }
                 let report=json!({"step":step,"revision":current,"tree":lab.tree,"query":query,
-                    "dirty":e.state["dirty"],"selection":selected,"group":e.state["selectionGroup"],"summary":summary,
+                    "dirty":e.state["dirty"],"selection":selected,"group":e.state["selectionGroup"],"summary":summary,"single":single,"paintRevision":painted,
                     "position":group.then(||(0..3).map(|i|number(rows,"position",Some(i))).collect::<Vec<_>>()),
                     "light":group.then(||number(rows,"light",None))});
                 Ok(Some((current,report,hit,field)))

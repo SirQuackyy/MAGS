@@ -73,6 +73,7 @@ def verify_trace(log, before, hold):
         need(s["query"] == {"anchor": None, "find": ""}.get(step, QUERY)
              and s["dirty"] is False and s["tree"] == before["treeRevision"]
              and type(s["revision"]) is int and s["revision"] >= before["revision"]
+             and s.get("single") is (step not in GROUPS) and s.get("paintRevision") == s["revision"]
              and (s["revision"] == prior if step in ("find", "filtered") else s["revision"] > prior),
              "Stale revision, wrong filter, scene change or lost selection")
         prior = s["revision"]
