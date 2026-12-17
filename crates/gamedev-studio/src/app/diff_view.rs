@@ -325,7 +325,7 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
     for r in y.rotations.iter().take(100) {
         d = d.child(div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL)).p_2()
             .child(div().text_color(rgb(TEXT)).child(r.object.clone()))
-            .child(div().flex().items_center().gap_2()
+            .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(div().text_color(rgb(MUTED)).child(r.property.clone()))
                 .child(div().text_color(rgb(TEXT)).child(r.old.clone().unwrap_or_default()))
                 .child(div().text_color(rgb(MUTED)).child("→"))

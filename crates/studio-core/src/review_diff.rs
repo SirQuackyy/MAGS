@@ -941,6 +941,13 @@ fn flatten(n: &Node, prefix: &str, out: &mut BTreeMap<String, String>) {
             let mut seen: HashMap<String, usize> = HashMap::new();
             for (i, item) in items.iter().enumerate() {
                 let id = match (map_get(item, "propertyPath").and_then(scalar), map_get(item, "target").and_then(scalar)) {
+                    // A rotation may span several overrides. A short GUID could combine
+                    // axes from unrelated child transforms into a plausible orientation.
+                    (Some(p), Some(t)) if p.starts_with("m_LocalRotation.") => {
+                        let id = field(t, "fileID").unwrap_or_default();
+                        let guid = field(t, "guid").map(|g| format!("@{g}")).unwrap_or_default();
+                        Some(format!("{id}{guid}:{p}"))
+                    }
                     (Some(p), Some(t)) => Some(format!("{}:{p}", short_ref(t))),
                     (Some(p), None) => Some(p.to_owned()),
                     _ => None,
@@ -967,7 +974,7 @@ fn flatten(n: &Node, prefix: &str, out: &mut BTreeMap<String, String>) {
 fn short_ref(t: &str) -> String {
     let f = field(t, "fileID").unwrap_or_default();
     match field(t, "guid") {
-        Some(g) => format!("{f}@{}", &g[..g.len().min(8)]),
+        Some(g) => format!("{f}@{}", g.chars().take(8).collect::<String>()),
         None => f,
     }
 }
