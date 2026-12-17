@@ -339,7 +339,7 @@ public sealed class TimelineOwnershipTests
             Assert.AreSame(timeline, root.GetComponent<PlayableDirector>().playableAsset);
             string mark = AssetImporter.GetAtPath(path).userData;
             StringAssert.Contains(AssetDatabase.AssetPathToGUID(path), mark);
-            StringAssert.EndsWith(":" + Hash(path) + ":" + Plan, mark);
+            StringAssert.Contains(":" + Hash(path) + ":" + Plan + ":", mark);
             Check(root);
             inspect(root, timeline, camera);
         }
@@ -516,6 +516,98 @@ public sealed class TimelineOwnershipTests
             RefusedWithoutChanges(root, () => Command("PreviewVerified", request),
                 edit ? "Timeline conflict" : "different or unverified script");
         });
+    }
+
+    [TestCase("child")]
+    [TestCase("component")]
+    public void AddedRigObjectsBlockReplacementAndVerifiedRendering(string change)
+    {
+        WithBuild((root, timeline, camera) => {
+            var holder = root.transform.Find("Cameras").gameObject;
+            if (change == "child")
+                Node("Artist attachment", holder).SetActive(false);
+            else
+                holder.AddComponent<BoxCollider>();
+            var prior = Hierarchy();
+            Check(reject: true);
+            RefusedWithoutChanges(root, () => Build(), "rig hierarchy");
+            string request = "{'root':'" + RootName + "','timelinePath':'" + path +
+                "','times':[{'t':0.5,'shot':'opening'}],'planSha256':'" + Plan + "'}";
+            RefusedWithoutChanges(root, () => Command("PreviewVerified", request), "rig hierarchy");
+            CollectionAssert.AreEqual(prior, Hierarchy());
+            if (change == "component") Assert.NotNull(holder.GetComponent<BoxCollider>());
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RebuildCannotLeaveAListenerPointingAtTheDestroyedRig(bool argument)
+    {
+        WithBuild((root, timeline, camera) => {
+            var receiver = root.GetComponent<SignalReceiver>();
+            var signal = AssetDatabase.LoadAssetAtPath<SignalAsset>(folder + "/Signals/Light.signal");
+            var child = root.transform.Find("Cameras");
+            var reaction = new UnityEvent();
+            if (argument)
+                UnityEventTools.AddObjectPersistentListener<Transform>(reaction, camera.transform.SetParent, child);
+            else
+                UnityEventTools.AddBoolPersistentListener(reaction, child.gameObject.SetActive, false);
+            receiver.AddReaction(signal, reaction);
+            // Only a rebuild destroys these targets. Reading an intact
+            // Timeline remains possible after the developer wires an event.
+            Check(root);
+            RefusedWithoutChanges(root, () => Build(), "signal listener");
+            Assert.IsTrue(child);
+            Assert.AreSame(reaction, receiver.GetReaction(signal));
+            Assert.AreSame(argument ? (UnityEngine.Object)camera.transform : child.gameObject,
+                reaction.GetPersistentTarget(0));
+        });
+    }
+
+    [Test]
+    public void ReimportedProofAllowsTheOriginalSceneGuidButNeverItsCopy()
+    {
+        // Open only private preview copies, never the source. The same rig
+        // shape and asset binding in a different scene must not establish ownership.
+        Assert.IsTrue(File.Exists(".mags-timeline-issued") && !Directory.Exists(".git") && !File.Exists(".git"));
+        string source = folder + "/Owner.unity", copy = folder + "/Copy.unity";
+        Assert.IsTrue(AssetDatabase.CopyAsset("Assets/North Pier.unity", source));
+        Assert.IsTrue(AssetDatabase.CopyAsset(source, copy));
+        Assert.AreNotEqual(AssetDatabase.AssetPathToGUID(source), AssetDatabase.AssetPathToGUID(copy));
+        var initial = Asset<TimelineAsset>(path);
+        EditorUtility.SetDirty(initial);
+        AssetDatabase.SaveAssetIfDirty(initial);
+        var helper = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneProvenance");
+        var record = helper.GetMethod("Record", BindingFlags.NonPublic | BindingFlags.Static);
+        var previous = scene;
+        void Inspect(string scenePath, bool stamp, bool reject)
+        {
+            var test = EditorSceneManager.OpenPreviewScene(scenePath);
+            try
+            {
+                scene = test;
+                Assert.AreEqual(scenePath, scene.path);
+                var root = Node(RootName);
+                var asset = AssetDatabase.LoadAssetAtPath<TimelineAsset>(path);
+                AddDirector(root, asset);
+                root.AddComponent<SignalReceiver>();
+                Node("Cameras", root).SetActive(false);
+                if (stamp)
+                    Assert.IsTrue((bool)record.Invoke(null, new object[] { asset, path, root, Plan }));
+                Check(root, reject);
+            }
+            finally
+            {
+                scene = previous;
+                if (test.IsValid() && test.isLoaded) EditorSceneManager.ClosePreviewScene(test);
+            }
+        }
+        Inspect(source, true, false);
+        string metadata = AssetImporter.GetAtPath(path).userData;
+        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+        Assert.AreEqual(metadata, AssetImporter.GetAtPath(path).userData);
+        Inspect(source, false, false);
+        Inspect(copy, false, true);
     }
 }
 #endif

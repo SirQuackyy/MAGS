@@ -1,5 +1,6 @@
 #if STUDIO_HAS_TIMELINE
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -7,6 +8,9 @@ using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEngine;
+using UnityEngine.Events;
+using UnityEngine.Playables;
 using UnityEngine.Timeline;
 
 namespace Studio.AgentBridge
@@ -16,7 +20,7 @@ namespace Studio.AgentBridge
     // This is change detection for generated content, not a signature.
     internal static class CutsceneProvenance
     {
-        const string Tag = "mags.timeline/1:";
+        const string Tag = "mags.timeline/2:";
         static bool Valid(string s) => s != null && s.Length == 64 &&
             s.All(c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f');
 
@@ -103,9 +107,10 @@ namespace Studio.AgentBridge
                     throw Conflict("No generated ownership proof was found for this legacy or custom asset.");
                 if (!data.StartsWith(prefix, StringComparison.Ordinal))
                     throw Conflict("The playable changed since it was generated.");
-                string stored = data.Substring(prefix.Length);
-                if (stored != "-" && !Valid(stored)) throw Conflict("Unrecognized ownership metadata.");
-                if (expectedPlan != null && stored != expectedPlan)
+                var fields = data.Substring(prefix.Length).Split(':');
+                if (fields.Length != 3 || (fields[0] != "-" && !Valid(fields[0])) || !Valid(fields[1]) || !Valid(fields[2]))
+                    throw Conflict("Unrecognized ownership metadata.");
+                if (expectedPlan != null && fields[0] != expectedPlan)
                     throw new CliException("This Timeline was built from a different or unverified script. Build the current script before previewing.");
                 return timeline;
             }
@@ -113,18 +118,134 @@ namespace Studio.AgentBridge
             catch (Exception) { throw Conflict("The generated playable could not be checked."); }
         }
 
+        // A copy made with Save As can keep the same director and asset
+        // reference. Never let that copy replace the original scene's asset.
+        static string SceneKey(GameObject root)
+        {
+            var scene = root.scene;
+            if (!scene.IsValid() || !scene.isLoaded) throw Conflict("The owning scene is no longer loaded.");
+            string identity;
+            if (string.IsNullOrEmpty(scene.path))
+            {
+                // Only an exact attached session can verify a scratch scene.
+                identity = Bridge.Epoch + ":" + Convert.ToString(scene.handle, CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                identity = AssetDatabase.AssetPathToGUID(scene.path);
+                if (string.IsNullOrEmpty(identity) || AssetDatabase.GUIDToAssetPath(identity) != scene.path)
+                    throw Conflict("The saved owner scene could not be verified.");
+            }
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(identity));
+            return Digest(input);
+        }
+
+        // Hash the ordered tree, including inactive nodes. Reject missing scripts.
+        // Omit transient poses, activation, object instance IDs and listener
+        // contents. Evaluating Timeline or wiring a reaction can change these.
+        static string Layout(GameObject root)
+        {
+            var nodes = new Stack<Transform>();
+            nodes.Push(root.transform);
+            int remaining = 8192;
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+            while (nodes.Count != 0)
+            {
+                var node = nodes.Pop();
+                if (!node || --remaining < nodes.Count + node.childCount || node.name.Length > 512 ||
+                    PrefabUtility.IsPartOfPrefabInstance(node.gameObject))
+                    throw Conflict("A generated hierarchy can no longer be verified.");
+                var components = node.GetComponents<Component>();
+                if (components.Length > 128) throw Conflict("Unexpected rig components.");
+                writer.Write(node.name);
+                writer.Write(node.childCount);
+                writer.Write(components.Length);
+                foreach (var component in components)
+                {
+                    if (!component) throw Conflict("A component is missing from the cutscene rig.");
+                    var type = component.GetType();
+                    writer.Write(type.Assembly.GetName().Name);
+                    writer.Write(type.FullName);
+                }
+                if (stream.Length > 4 * 1024 * 1024) throw Conflict("The cutscene rig exceeds the verification limit.");
+                for (int i = node.childCount - 1; i >= 0; i--) nodes.Push(node.GetChild(i));
+            }
+            writer.Flush();
+            stream.Position = 0;
+            return Digest(stream);
+        }
+
+        // Called after Check on both replacement and verified preview.
+        internal static void RequireRig(string path, GameObject root)
+        {
+            var importer = AssetImporter.GetAtPath(path);
+            var metadata = importer ? importer.userData : null;
+            var fields = metadata?.Split(':');
+            if (!root || fields == null || fields.Length != 8 || !metadata.StartsWith(Tag, StringComparison.Ordinal) ||
+                fields[6] != SceneKey(root))
+                throw Conflict("This Timeline was generated for a different scene or Editor session.");
+            if (fields[7] != Layout(root))
+                throw Conflict("The generated rig hierarchy or its components changed.");
+        }
+
+        // A copied UnityEvent still points at the old objects. Refuse to
+        // destroy either a persistent listener target or its object argument.
+        internal static void RequireReusableReactions(GameObject root)
+        {
+            var receiver = root.GetComponent<SignalReceiver>();
+            var seen = new HashSet<SignalAsset>();
+            string playable = AssetDatabase.GetAssetPath(root.GetComponent<PlayableDirector>().playableAsset);
+            bool Removed(UnityEngine.Object value)
+            {
+                if (!value) return false;
+                if (EditorUtility.IsPersistent(value)) return AssetDatabase.GetAssetPath(value) == playable;
+                var node = value is GameObject go ? go.transform : (value as Component)?.transform;
+                return node && (node == root.transform || node.IsChildOf(root.transform));
+            }
+            using var serialized = new SerializedObject(receiver);
+            for (int i = 0; i < receiver.Count(); i++)
+            {
+                var asset = receiver.GetSignalAssetAtIndex(i);
+                var reaction = receiver.GetReactionAtIndex(i);
+                if (!asset || !seen.Add(asset) || Removed(asset) || reaction == null)
+                    throw Conflict("A SignalReceiver entry would be lost on rebuild.");
+                int count = reaction.GetPersistentEventCount();
+                if (count == 0) continue;
+                var calls = serialized.FindProperty("m_Events.m_Events.Array.data[" + i + "].m_PersistentCalls.m_Calls");
+                if (calls == null || !calls.isArray || calls.arraySize != count)
+                    throw Conflict("The SignalReceiver listeners could not be verified.");
+                for (int j = 0; j < count; j++)
+                {
+                    var target = reaction.GetPersistentTarget(j);
+                    if (!target || Removed(target)) throw Conflict("A signal listener points at a missing or generated object.");
+                    var call = calls.GetArrayElementAtIndex(j);
+                    var mode = call.FindPropertyRelative("m_Mode");
+                    if (mode == null) throw Conflict("The signal listener type could not be verified.");
+                    if (mode.intValue != (int)PersistentListenerMode.Object) continue;
+                    var argument = call.FindPropertyRelative("m_Arguments.m_ObjectArgument");
+                    if (argument == null || Removed(argument.objectReferenceValue))
+                        throw Conflict("A signal listener argument points at a generated object.");
+                }
+            }
+        }
+
         // A failed metadata write is not a failed build. Report that the
         // created output is unverified instead of inviting a second write.
-        internal static bool Record(TimelineAsset timeline, string path, string root, string plan)
+        internal static bool Record(TimelineAsset timeline, string path, GameObject root, string plan)
         {
             AssetImporter importer = null;
             string stamp = null;
             try
             {
-                stamp = Prefix(timeline, path, root, out importer) + (plan ?? "-");
+                stamp = Prefix(timeline, path, root.name, out importer) + (plan ?? "-") + ":" + SceneKey(root) + ":" + Layout(root);
                 if (!string.IsNullOrEmpty(importer.userData)) return false;
                 importer.userData = stamp;
-                if (AssetDatabase.WriteImportSettingsIfDirty(path) && Check(path, root, plan) == timeline) return true;
+                if (AssetDatabase.WriteImportSettingsIfDirty(path) && Check(path, root.name, plan) == timeline)
+                {
+                    RequireRig(path, root);
+                    return true;
+                }
             }
             catch (Exception) { /* Never replace someone else's importer data. */ }
             // A cached, unpersisted marker must not authorize a later rebuild.
