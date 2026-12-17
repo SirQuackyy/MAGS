@@ -153,6 +153,62 @@ fn observe(
     })
 }
 
+// The last control can be below the dock's clip edge, especially after a
+// warning. Only scroll before dispatch. Never retry a click or assume that an
+// earlier paint's coordinates are still on screen.
+async fn reveal(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, slot: usize) -> Option<()> {
+    for attempt in 0..12 {
+        this.update(cx, |app, cx| {
+            app.trim_lab_window()?;
+            app.story_lab_window(".mags-camera-channels")?;
+            app.cutscene_ui.transport.targets.get(slot)?.set(None);
+            cx.notify();
+            Some(())
+        })
+        .ok()??;
+        cx.background_executor()
+            .timer(Duration::from_millis(125))
+            .await;
+        let (hit, scroll) = this
+            .update(cx, |app, _| {
+                (
+                    app.cutscene_ui.transport.targets[slot].get(),
+                    app.nav.sections.scroll.clone(),
+                )
+            })
+            .ok()?;
+        let mask = scroll.bounds();
+        if mask.size.width <= px(110.) || mask.size.height <= px(48.) {
+            return None;
+        }
+        if let Some(bounds) = hit {
+            let p = bounds.center();
+            if bounds.size.width > px(8.)
+                && bounds.size.height > px(8.)
+                && p.x > mask.origin.x + px(4.)
+                && p.x < mask.origin.x + mask.size.width - px(4.)
+                && bounds.top() > mask.top()
+                && bounds.bottom() < mask.bottom()
+            {
+                return Some(());
+            }
+        }
+        let offset = scroll.offset();
+        let y = if let Some(bounds) = hit {
+            offset.y + mask.center().y - bounds.center().y
+        } else if attempt == 0 {
+            px(0.)
+        } else {
+            offset.y - mask.size.height * 0.55
+        };
+        scroll.set_offset(point(
+            offset.x,
+            px(f32::from(y).clamp(-f32::from(scroll.max_offset().y), 0.)),
+        ));
+    }
+    None
+}
+
 pub(in crate::app::cutscenes::transport::trim) async fn run(
     this: WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
@@ -193,6 +249,12 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 _ => 630,
             }))
             .await;
+        if let Click(slot) = input {
+            if reveal(&this, cx, slot).await.is_none() {
+                eprintln!("MAGS_CAMERA_CHANNELS_ABORT {step} clipped");
+                return;
+            }
+        }
         let Ok(Some(o)) = this.update(cx, |app, _| observe(app, step, input, previous.as_ref()))
         else {
             eprintln!("MAGS_CAMERA_CHANNELS_ABORT {step} state");

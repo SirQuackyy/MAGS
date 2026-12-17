@@ -252,6 +252,10 @@ impl Transport {
         div().flex().flex_col().gap_1()
             .child(div().text_color(rgb(LILAC)).child(format!("{}  ·  {basis}", source.scene_path)))
             .when(r.channels.multiple(), |d| d.child(self.channel_buttons(c, r, stale, cx)))
+            // Keep navigation above variable-length rows. A mismatch warning
+            // must not move Back behind the footer in a short dock.
+            .child(actions)
+            .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
             .when(r.changes.is_empty(), |d| d.child(format!(
                 "Curve only · Keep all {} script positions and times", r.frame.keys.len()
             )))
@@ -266,8 +270,6 @@ impl Transport {
             } else {
                 "Only listed changes enter this script. Rotation and other tracks stay in Unity. Rebuild stays blocked."
             })
-            .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
-            .child(actions)
     }
 }
 
