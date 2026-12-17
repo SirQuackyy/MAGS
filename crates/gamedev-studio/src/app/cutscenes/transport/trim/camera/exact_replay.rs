@@ -28,7 +28,38 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
     whole_path: bool,
 ) {
     use Event::*;
-    let steps = if whole_path {
+    let retime = whole_path && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("retime");
+    let steps = if retime {
+        vec![
+            ("open", Click(8)),
+            ("next", Click(23)),
+            ("retime", Click(4)),
+            ("unchanged", Click(1)), // disabled, text focus must stay put
+            ("mark", Mark),
+            ("ime-enter", Key("enter")),
+            ("invalid", Type(0, "2.4")),
+            ("reject", Click(1)),
+            ("start", Type(0, "0.3")),
+            ("focus-end", Key("tab")),
+            ("narrow", Type(1, "0.301")),
+            ("block", Click(1)),
+            ("end", Type(1, "1.5")),
+            ("preview", Observe),
+            ("apply", Click(1)),
+            ("undo", Key("ctrl-z")),
+            ("redo", Key("ctrl-shift-z")),
+            ("edit-again", Click(4)),
+            ("alter", Type(0, "0.1")),
+            ("cancel", Click(2)),
+            ("edit-race", Click(4)),
+            ("change", Type(0, "0.125")),
+            ("race", Observe),
+            ("stale-apply", Click(1)),
+            ("close", Click(2)),
+            ("discard", Key("escape")),
+            ("finish", Observe),
+        ]
+    } else if whole_path {
         vec![
             ("open", Click(8)),
             ("next", Click(23)),
@@ -147,6 +178,11 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             if !root.join(".mags-camera-exact").is_file() || !root.join(".mags-camera-test").is_file()
                 || rel != "Design/cutscenes/pier-lights.toml" || t.shot()!=0 || plan.shots.first()?.id!="approach" {return None}
             if duplicate || whole_path {
+                if retime {
+                    s.story_lab_window(".mags-camera-retime")?;
+                    let marker=root.join(".mags-camera-retime").symlink_metadata().ok()?;
+                    if !marker.is_file() || marker.len()!=0 {return None}
+                }
                 let marker = if whole_path { ".mags-camera-path" } else { ".mags-camera-duplicate" };
                 s.story_lab_window(marker)?;
                 if !scene || s.palette_open || s.cutscene_ui.busy.is_some() || t.mix.open || t.started.is_some()
@@ -162,11 +198,11 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             let c=d.and_then(Draft::camera);
             let form=c.and_then(|c| c.exact.as_ref());
             if whole_path {
-                let editing = !matches!(step, "open"|"next"|"exact"|"undo"|"redo"|"edit-again"|
+                let editing = !matches!(step, "open"|"next"|"exact"|"retime"|"undo"|"redo"|"edit-again"|
                     "edit-race"|"discard"|"finish");
                 let selected = usize::from(step != "next");
                 if c.is_some() != !matches!(step, "open"|"finish") || c.is_some() != d.is_some()
-                    || form.is_some() != editing || form.is_some_and(|f| f.duplicate)
+                    || form.is_some() != editing || form.is_some_and(|f| f.duplicate || f.retiming()!=retime)
                     || c.is_some_and(|c| c.index!=0 || c.review.is_some() || c.frame.imported.is_some()
                         || c.frame.keys.len()!=3 || c.frame.selected!=selected
                         || c.frame.interpolation!=CameraInterpolation::Linear)
@@ -189,9 +225,9 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             };
             let marked = form.is_some_and(|f| f.composing(cx));
             let error = form.and_then(|f| f.error(t, c?, cx));
-            let can_apply = form.map(|_| exact::Form::can_apply(
+            let can_apply = form.map(|f| exact::Form::can_apply(
                 d.is_some_and(|d| d.stale), marked, error.as_deref()
-            ));
+            ) && (!retime || c.is_some_and(|c| f.preview(c,cx).is_ok_and(|p|p.projected.is_some()))));
             let mut state=serde_json::json!({
                 "before":step,"scene":scene,"busy":s.cutscene_ui.busy.is_some(),"active":d.is_some(),
                 "stale":d.map(|d|d.stale),"dirty":c.map(|c|c.modified(&c.frame)),
@@ -211,6 +247,15 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                     "mode":plan.shots[0].camera_interpolation,
                     "slot":if let Click(slot)=event {Some(slot)} else {None},
                     "hit":matches!(event,Click(_)).then_some([f32::from(pos.x),f32::from(pos.y)])
+                });
+            }
+            if retime {
+                let preview = form.filter(|_| can_apply == Some(true)).and_then(|f| f.preview(c?,cx).ok());
+                state["timing"] = serde_json::json!({
+                    "open":form.is_some_and(|f| f.retiming()),
+                    "selected":preview.as_ref().map(|p|p.frame.selected),
+                    "cursor":preview.as_ref().map(|p|p.frame.cursor),
+                    "scriptKeys":c.map(|c|&c.original.shots[0].camera.keys),
                 });
             }
             if duplicate {

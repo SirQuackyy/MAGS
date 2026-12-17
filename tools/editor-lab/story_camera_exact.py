@@ -147,8 +147,12 @@ def replace_external(root, script, expected):
 def run(args, observe=None):
     duplicate = getattr(args, "duplicate", False)
     whole = getattr(args, "whole_path", False)
-    need(not (whole and duplicate), "Choose one camera action")
-    if whole:
+    retime = getattr(args, "retime", False)
+    need(sum((whole, duplicate, retime)) <= 1, "Choose one camera action")
+    if retime:
+        from story_camera_retime import STEPS as steps, verify as validate
+        from story_camera_path import seed
+    elif whole:
         from story_camera_path import STEPS as steps, verify as validate, seed
     elif duplicate:
         from story_camera_duplicate import STEPS as steps, verify as validate
@@ -166,9 +170,11 @@ def run(args, observe=None):
         (root / ".mags-camera-duplicate").touch(exist_ok=False)
         env["MAGS_CAMERA_DUPLICATE"] = "1"
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CAMERA_EXACT="1", MAGS_CHECK_DRAW="1")
-    if whole:
+    if whole or retime:
         seed(root, script)
-        env["MAGS_CAMERA_EXACT"] = "path"
+        if retime:
+            (root / ".mags-camera-retime").touch(exist_ok=False)
+        env["MAGS_CAMERA_EXACT"] = "retime" if retime else "path"
     before = snapshot(root)
     expected = revision(script)
     need(script == root / SCRIPT and expected[1].count(ORIGINAL) == 1, "Unexpected replay source")
@@ -209,7 +215,10 @@ def run(args, observe=None):
                   rejectedCollision=True, staleApplyRefused=True, externalSizeAndMtimePreserved=True,
                   externalEditPreserved=True, cameraUndoSteps=1,
                   sourcesUnchanged=True, scriptSha256=before[SCRIPT])
-    if whole:
+    if retime:
+        report.update(retimedKeys=3, keyRate=2, rejectedZeroSpan=True, rejectedUnchangedApply=True,
+                      imeHeld=True, previewMatched=True, cancelledSecondEdit=True, projectedKeys=5)
+    elif whole:
         report.pop("rejectedCollision")
         report.update(wholePathKeys=3, rejectedRetiming=True, rejectedNeighborOverflow=True,
                       imeHeld=True, previewMatched=True, oneKeyComparison=True,
@@ -220,7 +229,8 @@ def run(args, observe=None):
         report.update(fieldUndo=True, imeHeld=True, exactKeyEdits=1)
     with (out / "result.json").open("x") as result:
         print(json.dumps(report, indent=2), file=result)
-    action = "whole path" if whole else "pose duplication" if duplicate else "text Undo"
+    action = ("path retiming" if retime else "whole path" if whole
+              else "pose duplication" if duplicate else "text Undo")
     print(f"Passed {len(trace)} exact camera observations, {action}, one camera Undo and stale refusal")
 
 
@@ -229,6 +239,7 @@ if __name__ == "__main__":
     for name in ("approach", "beacon", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--retime", action="store_true", help="Fit a whole camera path into a shot interval")
     parser.add_argument("--whole-path", action="store_true", help="Preview and translate all keys in one Undo")
     parser.add_argument("--duplicate", action="store_true", help="Preview and duplicate a pose without saving")
     run(parser.parse_args())

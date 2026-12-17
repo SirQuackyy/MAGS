@@ -329,6 +329,15 @@ impl Transport {
                 "Edit the selected key, or move the whole path from this key",
             )
         };
+        #[cfg(debug_assertions)]
+        let slot = if entry == Entry::Retime
+            && std::env::var("MAGS_CAMERA_EXACT").as_deref() == Ok("retime")
+        {
+            // Only this disconnected mode mounts the Retime target here.
+            Some(4)
+        } else {
+            slot
+        };
         button(id, label, ACCENT)
             .tooltip(crate::app::perf::tip(help))
             .relative()
