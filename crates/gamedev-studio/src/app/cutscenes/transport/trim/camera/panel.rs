@@ -359,6 +359,7 @@ impl Transport {
                 Act::Key(Action::Insert),
                 enabled && f.keys.len() < MAX_CAMERA_KEYS && f.free(f.cursor, false),
             ))
+            .child(self.exact_button(c, enabled && f.keys.len() < MAX_CAMERA_KEYS, true, cx))
             .child(control(
                 10,
                 "Move here".into(),
@@ -381,7 +382,7 @@ impl Transport {
                 enabled && f.custom,
             ))
             .child(div().flex_1())
-            .child(self.exact_button(c, enabled, cx));
+            .child(self.exact_button(c, enabled, false, cx));
         let navigation = row()
             .child(control(
                 22,
@@ -530,7 +531,11 @@ impl Transport {
                 "·  Previewing saved Unity keys"
             } else if c.exact.is_some() {
                 if preview.is_some() {
-                    "·  Previewing entered values"
+                    if c.exact.as_ref().is_some_and(|form| form.duplicate) {
+                        "·  Previewing a new key"
+                    } else {
+                        "·  Previewing entered values"
+                    }
                 } else {
                     "·  Showing draft position"
                 }
@@ -560,7 +565,9 @@ impl Transport {
                                 .child(shot.id.clone()),
                         )
                         .child(chip(
-                            if partial {
+                            if preview.is_some() {
+                                "Key preview"
+                            } else if partial {
                                 "Draft preview"
                             } else if review.is_some() {
                                 "Unity preview"

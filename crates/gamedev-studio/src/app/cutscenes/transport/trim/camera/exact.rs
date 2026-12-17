@@ -17,6 +17,7 @@ pub(super) struct Form {
     document: Arc<Revision>,
     selected: usize,
     original: CameraKey,
+    pub(super) duplicate: bool,
     window: AnyWindowHandle,
 }
 
@@ -61,18 +62,28 @@ impl Session {
     }
 
     pub(super) fn validate_exact(&self, time: f64, offset: [f64; 3]) -> Result<CameraKey> {
+        self.validate_position(time, offset, false)
+    }
+
+    fn validate_position(&self, time: f64, offset: [f64; 3], duplicate: bool) -> Result<CameraKey> {
         ensure!(
             time.is_finite() && (0.0..=self.duration).contains(&time),
             "Time must be between 0 and {} seconds.",
             self.duration
         );
-        let i = self.frame.selected;
         let keys = &self.frame.keys;
+        let i = if duplicate {
+            ensure!(keys.len() < MAX_CAMERA_KEYS, "Camera key limit reached.");
+            keys.partition_point(|k| k.t < time)
+        } else {
+            self.frame.selected
+        };
         let after =
             |a: f64, b: f64| b - a >= 0.001 - 1e-12 && (b * 1000.).round() > (a * 1000.).round();
         ensure!(i == 0 || after(keys[i - 1].t, time), NEIGHBOR);
         ensure!(
-            keys.get(i + 1).is_none_or(|next| after(time, next.t)),
+            keys.get(if duplicate { i } else { i + 1 })
+                .is_none_or(|next| after(time, next.t)),
             NEIGHBOR
         );
         let limit = if self.original.shots[self.index].camera.space == "world" {
@@ -87,6 +98,39 @@ impl Session {
         );
         Ok(CameraKey { t: time, offset })
     }
+
+    // A deliberate playhead or cue selection is never shifted out of the way
+    // of another key. When the source itself is under the playhead, suggest
+    // the adjacent frame instead. Every suggestion is editable before Apply.
+    fn duplicate_time(&self) -> f64 {
+        let f = &self.frame;
+        if f.cursor == f.keys[f.selected].t {
+            for forward in [true, false] {
+                if let Some(time) = panel::step_time(f.cursor, self.duration, forward) {
+                    if f.free(time, false) {
+                        return time;
+                    }
+                }
+            }
+        }
+        f.cursor
+    }
+
+    pub(super) fn preview_duplicate(&self, time: f64, offset: [f64; 3]) -> Result<Preview> {
+        let key = self.validate_position(time, offset, true)?;
+        let mut frame = self.frame.clone();
+        let index = frame.keys.partition_point(|k| k.t < key.t);
+        frame.keys.insert(index, key);
+        frame.select(index)?;
+        frame.custom = true;
+        // This also checks quantized Unity times and any blend boundary holds.
+        let projected =
+            self.original.shots[self.index].project_camera_keys(&frame.keys, self.duration)?;
+        Ok(Preview {
+            frame,
+            projected: Some(projected),
+        })
+    }
 }
 
 impl Form {
@@ -98,7 +142,7 @@ impl Form {
         self.fields.iter().any(|f| f.read(cx).composition_pending())
     }
 
-    fn values(&self, c: &Session, cx: &App) -> Result<CameraKey> {
+    pub(super) fn preview(&self, c: &Session, cx: &App) -> Result<Preview> {
         ensure!(
             !self.composing(cx),
             "Finish composing text before applying."
@@ -109,11 +153,12 @@ impl Form {
             "Selection changed. Cancel and reopen exact values."
         );
         let n = |i: usize| number(LABELS[i].0, &self.fields[i].read(cx).text);
-        c.validate_exact(n(0)?, [n(1)?, n(2)?, n(3)?])
-    }
-
-    pub(super) fn preview(&self, c: &Session, cx: &App) -> Result<Preview> {
-        c.preview_exact(self.values(c, cx)?)
+        let (time, offset) = (n(0)?, [n(1)?, n(2)?, n(3)?]);
+        if self.duplicate {
+            c.preview_duplicate(time, offset)
+        } else {
+            c.preview_exact(c.validate_exact(time, offset)?)
+        }
     }
 
     pub(super) fn error(&self, t: &Transport, c: &Session, cx: &App) -> Option<String> {
@@ -161,14 +206,37 @@ impl Transport {
         &self,
         c: &Session,
         enabled: bool,
+        duplicate: bool,
         cx: &Context<StudioApp>,
     ) -> impl IntoElement {
         let ticket = c.revision.clone();
-        button("camera-exact", "Exact values", ACCENT)
+        let (id, label, slot, help) = if duplicate {
+            (
+                "camera-duplicate",
+                "Duplicate…",
+                6,
+                if c.frame.keys.len() >= MAX_CAMERA_KEYS {
+                    "Camera key limit reached."
+                } else {
+                    "Preview a copy of the selected XYZ at the playhead or enter a new time. No existing key is replaced."
+                },
+            )
+        } else {
+            (
+                "camera-exact",
+                "Exact values",
+                0,
+                "Change the selected key’s time and position",
+            )
+        };
+        button(id, label, ACCENT)
+            .tooltip(crate::app::perf::tip(help))
             .relative()
-            .child(self.target(0))
+            .child(self.target(slot))
             .when(enabled, |b| {
-                b.on_click(cx.listener(move |s, _, w, cx| s.open_camera_values(&ticket, w, cx)))
+                b.on_click(
+                    cx.listener(move |s, _, w, cx| s.open_camera_values(&ticket, duplicate, w, cx)),
+                )
             })
             .when(!enabled, |b| b.opacity(0.45).cursor_default())
     }
@@ -221,7 +289,12 @@ impl Transport {
         );
         for (apply, id, label, slot) in [
             (false, "cancel-camera-values", "Cancel", 2),
-            (true, "apply-camera-values", "Apply", 1),
+            (
+                true,
+                "apply-camera-values",
+                if form.duplicate { "Add copy" } else { "Apply" },
+                1,
+            ),
         ] {
             let ticket = c.revision.clone();
             let enabled = !apply || can_apply;
@@ -252,11 +325,19 @@ impl Transport {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_color(rgb(TEXT)).child(format!(
-                "Exact values   ·   Key {} / {}   ·   Time from shot start",
-                form.selected + 1,
-                c.frame.keys.len()
-            )))
+            .child(div().text_color(rgb(TEXT)).child(if form.duplicate {
+                format!(
+                    "Copy key {} at {} s   ·   New time from shot start",
+                    form.selected + 1,
+                    display(form.original.t)
+                )
+            } else {
+                format!(
+                    "Exact values   ·   Key {} / {}   ·   Time from shot start",
+                    form.selected + 1,
+                    c.frame.keys.len()
+                )
+            }))
             .child(fields)
             .child(footer)
     }
@@ -274,7 +355,13 @@ impl StudioApp {
             && ui.transport.current_camera(ticket)
     }
 
-    fn open_camera_values(&mut self, ticket: &Arc<()>, w: &mut Window, cx: &mut Context<Self>) {
+    fn open_camera_values(
+        &mut self,
+        ticket: &Arc<()>,
+        duplicate: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.accepts_camera_values(ticket) {
             return;
         }
@@ -290,7 +377,11 @@ impl StudioApp {
         else {
             return;
         };
-        if c.exact.is_some() || *stale {
+        if c.exact.is_some()
+            || c.review.is_some()
+            || *stale
+            || (duplicate && c.frame.keys.len() >= MAX_CAMERA_KEYS)
+        {
             return;
         }
         if document.bytes != c.base || !document.matches_disk() {
@@ -302,7 +393,12 @@ impl StudioApp {
         c.revision = Arc::new(());
         let original = c.frame.keys[c.frame.selected].clone();
         let [x, y, z] = original.offset;
-        let fields = [original.t, x, y, z].map(|value| {
+        let time = if duplicate {
+            c.duplicate_time()
+        } else {
+            original.t
+        };
+        let fields = [time, x, y, z].map(|value| {
             let field = cx.new(|cx| {
                 let mut input = TextInput::new(cx, "Number", false);
                 input.edit_selected_text(display(value));
@@ -331,6 +427,7 @@ impl StudioApp {
             document,
             selected: c.frame.selected,
             original,
+            duplicate,
             window: w.window_handle(),
         });
         t.notice = None;
@@ -390,8 +487,13 @@ impl StudioApp {
                 cx.notify();
                 return;
             };
-            let key = &preview.frame.keys[preview.frame.selected];
-            match c.apply(Action::Exact(key.t, key.offset)) {
+            let result = if form.duplicate {
+                c.install(preview.frame, None)
+            } else {
+                let key = &preview.frame.keys[preview.frame.selected];
+                c.apply(Action::Exact(key.t, key.offset))
+            };
+            match result {
                 Ok(Some(updated)) => *plan = updated,
                 Ok(None) => {}
                 Err(e) => {
@@ -443,3 +545,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod duplicate_tests;
