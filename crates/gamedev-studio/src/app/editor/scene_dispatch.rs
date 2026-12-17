@@ -22,7 +22,7 @@ pub(super) fn same_project<T>(
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::BuildOrder(_)) || matches!(op, Operation::Objects(args)
         if matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "pick" | "frame" | "handleMode" | "alignToView" | "snapQuery" | "inspect" | "reviewDelete" | "deleteObject"))
-        || (args["action"] == "begin" && (args.get("projection").is_some() || args.get("snapProbe").is_some())))
+        || matches!(args["action"].as_str(), Some("begin" | "commit")))
 }
 
 #[derive(Clone, Default)]
@@ -133,6 +133,8 @@ mod tests {
             json!({"action":"editGroupLights"}),
             json!({"action":"alignToView"}),
             json!({"action":"begin","snapProbe":1}),
+            json!({"action":"begin"}),
+            json!({"action":"commit","field":"light"}),
             json!({"action":"snapQuery"}),
             json!({"action":"pick"}),
             json!({"action":"reviewDelete"}),
