@@ -733,6 +733,7 @@ pub(super) struct Editor {
     split: f32,
     right: f32,
     layouts: layout::Layouts,
+    layout_root: Option<PathBuf>,
     library: layout::library::Library,
     windows: floating::Windows,
     lower: Panel,
@@ -1609,20 +1610,38 @@ impl StudioApp {
                 next.panel = e.panel;
             }
             next.legacy = e.legacy;
-            next.mode = e.mode;
-            next.release();
-            next.split = e.split;
-            next.right = e.right;
-            next.layouts = e.layouts;
+            next.layout_root = studio.as_ref().filter(|_| next.lab.is_none()).map(|s| s.paths.root.clone());
+            #[cfg(debug_assertions)]
+            if let Some(lab) = next.lab.as_ref().filter(|lab| {
+                std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("layout-library")
+                    && lab.join(".mags-layout-scope").is_file()
+                    && lab.join(".mags-disposable").is_file()
+                    && !lab.join("ProjectSettings").exists()
+                    && studio.is_none()
+            }) {
+                next.layout_root = Some(lab.clone());
+            }
+            next.layout_root = next.layout_root.map(|root| root.canonicalize().unwrap_or(root));
+            let same_layout_owner = next.layout_root == e.layout_root;
             next.windows = std::mem::take(&mut e.windows);
+            if same_layout_owner {
+                next.mode = e.mode;
+                next.release();
+                next.split = e.split;
+                next.right = e.right;
+                next.layouts = e.layouts;
+                next.maximized = e.maximized;
+                next.bottom = e.bottom;
+            } else {
+                next.windows.change_layout_owner(cx);
+                next.restore_project_layout();
+            }
             next.lower = e.lower;
             if visible && root == e.outputs.root {
                 next.outputs = std::mem::take(&mut e.outputs)
             } else {
                 e.outputs.close(cx);
             }
-            next.maximized = e.maximized;
-            next.bottom = e.bottom;
             if let Some(p) = e.picture.take() {
                 cx.drop_image(p.image, None)
             }

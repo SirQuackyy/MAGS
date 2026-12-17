@@ -167,8 +167,21 @@ impl Library {
     pub(in crate::app::editor) fn open(&self) -> bool {
         self.form.is_some()
     }
-    fn path() -> Option<PathBuf> {
-        Layouts::path().map(|p| p.with_file_name("editor-named-layouts.json"))
+    fn path(editor: &Editor) -> Option<PathBuf> {
+        editor.layout_path().map(|p| p.with_file_name("editor-named-layouts.json"))
+    }
+
+    fn read(editor: &Editor) -> Option<Shelf> {
+        let local = Self::path(editor)?;
+        let mut shelf = Shelf::load(&local).ok()?;
+        if editor.layout_root.is_some() && shelf.source == Source::New {
+            if let Some(template) = Layouts::path().map(|p| p.with_file_name("editor-named-layouts.json"))
+                .and_then(|p| Shelf::load(&p).ok())
+            {
+                shelf.rows = template.rows;
+            }
+        }
+        Some(shelf)
     }
 }
 #[derive(Clone, Copy)]
@@ -263,7 +276,7 @@ impl StudioApp {
             app.layout_action(action, cx);
         })
         .detach();
-        let shelf = Library::path().and_then(|p| Shelf::load(&p).ok());
+        let shelf = Library::read(&self.editor);
         let error = shelf
             .is_none()
             .then(|| "Cannot read saved layouts. Your file is untouched.".into());
@@ -283,6 +296,8 @@ impl StudioApp {
 
     fn layout_action(&mut self, action: Action, cx: &mut Context<Self>) {
         let e = &mut self.editor;
+        let presets_path = e.layout_path();
+        let shelf_path = Library::path(e);
         let Some(form) = e.library.form.as_mut() else {
             return;
         };
@@ -294,7 +309,7 @@ impl StudioApp {
             Action::Cancel => (),
             Action::RepairShelf => {
                 let Some(shelf) = &form.shelf else { return };
-                if !Library::path()
+                if !shelf_path.as_ref()
                     .is_some_and(|p| storage::commit(&p, shelf.source, shelf, true).is_ok())
                 {
                     form.error =
@@ -304,8 +319,12 @@ impl StudioApp {
                 e.message = "Saved layouts repaired. Original file retained.".into();
             }
             Action::Reload | Action::RepairPresets => {
-                let Some(path) = Layouts::path() else { return };
-                let mut fresh = Layouts::load(&path);
+                let Some(path) = presets_path else { return };
+                let mut fresh = if e.layout_root.is_some() {
+                    Layouts::path().map_or_else(|| Layouts::load(&path), |template| inherited_layout(&path, &template))
+                } else {
+                    Layouts::load(&path)
+                };
                 if fresh.source == Source::Blocked {
                     form.error = Some("The layout file cannot be read safely.".into());
                     return;
@@ -356,7 +375,7 @@ impl StudioApp {
                 }
                 let mut next = shelf.clone();
                 next.rows.remove(i);
-                if !Library::path().is_some_and(|p| shelf.commit(&p, &next).is_ok()) {
+                if !shelf_path.as_ref().is_some_and(|p| shelf.commit(&p, &next).is_ok()) {
                     form.error = Some("Cannot remove. Reopen Layouts to check for changes.".into());
                     return;
                 }
@@ -383,7 +402,7 @@ impl StudioApp {
                     form.error = Some(err.to_string());
                     return;
                 }
-                if !Library::path().is_some_and(|path| shelf.commit(&path, &next).is_ok()) {
+                if !shelf_path.as_ref().is_some_and(|path| shelf.commit(&path, &next).is_ok()) {
                     form.error = Some("Cannot save. Reopen Layouts to check for changes.".into());
                     return;
                 }

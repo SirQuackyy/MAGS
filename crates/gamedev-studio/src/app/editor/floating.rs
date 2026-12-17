@@ -145,6 +145,17 @@ impl Windows {
     pub(super) fn retire_pending_bounds(&mut self) {
         self.changed = None;
     }
+
+    pub(super) fn change_layout_owner(&mut self, cx: &mut Context<StudioApp>) {
+        self.changed = None;
+        self.opening = Default::default();
+        for pane in self.panes.iter_mut().filter_map(Option::take) {
+            let handle = pane.handle;
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            });
+        }
+    }
 }
 pub(super) struct Pane {
     pub handle: AnyWindowHandle,

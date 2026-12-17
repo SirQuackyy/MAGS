@@ -458,7 +458,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         || opened.rows.len() != 2 {
                         return None;
                     }
-                    let now = Shelf::load(&Library::path()?).ok()?;
+                    let now = Shelf::load(&Library::path(&s.editor)?).ok()?;
                     match (opened.source, now.source) {
                         (Source::Current(a, Some(old)), Source::Current(b, Some(new)))
                             if a == b && opened.rows == now.rows => Some(old != new),

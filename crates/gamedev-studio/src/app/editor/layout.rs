@@ -5,6 +5,8 @@ pub(super) mod library;
 pub(super) mod rail;
 mod storage;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Ratios {
@@ -116,6 +118,27 @@ impl Default for Layouts {
     }
 }
 
+/// Desktop-local preferences address a project by its canonical local root.
+/// The root itself is never written to the preference document or filename.
+fn project_preferences_path(base: &Path, root: &Path) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(b"mags-project-layout-v1\0");
+    hash.update(root.as_os_str().as_encoded_bytes());
+    base.join("project-layouts").join(format!("{:x}", hash.finalize()))
+}
+
+fn inherited_layout(project: &Path, template: &Path) -> Layouts {
+    let local = Layouts::load(project);
+    if local.source != storage::Source::New {
+        return local;
+    }
+    // Read the previous global preference as a starting point. Its source
+    // stamp belongs to a different file and must never authorize a write here.
+    let mut inherited = Layouts::load(template);
+    inherited.source = storage::Source::New;
+    inherited
+}
+
 impl Layouts {
     fn path() -> Option<PathBuf> {
         studio_core::config::studio_config_dir().map(|d| d.join("editor-layouts.json"))
@@ -193,6 +216,22 @@ impl storage::Preference for Layouts {
 }
 
 impl Editor {
+    pub(super) fn layout_path(&self) -> Option<PathBuf> {
+        let template = Layouts::path()?;
+        Some(match &self.layout_root {
+            None => template,
+            Some(root) => project_preferences_path(template.parent()?, root).join("editor-layouts.json"),
+        })
+    }
+
+    pub(super) fn restore_project_layout(&mut self) {
+        self.layouts = match (self.layout_path(), Layouts::path()) {
+            (Some(local), Some(template)) if local != template => inherited_layout(&local, &template),
+            _ => Layouts::read(),
+        };
+        self.install_layout(self.layouts.active);
+    }
+
     pub(super) fn save_layout(&mut self) {
         self.persist_layout(true);
     }
@@ -208,7 +247,7 @@ impl Editor {
         }
         self.layouts.ratios[self.mode as usize] = ratios;
         self.layouts.active = self.mode;
-        match Layouts::path().and_then(|p| self.layouts.write(&p, false).ok()) {
+        match self.layout_path().and_then(|p| self.layouts.write(&p, false).ok()) {
             Some(previous) => {
                 if remember {
                     self.library.remember(previous, self.layouts);
@@ -258,3 +297,32 @@ impl Editor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn project_layouts_inherit_once_and_keep_other_projects_and_legacy_bytes_unchanged() {
+    use std::fs;
+    let d = tempfile::tempdir().unwrap();
+    let config = d.path().join("preferences");
+    let template = config.join("editor-layouts.json");
+    let mut global = Layouts::default();
+    global.tools[0].tabs.set(Tab::Materials, true);
+    global.write(&template, false).unwrap();
+    let template_bytes = fs::read(&template).unwrap();
+    let name = "editor-layouts.json";
+    let a = project_preferences_path(&config, &d.path().join("ProjectA")).join(name);
+    let b = project_preferences_path(&config, &d.path().join("ProjectB")).join(name);
+    assert_ne!(a, b);
+    assert!(!a.to_string_lossy().contains("ProjectA"));
+    let mut first = inherited_layout(&a, &template);
+    assert!(first.tools[0].tabs.has(Tab::Materials));
+    assert_eq!(first.source, storage::Source::New);
+    assert!(!a.exists() && !b.exists());
+    first.tools[0].context_tabs.set(Tab::Lighting, true);
+    first.write(&a, false).unwrap();
+    let second = inherited_layout(&b, &template);
+    assert!(!second.tools[0].context_tabs.has(Tab::Lighting));
+    assert_eq!(inherited_layout(&a, &template), first);
+    assert_eq!(fs::read(&template).unwrap(), template_bytes);
+    assert!(!b.exists());
+}
