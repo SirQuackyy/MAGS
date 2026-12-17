@@ -18,11 +18,15 @@ use crate::events::Level;
 use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod digest;
+pub use digest::plan_digest;
+mod dispatch;
+pub use dispatch::ReviewedCutscene;
 mod inspection;
 pub use inspection::{AnimatorInspection, AnimatorTriggerOption};
 mod keyframes;
@@ -867,7 +871,13 @@ fn load_entry(root: &Path, rel: &str, stem: &str) -> ScriptEntry {
 
 /// Find a script by name (file stem or its `name`).
 pub fn find(root: &Path, name: &str) -> Result<ScriptEntry> {
-    list(root).into_iter().find(|e| e.name == name || Path::new(&e.path).file_stem().is_some_and(|s| s == name)).with_context(|| format!("no cutscene `{name}` under {SCRIPTS_DIR}/"))
+    let mut matches = list(root).into_iter().filter(|e|
+        e.name == name || Path::new(&e.path).file_stem().is_some_and(|s| s == name));
+    let entry = matches.next().with_context(|| format!("no cutscene `{name}` under {SCRIPTS_DIR}/"))?;
+    if matches.next().is_some() {
+        bail!("Ambiguous cutscene `{name}`. Use a unique script name and file stem.");
+    }
+    Ok(entry)
 }
 
 /// Validate and write `Design/cutscenes/<name>.toml` (returns the project-relative path).
@@ -912,10 +922,16 @@ impl Studio {
 
     /// Build a cutscene from its script in your project's open Editor.
     pub async fn cutscene_build(&self, name: &str) -> Result<Value> {
-        let e = find(&self.paths.root, name)?;
-        let script = e.script.with_context(|| e.problems.join("; "))?;
-        let stem = Path::new(&e.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = plan(&script, &stem)?;
+        let reviewed = ReviewedCutscene::named(&self.paths.root, name)?;
+        self.cutscene_build_reviewed(&reviewed, || Ok(())).await
+    }
+
+    /// Build only the plan from the artist's exact source revision. The owner
+    /// check also runs on the publishing side of any asynchronous bridge wait.
+    pub async fn cutscene_build_reviewed(
+        &self, reviewed: &ReviewedCutscene, owner: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<Value> {
+        let plan = reviewed.plan();
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — the cutscene is built in the Editor");
@@ -924,7 +940,8 @@ impl Studio {
             bridge.require_camera_interpolation()?;
         }
         let opts = CallOptions { timeout: Duration::from_secs(180), role: "studio".into(), allow_batch: false };
-        let r = bridge.call("cutscene_build", json!({ "plan": plan, "save": true }), &opts).await?.into_result()?;
+        let r = bridge.call_live_checked("cutscene_build", reviewed.build_args()?, &opts,
+            || reviewed.check_dispatch(&self.paths.root, owner)).await?.into_result()?;
         self.log(
             Level::Info,
             "cutscene",
@@ -943,24 +960,23 @@ impl Studio {
     /// Render contact-sheet frames of a built cutscene (Edit Mode scrub). Returns the bridge
     /// result (`frames: [{t, shot, path}]`) plus the plan's sample times.
     pub async fn cutscene_preview(&self, name: &str, count: usize, width: u32, height: u32) -> Result<Value> {
-        let e = find(&self.paths.root, name)?;
-        let script = e.script.with_context(|| e.problems.join("; "))?;
-        let stem = Path::new(&e.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = plan(&script, &stem)?;
-        let times = preview_times(&plan, count);
+        let reviewed = ReviewedCutscene::named(&self.paths.root, name)?;
+        self.cutscene_preview_reviewed(&reviewed, count, width, height, || Ok(())).await
+    }
+
+    /// Sample only the matching saved plan, using the same dispatch gate as Build.
+    pub async fn cutscene_preview_reviewed(
+        &self, reviewed: &ReviewedCutscene, count: usize, width: u32, height: u32,
+        owner: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<Value> {
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — previews render in the Editor");
         }
         let opts = CallOptions { timeout: Duration::from_secs(180), role: "studio".into(), allow_batch: false };
-        let args = json!({
-            "root": plan.root_name,
-            "scenePath": plan.scene,
-            "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
-            "width": width.clamp(64, 1920),
-            "height": height.clamp(36, 1080),
-        });
-        bridge.call("cutscene_preview", args, &opts).await?.into_result()
+        let args = reviewed.preview_args(count, width, height)?;
+        bridge.call_live_checked("cutscene_preview", args, &opts,
+            || reviewed.check_dispatch(&self.paths.root, owner)).await?.into_result()
     }
 }
 

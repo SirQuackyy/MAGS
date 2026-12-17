@@ -208,28 +208,33 @@ impl StudioApp {
         if animator::check::reject_dispatch("job") { return; }
         use document::Action;
         let Some(s) = self.cutscene_action(revision) else { return };
+        if self.cutscene_ui.editor.as_ref().is_some_and(|ed| ed.base != *revision || ed.field.read(cx).composition_pending()) {
+            self.cutscene_ui.message = Some("Finish composing or reload the changed script before continuing.".into());
+            return;
+        }
         if self.cutscene_ui.editor.as_ref().is_some_and(|ed| ed.dirty(cx)) {
             self.cutscene_ui.message = Some("Save your script changes first.".into());
             return;
         }
-        let current_name = name.to_owned();
         let source = revision.clone();
         let backend = Arc::downgrade(&self.backend);
         let studio = Arc::downgrade(&s);
-        let check = move || -> anyhow::Result<CutsceneScript> {
+        let check_owner = move || -> anyhow::Result<()> {
             anyhow::ensure!(backend.upgrade().and_then(|b| b.studio()).is_some_and(|v| studio.ptr_eq(&Arc::downgrade(&v))),
                 "Project changed. No new request sent.");
-            source.checked_script(&current_name)
+            Ok(())
         };
         let name = name.to_owned();
         match action {
             Action::Build => self.run_cutscene_job(revision.clone(), "building…", async move {
-                check()?;
-                s.cutscene_build(&name).await
+                check_owner()?;
+                let reviewed = source.reviewed(&name)?;
+                s.cutscene_build_reviewed(&reviewed, check_owner).await
             }, cx, |app, v| app.cutscene_ui.last_build = Some(v)),
             Action::Contact => self.run_cutscene_job(revision.clone(), "rendering frames…", async move {
-                check()?;
-                let r = s.cutscene_preview(&name, 0, 480, 270).await?;
+                check_owner()?;
+                let reviewed = source.reviewed(&name)?;
+                let r = s.cutscene_preview_reviewed(&reviewed, 0, 480, 270, check_owner).await?;
                 let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
                 anyhow::ensure!(!frames.is_empty(), "No camera frames were rendered.");
                 let root = s.paths.root.clone();
@@ -246,8 +251,12 @@ impl StudioApp {
                 let root = s.paths.root.clone();
                 self.run_cutscene_job(revision.clone(), "generating storyboard…", async move {
                     tokio::task::spawn_blocking(move || {
+                        let check = || {
+                            check_owner()?;
+                            source.checked_script(&name)
+                        };
                         let mut script = check()?;
-                        if script.name.is_empty() { script.name = name; }
+                        if script.name.is_empty() { script.name = name.clone(); }
                         generate_storyboard(&root, &script, &key, || check().map(|_| ()))
                     }).await?
                 }, cx, |app, count| app.cutscene_ui.message = Some(format!("Created {count} storyboard frame(s).")));

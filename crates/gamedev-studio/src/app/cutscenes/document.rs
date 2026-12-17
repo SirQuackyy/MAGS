@@ -49,6 +49,14 @@ impl Revision {
         source::save(&self.canonical, &self.rel, &self.bytes, text)
     }
 
+    pub(super) fn reviewed(&self, name: &str) -> Result<cutscene::ReviewedCutscene> {
+        ensure!(
+            self.matches_disk(),
+            "Script changed. Refresh before continuing."
+        );
+        cutscene::ReviewedCutscene::new(&self.canonical, &self.rel, self.bytes.clone(), name)
+    }
+
     pub(super) fn checked_script(&self, name: &str) -> Result<CutsceneScript> {
         // Unity resolves names or stems. Reject collisions before submitting
         // a command rather than allowing the first matching file to win.
@@ -444,9 +452,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let entry = script(d.path());
         assert!(entry.checked_script("cutscene-1").is_ok());
+        assert!(entry.reviewed("cutscene-1").is_ok());
+        assert!(entry.reviewed("unrelated").is_err());
         let twin = d.path().join("Design/cutscenes/cutscene-1.md");
         fs::write(&twin, entry.bytes.as_bytes()).unwrap();
         assert!(entry.checked_script("cutscene-1").is_err());
+        assert!(entry.reviewed("cutscene-1").is_err());
         fs::remove_file(twin).unwrap();
         fs::write(
             d.path().join(&entry.rel),
@@ -454,6 +465,7 @@ mod tests {
         )
         .unwrap();
         assert!(entry.checked_script("cutscene-1").is_err());
+        assert!(entry.reviewed("cutscene-1").is_err());
     }
 
     #[test]
