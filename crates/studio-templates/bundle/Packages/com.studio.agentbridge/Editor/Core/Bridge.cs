@@ -527,9 +527,10 @@ namespace Studio.AgentBridge
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Group selection and editing require the attached desktop.");
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
-                    ((string)req.Args["op"]=="revert" || (string)req.Args["op"]=="createUiChild") &&
+                    ((string)req.Args["op"]=="revert" || (string)req.Args["op"]=="createUiChild" ||
+                     (string)req.Args["op"]=="addUrp") &&
                     (req.Role!="studio" || exitOnComplete))
-                    throw new CliException("Inspector revert and UI child creation require the attached desktop.");
+                    throw new CliException("This Inspector review requires the attached desktop.");
                 if ((req.Command=="lighting_study" || req.Command=="lighting_apply_reviewed" ||
                     req.Command=="lighting_restore_reviewed" || req.Command=="lighting_bake_reviewed" ||
                     (req.Command=="lighting_bake_status" && req.Args["ticket"]!=null) ||

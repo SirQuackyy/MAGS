@@ -4,6 +4,10 @@ use super::ui::slot_number;
 use serde_json::Value;
 
 pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
+    state["inspector"]["added"]["companion"].is_null() && matches_delta(before, args, state, 1)
+}
+
+pub(super) fn matches_delta(before: &Value, args: &Value, state: &Value, delta: u64) -> bool {
     let page = &state["inspector"];
     let proof = &page["added"];
     let detail = &page["detail"];
@@ -26,7 +30,7 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
     let Some(rows) = page["components"].as_array() else {
         return false;
     };
-    if before["count"].as_u64().and_then(|n| n.checked_add(1)) != page["count"].as_u64()
+    if before["count"].as_u64().and_then(|n| n.checked_add(delta)) != page["count"].as_u64()
         || rows.is_empty()
         || slot_number(page, 0).is_none()
         || page["signature"].as_str().is_none_or(str::is_empty)

@@ -4,6 +4,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace Studio.AgentBridge
@@ -57,6 +58,18 @@ namespace Studio.AgentBridge
             var row = new JObject {
                 ["type"] = entry.Id, ["name"] = entry.Name, ["menu"] = entry.Menu, ["reason"] = issue
             };
+            if (issue == EditorInspectorEdit.UrpRequired)
+            {
+                // Plain Add stays blocked, including for older clients. The
+                // review below can authorize only the exact built-in pair.
+                try
+                {
+                    var offer = UrpOffer(go, entry.Type);
+                    if (offer != null) row["urpPair"] = offer;
+                }
+                catch (Exception) { /* Leave the Unity handoff available. */ }
+                return row;
+            }
             if (required == typeof(RectTransform) || entry.Type == typeof(RectTransform))
             {
                 // This is never permission to add the requested component or
@@ -78,9 +91,21 @@ namespace Studio.AgentBridge
                 query.Any(c => !char.IsLetterOrDigit(c) && c != '.' && c != '_' && c != '+')) return row;
             var candidates = Entries.Where(e => string.Equals(e.Type.FullName, query,
                 StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            if (candidates.Length == 1 && candidates[0].Type == required &&
-                EditorInspectorEdit.AddIssue(go, required) == "")
-                row["prerequisite"] = candidates[0].Id;
+            if (candidates.Length == 1 && candidates[0].Type == required)
+            {
+                string block = EditorInspectorEdit.AddIssue(go, required);
+                if (block == "") row["prerequisite"] = candidates[0].Id;
+                else if (block == EditorInspectorEdit.UrpRequired)
+                {
+                    // A dependency link still opens a new, read-only search.
+                    // It must never dispatch either member of the pair.
+                    try
+                    {
+                        if (UrpOffer(go, required) != null) row["prerequisite"] = candidates[0].Id;
+                    }
+                    catch (Exception) { /* Keep the regular Unity handoff. */ }
+                }
+            }
             return row;
         }
 
@@ -111,31 +136,142 @@ namespace Studio.AgentBridge
             };
         }
 
+        // Compare the complete offer against the exact catalog page again
+        // after any pending records have been flushed when opening Undo.
+        static JObject VerifyOffer(GameObject go, JObject args, string op, string key, Action attached)
+        {
+            const string stale = "Object, scene or component changed. Reopen Add Component.";
+            attached?.Invoke();
+            if (!go || (string)args["op"] != op || args["type"]?.Type != JTokenType.String ||
+                args["query"]?.Type != JTokenType.String || args["page"]?.Type != JTokenType.Integer ||
+                !(args[key] is JObject offer) || args.Properties().Any(p =>
+                    !new[] { "action", "id", "revision", "editorEpoch", "op", "type", "query", "page",
+                        "signature", "label", key, "treeRevision", "sceneSet" }.Contains(p.Name)))
+                throw new CliException(stale);
+            var page = Page(go, args);
+            var items = page["items"].OfType<JObject>().Where(item =>
+                JToken.DeepEquals(item["type"], args["type"])).ToArray();
+            if (items.Length != 1 || !JToken.DeepEquals(items[0][key], offer) ||
+                !JToken.DeepEquals(items[0]["name"], args["label"]) ||
+                !JToken.DeepEquals(page["signature"], args["signature"]) ||
+                !JToken.DeepEquals(page["query"], args["query"]) ||
+                !JToken.DeepEquals(page["page"], args["page"])) throw new CliException(stale);
+            return offer;
+        }
+
+        static Type UrpData(Type primary)
+        {
+#if STUDIO_HAS_URP
+            if (primary == typeof(Camera)) return typeof(UnityEngine.Rendering.Universal.UniversalAdditionalCameraData);
+            if (primary == typeof(Light)) return typeof(UnityEngine.Rendering.Universal.UniversalAdditionalLightData);
+#endif
+            return null;
+        }
+
+        // Read the actual active pipeline, including quality-level overrides.
+        // Do not load assets or call the URP extension getters, which can add
+        // missing data as a side effect. A transient pipeline gets no offer.
+        static string PipelineProof(out string label)
+        {
+            label = "";
+#if STUDIO_HAS_URP
+            var active = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            if (!(active is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset) ||
+                !EditorUtility.IsPersistent(active) || string.IsNullOrWhiteSpace(active.name) ||
+                active.name.Length > 128 || active.name.Any(char.IsControl)) return "";
+            var identity = GlobalObjectId.GetGlobalObjectIdSlow(active);
+            if (identity.identifierType == 0 || identity.targetObjectId == 0) return "";
+            label = active.name;
+            return Hash128.Compute($"{Bridge.Epoch}|{identity}|{EditorUtility.GetDirtyCount(active)}|{QualitySettings.GetQualityLevel()}").ToString();
+#else
+            return "";
+#endif
+        }
+
+        static JObject UrpOffer(GameObject go, Type primary)
+        {
+            var extra = UrpData(primary);
+            if (extra == null || go.GetComponent(primary) || go.GetComponent(extra) ||
+                PrefabUtility.IsPartOfPrefabInstance(go) || string.IsNullOrWhiteSpace(go.name) ||
+                go.name.Length > 256 || go.name.Any(char.IsControl) ||
+                (!EditorSceneManager.IsPreviewScene(go.scene) &&
+                 (go.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene() ||
+                  string.IsNullOrEmpty(go.scene.path)))) return null;
+            var pipeline = PipelineProof(out var label);
+            if (string.IsNullOrEmpty(pipeline) || Entries.Count(e => e.Type == extra) != 1) return null;
+            return new JObject {
+                ["version"]=1, ["owner"]=EditorObjects.Id(go), ["ownerName"]=go.name, ["scene"]=go.scene.path,
+                ["primary"]=primary.AssemblyQualifiedName, ["extra"]=extra.AssemblyQualifiedName,
+                ["count"]=go.GetComponents<Component>().Length, ["pipeline"]=pipeline, ["pipelineName"]=label
+            };
+        }
+
+        internal static Component[] AddUrpPair(GameObject go, JObject args, Action attached)
+        {
+            const string stale = "Could not verify both URP components. Check the Inspector in Unity.";
+            var offer = VerifyOffer(go, args, "addUrp", "urpPair", attached);
+            var primary = Entries.Single(e => e.Id == (string)args["type"]).Type;
+            var extra = UrpData(primary);
+            var before = go.GetComponents<Component>();
+            var pair = new Component[2];
+            var scene = go.scene;
+            void CheckOwner()
+            {
+                // An AddComponent callback can change the selection or pipeline
+                // between writes. The first write itself changes the revision.
+                if (!go || go.scene != scene || go.name != (string)offer["ownerName"] ||
+                    EditorObjects.Id(go) != (string)offer["owner"] || PrefabUtility.IsPartOfPrefabInstance(go) ||
+                    (!EditorSceneManager.IsPreviewScene(scene) && (Selection.count != 1 ||
+                     Selection.activeGameObject != go || scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene())) ||
+                    PipelineProof(out var label) != (string)offer["pipeline"] || label != (string)offer["pipelineName"])
+                    throw new CliException(stale);
+            }
+            void Readback()
+            {
+                CheckOwner();
+                if (!pair[0] || !pair[1] || pair[0].GetType() != primary || pair[1].GetType() != extra ||
+                    pair.Any(c => c.gameObject != go) || !go.GetComponents<Component>().SequenceEqual(before.Concat(pair)))
+                    throw new CliException(stale);
+            }
+            // Neither an implicit add nor an unrelated third component can be
+            // accepted as a reviewed member. Do not save, focus or ping assets.
+            EditorInspectorEdit.GroupChange(go, "MAGS Add " + primary.Name + " and URP Data", () =>
+            {
+                pair[0] = Undo.AddComponent(go, primary);
+                CheckOwner();
+                if (!pair[0] || pair[0].GetType() != primary ||
+                    !go.GetComponents<Component>().SequenceEqual(before.Concat(new[] { pair[0] })) ||
+                    EditorInspectorEdit.AddIssue(go, extra) != "")
+                    throw new CliException(stale);
+                pair[1] = Undo.AddComponent(go, extra);
+                Readback();
+            }, Readback, () => VerifyOffer(go, args, "addUrp", "urpPair", attached));
+            return pair;
+        }
+
+        internal static JObject ReadUrpPair(GameObject go, Component[] pair)
+        {
+            // A pair can straddle the eight-slot page break. Bind both keys
+            // to actual slots in the same read, opening only the primary.
+            var parts = go.GetComponents<Component>();
+            if (pair == null || pair.Length != 2 || !pair[0] || !pair[1] ||
+                UrpData(pair[0].GetType()) != pair[1].GetType() || parts.Length < 3 ||
+                parts[parts.Length - 2] != pair[0] || parts[parts.Length - 1] != pair[1])
+                throw new CliException("URP slots changed. Refresh the Inspector.");
+            var page = EditorInspector.ReadAdded(go, pair[0]);
+            page["added"]["companion"] = new JObject {
+                ["type"]=pair[1].GetType().AssemblyQualifiedName, ["slot"]=parts.Length,
+                ["key"]=EditorInspector.Key(pair[1])
+            };
+            return page;
+        }
+
         // This route is deliberately separate from add. An older package
         // cannot interpret the request as permission to alter the parent.
         internal static GameObject CreateUiChild(GameObject go, JObject args, Action attached)
         {
-            const string stale = "UI parent or component changed. Reopen Add Component.";
-            if ((string)args["op"] != "createUiChild" || args["type"]?.Type != JTokenType.String ||
-                args["query"]?.Type != JTokenType.String || args["page"]?.Type != JTokenType.Integer ||
-                !(args["uiChild"] is JObject offer) || args.Properties().Any(p =>
-                    !new[] { "action", "id", "revision", "editorEpoch", "op", "type", "query", "page",
-                        "signature", "label", "uiChild", "treeRevision", "sceneSet" }.Contains(p.Name)))
-                throw new CliException(stale);
-            void Verify()
-            {
-                attached?.Invoke();
-                if (!go) throw new CliException(stale);
-                var page = Page(go, args);
-                var items = page["items"].OfType<JObject>().Where(item =>
-                    JToken.DeepEquals(item["type"], args["type"])).ToArray();
-                if (items.Length != 1 || !JToken.DeepEquals(items[0]["uiChild"], offer) ||
-                    !JToken.DeepEquals(items[0]["name"], args["label"]) ||
-                    !JToken.DeepEquals(page["signature"], args["signature"]) ||
-                    !JToken.DeepEquals(page["query"], args["query"]) ||
-                    !JToken.DeepEquals(page["page"], args["page"])) throw new CliException(stale);
-            }
-            Verify();
+            var offer = VerifyOffer(go, args, "createUiChild", "uiChild", attached);
+            void Verify() => VerifyOffer(go, args, "createUiChild", "uiChild", attached);
             var parent = go.transform;
             var ancestor = parent.parent;
             var position = parent.localPosition;

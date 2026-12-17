@@ -88,7 +88,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP)) {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | urp::OP)) {
             return Some(result);
         }
         let panel = &self.components;
@@ -102,19 +102,26 @@ impl Editor {
         {
             return None;
         }
-        if args["op"] == ui_child::OP {
+        if scoped_offer(args) {
             return Some(result.and_then(|state| {
-                // A new selection is only valid for this one checked redirect.
                 // Strip only the transport envelope before matching the review.
+                // A new selection is valid solely for an exact UI child redirect.
                 let mut source = args.clone();
                 if let Some(map) = source.as_object_mut() {
                     for key in ["action", "id", "revision", "editorEpoch"] {
                         map.remove(key);
                     }
                 }
-                ensure!(ui_child::reviewed(&panel.catalog, &source)
-                    && ui_child::receipt(&self.state, args, &state),
-                    "UI child unconfirmed. Check Unity before trying again.");
+                if args["op"] == urp::OP {
+                    ensure!(panel.origin == identity(&state) && args["revision"] == self.state["revision"]
+                        && urp::owner(&self.state,args) && urp::reviewed(&panel.catalog,&source)
+                        && urp::matches(&panel.data,args,&state),
+                        "URP pair unconfirmed. Check Unity before trying again.");
+                } else {
+                    ensure!(ui_child::reviewed(&panel.catalog, &source)
+                        && ui_child::receipt(&self.state, args, &state),
+                        "UI child unconfirmed. Check Unity before trying again.");
+                }
                 Ok(state)
             }));
         }

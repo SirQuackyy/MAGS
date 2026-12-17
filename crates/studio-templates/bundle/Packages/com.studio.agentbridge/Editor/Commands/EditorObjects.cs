@@ -397,7 +397,7 @@ namespace Studio.AgentBridge
                 if (command=="catalog")
                 {
                     var catalog=InspectorCatalog.Page(go,args);
-                    if (catalog["items"].Any(item=>item["uiChild"]!=null))
+                    if (catalog["items"].Any(item=>item["uiChild"]!=null || item["urpPair"]!=null))
                     {
                         catalog["treeRevision"]=treeRevision;
                         catalog["sceneSet"]=state["sceneSet"];
@@ -410,18 +410,19 @@ namespace Studio.AgentBridge
                     if (EditorApplication.isPlaying || EditorSceneManager.IsPreviewScene(go.scene) ||
                         ((go.hideFlags|go.transform.hideFlags)&HideFlags.NotEditable)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
                         throw new CliException("The selection is read only.");
+                    void VerifyStructuralOwner()
+                    {
+                        if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
+                            go.scene!=SceneManager.GetActiveScene() || (string)args["id"]!=Id(go) ||
+                            (string)args["editorEpoch"]!=Bridge.Epoch || !JToken.DeepEquals(args["revision"],State()["revision"]) ||
+                            args["treeRevision"]?.Type!=JTokenType.Integer || (long)args["treeRevision"]!=treeRevision ||
+                            args["sceneSet"]?.Type!=JTokenType.String || string.IsNullOrEmpty((string)args["sceneSet"]) ||
+                            (string)args["sceneSet"]!=EditorSceneDocuments.Scope())
+                            throw new CliException("Object or scene changed. Reopen Add Component.");
+                    }
                     if (command=="createUiChild")
                     {
-                        var child=InspectorCatalog.CreateUiChild(go,args,()=>
-                        {
-                            if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
-                                go.scene!=SceneManager.GetActiveScene() || (string)args["id"]!=Id(go) ||
-                                (string)args["editorEpoch"]!=Bridge.Epoch || !JToken.DeepEquals(args["revision"],State()["revision"]) ||
-                                args["treeRevision"]?.Type!=JTokenType.Integer || (long)args["treeRevision"]!=treeRevision ||
-                                args["sceneSet"]?.Type!=JTokenType.String || string.IsNullOrEmpty((string)args["sceneSet"]) ||
-                                (string)args["sceneSet"]!=EditorSceneDocuments.Scope())
-                                throw new CliException("Parent or scene changed. Reopen Add Component.");
-                        });
+                        var child=InspectorCatalog.CreateUiChild(go,args,VerifyStructuralOwner);
                         revision++; treeRevision++;
                         if (!child || Selection.count!=1 || Selection.activeGameObject!=go)
                             throw new CliException("UI child may have been created. Check the hierarchy before continuing.");
@@ -442,10 +443,11 @@ namespace Studio.AgentBridge
                                 ["query"]=((string)args["type"]).Split(',')[0], ["page"]=0 });
                         return state;
                     }
-                    if (command!="add" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
+                    if (command!="add" && command!="addUrp" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
-                    var addedComponent=EditorInspectorEdit.ApplyGuarded(go,args,()=>
+                    var pair=command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner) : null;
+                    var addedComponent=pair!=null ? pair[0] : EditorInspectorEdit.ApplyGuarded(go,args,()=>
                     {
                         if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
                             (string)args["id"]!=Id(go) || (string)args["editorEpoch"]!=Bridge.Epoch ||
@@ -465,7 +467,8 @@ namespace Studio.AgentBridge
                                 read["key"]=args["key"];
                                 read["propertyPage"]=args["propertyPage"] ?? 0;
                             }
-                            state["inspector"]=command=="add" ? EditorInspector.ReadAdded(go,addedComponent)
+                            state["inspector"]=pair!=null ? InspectorCatalog.ReadUrpPair(go,pair)
+                                : command=="add" ? EditorInspector.ReadAdded(go,addedComponent)
                                 : EditorInspector.Read(go,read);
                         }
                         catch (Exception) { state["inspectorError"]="Change applied. Refresh to inspect the result."; }

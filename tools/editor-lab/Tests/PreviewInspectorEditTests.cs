@@ -1005,6 +1005,104 @@ public class PreviewInspectorEditTests
     }
 
     Type Picker => edit.Assembly.GetType("Studio.AgentBridge.InspectorCatalog",true);
+    JObject UrpRequest(Type primary)
+    {
+        var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=primary.FullName,["page"]=0 });
+        var item=page["items"][0];
+        Assert.AreEqual(primary.AssemblyQualifiedName,(string)item["type"]);
+        Assert.IsNotEmpty((string)item["reason"]);
+        Assert.IsNull(item["prerequisite"]);
+        Assert.IsNull(item["uiChild"]);
+        var pair=item["urpPair"];
+        Assert.IsNotNull(pair,"The marked Inspector fixture requires the active, saved URP asset.");
+        Assert.AreEqual(1,(int)pair["version"]);
+        Assert.AreEqual(primary.AssemblyQualifiedName,(string)pair["primary"]);
+        StringAssert.StartsWith("UnityEngine.Rendering.Universal.UniversalAdditional"+primary.Name+"Data, ",
+            (string)pair["extra"]);
+        Assert.AreEqual(go.GetComponents<Component>().Length,(int)pair["count"]);
+        Assert.AreEqual(32,((string)pair["pipeline"]).Length);
+        Assert.IsNotEmpty((string)pair["pipelineName"]);
+        return new JObject { ["op"]="addUrp",["query"]=page["query"],["page"]=page["page"],
+            ["type"]=item["type"],["label"]=item["name"],["urpPair"]=pair,["signature"]=page["signature"] };
+    }
+
+    [TestCase(typeof(Camera),false)]
+    [TestCase(typeof(Light),true)]
+    public void ReviewedUrpPairRevealsThePrimaryAndUndoesBothSlotsOnce(Type primary,bool pageBreak)
+    {
+        if (pageBreak)
+            for (int n=0;n<5;n++) go.AddComponent<BoxCollider>();
+        var before=go.GetComponents<Component>();
+        var request=UrpRequest(primary);
+        var dependency=((string)request["urpPair"]["extra"]).Split(',')[0];
+        var link=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=dependency });
+        Assert.AreEqual(primary.AssemblyQualifiedName,(string)link["items"][0]["prerequisite"]);
+        Assert.IsNull(link["items"][0]["urpPair"]);
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        var plain=(JObject)Request(null,"add");
+        plain["type"]=primary.AssemblyQualifiedName;
+        Rejected(()=>Apply(plain));
+        var pair=(Component[])Call(Picker,"AddUrpPair",go,request,null);
+        Assert.AreEqual(2,pair.Length);
+        Assert.AreEqual(primary,pair[0].GetType());
+        Assert.AreEqual((string)request["urpPair"]["extra"],pair[1].GetType().AssemblyQualifiedName);
+        CollectionAssert.AreEqual(before.Concat(pair),go.GetComponents<Component>());
+        Assert.IsFalse(go.GetComponent<AudioListener>());
+        foreach (var c in pair) Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",c));
+        var page=(JObject)Call(Picker,"ReadUrpPair",go,pair);
+        Assert.AreEqual(before.Length+2,(int)page["count"]);
+        Assert.AreEqual(before.Length+1,(int)page["focusSlot"]);
+        Assert.AreEqual(Key(pair[0]),(string)page["detail"]["key"]);
+        Assert.AreEqual(Key(pair[0]),(string)page["added"]["key"]);
+        Assert.AreEqual(Key(pair[1]),(string)page["added"]["companion"]["key"]);
+        Assert.AreEqual(before.Length+2,(int)page["added"]["companion"]["slot"]);
+        Assert.AreEqual(pageBreak ? 2 : 1,(int)page["pages"]);
+        Assert.AreEqual(0,(int)page["page"]);
+        Rejected(()=>Call(Picker,"ReadUrpPair",go,pair.Reverse().ToArray()));
+        Rejected(()=>Call(Picker,"AddUrpPair",go,request,null));
+        var newer=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=primary.FullName });
+        Assert.IsNull(newer["items"][0]["urpPair"]);
+        Undo.PerformUndo();
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        Assert.IsFalse(pair[0]);
+        Assert.IsFalse(pair[1]);
+        Assert.IsTrue(box);
+    }
+
+    [TestCase(typeof(Camera))]
+    [TestCase(typeof(Light))]
+    public void UrpPairCannotRetargetAChangedPipelineSourceOrSecondComponent(Type primary)
+    {
+        var request=UrpRequest(primary);
+        var before=go.GetComponents<Component>();
+        foreach (var key in new[] {"pipeline","pipelineName","owner","scene","extra","primary","count","version"})
+        {
+            var changed=(JObject)request.DeepClone();
+            changed["urpPair"][key]="other";
+            Rejected(()=>Call(Picker,"AddUrpPair",go,changed,null));
+        }
+        foreach (var key in new[] {"signature","label","query","type","op","uiChild","key","value"})
+        {
+            var changed=(JObject)request.DeepClone();
+            changed[key]="other";
+            Rejected(()=>Call(Picker,"AddUrpPair",go,changed,null));
+        }
+        var disguised=(JObject)Request(null,"add");
+        disguised["type"]=typeof(SphereCollider).AssemblyQualifiedName;
+        disguised["urpPair"]=request["urpPair"];
+        Rejected(()=>Apply(disguised));
+        var twin=new GameObject(go.name);
+        SceneManager.MoveGameObjectToScene(twin,scene);
+        twin.AddComponent<BoxCollider>();
+        Rejected(()=>Call(Picker,"AddUrpPair",twin,request,null));
+        int passes=0;
+        Action afterFlush=()=>{if (++passes==2) go.name="Rebound during Undo preflight";};
+        Rejected(()=>Call(Picker,"AddUrpPair",go,request,afterFlush));
+        Assert.AreEqual(2,passes);
+        Assert.AreEqual(2,twin.GetComponents<Component>().Length);
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+    }
+
     JObject ChildRequest(Type purpose)
     {
         var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=purpose.FullName,["page"]=0 });

@@ -226,7 +226,7 @@ pub(super) fn review_target<'a>(
     let revert = action["op"] == "revert";
     let (source, rows, id) = if remove || revert {
         (data, "components", "key")
-    } else if action["op"] == "add" || action["op"] == ui_child::OP {
+    } else if action["op"] == "add" || scoped_offer(action) {
         (catalog, "items", "type")
     } else {
         return None;
@@ -257,8 +257,8 @@ pub(super) fn review_target<'a>(
         }
         Some(slot_number(data, index)?)
     } else {
-        if action["op"] == ui_child::OP {
-            if ui_child::request(catalog, item).as_ref() != Some(action) {
+        if scoped_offer(action) {
+            if offered(catalog, item).as_ref() != Some(action) {
                 return None;
             }
         } else if item["reason"] != "" {
@@ -508,10 +508,10 @@ impl Cards<'_> {
         let token = self.app.editor.components.token.clone();
         // A project may be reopened at the same path before a click. Bind
         // both the offer and its confirmation to the displayed owner.
-        let child_action = action["op"] == ui_child::OP
+        let offer_action = scoped_offer(&action)
             || (action["op"] == "confirm"
-                && self.app.editor.components.confirm.as_ref().is_some_and(|q| q["op"] == ui_child::OP));
-        let child_owner = child_action.then(|| self.app.backend.studio().map(|s| Arc::downgrade(&s)));
+                && self.app.editor.components.confirm.as_ref().is_some_and(scoped_offer));
+        let offer_owner = offer_action.then(|| self.app.backend.studio().map(|s| Arc::downgrade(&s)));
         let handoff = action.get("handoff").map(|_| {
             (
                 self.app.editor.keys.clone(),
@@ -531,10 +531,10 @@ impl Cards<'_> {
                 if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
-                if matches!(tag, "component-add" | "component-required" | "component-ui-child") {
+                if matches!(tag, "component-add" | "component-required" | "component-ui-child" | "component-urp") {
                     cx.stop_propagation();
                 }
-                if let Some(owner) = &child_owner {
+                if let Some(owner) = &offer_owner {
                     let current = s.backend.studio();
                     let Some(link) = s.editor.link.as_ref() else { return };
                     if !w.is_window_active()
@@ -935,8 +935,11 @@ impl Cards<'_> {
             let menu = text(item, "menu");
             let reason = text(item, "reason");
             let allowed = !ty.is_empty() && !name.is_empty() && reason.is_empty();
-            let ui_child = ui_child::request(data, item).filter(|q| ui_child::owner(&self.app.editor.state, q));
-            let subtitle = if ui_child.is_some() {
+            let offer = offered(data, item).filter(|q| owns_offer(&self.app.editor.state, q));
+            let pair = offer.as_ref().is_some_and(|q| q["op"] == urp::OP);
+            let subtitle = if pair {
+                "Requires URP data".to_owned()
+            } else if offer.is_some() {
                 "Needs a RectTransform".to_owned()
             } else if !reason.is_empty() {
                 reason.to_owned()
@@ -970,12 +973,14 @@ impl Cards<'_> {
                     .flex_none()
                     .text_color(rgb(ACCENT)),
                 );
-            } else if let Some(request) = ui_child {
-                entry = entry.child(
-                    self.control("component-ui-child", index, "UI child…",
-                        "Review a new child with only a RectTransform. The parent stays unchanged.",
-                        request, cx).flex_none().text_color(rgb(ACCENT)),
-                );
+            } else if let Some(request) = offer {
+                let (tag, title, hint) = if pair {
+                    ("component-urp", "Add pair…", "Review the component and its required Universal Render Pipeline data.")
+                } else {
+                    ("component-ui-child", "UI child…", "Review a new child with only a RectTransform. The parent stays unchanged.")
+                };
+                entry = entry.child(self.control(tag, index, title, hint, request, cx)
+                    .flex_none().text_color(rgb(ACCENT)));
             } else if let Some(request) = catalog::find_required(item) {
                 let hint = format!(
                     "Find {} · This opens its catalog entry without adding it.",
@@ -991,7 +996,8 @@ impl Cards<'_> {
                 .id(("catalog-item", index))
                 .tooltip(tip(type_hint(&format!(
                     "{}\n{ty}",
-                    if reason.is_empty() { menu } else { reason }
+                    if pair { "Review both components before adding." }
+                    else if reason.is_empty() { menu } else { reason }
                 ))));
             out = out.child(self.picker_control(entry, catalog::Spot::Row(index), cx));
         }
@@ -1002,7 +1008,10 @@ impl Cards<'_> {
         let remove = action["op"] == "remove";
         let revert = action["op"] == "revert";
         let child = action["op"] == ui_child::OP;
-        let verb = if child {
+        let pair = action["op"] == urp::OP;
+        let verb = if pair {
+            "Add both"
+        } else if child {
             "Create child"
         } else if remove {
             "Remove"
@@ -1015,10 +1024,11 @@ impl Cards<'_> {
         let e = &self.app.editor;
         let (target, full_path) = confirmation_object(e);
         let reviewed = review_target(action, &e.components.data, &e.components.catalog)
-            .filter(|_| !child || ui_child::owner(&e.state, action));
+            .filter(|_| !scoped_offer(action) || owns_offer(&e.state, action));
         let heading = match reviewed {
             Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
             Some((Some(slot), _)) => format!("Remove component #{slot}?"),
+            Some((None, _)) if pair => format!("Add {name} with URP data?"),
             Some((None, _)) if child => "Create empty UI child?".to_owned(),
             Some((None, _)) => "Add component?".to_owned(),
             None => "Component changed".to_owned(),
@@ -1037,6 +1047,15 @@ impl Cards<'_> {
                 } else {
                     review_identity(ty)
                 };
+                if pair {
+                    let grant = &action["urpPair"];
+                    let extra = text(grant, "extra");
+                    return d.child(explained_line("confirm-component-object", &target, &full_path))
+                        .child(explained_line("confirm-component-type", name, ty).text_color(rgb(ACCENT)))
+                        .child(explained_line("confirm-urp-extra", &format!("Universal Additional {name} Data"), extra))
+                        .child(type_line("confirm-urp-pipeline", &format!("Pipeline · {}", text(grant, "pipelineName"))))
+                        .child(label("Two components · One Undo in Unity"));
+                }
                 if child {
                     let offer = &action["uiChild"];
                     let new_name = text(offer, "name");
@@ -1132,7 +1151,9 @@ impl Cards<'_> {
                                 "component-confirm",
                                 0,
                                 verb,
-                                if child {
+                                if pair {
+                                    format!("Add {name} and its required URP data")
+                                } else if child {
                                     format!("Create {} with only a RectTransform", text(&action["uiChild"], "name"))
                                 } else {
                                     format!("{verb} {}", compact_name(name))

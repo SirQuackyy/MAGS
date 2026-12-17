@@ -5,13 +5,13 @@ use super::*;
 pub(super) const OP: &str = "createUiChild";
 const RECT: &str = "UnityEngine.RectTransform";
 
-fn clean(v: &Value, max: usize) -> Option<&str> {
+pub(super) fn clean(v: &Value, max: usize) -> Option<&str> {
     v.as_str().filter(|s| {
         !s.trim().is_empty() && s.encode_utf16().count() <= max && !s.chars().any(char::is_control)
     })
 }
 
-fn hash(v: &Value, size: usize) -> bool {
+pub(super) fn hash(v: &Value, size: usize) -> bool {
     v.as_str().is_some_and(|s| {
         s.len() == size
             && s.bytes()
@@ -46,6 +46,7 @@ pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
         || offer["count"].as_u64()? >= 2048
         || !hash(&offer["transform"], 64)
         || item.get("prerequisite").is_some()
+        || item.get("urpPair").is_some()
         || clean(&item["name"], 256).is_none()
         || clean(&item["reason"], 512).is_none()
         || query.encode_utf16().count() > 96

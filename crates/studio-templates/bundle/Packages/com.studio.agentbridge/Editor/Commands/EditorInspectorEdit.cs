@@ -105,6 +105,7 @@ namespace Studio.AgentBridge
             }
         }
 
+        internal const string UrpRequired = "Add this component with its URP data in Unity.";
         internal static string AddIssue(GameObject go,Type type) => DescribeAddIssue(go,type,out _);
 
         internal static string DescribeAddIssue(GameObject go,Type type,out Type missing)
@@ -139,7 +140,7 @@ namespace Studio.AgentBridge
 #if STUDIO_HAS_URP
             if ((type==typeof(Camera) || type==typeof(Light)) &&
                 UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)
-                return "Add this component with its URP data in Unity.";
+                return UrpRequired;
 #endif
             foreach (var required in Dependencies(type))
                 if (!parts.Any(c=>required.IsInstanceOfType(c)))
@@ -795,6 +796,8 @@ namespace Studio.AgentBridge
             {
                 if (applying) throw new CliException("Finish the current Inspector change first.");
                 if (args["fieldFind"] != null) throw new CliException("Field search is read only.");
+                if (args["urpPair"]!=null || args["uiChild"]!=null)
+                    throw new CliException("Open the separate structural review in Add Component.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);
                 if (op!="revert" && args["layerReview"]!=null)

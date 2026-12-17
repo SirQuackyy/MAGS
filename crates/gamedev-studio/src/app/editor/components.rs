@@ -27,8 +27,33 @@ mod rotation;
 mod runtime;
 pub(super) mod scrub;
 mod toggle;
-mod ui_child;
 mod ui;
+mod ui_child;
+mod urp;
+
+fn scoped_offer(q: &Value) -> bool {
+    matches!(q["op"].as_str(), Some(urp::OP | ui_child::OP))
+}
+
+fn offered(catalog: &Value, item: &Value) -> Option<Value> {
+    urp::request(catalog, item).or_else(|| ui_child::request(catalog, item))
+}
+
+fn owns_offer(state: &Value, q: &Value) -> bool {
+    match q["op"].as_str() {
+        Some(urp::OP) => urp::owner(state, q),
+        Some(ui_child::OP) => ui_child::owner(state, q),
+        _ => false,
+    }
+}
+
+fn matches_offer(catalog: &Value, q: &Value) -> bool {
+    match q["op"].as_str() {
+        Some(urp::OP) => urp::reviewed(catalog, q),
+        Some(ui_child::OP) => ui_child::reviewed(catalog, q),
+        _ => false,
+    }
+}
 
 /// Group comparisons use the same stored-channel, clipped preview as a single Light.
 pub(super) fn color_sample(value: &Value, size: f32) -> Option<(gpui::Div, String)> {
@@ -242,7 +267,7 @@ impl Components {
             let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object()
                 || self.data["detail"]["fieldFind"].is_object() || args["fieldFind"].is_object();
             self.data = state["inspector"].clone();
-            if args["op"] == "add" && state["componentEdited"] == true {
+            if (args["op"] == "add" || args["op"] == urp::OP) && state["componentEdited"] == true {
                 // Only checked_inspector_reply can admit an added slot. An
                 // older bridge may return just the old page without a slot.
                 self.reveal_slot.set(self.data["added"]["slot"].as_u64());
@@ -263,7 +288,9 @@ impl Components {
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
         } else if state["componentEdited"] == true {
-            if args["op"] == "add" {
+            if args["op"] == urp::OP {
+                format!("Added {} and URP data · Undo in Unity", args["label"].as_str().unwrap_or("component"))
+            } else if args["op"] == "add" {
                 match self.data["added"]["slot"].as_u64() {
                     Some(slot) if self.data["detail"].is_null() => {
                         format!("Added #{slot} · Hidden in Unity · Undo available")
@@ -290,6 +317,15 @@ impl Components {
             self.protection.is_null(),
             "Show and unlock the object and its parents in Unity."
         );
+        if action == urp::OP {
+            let pair = &q["urpPair"];
+            ensure!(urp::reviewed(&self.catalog,&q)
+                && pair["owner"]==self.origin[1] && pair["scene"]==self.origin[2]
+                && self.origin[3]==false && pair["count"]==self.data["count"],
+                "Object or URP settings changed. Reopen Add Component.");
+            return Ok(q);
+        }
+        ensure!(q.get("urpPair").is_none(), "Review both URP components together.");
         if action == ui_child::OP {
             ensure!(ui_child::reviewed(&self.catalog, &q)
                 && self.origin[1] == q["uiChild"]["parent"] && self.origin[2] == q["uiChild"]["scene"]
@@ -550,16 +586,16 @@ impl StudioApp {
                 return;
             }
         };
-        if request["op"] == ui_child::OP && !ui_child::owner(&e.state, &request) {
-            c.notice = "UI parent changed. Reopen Add Component.".into();
+        if scoped_offer(&request) && !owns_offer(&e.state, &request) {
+            c.notice = "Object or scene changed. Reopen Add Component.".into();
             c.catalog = Value::Null;
             c.renew();
             return;
         }
-        if matches!(op.as_str(), "catalog" | "add" | ui_child::OP) {
+        if matches!(op.as_str(), "catalog" | "add" | ui_child::OP | urp::OP) {
             c.picker_request(cx.active_window(), &request);
         }
-        if matches!(op.as_str(), "remove" | "add" | "revert" | ui_child::OP) {
+        if matches!(op.as_str(), "remove" | "add" | "revert" | ui_child::OP | urp::OP) {
             // A prior success message must not describe this pending review.
             c.notice.clear();
             c.confirm = Some(request);
