@@ -119,6 +119,8 @@ namespace Studio.AgentBridge
                 type.GetCustomAttributes(typeof(AddComponentMenu),false).OfType<AddComponentMenu>()
                     .Any(a=>string.IsNullOrEmpty(a.componentMenu)))
                 return "This component is not available in Add Component.";
+            if (type==typeof(AudioBehaviour))
+                return "Choose Audio Source or Audio Listener instead of their base class.";
             var parts=go.GetComponents<Component>();
             if (parts.Any(c=>!c)) return "Resolve missing scripts in Unity first.";
             for (var baseType=type;baseType!=null && baseType!=typeof(Component);baseType=baseType.BaseType)
@@ -796,7 +798,7 @@ namespace Studio.AgentBridge
             {
                 if (applying) throw new CliException("Finish the current Inspector change first.");
                 if (args["fieldFind"] != null) throw new CliException("Field search is read only.");
-                if (args["urpPair"]!=null || args["uiChild"]!=null)
+                if (args["urpPair"]!=null || args["audioPair"]!=null || args["uiChild"]!=null)
                     throw new CliException("Open the separate structural review in Add Component.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);

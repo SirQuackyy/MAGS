@@ -397,7 +397,7 @@ namespace Studio.AgentBridge
                 if (command=="catalog")
                 {
                     var catalog=InspectorCatalog.Page(go,args);
-                    if (catalog["items"].Any(item=>item["uiChild"]!=null || item["urpPair"]!=null))
+                    if (catalog["items"].Any(item=>item["uiChild"]!=null || item["urpPair"]!=null || item["audioPair"]!=null))
                     {
                         catalog["treeRevision"]=treeRevision;
                         catalog["sceneSet"]=state["sceneSet"];
@@ -443,10 +443,11 @@ namespace Studio.AgentBridge
                                 ["query"]=((string)args["type"]).Split(',')[0], ["page"]=0 });
                         return state;
                     }
-                    if (command!="add" && command!="addUrp" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
+                    if (command!="add" && command!="addUrp" && command!="addAudioFilter" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
-                    var pair=command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner) : null;
+                    var pair=command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner)
+                        : command=="addAudioFilter" ? InspectorCatalog.AddAudioPair(go,args,VerifyStructuralOwner) : null;
                     var addedComponent=pair!=null ? pair[0] : EditorInspectorEdit.ApplyGuarded(go,args,()=>
                     {
                         if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
@@ -467,7 +468,8 @@ namespace Studio.AgentBridge
                                 read["key"]=args["key"];
                                 read["propertyPage"]=args["propertyPage"] ?? 0;
                             }
-                            state["inspector"]=pair!=null ? InspectorCatalog.ReadUrpPair(go,pair)
+                            state["inspector"]=command=="addAudioFilter" ? InspectorCatalog.ReadAudioPair(go,pair)
+                                : pair!=null ? InspectorCatalog.ReadUrpPair(go,pair)
                                 : command=="add" ? EditorInspector.ReadAdded(go,addedComponent)
                                 : EditorInspector.Read(go,read);
                         }

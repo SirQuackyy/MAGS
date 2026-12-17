@@ -47,6 +47,7 @@ pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
         || !hash(&offer["transform"], 64)
         || item.get("prerequisite").is_some()
         || item.get("urpPair").is_some()
+        || item.get("audioPair").is_some()
         || clean(&item["name"], 256).is_none()
         || clean(&item["reason"], 512).is_none()
         || query.encode_utf16().count() > 96

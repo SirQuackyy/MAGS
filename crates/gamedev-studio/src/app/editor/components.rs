@@ -29,19 +29,19 @@ pub(super) mod scrub;
 mod toggle;
 mod ui;
 mod ui_child;
-mod urp;
+mod pair;
 
 fn scoped_offer(q: &Value) -> bool {
-    matches!(q["op"].as_str(), Some(urp::OP | ui_child::OP))
+    matches!(q["op"].as_str(), Some(pair::URP | pair::AUDIO | ui_child::OP))
 }
 
 fn offered(catalog: &Value, item: &Value) -> Option<Value> {
-    urp::request(catalog, item).or_else(|| ui_child::request(catalog, item))
+    pair::request(catalog, item).or_else(|| ui_child::request(catalog, item))
 }
 
 fn owns_offer(state: &Value, q: &Value) -> bool {
     match q["op"].as_str() {
-        Some(urp::OP) => urp::owner(state, q),
+        Some(pair::URP | pair::AUDIO) => pair::owner(state, q),
         Some(ui_child::OP) => ui_child::owner(state, q),
         _ => false,
     }
@@ -49,7 +49,7 @@ fn owns_offer(state: &Value, q: &Value) -> bool {
 
 fn matches_offer(catalog: &Value, q: &Value) -> bool {
     match q["op"].as_str() {
-        Some(urp::OP) => urp::reviewed(catalog, q),
+        Some(pair::URP | pair::AUDIO) => pair::reviewed(catalog, q),
         Some(ui_child::OP) => ui_child::reviewed(catalog, q),
         _ => false,
     }
@@ -267,7 +267,7 @@ impl Components {
             let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object()
                 || self.data["detail"]["fieldFind"].is_object() || args["fieldFind"].is_object();
             self.data = state["inspector"].clone();
-            if (args["op"] == "add" || args["op"] == urp::OP) && state["componentEdited"] == true {
+            if matches!(args["op"].as_str(),Some("add" | pair::URP | pair::AUDIO)) && state["componentEdited"] == true {
                 // Only checked_inspector_reply can admit an added slot. An
                 // older bridge may return just the old page without a slot.
                 self.reveal_slot.set(self.data["added"]["slot"].as_u64());
@@ -288,7 +288,9 @@ impl Components {
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
         } else if state["componentEdited"] == true {
-            if args["op"] == urp::OP {
+            if args["op"] == pair::AUDIO {
+                format!("Added Audio Source and {} · Undo in Unity", args["label"].as_str().unwrap_or("filter"))
+            } else if args["op"] == pair::URP {
                 format!("Added {} and URP data · Undo in Unity", args["label"].as_str().unwrap_or("component"))
             } else if args["op"] == "add" {
                 match self.data["added"]["slot"].as_u64() {
@@ -317,15 +319,17 @@ impl Components {
             self.protection.is_null(),
             "Show and unlock the object and its parents in Unity."
         );
-        if action == urp::OP {
-            let pair = &q["urpPair"];
-            ensure!(urp::reviewed(&self.catalog,&q)
+        if matches!(action.as_str(), pair::URP | pair::AUDIO) {
+            let Some(pair)=pair::grant(&q) else {
+                anyhow::bail!("Reopen the review for both components.");
+            };
+            ensure!(pair::reviewed(&self.catalog,&q)
                 && pair["owner"]==self.origin[1] && pair["scene"]==self.origin[2]
                 && self.origin[3]==false && pair["count"]==self.data["count"],
-                "Object or URP settings changed. Reopen Add Component.");
+                "Object or paired component changed. Reopen Add Component.");
             return Ok(q);
         }
-        ensure!(q.get("urpPair").is_none(), "Review both URP components together.");
+        ensure!(q.get("urpPair").is_none() && q.get("audioPair").is_none(), "Review both components together.");
         if action == ui_child::OP {
             ensure!(ui_child::reviewed(&self.catalog, &q)
                 && self.origin[1] == q["uiChild"]["parent"] && self.origin[2] == q["uiChild"]["scene"]
@@ -352,7 +356,7 @@ impl Components {
                 ty.is_some()
                     && self.catalog["items"].as_array().is_some_and(|items| items
                         .iter()
-                        .any(|i| i["type"].as_str() == ty && i["reason"] == "")),
+                        .any(|i| i["type"].as_str() == ty && pair::ordinary(i))),
                 "Choose an available component from this page."
             );
             q["signature"] = self.catalog["signature"].clone();
@@ -592,10 +596,10 @@ impl StudioApp {
             c.renew();
             return;
         }
-        if matches!(op.as_str(), "catalog" | "add" | ui_child::OP | urp::OP) {
+        if matches!(op.as_str(), "catalog" | "add" | ui_child::OP | pair::URP | pair::AUDIO) {
             c.picker_request(cx.active_window(), &request);
         }
-        if matches!(op.as_str(), "remove" | "add" | "revert" | ui_child::OP | urp::OP) {
+        if matches!(op.as_str(), "remove" | "add" | "revert" | ui_child::OP | pair::URP | pair::AUDIO) {
             // A prior success message must not describe this pending review.
             c.notice.clear();
             c.confirm = Some(request);

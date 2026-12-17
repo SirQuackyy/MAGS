@@ -30,7 +30,9 @@ pub(in crate::app::editor::components) struct Picker {
 pub(super) fn find_required(item: &Value) -> Option<Value> {
     let target = item["prerequisite"].as_str()?;
     let (name, assembly) = target.split_once(',')?;
-    if text(item, "reason").is_empty()
+    if pair::audio_base(&item["prerequisite"])
+        || item.get("audioPair").is_some()
+        || text(item, "reason").is_empty()
         || text(item, "type").is_empty()
         || text(item, "name").is_empty()
         || target == item["type"]
@@ -135,7 +137,7 @@ impl Components {
                 self.picker.dismissed_read = false;
                 Spot::Row(0)
             }
-            "add" | ui_child::OP | urp::OP => Spot::Review,
+            "add" | ui_child::OP | pair::URP | pair::AUDIO => Spot::Review,
             "cancel" => {
                 let Some(add) = self.confirm.as_ref().filter(|c| c["op"] == "add" || scoped_offer(c)) else {
                     return;
@@ -222,7 +224,7 @@ fn navigate(spot: Spot, key: &str, catalog: &Value) -> Option<Action> {
                 Request(review)
             } else if let Some(read) = find_required(item) {
                 Request(read)
-            } else if item["reason"] != ""
+            } else if !pair::ordinary(item)
                 || text(item, "type").is_empty()
                 || text(item, "name").is_empty()
             {
@@ -427,6 +429,40 @@ mod tests {
             "type":"UnityEngine.FixedJoint, UnityEngine.PhysicsModule","name":"Fixed Joint",
             "reason":"Add Rigidbody first.","prerequisite":"UnityEngine.Rigidbody, UnityEngine.PhysicsModule"
         }]})
+    }
+
+    #[test]
+    fn audio_pair_is_reviewed_by_keyboard_and_old_peers_cannot_add_a_bare_audio_behaviour() {
+        let ty = "UnityEngine.AudioEchoFilter, UnityEngine.AudioModule";
+        let endpoint = "UnityEngine.AudioSource, UnityEngine.AudioModule";
+        let base = "UnityEngine.AudioBehaviour, UnityEngine.AudioModule";
+        let mut data = json!({"page":0,"pages":1,"query":"Echo","signature":"a".repeat(64),
+            "sceneSet":"b".repeat(32),"treeRevision":5,"items":[{
+                "name":"Audio Echo Filter","type":ty,"reason":"Needs audio.",
+                "audioPair":{"version":1,"owner":"parent","ownerName":"Board","scene":"Assets/Board.unity",
+                    "primary":ty,"extra":endpoint,"count":2,"playOnAwake":false,"clipAssigned":false}}]});
+        let q = offered(&data, &data["items"][0]).unwrap();
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Request(q.clone())));
+        assert_eq!(navigate(Review, "enter", &data), Some(Stay));
+        assert_eq!(navigate(Review, "escape",&data),Some(Request(json!({"op":"cancel"}))));
+        let mut c = Components {
+            origin:json!(["unity","parent","Assets/Board.unity",false]),
+            data:json!({"count":2}), catalog:data.clone(), ..Default::default()
+        };
+        assert_eq!(c.confirmed(q.clone()).unwrap(),q);
+        assert!(c.prepare(json!({"op":"add","type":ty,"label":"Audio Echo Filter"})).is_err());
+        c.catalog["items"][0]["audioPair"]["playOnAwake"]=json!(true);
+        assert!(c.confirmed(q.clone()).is_err());
+        assert!(review_target(&q,&c.data,&c.catalog).is_none());
+        data["items"][0]=json!({"name":"Audio Echo Filter","type":ty,"reason":"Add AudioBehaviour first.","prerequisite":base});
+        assert_eq!(navigate(Row(0),"enter",&data),Some(Stay));
+        data["items"][0]=json!({"name":"Audio Behaviour","type":base,"reason":""});
+        c.catalog=data.clone();
+        assert_eq!(navigate(Row(0),"enter",&data),Some(Stay));
+        assert!(c.prepare(json!({"op":"add","type":base,"label":"Audio Behaviour"})).is_err());
+        data["items"][0]=json!({"name":"Audio Echo Filter","type":ty,"reason":""});
+        assert_eq!(navigate(Row(0),"enter",&data),
+            Some(Request(json!({"op":"add","type":ty,"label":"Audio Echo Filter"}))));
     }
 
     #[test]

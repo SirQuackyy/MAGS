@@ -70,6 +70,19 @@ namespace Studio.AgentBridge
                 catch (Exception) { /* Leave the Unity handoff available. */ }
                 return row;
             }
+            if (required == typeof(AudioBehaviour) && AudioFilter(entry.Type))
+            {
+                // AudioBehaviour is only a base class. Never manufacture a
+                // scene-wide listener to satisfy an effect's dependency.
+                row["reason"] = "Add an Audio Source first or use an existing listener in Unity.";
+                try
+                {
+                    var offer = AudioOffer(go, entry.Type);
+                    if (offer != null) row["audioPair"] = offer;
+                }
+                catch (Exception) { /* Keep the ordinary add blocked. */ }
+                return row;
+            }
             if (required == typeof(RectTransform) || entry.Type == typeof(RectTransform))
             {
                 // This is never permission to add the requested component or
@@ -188,15 +201,46 @@ namespace Studio.AgentBridge
 #endif
         }
 
+        static bool PairTarget(GameObject go) =>
+            !PrefabUtility.IsPartOfPrefabInstance(go) && !string.IsNullOrWhiteSpace(go.name) &&
+            go.name.Length <= 256 && !go.name.Any(char.IsControl) &&
+            (EditorSceneManager.IsPreviewScene(go.scene) ||
+             (go.scene == UnityEngine.SceneManagement.SceneManager.GetActiveScene() &&
+              !string.IsNullOrEmpty(go.scene.path)));
+
+        static bool AudioFilter(Type t) => t == typeof(AudioChorusFilter) || t == typeof(AudioDistortionFilter) ||
+            t == typeof(AudioEchoFilter) || t == typeof(AudioHighPassFilter) || t == typeof(AudioLowPassFilter) ||
+            t == typeof(AudioReverbFilter);
+
+        static JObject AudioOffer(GameObject go, Type filter)
+        {
+            // This is reached only when the filter's native AudioBehaviour
+            // requirement is unsatisfied. Existing endpoints use normal Add.
+            if (!PairTarget(go) || go.GetComponent<AudioBehaviour>() || go.GetComponent(filter) ||
+                Entries.Count(e => e.Type == typeof(AudioSource)) != 1 ||
+                EditorInspectorEdit.AddIssue(go, typeof(AudioSource)) != "") return null;
+            return new JObject {
+                ["version"]=1, ["owner"]=EditorObjects.Id(go), ["ownerName"]=go.name, ["scene"]=go.scene.path,
+                ["primary"]=filter.AssemblyQualifiedName, ["extra"]=typeof(AudioSource).AssemblyQualifiedName,
+                ["count"]=go.GetComponents<Component>().Length, ["playOnAwake"]=false, ["clipAssigned"]=false
+            };
+        }
+
+        static bool SilentSource(Component component)
+        {
+            if (!(component is AudioSource source) || !source || source.playOnAwake || source.isPlaying)
+                return false;
+#if UNITY_6000_0_OR_NEWER
+            return !source.resource;
+#else
+            return !source.clip;
+#endif
+        }
+
         static JObject UrpOffer(GameObject go, Type primary)
         {
             var extra = UrpData(primary);
-            if (extra == null || go.GetComponent(primary) || go.GetComponent(extra) ||
-                PrefabUtility.IsPartOfPrefabInstance(go) || string.IsNullOrWhiteSpace(go.name) ||
-                go.name.Length > 256 || go.name.Any(char.IsControl) ||
-                (!EditorSceneManager.IsPreviewScene(go.scene) &&
-                 (go.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene() ||
-                  string.IsNullOrEmpty(go.scene.path)))) return null;
+            if (extra == null || go.GetComponent(primary) || go.GetComponent(extra) || !PairTarget(go)) return null;
             var pipeline = PipelineProof(out var label);
             if (string.IsNullOrEmpty(pipeline) || Entries.Count(e => e.Type == extra) != 1) return null;
             return new JObject {
@@ -206,63 +250,98 @@ namespace Studio.AgentBridge
             };
         }
 
-        internal static Component[] AddUrpPair(GameObject go, JObject args, Action attached)
+        internal static Component[] AddUrpPair(GameObject go, JObject args, Action attached) =>
+            AddReviewedPair(go, args, attached, false);
+
+        internal static Component[] AddAudioPair(GameObject go, JObject args, Action attached) =>
+            AddReviewedPair(go, args, attached, true);
+
+        static Component[] AddReviewedPair(GameObject go, JObject args, Action attached, bool audio)
         {
-            const string stale = "Could not verify both URP components. Check the Inspector in Unity.";
-            var offer = VerifyOffer(go, args, "addUrp", "urpPair", attached);
-            var primary = Entries.Single(e => e.Id == (string)args["type"]).Type;
-            var extra = UrpData(primary);
+            const string stale = "Could not verify both components. Check the Inspector in Unity.";
+            JObject Current() => VerifyOffer(go, args, audio ? "addAudioFilter" : "addUrp",
+                audio ? "audioPair" : "urpPair", attached);
+            var offer = Current();
+            var picked = Entries.Single(e => e.Id == (string)args["type"]).Type;
+            var first = audio ? typeof(AudioSource) : picked;
+            var second = audio ? picked : UrpData(picked);
+            if (second == null || (audio && !AudioFilter(second))) throw new CliException(stale);
             var before = go.GetComponents<Component>();
             var pair = new Component[2];
+            int group = -1;
             var scene = go.scene;
             void CheckOwner()
             {
                 // An AddComponent callback can change the selection or pipeline
                 // between writes. The first write itself changes the revision.
-                if (!go || go.scene != scene || go.name != (string)offer["ownerName"] ||
+                if (Undo.GetCurrentGroup() != group || !go || go.scene != scene || go.name != (string)offer["ownerName"] ||
                     EditorObjects.Id(go) != (string)offer["owner"] || PrefabUtility.IsPartOfPrefabInstance(go) ||
                     (!EditorSceneManager.IsPreviewScene(scene) && (Selection.count != 1 ||
                      Selection.activeGameObject != go || scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene())) ||
-                    PipelineProof(out var label) != (string)offer["pipeline"] || label != (string)offer["pipelineName"])
+                    (!audio && (PipelineProof(out var label) != (string)offer["pipeline"] ||
+                                label != (string)offer["pipelineName"])))
                     throw new CliException(stale);
             }
             void Readback()
             {
                 CheckOwner();
-                if (!pair[0] || !pair[1] || pair[0].GetType() != primary || pair[1].GetType() != extra ||
+                if (!pair[0] || !pair[1] || pair[0].GetType() != first || pair[1].GetType() != second ||
+                    (audio && (!SilentSource(pair[0]) || go.GetComponent<AudioListener>())) ||
                     pair.Any(c => c.gameObject != go) || !go.GetComponents<Component>().SequenceEqual(before.Concat(pair)))
                     throw new CliException(stale);
             }
             // Neither an implicit add nor an unrelated third component can be
             // accepted as a reviewed member. Do not save, focus or ping assets.
-            EditorInspectorEdit.GroupChange(go, "MAGS Add " + primary.Name + " and URP Data", () =>
+            string title = audio ? "Audio Source and " + picked.Name : picked.Name + " and URP Data";
+            EditorInspectorEdit.GroupChange(go, "MAGS Add " + title, () =>
             {
-                pair[0] = Undo.AddComponent(go, primary);
+                group = Undo.GetCurrentGroup();
+                pair[0] = Undo.AddComponent(go, first);
                 CheckOwner();
-                if (!pair[0] || pair[0].GetType() != primary ||
+                if (!pair[0] || pair[0].GetType() != first ||
                     !go.GetComponents<Component>().SequenceEqual(before.Concat(new[] { pair[0] })) ||
-                    EditorInspectorEdit.AddIssue(go, extra) != "")
+                    EditorInspectorEdit.AddIssue(go, second) != "")
                     throw new CliException(stale);
-                pair[1] = Undo.AddComponent(go, extra);
+                if (audio)
+                {
+                    var source = (AudioSource)pair[0];
+                    Undo.RecordObject(source, "Disable Play On Awake");
+                    CheckOwner();
+                    source.playOnAwake = false;
+                    if (!SilentSource(source)) throw new CliException(stale);
+                    CheckOwner();
+                }
+                pair[1] = Undo.AddComponent(go, second);
                 Readback();
-            }, Readback, () => VerifyOffer(go, args, "addUrp", "urpPair", attached));
+            }, Readback, () => Current());
             return pair;
         }
 
-        internal static JObject ReadUrpPair(GameObject go, Component[] pair)
+        internal static JObject ReadUrpPair(GameObject go, Component[] pair) => ReadPair(go, pair, false);
+        internal static JObject ReadAudioPair(GameObject go, Component[] pair) => ReadPair(go, pair, true);
+
+        static JObject ReadPair(GameObject go, Component[] pair, bool audio)
         {
-            // A pair can straddle the eight-slot page break. Bind both keys
-            // to actual slots in the same read, opening only the primary.
+            // A pair can straddle the eight-slot page break. Always open the
+            // requested component, even if its prerequisite came first.
             var parts = go.GetComponents<Component>();
-            if (pair == null || pair.Length != 2 || !pair[0] || !pair[1] ||
-                UrpData(pair[0].GetType()) != pair[1].GetType() || parts.Length < 3 ||
-                parts[parts.Length - 2] != pair[0] || parts[parts.Length - 1] != pair[1])
-                throw new CliException("URP slots changed. Refresh the Inspector.");
-            var page = EditorInspector.ReadAdded(go, pair[0]);
-            page["added"]["companion"] = new JObject {
-                ["type"]=pair[1].GetType().AssemblyQualifiedName, ["slot"]=parts.Length,
-                ["key"]=EditorInspector.Key(pair[1])
+            if (pair == null || pair.Length != 2 || !pair[0] || !pair[1] || parts.Length < 3 ||
+                parts[parts.Length - 2] != pair[0] || parts[parts.Length - 1] != pair[1] ||
+                (audio ? !SilentSource(pair[0]) || !AudioFilter(pair[1].GetType()) || go.GetComponent<AudioListener>()
+                       : UrpData(pair[0].GetType()) != pair[1].GetType()))
+                throw new CliException("Component slots changed. Refresh the Inspector.");
+            var page = EditorInspector.ReadAdded(go, pair[audio ? 1 : 0]);
+            var companion = pair[audio ? 0 : 1];
+            var receipt = new JObject {
+                ["type"]=companion.GetType().AssemblyQualifiedName, ["slot"]=parts.Length - (audio ? 1 : 0),
+                ["key"]=EditorInspector.Key(companion)
             };
+            if (audio)
+            {
+                receipt["playOnAwake"] = false;
+                receipt["clipAssigned"] = false;
+            }
+            page["added"]["companion"] = receipt;
             return page;
         }
 

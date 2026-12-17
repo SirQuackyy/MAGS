@@ -88,7 +88,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | urp::OP)) {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | pair::URP | pair::AUDIO)) {
             return Some(result);
         }
         let panel = &self.components;
@@ -112,11 +112,11 @@ impl Editor {
                         map.remove(key);
                     }
                 }
-                if args["op"] == urp::OP {
+                if matches!(args["op"].as_str(),Some(pair::URP|pair::AUDIO)) {
                     ensure!(panel.origin == identity(&state) && args["revision"] == self.state["revision"]
-                        && urp::owner(&self.state,args) && urp::reviewed(&panel.catalog,&source)
-                        && urp::matches(&panel.data,args,&state),
-                        "URP pair unconfirmed. Check Unity before trying again.");
+                        && pair::owner(&self.state,args) && pair::reviewed(&panel.catalog,&source)
+                        && pair::matches(&panel.data,args,&state),
+                        "Component pair unconfirmed. Check Unity before trying again.");
                 } else {
                     ensure!(ui_child::reviewed(&panel.catalog, &source)
                         && ui_child::receipt(&self.state, args, &state),

@@ -159,9 +159,9 @@ pub(super) async fn run(
                 let grant = c.confirm.as_ref();
                 if let Some(q) = grant {
                     ensure!(
-                        q["op"] == urp::OP
+                        q["op"] == pair::URP
                             && q["label"] == kind
-                            && urp::owner(&e.state, q)
+                            && pair::owner(&e.state, q)
                             && c.confirmed(q.clone()).is_ok(),
                         "Unbound URP review at {step}"
                     );

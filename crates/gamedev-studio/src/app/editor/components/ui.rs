@@ -283,7 +283,7 @@ pub(super) fn review_target<'a>(
             if offered(catalog, item).as_ref() != Some(action) {
                 return None;
             }
-        } else if item["reason"] != "" {
+        } else if !pair::ordinary(item) {
             return None;
         }
         None
@@ -553,7 +553,7 @@ impl Cards<'_> {
                 if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
-                if matches!(tag, "component-add" | "component-required" | "component-ui-child" | "component-urp") {
+                if matches!(tag, "component-add" | "component-required" | "component-ui-child" | "component-urp" | "component-audio-pair") {
                     cx.stop_propagation();
                 }
                 if let Some(owner) = &offer_owner {
@@ -955,11 +955,18 @@ impl Cards<'_> {
             let name = text(item, "name");
             let ty = text(item, "type");
             let menu = text(item, "menu");
-            let reason = text(item, "reason");
-            let allowed = !ty.is_empty() && !name.is_empty() && reason.is_empty();
+            let reason = if pair::audio_base(&item["type"]) {
+                "Choose Audio Source or Audio Listener."
+            } else if pair::audio_base(&item["prerequisite"]) {
+                "Add Audio Source first or update AgentBridge."
+            } else { text(item,"reason") };
+            let allowed = !ty.is_empty() && !name.is_empty() && pair::ordinary(item);
             let offer = offered(data, item).filter(|q| owns_offer(&self.app.editor.state, q));
-            let pair = offer.as_ref().is_some_and(|q| q["op"] == urp::OP);
-            let subtitle = if pair {
+            let audio = offer.as_ref().is_some_and(|q| q["op"] == pair::AUDIO);
+            let urp = offer.as_ref().is_some_and(|q| q["op"] == pair::URP);
+            let subtitle = if audio {
+                "Needs an Audio Source".to_owned()
+            } else if urp {
                 "Requires URP data".to_owned()
             } else if offer.is_some() {
                 "Needs a RectTransform".to_owned()
@@ -996,7 +1003,9 @@ impl Cards<'_> {
                     .text_color(rgb(ACCENT)),
                 );
             } else if let Some(request) = offer {
-                let (tag, title, hint) = if pair {
+                let (tag, title, hint) = if audio {
+                    ("component-audio-pair", "Add pair…", "Review the Audio Source and filter on this object.")
+                } else if urp {
                     ("component-urp", "Add pair…", "Review the component and its required Universal Render Pipeline data.")
                 } else {
                     ("component-ui-child", "UI child…", "Review a new child with only a RectTransform. The parent stays unchanged.")
@@ -1018,7 +1027,7 @@ impl Cards<'_> {
                 .id(("catalog-item", index))
                 .tooltip(tip(type_hint(&format!(
                     "{}\n{ty}",
-                    if pair { "Review both components before adding." }
+                    if urp || audio { "Review both components before adding." }
                     else if reason.is_empty() { menu } else { reason }
                 ))));
             out = out.child(self.picker_control(entry, catalog::Spot::Row(index), cx));
@@ -1049,8 +1058,9 @@ impl Cards<'_> {
         let remove = action["op"] == "remove";
         let revert = action["op"] == "revert";
         let child = action["op"] == ui_child::OP;
-        let pair = action["op"] == urp::OP;
-        let verb = if pair {
+        let urp = action["op"] == pair::URP;
+        let audio = action["op"] == pair::AUDIO;
+        let verb = if urp || audio {
             "Add both"
         } else if child {
             "Create child"
@@ -1069,7 +1079,8 @@ impl Cards<'_> {
         let heading = match reviewed {
             Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
             Some((Some(slot), _)) => format!("Remove component #{slot}?"),
-            Some((None, _)) if pair => format!("Add {name} with URP data?"),
+            Some((None, _)) if urp => format!("Add {name} with URP data?"),
+            Some((None, _)) if audio => "Add source and filter?".to_owned(),
             Some((None, _)) if child => "Create empty UI child?".to_owned(),
             Some((None, _)) => "Add component?".to_owned(),
             None => "Component changed".to_owned(),
@@ -1088,7 +1099,16 @@ impl Cards<'_> {
                 } else {
                     review_identity(ty)
                 };
-                if pair {
+                if audio {
+                    let source = text(&action["audioPair"], "extra");
+                    return d
+                        .child(explained_line("confirm-component-object", &target, &full_path))
+                        .child(explained_line("confirm-audio-source", "1  Audio Source", source))
+                        .child(label("No clip · Play On Awake off"))
+                        .child(explained_line("confirm-audio-filter", &format!("2  {name}"), ty).text_color(rgb(ACCENT)))
+                        .child(label("No listener added · One Undo"));
+                }
+                if urp {
                     let grant = &action["urpPair"];
                     let extra = text(grant, "extra");
                     let measured = |tag, line| self.measured(tag, action, line);
@@ -1128,6 +1148,10 @@ impl Cards<'_> {
                         &target,
                         &full_path,
                     ))
+                    .when(!remove && !revert && pair::audio_filter(&action["type"]).is_some(), |d| {
+                        d.child(div().whitespace_normal().text_color(rgb(WARN))
+                            .child("Uses the existing audio component. A listener filter affects the entire mix."))
+                    })
                     .when(revert, |d| {
                         d.child(
                             type_line(
@@ -1200,7 +1224,9 @@ impl Cards<'_> {
                                 "component-confirm",
                                 0,
                                 verb,
-                                if pair {
+                                if audio {
+                                    format!("Add a silent Audio Source and {name}")
+                                } else if urp {
                                     format!("Add {name} and its required URP data")
                                 } else if child {
                                     format!("Create {} with only a RectTransform", text(&action["uiChild"], "name"))

@@ -1,16 +1,17 @@
-//! A separate grant for a built-in Camera or Light and its required URP
-//! component. A plain Add or an older peer can never authorize two slots.
+//! Unity offers only exact built-in pairs. A filter follows its Audio Source,
+//! while a Camera or Light precedes the URP data. No ordinary Add authorizes two slots.
 use super::ui_child::{clean, hash};
 use super::*;
 
-pub(super) const OP: &str = "addUrp";
+pub(super) const URP: &str = "addUrp";
+pub(super) const AUDIO: &str = "addAudioFilter";
 
 fn class(v: &Value) -> Option<(&str, &str)> {
     let mut parts = clean(v, 1024)?.split(", ");
     Some((parts.next()?, parts.next()?))
 }
 
-fn pair_type(offer: &Value) -> Option<&'static str> {
+fn urp_type(offer: &Value) -> Option<&'static str> {
     match (class(&offer["primary"])?, class(&offer["extra"])?) {
         (
             ("UnityEngine.Camera", "UnityEngine.CoreModule"),
@@ -30,9 +31,66 @@ fn pair_type(offer: &Value) -> Option<&'static str> {
     }
 }
 
+pub(super) fn audio_base(ty: &Value) -> bool {
+    class(ty) == Some(("UnityEngine.AudioBehaviour", "UnityEngine.AudioModule"))
+}
+
+pub(super) fn audio_filter(ty: &Value) -> Option<&'static str> {
+    let (name, "UnityEngine.AudioModule") = class(ty)? else {
+        return None;
+    };
+    Some(match name {
+        "UnityEngine.AudioChorusFilter" => "Audio Chorus Filter",
+        "UnityEngine.AudioDistortionFilter" => "Audio Distortion Filter",
+        "UnityEngine.AudioEchoFilter" => "Audio Echo Filter",
+        "UnityEngine.AudioHighPassFilter" => "Audio High Pass Filter",
+        "UnityEngine.AudioLowPassFilter" => "Audio Low Pass Filter",
+        "UnityEngine.AudioReverbFilter" => "Audio Reverb Filter",
+        _ => return None,
+    })
+}
+
+pub(super) fn ordinary(item: &Value) -> bool {
+    item["reason"] == ""
+        && !audio_base(&item["type"])
+        && item.get("audioPair").is_none()
+        && item.get("urpPair").is_none()
+        && item.get("uiChild").is_none()
+}
+
+fn label(pair: &Value, audio: bool) -> Option<&'static str> {
+    if audio {
+        if class(&pair["extra"]) != Some(("UnityEngine.AudioSource", "UnityEngine.AudioModule"))
+            || pair["playOnAwake"] != false
+            || pair["clipAssigned"] != false
+        {
+            return None;
+        }
+        audio_filter(&pair["primary"])
+    } else {
+        if clean(&pair["pipelineName"], 128).is_none() || !hash(&pair["pipeline"], 32) {
+            return None;
+        }
+        urp_type(pair)
+    }
+}
+
+pub(super) fn grant(q: &Value) -> Option<&Value> {
+    match q["op"].as_str()? {
+        AUDIO if q.get("urpPair").is_none() => q.get("audioPair"),
+        URP if q.get("audioPair").is_none() => q.get("urpPair"),
+        _ => None,
+    }
+}
+
 pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
-    let pair = &item["urpPair"];
-    let label = pair_type(pair)?;
+    let (key, op) = match (item.get("audioPair"), item.get("urpPair")) {
+        (Some(_), None) => ("audioPair", AUDIO),
+        (None, Some(_)) => ("urpPair", URP),
+        _ => return None,
+    };
+    let pair = &item[key];
+    let label = label(pair, op == AUDIO)?;
     let scene = clean(&pair["scene"], 768)?;
     let query = catalog["query"].as_str()?;
     let rows = catalog["items"].as_array()?;
@@ -47,8 +105,6 @@ pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
         || clean(&pair["ownerName"], 256).is_none()
         || !scene.starts_with("Assets/")
         || !scene.ends_with(".unity")
-        || clean(&pair["pipelineName"], 128).is_none()
-        || !hash(&pair["pipeline"], 32)
         || !(1..=i32::MAX as u64 - 2).contains(&pair["count"].as_u64()?)
         || !hash(&catalog["sceneSet"], 32)
         || !hash(&catalog["signature"], 64)
@@ -62,11 +118,9 @@ pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
     {
         return None;
     }
-    Some(
-        json!({"op":OP,"label":label,"type":item["type"],"urpPair":pair,
+    Some(json!({"op":op,"label":label,"type":item["type"],(key):pair,
         "query":query,"page":catalog["page"],"signature":catalog["signature"],
-        "treeRevision":catalog["treeRevision"],"sceneSet":catalog["sceneSet"]}),
-    )
+        "treeRevision":catalog["treeRevision"],"sceneSet":catalog["sceneSet"]}))
 }
 
 pub(super) fn reviewed(catalog: &Value, q: &Value) -> bool {
@@ -89,13 +143,16 @@ fn same_object(state: &Value, pair: &Value) -> bool {
 }
 
 pub(super) fn owner(state: &Value, q: &Value) -> bool {
-    same_object(state, &q["urpPair"])
+    grant(q).is_some_and(|pair| same_object(state, pair))
         && state["sceneSet"] == q["sceneSet"]
         && state["treeRevision"] == q["treeRevision"]
 }
 
 pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
-    let pair = &args["urpPair"];
+    let Some(pair) = grant(args) else {
+        return false;
+    };
+    let audio = args["op"] == AUDIO;
     let page = &state["inspector"];
     let primary = &page["added"];
     let extra = &primary["companion"];
@@ -110,7 +167,7 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
     if count == 0
         || count > i32::MAX as u64 - 2
         || pair["count"] != count
-        || pair_type(pair).is_none()
+        || label(pair, audio).is_none()
         || args["type"] != pair["primary"]
         || args["id"] != pair["owner"]
         || !same_object(state, pair)
@@ -118,8 +175,9 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
         || state["selection"]["dirty"] != true
         || !state["inspectorError"].is_null()
         || !hash(&page["signature"], 64)
-        || primary["slot"] != count + 1
-        || extra["slot"] != count + 2
+        || primary["slot"] != count + if audio { 2 } else { 1 }
+        || extra["slot"] != count + if audio { 1 } else { 2 }
+        || (audio && (extra["playOnAwake"] != false || extra["clipAssigned"] != false))
         || extra["type"] != pair["extra"]
         || extra_key == primary["key"]
         || !extra_key
@@ -136,23 +194,24 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
     let Some(rows) = page["components"].as_array() else {
         return false;
     };
+    let companion_slot = count + if audio { 1 } else { 2 };
     let mut seen = 0;
     for (i, row) in rows.iter().enumerate() {
         if row["key"] == extra_key
             || row["type"] == extra_type
-            || ui::slot_number(page, i) == Some(count + 2)
+            || ui::slot_number(page, i) == Some(companion_slot)
         {
             if row["key"] != extra_key
                 || row["type"] != extra_type
                 || row["missing"] != false
-                || ui::slot_number(page, i) != Some(count + 2)
+                || ui::slot_number(page, i) != Some(companion_slot)
             {
                 return false;
             }
             seen += 1;
         }
     }
-    // On slot eight the data component is first on the following page.
+    // After slot eight the second component is first on the next page.
     // Its key and ordinal still have to be present in the Editor receipt.
     seen == usize::from((count + 1) % 8 != 0)
 }
@@ -175,6 +234,141 @@ mod tests {
         json!({"selection":{"id":"board","scene":SCENE,"name":"Board","prefab":false,"dirty":true},
             "activeScene":SCENE,"treeRevision":7,"epoch":"u","sceneSet":"c".repeat(32),
             "playing":false,"dirty":true,"revision":12})
+    }
+
+    const AUDIO_SOURCE: &str = "UnityEngine.AudioSource, UnityEngine.AudioModule, Version=0.0.0.0";
+
+    fn audio(name: &str, count: u64) -> Value {
+        let ty = format!(
+            "UnityEngine.{}, UnityEngine.AudioModule, Version=0.0.0.0",
+            name.replace(' ', "")
+        );
+        json!({"query":"Audio","page":0,"pages":1,"sceneSet":"c".repeat(32),
+            "treeRevision":7,"signature":"a".repeat(64),"items":[{
+                "reason":"Audio required","type":ty,"name":name,
+                "audioPair":{"version":1,"primary":ty,"extra":AUDIO_SOURCE,"owner":"board",
+                "ownerName":"Board","scene":SCENE,"count":count,"playOnAwake":false,"clipAssigned":false}}]})
+    }
+
+    #[test]
+    fn audio_offer_accepts_only_six_builtins_and_one_silent_source() {
+        for kind in [
+            "Chorus",
+            "Distortion",
+            "Echo",
+            "High Pass",
+            "Low Pass",
+            "Reverb",
+        ] {
+            let catalog = audio(&format!("Audio {kind} Filter"), 2);
+            let request = request(&catalog, &catalog["items"][0]).unwrap();
+            assert_eq!(request["op"], AUDIO);
+            assert!(reviewed(&catalog, &request));
+            assert!(owner(&source(), &request));
+            assert!(!ordinary(&catalog["items"][0]));
+            for (field, bad) in [
+                (
+                    "/items/0/audioPair/extra",
+                    json!("UnityEngine.AudioListener, UnityEngine.AudioModule"),
+                ),
+                (
+                    "/items/0/audioPair/primary",
+                    json!("UnityEngine.AudioEchoFilter, Another.Assembly"),
+                ),
+                ("/items/0/audioPair/playOnAwake", json!(true)),
+                ("/items/0/audioPair/clipAssigned", json!(0)),
+                ("/items/0/audioPair/count", json!(0)),
+                ("/items/0/audioPair/version", json!(true)),
+                ("/items/0/name", json!("Audio Listener")),
+                ("/items/0/reason", json!("")),
+            ] {
+                let mut stale = catalog.clone();
+                *stale.pointer_mut(field).unwrap() = bad;
+                assert!(!reviewed(&stale, &request), "{field}");
+                assert!(!ordinary(&stale["items"][0]));
+                assert!(
+                    super::request(&stale, &stale["items"][0]).is_none(),
+                    "{field}"
+                );
+            }
+            let mut ambiguous = catalog.clone();
+            ambiguous["items"][0]["urpPair"] = page("Light", 2)["items"][0]["urpPair"].clone();
+            assert!(super::request(&ambiguous, &ambiguous["items"][0]).is_none());
+            assert!(!ordinary(&ambiguous["items"][0]));
+        }
+        let unknown = audio("Audio Custom Filter", 2);
+        assert!(request(&unknown, &unknown["items"][0]).is_none());
+        assert!(!ordinary(
+            &json!({"type":"UnityEngine.AudioBehaviour, UnityEngine.AudioModule","reason":""})
+        ));
+        assert!(ordinary(&json!({"type":AUDIO_SOURCE,"reason":""})));
+    }
+
+    #[test]
+    fn audio_confirmation_cannot_follow_a_different_object_or_renamed_scene() {
+        let catalog = audio("Audio Echo Filter", 7);
+        let q = request(&catalog, &catalog["items"][0]).unwrap();
+        for (field, value) in [
+            ("/sceneSet", json!("d".repeat(32))),
+            ("/treeRevision", json!(8)),
+            ("/selection/name", json!("Other")),
+            ("/selection/id", json!("other")),
+            ("/selection/prefab", json!(true)),
+            ("/activeScene", json!("Assets/Other.unity")),
+        ] {
+            let mut changed = source();
+            *changed.pointer_mut(field).unwrap() = value;
+            assert!(!owner(&changed, &q), "{field}");
+        }
+        let mut stale = q.clone();
+        stale["op"] = json!(URP);
+        assert!(!owner(&source(), &stale));
+        assert!(!reviewed(&catalog, &stale));
+    }
+
+    #[test]
+    fn an_audio_filter_reveals_the_second_slot_even_if_its_source_is_on_the_previous_page() {
+        for count in [2u64, 6, 7, 8, 15] {
+            let catalog = audio("Audio Echo Filter", count);
+            let mut q = request(&catalog, &catalog["items"][0]).unwrap();
+            q["id"] = json!("board");
+            q["revision"] = json!(11);
+            let before = json!({"count":count,"components":[{"key":"u.other"}]});
+            let mut rows: Vec<_> = (0..count % 8)
+                .map(|i| json!({"key":format!("u.{i}"),"type":"UnityEngine.BoxCollider"}))
+                .collect();
+            rows.push(json!({"key":"u.src","type":"UnityEngine.AudioSource","missing":false,"hidden":false}));
+            if rows.len() == 8 {
+                rows.clear();
+            }
+            rows.push(json!({"key":"u.echo","type":"UnityEngine.AudioEchoFilter","missing":false,"hidden":false}));
+            let mut state = source();
+            state["componentEdited"] = json!(true);
+            state["inspectorStamp"] = json!("verified");
+            state["inspector"] = json!({"count":count+2,"page":(count+1)/8,"pages":(count+2).div_ceil(8),
+                "signature":"b".repeat(64),"focusSlot":count+2,"components":rows,
+                "detail":{"key":"u.echo","page":0,"pages":1,"properties":[]},
+                "added":{"slot":count+2,"type":q["type"],"key":"u.echo",
+                "companion":{"slot":count+1,"type":AUDIO_SOURCE,"key":"u.src","playOnAwake":false,"clipAssigned":false}}});
+            assert!(matches(&before, &q, &state), "{count}");
+            assert!(!added::matches(&before, &q, &state));
+            for (field, value) in [
+                ("/inspector/added/companion/slot", json!(count + 2)),
+                ("/inspector/added/companion/key", json!("u.other")),
+                ("/inspector/added/companion/playOnAwake", json!(true)),
+                ("/inspector/added/companion/clipAssigned", Value::Null),
+                (
+                    "/inspector/added/companion/type",
+                    json!("UnityEngine.AudioListener, UnityEngine.AudioModule"),
+                ),
+                ("/inspector/added/slot", json!(count + 1)),
+                ("/inspector/detail/key", json!("u.src")),
+            ] {
+                let mut invalid = state.clone();
+                *invalid.pointer_mut(field).unwrap() = value;
+                assert!(!matches(&before, &q, &invalid), "{field} {count}");
+            }
+        }
     }
 
     fn receipt(kind: &str, count: u64) -> (Value, Value, Value) {

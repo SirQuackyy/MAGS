@@ -1005,6 +1005,131 @@ public class PreviewInspectorEditTests
     }
 
     Type Picker => edit.Assembly.GetType("Studio.AgentBridge.InspectorCatalog",true);
+    JObject AudioRequest(Type filter)
+    {
+        var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=filter.FullName,["page"]=0 });
+        var item=page["items"][0];
+        Assert.AreEqual(filter.AssemblyQualifiedName,(string)item["type"]);
+        Assert.IsNotEmpty((string)item["reason"]);
+        Assert.IsNull(item["prerequisite"]);
+        Assert.IsNull(item["urpPair"]);
+        var offer=item["audioPair"];
+        Assert.IsNotNull(offer);
+        Assert.AreEqual(1,(int)offer["version"]);
+        Assert.AreEqual(filter.AssemblyQualifiedName,(string)offer["primary"]);
+        Assert.AreEqual(typeof(AudioSource).AssemblyQualifiedName,(string)offer["extra"]);
+        Assert.IsFalse((bool)offer["playOnAwake"]);
+        Assert.IsFalse((bool)offer["clipAssigned"]);
+        return new JObject { ["op"]="addAudioFilter",["query"]=page["query"],["page"]=page["page"],
+            ["type"]=item["type"],["label"]=item["name"],["audioPair"]=offer,["signature"]=page["signature"] };
+    }
+
+    [TestCase(typeof(AudioChorusFilter))]
+    [TestCase(typeof(AudioDistortionFilter))]
+    [TestCase(typeof(AudioEchoFilter))]
+    [TestCase(typeof(AudioHighPassFilter))]
+    [TestCase(typeof(AudioLowPassFilter))]
+    [TestCase(typeof(AudioReverbFilter))]
+    public void ReviewedAudioFilterAddsOnlyOneSilentSourceAndUndoesBothSlotsOnce(Type filter)
+    {
+        bool nextPage=filter==typeof(AudioEchoFilter);
+        if (nextPage) for (int n=0;n<5;n++) go.AddComponent<BoxCollider>();
+        var before=go.GetComponents<Component>();
+        var request=AudioRequest(filter);
+        var plain=(JObject)Request(null,"add");
+        plain["type"]=filter.AssemblyQualifiedName;
+        Rejected(()=>Apply(plain));
+        var pair=(Component[])Call(Picker,"AddAudioPair",go,request,null);
+        var source=(AudioSource)pair[0];
+        Assert.AreEqual(filter,pair[1].GetType());
+        CollectionAssert.AreEqual(before.Concat(pair),go.GetComponents<Component>());
+        Assert.IsFalse(source.playOnAwake);
+        Assert.IsFalse(source.clip);
+        Assert.IsFalse(source.isPlaying);
+        Assert.IsFalse(go.GetComponent<AudioListener>());
+        Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",source));
+        var page=(JObject)Call(Picker,"ReadAudioPair",go,pair);
+        Assert.AreEqual(nextPage ? 1 : 0,(int)page["page"]);
+        Assert.AreEqual(before.Length+2,(int)page["focusSlot"]);
+        Assert.AreEqual(Key(pair[1]),(string)page["detail"]["key"]);
+        Assert.AreEqual(Key(pair[1]),(string)page["added"]["key"]);
+        var companion=page["added"]["companion"];
+        Assert.AreEqual(Key(source),(string)companion["key"]);
+        Assert.AreEqual(before.Length+1,(int)companion["slot"]);
+        Assert.IsFalse((bool)companion["playOnAwake"]);
+        Assert.IsFalse((bool)companion["clipAssigned"]);
+        Rejected(()=>Call(Picker,"AddAudioPair",go,request,null));
+        Rejected(()=>Call(Picker,"ReadAudioPair",go,pair.Reverse().ToArray()));
+        Rejected(()=>Call(Picker,"ReadUrpPair",go,pair));
+        Undo.PerformUndo();
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        Assert.IsFalse(pair[0]);
+        Assert.IsFalse(pair[1]);
+        Assert.IsTrue(box);
+    }
+
+    [Test]
+    public void AudioOfferRejectsBaseTypeRedirectAndNewEndpointBeforeUndoWrites()
+    {
+        var item=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=typeof(AudioBehaviour).FullName });
+        Assert.IsNotEmpty((string)item["items"][0]["reason"]);
+        var plain=(JObject)Request(null,"add");
+        plain["type"]=typeof(AudioBehaviour).AssemblyQualifiedName;
+        Rejected(()=>Apply(plain));
+        var filter=typeof(AudioEchoFilter);
+        var request=AudioRequest(filter);
+        plain["type"]=typeof(AudioSource).AssemblyQualifiedName;
+        plain["audioPair"]=request["audioPair"];
+        Rejected(()=>Apply(plain));
+        var original=go.GetComponents<Component>();
+        var group=Undo.GetCurrentGroup();
+        foreach (var key in new[] {"owner","ownerName","scene","count","version","extra","primary","playOnAwake","clipAssigned"})
+        {
+            var changed=(JObject)request.DeepClone();
+            changed["audioPair"][key]=key=="extra" ? typeof(AudioListener).AssemblyQualifiedName : "other";
+            Rejected(()=>Call(Picker,"AddAudioPair",go,changed,null));
+        }
+        foreach (var key in new[] {"op","query","type","page","signature","label","uiChild","urpPair","key"})
+        {
+            var changed=(JObject)request.DeepClone();
+            changed[key]="other";
+            Rejected(()=>Call(Picker,"AddAudioPair",go,changed,null));
+        }
+        Rejected(()=>Call(Picker,"AddUrpPair",go,request,null));
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        CollectionAssert.AreEqual(original,go.GetComponents<Component>());
+        int passes=0;
+        AudioSource other=null;
+        Action changedDuringFlush=()=>{if (++passes==2) other=go.AddComponent<AudioSource>();};
+        Rejected(()=>Call(Picker,"AddAudioPair",go,request,changedDuringFlush));
+        Assert.AreEqual(2,passes);
+        Assert.IsTrue(other);
+        CollectionAssert.AreEqual(original.Concat(new Component[]{other}),go.GetComponents<Component>());
+        Assert.IsFalse(go.GetComponent(filter));
+    }
+
+    [TestCase(typeof(AudioSource))]
+    [TestCase(typeof(AudioListener))]
+    public void ExistingAudioEndpointUsesOnlyOneFilterAddAndRetainsItsOwnSettings(Type endpoint)
+    {
+        go.SetActive(false);
+        var old=AudioRequest(typeof(AudioLowPassFilter));
+        var existing=go.AddComponent(endpoint);
+        var before=go.GetComponents<Component>();
+        Rejected(()=>Call(Picker,"AddAudioPair",go,old,null));
+        var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=typeof(AudioLowPassFilter).FullName });
+        Assert.AreEqual("",(string)page["items"][0]["reason"]);
+        Assert.IsNull(page["items"][0]["audioPair"]);
+        var ordinary=(JObject)Request(null,"add");
+        ordinary["type"]=typeof(AudioLowPassFilter).AssemblyQualifiedName;
+        Apply(ordinary);
+        Assert.IsTrue(go.GetComponent<AudioLowPassFilter>());
+        CollectionAssert.AreEqual(new[]{existing},go.GetComponents<AudioBehaviour>());
+        Undo.PerformUndo();
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        Assert.IsTrue(existing);
+    }
+
     JObject UrpRequest(Type primary)
     {
         var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=primary.FullName,["page"]=0 });
