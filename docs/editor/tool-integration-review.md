@@ -9,6 +9,7 @@ MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12
 - Every registered ID has one searchable primary home. Open it from Tools or the palette and keep Scene visible. The shared Inspector edits typed inputs, validates the current payload, previews inputs, checks role and runtime requirements, and can add the reviewed payload to a draft. Opening a tool or inspecting a payload has no execution side effect. A workflow step keeps its own assigned role and ordering.
 - Source inspection found explicit result wiring in Materials, Texture Upscale, VFX, Store Kit and Music. Project and Asset Forge share file selection and media review. Review supports selected image, mesh and audio variants. Dedicated panels also have their own actions, including attached Scene and Game, Animator, Cutscenes, Lighting, Build, and Workspace. Their result paths and coverage are uneven. For example, selecting a generated material channel and selecting a compiler diagnostic lead to purpose-built views. The generic form can display a validated payload for an unrelated tool, but that payload is the input.
 - Project files now seed 16 empty path fields across 10 compatible tools. The signed native replay verified Shader Check, text Undo/Redo, and unchanged source and draft. Other tools still need individual source handoff checks.
+- Codex history can open the owning panel for a recorded Studio tool event allowed by the event’s role. The new Back to recorded result action returns to the same project, thread and event. The structured read-only report still uses bounded, sanitized result data. A synthetic workflow fixture verified the native round trip for Unity Console.
 - Native macOS GPUI fixtures checked the shared ability form, combat example and camera diagram. The form validated, attached its previewed inputs to a draft, and preserved text Undo/Redo. The combat and camera checks exercised interactive previews without a provider or connected Editor. Those checks are representative of the stated surfaces. The table below records the intended review and handoff for each command. It carries no per-tool execution pass.
 
 ## Implementation order
@@ -27,7 +28,7 @@ The destination context comes from the approved workflow map. Each command row d
 
 ### Projects
 
-#### home
+#### Home · `home`
 
 Start from recent project or saved draft. Keep recent scenes and resume point in view. Inspector covers project health and open work.
 
@@ -35,7 +36,7 @@ Start from recent project or saved draft. Keep recent scenes and resume point in
 |---|---|
 | `game_context_snapshot` | Context snapshot with source links and freshness → resume a project or draft |
 
-#### backlog
+#### Backlog · `backlog`
 
 Start from idea or issue. Keep ordered work list and estimates in view. Inspector covers scope and readiness.
 
@@ -43,13 +44,13 @@ Start from idea or issue. Keep ordered work list and estimates in view. Inspecto
 |---|---|
 | `backlog` | Issue list or proposed field diff with impacted milestones → Blueprint or Workflows |
 
-#### pitches
+#### Pitches & issues · `pitches`
 
 Start from pitch or imported issue. Keep concept alternatives and notes in view. Inspector covers promote or keep as discussion.
 
 Manual or routing surface. Continue to `backlog`, `design-doc`.
 
-#### jam
+#### Game jam · `jam`
 
 Start from time box or prototype. Keep scope board and playable milestones in view. Inspector covers time remaining and cuts.
 
@@ -59,7 +60,7 @@ Start from time box or prototype. Keep scope board and playable milestones in vi
 
 ### World
 
-#### scene-dressing
+#### Scene dressing · `scene-dressing`
 
 Start from scene selection or placement volume. Keep placement ghosts and occupancy map in view. Inspector covers density, seed and exclusions.
 
@@ -70,7 +71,7 @@ Start from scene selection or placement volume. Keep placement ghosts and occupa
 | `dressing_probe` | Ground clearance and rejected placement reasons → Dressing Plan |
 | `prop_scatter` | Seeded transform ghosts with density and occupancy toggles → Dressing Review |
 
-#### levels
+#### Levels · `levels`
 
 Start from layout specification or seed. Keep playable grid, spawn points and route overlays in view. Inspector covers connectivity and build parameters.
 
@@ -81,7 +82,7 @@ Start from layout specification or seed. Keep playable grid, spawn points and ro
 | `unity_level_build` | Before/after generated geometry with route connectivity → scene review |
 | `unity_scene_graph` | Searchable hierarchy with stable object selection → Scene and Inspector |
 
-#### sketch-level
+#### Sketch level · `sketch-level`
 
 Start from sketch or reference map. Keep editable silhouette and generated blockout in view. Inspector covers scale, grid, anchors and bounds.
 
@@ -89,7 +90,7 @@ Start from sketch or reference map. Keep editable silhouette and generated block
 |---|---|
 | `level_sketch` | Source overlay with scale and blockout comparison → Levels |
 
-#### terrain
+#### Terrain · `terrain`
 
 Start from height map, biome or terrain tile. Keep elevation, slope, layers and seams in view. Inspector covers resolution, seed and neighbors.
 
@@ -98,7 +99,7 @@ Start from height map, biome or terrain tile. Keep elevation, slope, layers and 
 | `terrain_build` | Split heightfield and terrain bounds with cut/fill overlay → Scene |
 | `terrain_generate` | Height, slope and biome layers with seed comparison → Terrain Build |
 
-#### lighting
+#### Lighting · `lighting`
 
 Start from light, material or time of day. Keep fixed-camera preset comparison in view. Inspector covers intensity, overrides, probes and bake cost.
 
@@ -110,7 +111,7 @@ Start from light, material or time of day. Keep fixed-camera preset comparison i
 | `lighting_probes` | Probe positions, cells and validity overlays → Lighting Apply |
 | `lighting_snapshot` | Referenced fixtures and render-setting snapshot → compare with current |
 
-#### environment
+#### Environment · `environment`
 
 Start from weather state or world preset. Keep time strip, weather, water and sky preview in view. Inspector covers transitions, volume scope and reset.
 
@@ -122,7 +123,7 @@ Start from weather state or world preset. Keep time strip, weather, water and sk
 
 ### Project
 
-#### forge
+#### Asset Forge · `forge`
 
 Start from source asset, prompt or variant. Keep matched variant viewer and source browser in view. Inspector covers generator, topology, dependencies and budget.
 
@@ -146,7 +147,7 @@ Start from source asset, prompt or variant. Keep matched variant viewer and sour
 | `unity_import_unitypackage` | Package contents, target collisions and license → review import plan |
 | `unity_prefab_wire` | Prefab hierarchy, references and changed properties → prefab review |
 
-#### materials
+#### Materials · `materials`
 
 Start from texture set, shader or selected mesh. Keep lit object, channel and shader comparisons in view. Inspector covers inputs, renderer, memory and assignments.
 
@@ -161,7 +162,7 @@ Start from texture set, shader or selected mesh. Keep lit object, channel and sh
 | `texture_upscale` | At-scale image zoom and channel/mip A/B → Stage |
 | `unity_create_material` | Swatch and exact texture/property bindings → staged Unity material |
 
-#### vfx
+#### VFX · `vfx`
 
 Start from emitter or effect preset. Keep loop, filmstrip and slow scrub in view. Inspector covers spawn, timing and frame budget.
 
@@ -173,7 +174,7 @@ Start from emitter or effect preset. Keep loop, filmstrip and slow scrub in view
 
 ### Animation
 
-#### animator
+#### Animator · `animator`
 
 Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact sheet in view. Inspector covers retargeting, avatar and root motion.
 
@@ -188,7 +189,7 @@ Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact
 | `rig_setup` | Rig constraint graph and before/after pose → stage rig |
 | `unity_create_animator` | New controller graph, target path and default state → Project Review |
 
-#### anim-2d
+#### 2D animation · `anim-2d`
 
 Start from sprite or image sequence. Keep onion skin, atlas and animation preview in view. Inspector covers slice, pivot, frame rate and rig.
 
@@ -202,7 +203,7 @@ Start from sprite or image sequence. Keep onion skin, atlas and animation previe
 | `unity_sprite_animation` | Loop, event markers and pivot overlay → stage clip |
 | `unity_sprite_slice` | Source image with pixel-snapped crop and pivots → review importer |
 
-#### cutscenes
+#### Cutscenes · `cutscenes`
 
 Start from shot, cue or selected clip. Keep shot monitor and synchronized tracks in view. Inspector covers camera, blend, voice, signal and timing.
 
@@ -217,7 +218,7 @@ Start from shot, cue or selected clip. Keep shot monitor and synchronized tracks
 
 ### Audio
 
-#### music
+#### Music · `music`
 
 Start from cue, stem or adaptive state. Keep synchronized mix, waveform and transition loop in view. Inspector covers tempo, layers, intensity and peaks.
 
@@ -231,7 +232,7 @@ Start from cue, stem or adaptive state. Keep synchronized mix, waveform and tran
 | `music_hooks` | Cue catalog with jump-to-play marker → Music Project |
 | `music_project` | Track list, arrangement timeline and source provenance → Music Build |
 
-#### surface-audio
+#### Surface audio · `surface-audio`
 
 Start from surface material, trigger or emitter. Keep footstep mapping, impact audition and reverb zones in view. Inspector covers variation, attenuation and uncovered surfaces.
 
@@ -244,7 +245,7 @@ Start from surface material, trigger or emitter. Keep footstep mapping, impact a
 
 ### Gameplay
 
-#### tweak
+#### Tweak · `tweak`
 
 Start from runtime object or eligible field. Keep live play preview with original values in view. Inspector covers temporary overrides and Keep or Discard.
 
@@ -253,7 +254,7 @@ Start from runtime object or eligible field. Keep live play preview with origina
 | `tweak_list` | Type-filtered current values on the selected target → Tweak Set |
 | `tweak_set` | Exact value/property diff and reset → Apply to attached Unity |
 
-#### feel-tuner
+#### Feel tuner · `feel-tuner`
 
 Start from character movement profile. Keep jump arc and response curves in view. Inspector covers acceleration, timing and test values.
 
@@ -262,7 +263,7 @@ Start from character movement profile. Keep jump arc and response curves in view
 | `feel_apply` | Before/after motion trace and input-to-response timing → Apply |
 | `feel_profile` | Response curves and recorded input trace → Feel Apply |
 
-#### physics-fx
+#### Physics FX · `physics-fx`
 
 Start from mesh or character. Keep cloth, joints or fracture simulation in view. Inspector covers mass, collision layers and cost.
 
@@ -273,7 +274,7 @@ Start from mesh or character. Keep cloth, joints or fracture simulation in view.
 | `fracture_mesh` | Selectable shards with counts and limits → Destructible Build |
 | `ragdoll_build` | Poseable collider and joint overlay with ranges → review prefab |
 
-#### vehicles
+#### Vehicles · `vehicles`
 
 Start from vehicle controller. Keep torque and speed charts with test track in view. Inspector covers gearing, handling and drive type.
 
@@ -283,7 +284,7 @@ Start from vehicle controller. Keep torque and speed charts with test track in v
 | `vehicle_profile` | Editable steering/braking curves with metrics → Vehicle Apply |
 | `vehicle_test_track` | Track layout and maneuver checkpoints → Playtest |
 
-#### cameras
+#### Cameras · `cameras`
 
 Start from camera rig or tracked subject. Keep framing, safe areas and live camera view in view. Inspector covers lens, follow target and damping.
 
@@ -294,7 +295,7 @@ Start from camera rig or tracked subject. Keep framing, safe areas and live came
 | `camera_rig_live` | Attached camera framing with focus/source labels → camera draft |
 | `camera_rig_preview` | Camera motion and blend A/B with key times → Camera Build |
 
-#### enemy-ai
+#### Enemy AI · `enemy-ai`
 
 Start from behavior tree or active agent. Keep state trace and scene overlays in view. Inspector covers conditions, transitions and diagnostics.
 
@@ -306,7 +307,7 @@ Start from behavior tree or active agent. Keep state trace and scene overlays in
 
 ### Design
 
-#### design-doc
+#### Design doc · `design-doc`
 
 Start from selected section or symbol. Keep structured design document and references in view. Inspector covers linked systems and revision.
 
@@ -315,7 +316,7 @@ Start from selected section or symbol. Keep structured design document and refer
 | `gdd_and_symbol_indexer` | Clickable symbol index with build revision and unmatched links → project file or doc |
 | `gdd_sections` | Section reader and textual diff → Design Doc draft |
 
-#### knowledge
+#### Knowledge · `knowledge`
 
 Start from search term or project topic. Keep ranked passages and sources in view. Inspector covers origin, owner and memory scope.
 
@@ -325,7 +326,7 @@ Start from search term or project topic. Keep ranked passages and sources in vie
 | `knowledge_search` | Ranked results with provenance and preview → open source |
 | `memory_append` | Exact scoped text diff → save memory |
 
-#### narrative
+#### Narrative · `narrative`
 
 Start from dialogue file or line. Keep branch map with voiced line playback in view. Inspector covers speaker, localization and validation.
 
@@ -338,7 +339,7 @@ Start from dialogue file or line. Keep branch map with voiced line playback in v
 | `voice_lines_generate` | Voice take waveform and captions → Stage |
 | `voice_list` | Voice cards with language, provider and permitted samples → voice generation draft |
 
-#### progression
+#### Progression · `progression`
 
 Start from quest or milestone. Keep reachability and critical path in view. Inspector covers prerequisites and dead ends.
 
@@ -346,7 +347,7 @@ Start from quest or milestone. Keep reachability and critical path in view. Insp
 |---|---|
 | `progression_check` | Milestone curve, unlock gates and selected rule diagnostics → tune progression |
 
-#### ui-flow
+#### UI flow · `ui-flow`
 
 Start from screen or selected control. Keep navigation graph and resolution previews in view. Inspector covers state, bindings and safe areas.
 
@@ -357,7 +358,7 @@ Start from screen or selected control. Keep navigation graph and resolution prev
 | `ui_resolution_matrix_renderer` | Responsive screenshot matrix with size, mask and clipping overlays → inspect variant |
 | `ui_screen_generate` | Interactive layout at multiple sizes with source controls → stage UI |
 
-#### tutorial
+#### Tutorial · `tutorial`
 
 Start from mechanic or onboarding step. Keep interactive walkthrough and triggers in view. Inspector covers input hint, conditions and completion.
 
@@ -365,7 +366,7 @@ Start from mechanic or onboarding step. Keep interactive walkthrough and trigger
 |---|---|
 | `tutorial_mechanics` | Playable flow or step cards keyed to mechanics and completion triggers → Playtest |
 
-#### balance
+#### Balance · `balance`
 
 Start from table, row or simulation seed. Keep distributions and before/after charts in view. Inspector covers inputs, tolerances and outliers.
 
@@ -374,7 +375,7 @@ Start from table, row or simulation seed. Keep distributions and before/after ch
 | `balance_simulate` | Distribution plot and scenario/seed comparisons → compare data draft |
 | `data_table` | Accessible table with schema, changed cells and references → stage reviewed table |
 
-#### items
+#### Items · `items`
 
 Start from item or loot group. Keep icon, inventory card and simulated drops in view. Inspector covers stats, rarity, recipe and references.
 
@@ -385,7 +386,7 @@ Start from item or loot group. Keep icon, inventory card and simulated drops in 
 | `items_icons` | Icon sheet at target sizes with transparent background → Stage icons |
 | `loot_simulate` | Drop-rate distribution and sampled rank → tune loot draft |
 
-#### abilities
+#### Abilities · `abilities`
 
 Start from ability or existing set. Keep timing curve and effect preview in view. Inspector covers costs, cooldown and validation.
 
@@ -395,7 +396,7 @@ Start from ability or existing set. Keep timing curve and effect preview in view
 | `ability_build` | Affected definitions and behavior preview, grounded in current files → stage build |
 | `ability_design` | Ability timing, costs and balance examples → Ability Build |
 
-#### difficulty
+#### Difficulty · `difficulty`
 
 Start from profile or selected playtest. Keep challenge curves and cohort comparison in view. Inspector covers fit range, seed and samples.
 
@@ -407,7 +408,7 @@ Start from profile or selected playtest. Keep challenge curves and cohort compar
 
 ### Engineering
 
-#### code-health
+#### Code health · `code-health`
 
 Start from diagnostic or changed file. Keep linked issue list and source excerpts in view. Inspector covers rule, severity and proposed fix.
 
@@ -418,7 +419,7 @@ Start from diagnostic or changed file. Keep linked issue list and source excerpt
 | `unity_console` | Filterable live messages, stack traces and grouping → source file |
 | `unity_live_eval` | Code, target Editor, declared effects and explicit execution receipt → Console |
 
-#### architecture
+#### Architecture · `architecture`
 
 Start from assembly or dependency. Keep module graph and constraint violations in view. Inspector covers rule source, ownership and dependencies.
 
@@ -428,7 +429,7 @@ Start from assembly or dependency. Keep module graph and constraint violations i
 | `architecture_rules` | Readable policy diff with scope and examples → check architecture |
 | `netcode_check` | Replication-risk findings with relevant source and authority role → source review |
 
-#### coverage
+#### Coverage · `coverage`
 
 Start from class, system or candidate SHA. Keep coverage map and missing cases in view. Inspector covers test generator inputs and evidence.
 
@@ -439,7 +440,7 @@ Start from class, system or candidate SHA. Keep coverage map and missing cases i
 | `tests_generate` | Generated source diff and test discovery → tests review |
 | `unity_run_tests` | EditMode/PlayMode result tree with failing stack and XML provenance → Console |
 
-#### upgrades
+#### Upgrades · `upgrades`
 
 Start from package or save schema. Keep version and migration diff in view. Inspector covers compatibility, backup and rollback.
 
@@ -451,7 +452,7 @@ Start from package or save schema. Keep version and migration diff in view. Insp
 
 ### Game
 
-#### playtests
+#### Playtests · `playtests`
 
 Start from scene, route or QA candidate. Keep final Game view, event ruler and replay in view. Inspector covers capture owner, device, seed and SHA.
 
@@ -465,7 +466,7 @@ Start from scene, route or QA candidate. Keep final Game view, event ruler and r
 | `unity_play_session` | Session timeline with source/target and game view → Playtest Review |
 | `unity_play_step` | Before/after frame with time/step receipt → resume or stop |
 
-#### heatmaps
+#### Heatmaps · `heatmaps`
 
 Start from run or gameplay cohort. Keep spatial overlay and event density in view. Inspector covers time range, filters and sample count.
 
@@ -473,7 +474,7 @@ Start from run or gameplay cohort. Keep spatial overlay and event density in vie
 |---|---|
 | `playtest_heatmap` | Selectable heat layer with thresholds, denominators and recorded bounds → inspect sampled run |
 
-#### golden
+#### Golden tests · `golden`
 
 Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision.
 
@@ -484,7 +485,7 @@ Start from baseline and new capture. Keep expected, actual and image difference 
 | `golden_compare` | Image flicker and thresholded delta with exact pixel coords → review baseline |
 | `unity_screenshot` | Current capture with source camera and freshness → save capture or compare |
 
-#### soak
+#### Soak tests · `soak`
 
 Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions.
 
@@ -492,7 +493,7 @@ Start from scenario and target machine. Keep frame, memory and error timelines i
 |---|---|
 | `soak_report` | Memory/frame trends and time-ranged incidents → Performance or crash review |
 
-#### crashes
+#### Crashes · `crashes`
 
 Start from crash or player log. Keep symbolized trace and reproduction steps in view. Inspector covers build identity, platform and evidence.
 
@@ -500,7 +501,7 @@ Start from crash or player log. Keep symbolized trace and reproduction steps in 
 |---|---|
 | `crash_list` | Symbolicated stack, build identity and optional log excerpt → source navigation |
 
-#### performance
+#### Performance · `performance`
 
 Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification.
 
@@ -513,7 +514,7 @@ Start from profiler capture or build. Keep frame-time, memory and size compariso
 | `perf_verify` | Candidate vs baseline metrics with threshold failures → performance review |
 | `unity_profiler_gate` | Profiler samples, thresholds and failing frames → inspect capture |
 
-#### accessibility
+#### Accessibility · `accessibility`
 
 Start from screen or gameplay task. Keep contrast, focus, input and readability checks in view. Inspector covers severity, affected control and alternatives.
 
@@ -521,7 +522,7 @@ Start from screen or gameplay task. Keep contrast, focus, input and readability 
 |---|---|
 | `accessibility_audit` | Issue overlays by screen, focus order and severity → UI Flow |
 
-#### devices
+#### Devices · `devices`
 
 Start from connected test target. Keep device sessions, player logs and screenshots in view. Inspector covers platform, availability and installation state.
 
@@ -529,7 +530,7 @@ Manual or routing surface. Continue to `playtests`, `crashes`.
 
 ### Agent
 
-#### workflows
+#### Workflows · `workflows`
 
 Start from active feature. Keep task graph, runs and files in view. Inspector covers blocker and next eligible action.
 
@@ -537,7 +538,7 @@ Start from active feature. Keep task graph, runs and files in view. Inspector co
 |---|---|
 | `studio_job` | Ordered jobs, declared writes, capability and cost → Review existing run or draft submission |
 
-#### activity
+#### Activity · `activity`
 
 Start from run, role or receipt. Keep time-ordered events with artifacts in view. Inspector covers duration, route and retry reason.
 
@@ -546,19 +547,19 @@ Start from run, role or receipt. Keep time-ordered events with artifacts in view
 | `report_progress` | Timeline event plus role, scope and exact job → workflow step |
 | `studio_status` | State, last update, dependency-blocked jobs and result links → inspect workflow |
 
-#### blueprint
+#### Workflow details · `blueprint`
 
 Start from proposed feature. Keep target reference and dependency table in view. Inspector covers constraints, critique and plan decision.
 
 Manual or routing surface. Continue to `workflows`, `review`.
 
-#### chat
+#### Chat · `chat`
 
 Start from selected object or file. Keep conversation with referenced assets in view. Inspector covers pinned context, route and budget.
 
 Manual or routing surface. Continue to `blueprint`, `activity`.
 
-#### review
+#### Review queue · `review`
 
 Start from pending submission. Keep current and proposed results with verified files in view. Inspector covers checks, feedback, destination and decision.
 
@@ -566,7 +567,7 @@ Start from pending submission. Keep current and proposed results with verified f
 |---|---|
 | `submit_for_review` | Changes, staged assets, QA and candidate SHA → explicit tier decision |
 
-#### agent-review
+#### Agent review · `agent-review`
 
 Start from role, turn or proposal. Keep trace, tool calls and quality findings in view. Inspector covers permissions, evidence and disposition.
 
@@ -576,13 +577,13 @@ Start from role, turn or proposal. Keep trace, tool calls and quality findings i
 
 ### Workspace
 
-#### checkpoints
+#### Checkpoints · `checkpoints`
 
 Start from saved project revision. Keep change list and restore comparison in view. Inspector covers digest, exclusions and recovery copy.
 
 Manual or routing surface. Continue to `workspace`, `workflows`.
 
-#### workspace
+#### Projects · `workspace`
 
 Start from branch, project or checkpoint. Keep history, file changes and reconciliation in view. Inspector covers lFS, devices, jobs and service receipts.
 
@@ -597,7 +598,7 @@ Start from branch, project or checkpoint. Keep history, file changes and reconci
 
 ### Build
 
-#### release
+#### Release · `release`
 
 Start from release candidate. Keep readiness by revision and target in view. Inspector covers required checks, exceptions and output.
 
@@ -606,7 +607,7 @@ Start from release candidate. Keep readiness by revision and target in view. Ins
 | `release_prepare` | Artifact/target plan and diffs with required checks → release review |
 | `release_status` | Artifact receipts, signing/build state and source commit → inspect existing release |
 
-#### ship
+#### Ship & publish · `ship`
 
 Start from build profile or platform. Keep scene list, artifacts and build history in view. Inspector covers runner, modules, signing and explicit publish plan.
 
@@ -615,13 +616,13 @@ Start from build profile or platform. Keep scene list, artifacts and build histo
 | `publish_plan` | Target-specific checklist, artifact and credentials status → explicit release review |
 | `steam_achievements` | Achievement IDs, trigger conditions and change diff → stage metadata |
 
-#### store-kit
+#### Store kit · `store-kit`
 
 Start from capture, clip or store target. Keep crop guides and storefront previews in view. Inspector covers dimensions, regions and export formats.
 
 Manual or routing surface. Continue to `licenses`, `release`.
 
-#### game-ci
+#### Game CI · `game-ci`
 
 Start from pipeline or commit. Keep job graph and log excerpts in view. Inspector covers runner, trigger, cost and artifacts.
 
@@ -629,7 +630,7 @@ Start from pipeline or commit. Keep job graph and log excerpts in view. Inspecto
 |---|---|
 | `game_ci_preview` | Workflow matrix, dependencies and exact generated file diff → stage CI configuration |
 
-#### licenses
+#### Licenses · `licenses`
 
 Start from dependency or asset set. Keep attribution and unresolved rights in view. Inspector covers source, usage scope and blockers.
 
@@ -637,13 +638,13 @@ Start from dependency or asset set. Keep attribution and unresolved rights in vi
 |---|---|
 | `license_audit` | Asset/license/attribution table with source confidence → review unresolved entries |
 
-#### devlog
+#### Devlog · `devlog`
 
 Start from feature, release or date range. Keep draft with selected clips and changes in view. Inspector covers audience, redactions and export.
 
 Manual or routing surface. Continue to `store-kit`, `release`.
 
-#### localization
+#### Localization · `localization`
 
 Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback.
 
@@ -655,7 +656,7 @@ Start from string table, locale or screen. Keep language comparison and overflow
 
 ### Settings
 
-#### usage
+#### Usage & budgets · `usage`
 
 Start from account, run or date range. Keep cost and token history in view. Inspector covers limits, alerts and remaining allowance.
 
@@ -663,13 +664,13 @@ Start from account, run or date range. Keep cost and token history in view. Insp
 |---|---|
 | `usage_report` | Filterable measured usage by source/currency with period → inspect job |
 
-#### settings
+#### Settings · `settings`
 
 Start from project or machine preference. Keep scoped settings and current layout in view. Inspector covers effective value, source and reset.
 
 Manual or routing surface. Continue to `usage`, `toolchain`.
 
-#### setup
+#### Setup · `setup`
 
 Start from selected project or starter kit. Keep readiness checks and proposed file list in view. Inspector covers pinned versions, permissions and missing steps.
 
@@ -682,7 +683,7 @@ Start from selected project or starter kit. Keep readiness checks and proposed f
 | `unity_starter_scene` | Scene graph and estimated references before creation → inspect generated scene |
 | `unity_system_kit_hookup` | Proposed changes by package and affected asset → review hookup |
 
-#### toolchain
+#### Toolchain & keys · `toolchain`
 
 Start from runtime or provider. Keep detected capabilities and compatibility in view. Inspector covers executable, version and private credential status.
 
@@ -690,7 +691,7 @@ Manual or routing surface. Continue to `setup`, `settings`.
 
 ### Tools
 
-#### tools
+#### All tools · `tools`
 
 Start from selection or search text. Keep grouped tool destinations in view. Inspector covers requirements, restrictions and favorites.
 
