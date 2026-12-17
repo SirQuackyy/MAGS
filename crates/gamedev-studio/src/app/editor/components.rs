@@ -20,6 +20,7 @@ mod layers;
 mod nested;
 mod reference;
 mod reply;
+mod rotation;
 mod runtime;
 pub(super) mod scrub;
 mod toggle;
@@ -320,6 +321,14 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if q["kind"] == rotation::KIND
+                                || q.get("previousRotation").is_some()
+                                || v["coordinateEdit"] == rotation::KIND
+                                || (v["kind"] == "summary" && v["value"] == rotation::KIND)
+                            {
+                                rotation::valid_set(v, &q)
+                                    && self.data["page"].is_u64()
+                                    && detail["page"].is_u64()
                             } else if q["kind"] == flags::KIND
                                 || q.get("flagEdit").is_some()
                                 || v.get("flagEdit").is_some()
@@ -541,6 +550,35 @@ mod tests {
         assert!(c.confirmed(review).is_err());
         c.data["detail"]["properties"][0]["revert"]["value"] = json!(9007199254740992_u64);
         assert!(ui::revert_request(&c.data, "identifier").is_none());
+    }
+
+    #[test]
+    fn script_rotation_proof_is_bound_to_page_and_prefab_values() {
+        let mut c = prefab_panel();
+        c.data["detail"]["properties"][0] = json!({"path":"facing","label":"Facing","depth":0,
+            "kind":"summary","value":"Quaternion","coordinateEdit":"Quaternion","editable":false,
+            "displayValues":[0,1,0,0],"prefabOrigin":"override","override":true,
+            "revert":{"value":[0,0,0,1],"source":"Lantern.prefab","proof":"a".repeat(64)}});
+        let draft = json!({"op":"edit","kind":"Quaternion","path":"facing","key":"A.42","value":[0,1,0,0]});
+        let q = rotation::finish(&c.data, &draft, "Z 90").unwrap();
+        let checked = c.prepare(q.clone()).unwrap();
+        assert_eq!(checked["page"], 0);
+        assert_eq!(checked["propertyPage"], 2);
+        assert_eq!(checked["signature"], "instance-A");
+        let review = ui::revert_request(&c.data, "facing").unwrap();
+        assert_eq!(review["before"], "Rotation  X 0   Y 1   Z 0   W 0");
+        assert_eq!(review["after"], "Rotation  X 0   Y 0   Z 0   W 1");
+        assert!(c.confirmed(review.clone()).is_ok());
+        c.data["detail"]["properties"][0]["revert"]["value"] = json!([0,0,0,0]);
+        assert!(c.confirmed(review).is_err());
+        c.data["detail"]["properties"][0]["displayValues"] = json!([0,-1,0,0]);
+        assert!(c.prepare(q.clone()).is_err());
+        c.data["detail"]["properties"][0]["displayValues"] = draft["value"].clone();
+        c.data["detail"]["properties"][0]["coordinateEdit"] = Value::Null;
+        assert!(c.prepare(q.clone()).is_err());
+        c.data["detail"]["properties"][0] = json!({"path":"facing","kind":"vector4","editable":true,
+            "value":[0,1,0,0]});
+        assert!(c.prepare(q).is_err());
     }
 
     #[test]

@@ -253,7 +253,7 @@ namespace Studio.AgentBridge
                 case "bool": case "int": case "float": case "enum": case "string":
                 case "vector2": case "vector3": case "vector4": case "color":
                 case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
-                case "Bounds": case "BoundsInt":
+                case "Bounds": case "BoundsInt": case "Quaternion":
                 case "Int8": case "UInt8": case "Int16": case "UInt16":
                 case "UInt32": case "Int64": case "UInt64": case "Double": break;
                 default: return null;
@@ -272,6 +272,8 @@ namespace Studio.AgentBridge
             if (field == null || field.depth != 0 || field.propertyType != p.propertyType ||
                 field.propertyPath != p.propertyPath || field.type != p.type) return null;
             var original = Property(field);
+            if (p.propertyType == SerializedPropertyType.Quaternion && !UnitRotation(field.quaternionValue))
+                return null;
             if (!JToken.DeepEquals(current["kind"], original["kind"]) || EditValue(original) == null ||
                 (current["numberEdit"] != null && (field.numericType != p.numericType ||
                     (field.propertyType == SerializedPropertyType.Float && !double.IsFinite(field.doubleValue)))) ||
@@ -417,6 +419,11 @@ namespace Studio.AgentBridge
         internal static JToken EditValue(JObject row) =>
             row["flagEdit"]?["bits"] ?? row["displayValues"] ?? row["value"];
 
+        // Match the desktop in double precision after narrowing each component
+        // to Unity's native float. Do not repair or normalize serialized data.
+        internal static bool UnitRotation(Quaternion q) =>
+            Math.Abs((double)q.x*q.x + (double)q.y*q.y + (double)q.z*q.z + (double)q.w*q.w - 1.0) <= 1e-6;
+
         // Keep protocol-1 summaries intact. Older peers can show the same
         // values without acquiring write access from display metadata alone.
         static void DescribeCoordinates(SerializedProperty p, JObject row, bool writable)
@@ -436,6 +443,8 @@ namespace Studio.AgentBridge
                 case SerializedPropertyType.Quaternion:
                     var q = p.quaternionValue;
                     data = Numbers(q.x, q.y, q.z, q.w);
+                    if (writable && !UnitRotation(q))
+                        row["reason"] = "Repair this non-unit rotation in Unity.";
                     break;
                 case SerializedPropertyType.Rect:
                     var r = p.rectValue;
@@ -475,6 +484,9 @@ namespace Studio.AgentBridge
             if (p.propertyType == SerializedPropertyType.LayerMask) EditorInspectorLayers.Offer(p, row);
             switch (p.propertyType)
             {
+                case SerializedPropertyType.Quaternion:
+                    if (EditorInspectorEdit.ScriptRotation(p)) row["coordinateEdit"] = "Quaternion";
+                    break;
                 case SerializedPropertyType.Vector2Int: case SerializedPropertyType.Vector3Int:
                 case SerializedPropertyType.Rect: case SerializedPropertyType.RectInt:
                 case SerializedPropertyType.Bounds: case SerializedPropertyType.BoundsInt:

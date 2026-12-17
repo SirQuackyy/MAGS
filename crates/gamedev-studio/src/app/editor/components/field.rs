@@ -268,12 +268,13 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        if choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND | "color")) {
+        let preview_input = matches!(command["kind"].as_str(), Some("color" | rotation::KIND));
+        if preview_input || choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND)) {
             // Clear a previous parse error only when the same live draft
             // actually changes. A focus notification must not hide a refusal.
-            let mut color_text = (command["kind"] == "color").then(|| input.read(cx).text.clone());
+            let mut preview_text = preview_input.then(|| input.read(cx).text.clone());
             cx.observe(&input, move |s, field, cx| {
-                if let Some(previous) = &mut color_text {
+                if let Some(previous) = &mut preview_text {
                     let next = &field.read(cx).text;
                     if previous != next {
                         previous.clone_from(next);
@@ -429,6 +430,8 @@ impl StudioApp {
                     request = layers::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == flags::KIND {
                     request = flags::finish(&c.data, &request, &text)?;
+                } else if request["kind"] == rotation::KIND {
+                    request = rotation::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == "color" {
                     request = color::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == "enum" {
@@ -550,6 +553,7 @@ impl StudioApp {
                 Some("vector2") => "X, Y",
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
+                Some(rotation::KIND) => "Absolute · X 90, Y -45 or Z 180 · Or unit X, Y, Z, W",
                 Some("color") => "R, G, B, A floats · #RRGGBB · #RRGGBBAA",
                 Some(flags::KIND) => "Toggle named flags or enter bit numbers · Enter applies",
                 Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
@@ -574,6 +578,7 @@ impl StudioApp {
             .child(title.to_owned())
             .child(shell::label(hint))
             .child(draft.input.clone())
+            .when_some(rotation::comparison(draft, cx), |d, preview| d.child(preview))
             .when_some(color::comparison(draft, cx), |d, preview| d.child(preview))
             .when_some(choice_list(draft, cx), |d, list| d.child(list))
             .when_some(layers::picker(draft, cx), |d, list| d.child(list))

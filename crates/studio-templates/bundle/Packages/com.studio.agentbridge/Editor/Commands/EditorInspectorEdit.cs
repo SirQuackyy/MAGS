@@ -229,6 +229,16 @@ namespace Studio.AgentBridge
             return field;
         }
 
+        internal static bool ScriptRotation(SerializedProperty p)
+        {
+            if (p.propertyType!=SerializedPropertyType.Quaternion || p.depth!=0 ||
+                !(p.serializedObject.targetObject is MonoBehaviour) ||
+                !EditorInspector.UnitRotation(p.quaternionValue)) return false;
+            var field=ScriptField(p);
+            return field?.FieldType==typeof(Quaternion) && !field.IsInitOnly &&
+                !field.IsDefined(typeof(RangeAttribute),false) && !field.IsDefined(typeof(MinAttribute),false);
+        }
+
         static void CheckLimits(SerializedProperty p,double value)
         {
             var field=ScriptField(p);
@@ -415,6 +425,14 @@ namespace Studio.AgentBridge
                 case "Bounds": case "BoundsInt":
                     AssignCoordinates(p,kind,value);
                     break;
+                case "Quaternion":
+                    if (!ScriptRotation(p) || !(value is JArray xyzw) || xyzw.Count!=4)
+                        throw new CliException("Enter a script rotation with four components.");
+                    var rotation=new Quaternion(Scalar(xyzw[0]),Scalar(xyzw[1]),Scalar(xyzw[2]),Scalar(xyzw[3]));
+                    if (!EditorInspector.UnitRotation(rotation))
+                        throw new CliException("Enter a unit quaternion. No normalization was applied.");
+                    p.quaternionValue=rotation;
+                    break;
                 case "bool": p.boolValue=Flag(value); break;
                 case "int":
                     int number=Integer(value);
@@ -540,6 +558,15 @@ namespace Studio.AgentBridge
                 throw new CliException("Field is read-only. Refresh Inspector.");
             if ((string)info["kind"]=="summary" && (args["kind"]?.Type!=JTokenType.String || (string)args["kind"]!=kind))
                 throw new CliException("Field type changed. Refresh Inspector.");
+            // Script rotations and ordinary four-float values must never be
+            // interchangeable. Match the full reviewed quaternion, even its sign.
+            if (kind=="Quaternion" || (string)args["kind"]=="Quaternion" || args["previousRotation"]!=null)
+            {
+                if (kind!="Quaternion" || args["page"]==null || args["propertyPage"]==null ||
+                    !(args["previousRotation"] is JArray prior) || prior.Count!=4 ||
+                    !SameValue(new JArray(prior.Select(Scalar)),info["displayValues"]))
+                    throw new CliException("The reviewed rotation changed. Refresh Inspector.");
+            }
             // A six-digit color keeps the reviewed alpha. Never reinterpret
             // RGBA as another four-number field. Protocol-1 callers without
             // previousColor still have to match the full component signature.

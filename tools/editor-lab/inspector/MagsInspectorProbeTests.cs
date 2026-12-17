@@ -241,6 +241,61 @@ public sealed class MagsInspectorProbeTests
         Assert.AreEqual(7L, Actual("limited"));
     }
 
+    [Test]
+    public void UnitRotationNeedsTheExactFieldPageAndSignedValueAndUndoesOnce()
+    {
+        const string path = "facing";
+        var row = Row(path, out int page);
+        Assert.Greater(page, 0);
+        Assert.AreEqual("summary", (string)row["kind"]);
+        Assert.AreEqual("Quaternion", (string)row["coordinateEdit"]);
+        Assert.IsFalse((bool)row["editable"], "A legacy peer must see a read-only summary.");
+        Assert.IsNull(Row("poses.Array.data[0]")["coordinateEdit"]);
+        Assert.IsNull(Row("zeroFacing")["coordinateEdit"]);
+        var before = row["displayValues"];
+        var request = Request(path, "Quaternion", new JArray(-.5f, .5f, -.5f, .5f));
+        request["page"] = 0;
+        request["propertyPage"] = page;
+        request["previousRotation"] = before;
+        int group = Undo.GetCurrentGroup();
+        void Refuse(string field, JToken value)
+        {
+            var invalid = (JObject)request.DeepClone();
+            if (value == null) invalid.Remove(field); else invalid[field] = value;
+            Reject(() => Apply(invalid));
+        }
+        foreach (string key in new[] {"page", "propertyPage", "previousRotation", "kind"})
+            Refuse(key, null);
+        Refuse("path", "hiddenFacing");
+        Refuse("path", "poses.Array.data[0]");
+        Refuse("path", "zeroFacing");
+        Refuse("path", "unrelated");
+        Refuse("kind", "vector4");
+        Refuse("propertyPage", page - 1);
+        Refuse("previousRotation", new JArray(0, 0, 0, -1));
+        Refuse("value", new JArray(0, 0, 0, 0));
+        Refuse("value", new JArray(1, 0, 0, 1));
+        Refuse("value", new JArray(1.0001, 0, 0, 0));
+        Refuse("value", new JArray(0, 0, "1", 0));
+        Refuse("value", new JArray(1, 0, 0));
+        Refuse("value", new JArray(0, 0, 0, 1));
+        Assert.AreEqual(Quaternion.identity, Actual(path));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Apply(request);
+        var actual = (Quaternion)Actual(path);
+        Assert.AreEqual(new Quaternion(-.5f, .5f, -.5f, .5f), actual);
+        Assert.IsTrue(JToken.DeepEquals(request["value"], Row(path)["displayValues"]));
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(Quaternion.identity, Actual(path));
+        Assert.IsTrue(JToken.DeepEquals(before, Row(path)["displayValues"]));
+        Assert.AreEqual(Quaternion.identity, Actual("hiddenFacing"));
+        Assert.AreEqual(Quaternion.identity, ((Quaternion[])Actual("poses"))[0]);
+        Assert.AreEqual(new Vector4(0, 0, 0, 1), Actual("unrelated"));
+        Assert.AreEqual(Quaternion.identity, go.transform.localRotation);
+    }
+
+    [TestCase("facing", "Quaternion")]
     [TestCase("cells", "BoundsInt")]
     [TestCase("identifier", "UInt64")]
     public void ReviewedRevertUsesRealSourceValuesAndPreservesThePrefab(string path, string kind)
@@ -258,11 +313,18 @@ public sealed class MagsInspectorProbeTests
             var bytes = File.ReadAllBytes(name);
             Use((GameObject)PrefabUtility.InstantiatePrefab(prefab, scene));
             var original = Actual(path);
-            var before = Row(path);
+            var before = Row(path, out int page);
             var prior = before["displayValues"] ?? before["value"];
-            JToken replacement = kind == "BoundsInt" ?
+            JToken replacement = kind == "Quaternion" ? (JToken)new JArray(.5f, -.5f, .5f, .5f) :
+                kind == "BoundsInt" ?
                 (JToken)new JArray(-3, 2, 1, 7, 8, 9) : new JValue("9007199254740995");
             var patch = Request(path, kind, replacement);
+            if (kind == "Quaternion")
+            {
+                patch["page"] = 0;
+                patch["propertyPage"] = page;
+                patch["previousRotation"] = prior;
+            }
             Apply(patch);
             var edited = Actual(path);
             Assert.AreNotEqual(original, edited);

@@ -29,4 +29,10 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     public Combined composite = Combined.Both;
     public Alias duplicate = Alias.First;
     public Narrow narrow = Narrow.First;
+
+    public Quaternion facing = Quaternion.identity;
+    public Quaternion[] poses = { Quaternion.identity };
+    public Vector4 unrelated = new Vector4(0, 0, 0, 1);
+    [HideInInspector] public Quaternion hiddenFacing = Quaternion.identity;
+    public Quaternion zeroFacing = new Quaternion(0, 0, 0, 0);
 }
