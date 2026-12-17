@@ -148,6 +148,8 @@ impl StudioApp {
                 self.nav.show_graph = false;
                 self.tab = Tab::Home;
             }
+            // Drop any disconnected view before binding the newly active project.
+            self.knowledge_ui=Default::default();
             let saved=cur.as_ref().and_then(|root|self.workspace_ui.drafts.remove(root));
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;

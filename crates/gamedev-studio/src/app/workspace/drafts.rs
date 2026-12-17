@@ -10,6 +10,7 @@ pub(super) struct Saved<N> {
     pub(super) notes: N,
     pub(super) chat: super::super::editor_chat::Draft,
     pub(super) idea: Option<String>,
+    pub(super) knowledge: super::super::knowledge::Draft,
     pub(super) timeline: super::super::timeline::Bookmark,
 }
 
@@ -20,6 +21,7 @@ impl Saved<super::super::desk::Notes> {
             || !self.backlog.trim().is_empty()
             || !self.modules.steps().is_empty()
             || !self.notes.is_empty()
+            || self.knowledge.has_text()
             || self.chat.has_text()
             || self.timeline.has_draft()
     }
@@ -37,6 +39,7 @@ impl StudioApp {
             modules: std::mem::take(&mut self.nav.modules),
             notes: std::mem::take(&mut self.nav.notes),
             chat: self.park_chat(cx),
+            knowledge: self.knowledge_ui.park(cx),
             idea: self.model.selected_idea.take(),
             timeline: self.timeline_ui.park(cx),
         }
@@ -53,6 +56,7 @@ impl StudioApp {
         self.nav.modules = saved.modules;
         self.nav.notes = saved.notes;
         self.restore_chat(saved.chat);
+        self.knowledge_ui.resume(saved.knowledge);
         self.timeline_ui.resume(saved.timeline);
         // refresh_lists() has already rebuilt the active project's durable ideas.
         self.model.selected_idea = saved.idea.filter(|id| self.model.ideas.contains_key(id));
@@ -80,6 +84,7 @@ mod tests {
             modules: Default::default(),
             notes: BTreeMap::new(),
             chat: Default::default(),
+            knowledge: Default::default(),
             timeline: Default::default(),
             idea: Some(format!("{project}-idea")),
         };
