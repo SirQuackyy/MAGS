@@ -1,5 +1,6 @@
 //! Saved storyboard transport. Silent by default, with opt-in local voice playback.
 mod captions;
+mod filmstrip;
 mod key_lane;
 mod mix;
 mod tracks;
@@ -41,7 +42,8 @@ pub(super) struct Transport {
     dragging: bool,
     activation: Option<gpui::Subscription>,
     ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
-    started: Option<(Instant, f64)>,
+    started: Option<filmstrip::Playback>,
+    filmstrip: bool,
 }
 
 fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
@@ -103,6 +105,7 @@ impl Transport {
             self.tracks = Arc::new(Tracks::from_plan(&id.2));
             self.selected = None;
             self.key_lane = Default::default();
+            self.filmstrip = false;
             self.waves = waves::Waves::default();
             self.captions = captions::State::default();
             self.source = Some(id);
@@ -113,6 +116,12 @@ impl Transport {
             self.key_lane.refresh(self.saved.as_ref(), plan);
         }
         if previous != self.saved {
+            // Even an edit which projects to the same rounded plan invalidates
+            // a loop and the filmstrip controls tied to that revision.
+            if self.repeating() {
+                self.started = None;
+            }
+            self.filmstrip = false;
             self.captions = captions::State::default();
         }
         if previous != self.saved && self.mix.open {
@@ -469,7 +478,7 @@ impl Transport {
                     if self.frame >= self.last() {
                         self.seek(0);
                     }
-                    self.started = Some((now, self.position()));
+                    self.started = Some(filmstrip::Playback::whole(now, self.position()));
                 }
             }
             Command::Branch(next) => self.seek(if next {
@@ -486,11 +495,17 @@ impl Transport {
         if self.mix.playing() {
             return self.audio_tick(now);
         }
-        let Some((start, start_seconds)) = self.started else {
+        let Some(play) = self.started else {
             return false;
         };
-        let elapsed = now.saturating_duration_since(start).as_secs_f64();
-        let next = ((start_seconds + elapsed) * RATE + 1e-8).floor() as u64;
+        if let Some((next, marker)) = play.loop_position(now) {
+            let changed = self.frame != next || self.selected != marker;
+            self.frame = next;
+            self.selected = marker;
+            return changed;
+        }
+        let elapsed = now.saturating_duration_since(play.since).as_secs_f64();
+        let next = ((play.from + elapsed) * RATE + 1e-8).floor() as u64;
         if next > self.last() {
             self.started = None;
         }
@@ -737,49 +752,6 @@ impl StudioApp {
                     .child("No storyboard for this shot"),
             )
         };
-        let mut strip = div()
-            .flex()
-            .gap_1()
-            .id("storyboard-shots")
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll();
-        for (i, shot) in plan.shots.iter().enumerate() {
-            let start = (shot.start * RATE - 1e-8).ceil() as u64;
-            let width = ((shot.end - shot.start) / plan.duration) as f32;
-            strip = strip.child(
-                div()
-                    .id(("jump-shot", i))
-                    .min_w(px(64.))
-                    .w(relative(width))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .truncate()
-                    .cursor_pointer()
-                    .text_xs()
-                    .bg(rgb(if i == index { 0x2759ca } else { 0x30394b }))
-                    .text_color(rgb(TEXT))
-                    .hover(|d| d.bg(rgb(0x396ac6)))
-                    .child(format!(
-                        "{}{:02}    {}",
-                        if trigger.as_ref().is_some_and(|c| c.shot_index == i) {
-                            "◆ "
-                        } else {
-                            ""
-                        },
-                        i + 1,
-                        shot.id
-                    ))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus, cx);
-                        if !s.storyboard_trim_armed() {
-                            s.cutscene_ui.transport.seek(start);
-                        }
-                        cx.notify()
-                    })),
-            );
-        }
         let mut controls = div().flex().flex_wrap().items_center().gap_2();
         for (id, cmd, name) in [
             ("prev-story-frame", Command::Branch(false), "Previous"),
@@ -948,6 +920,11 @@ impl StudioApp {
                         chip("Timing draft · Local only · 30 fps", ACCENT)
                     } else if t.mix.open {
                         chip(t.mix.label(), ACCENT)
+                    } else if t.repeating() {
+                        chip(
+                            format!("Looping shot {:02} · Saved stills · Silent", index + 1),
+                            ACCENT,
+                        )
                     } else {
                         chip("Saved script   ·   30 fps   ·   Silent", MUTED)
                     })
@@ -968,19 +945,12 @@ impl StudioApp {
             .child(if t.mix.open {
                 t.mix.status(cx)
             } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(tracks::GUTTER))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(rgb(TEXT))
-                            .child("Shots"),
-                    )
-                    .child(strip)
+                t.shot_strip(
+                    plan,
+                    trigger.as_ref().map(|t| t.shot_index),
+                    self.cutscene_ui.epoch.clone(),
+                    cx,
+                )
             })
             .child(
                 div()
