@@ -6,6 +6,8 @@ pub(super) mod check;
 pub(super) mod cue_replay;
 mod cues;
 mod drag;
+#[cfg(debug_assertions)]
+pub(super) mod drag_replay;
 mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;

@@ -653,6 +653,27 @@ impl Session {
         Some(regular)
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn drag_lab_point(
+        &self,
+        axis: usize,
+        index: usize,
+    ) -> Option<(gpui::Point<Pixels>, f32)> {
+        let b = self.ruler.get()?;
+        let key = self.frame.keys.get(index)?;
+        let width = f32::from(b.size.width);
+        if axis >= 3 || width < 160. {
+            return None;
+        }
+        let x = key_x(key.t, self.duration, width);
+        let y = channel_y(&self.frame, axis, &[])(key.offset[axis]);
+        if !matches!(hit(&self.frame, self.duration, x, y, width), Some(Action::Select(at)) if at == index)
+        {
+            return None;
+        }
+        Some((point(b.left() + px(x), b.top() + px(y)), width - 2. * INSET))
+    }
+
     fn plot(
         &self,
         frame: &Frame,
@@ -665,6 +686,10 @@ impl Session {
         let motion = self.ruler.clone();
         let release = self.ruler.clone();
         let outside = self.ruler.clone();
+        #[cfg(debug_assertions)]
+        let drag_paint = self.drag.as_ref().and_then(|d| {
+            (d.preview.as_ref()?.frame.keys == frame.keys).then(|| d.painted.clone())
+        });
         let origin = self
             .drag
             .as_ref()
@@ -794,6 +819,10 @@ impl Session {
                         let pos = x(frame.cursor);
                         w.paint_quad(rect(pos - 0.5, 4., 1., HEIGHT - 4., 0xffcb75));
                         w.paint_quad(rect(pos - 4., 2., 8., 5., 0xffcb75));
+                        #[cfg(debug_assertions)]
+                        if let Some(mark) = &drag_paint {
+                            mark.set(true);
+                        }
                     },
                 )
                 .absolute()

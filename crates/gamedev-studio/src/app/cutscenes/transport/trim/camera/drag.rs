@@ -80,7 +80,9 @@ pub(super) struct Drag {
     axis: usize,
     direction: Option<Direction>,
     pub(super) preview: Option<exact::Preview>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
+    #[cfg(debug_assertions)]
+    pub(super) painted: Rc<Cell<bool>>,
     _guards: [Subscription; 2],
 }
 
@@ -124,6 +126,11 @@ impl Drag {
         let Some(direction) = self.direction else {
             return;
         };
+        #[cfg(debug_assertions)]
+        {
+            // A prior queued paint must never count for a newer pointer position.
+            self.painted = Rc::default();
+        }
         match session.drag_preview(direction, dx, dy, self.span) {
             Ok(preview) => {
                 self.preview = preview;
@@ -230,6 +237,8 @@ impl StudioApp {
             direction: None,
             preview: None,
             error: None,
+            #[cfg(debug_assertions)]
+            painted: Rc::default(),
             _guards: [active, focus],
         });
     }

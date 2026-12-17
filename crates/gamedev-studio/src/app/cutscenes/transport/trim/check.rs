@@ -18,6 +18,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         {
             if mode == "1" {
                 camera::cue_replay::run(this, cx).await;
+            } else if mode == "drag" && std::env::var_os("MAGS_CAMERA_DUPLICATE").is_none()
+                && std::env::var_os("MAGS_CAMERA_FRAME_CHECK").is_none()
+            {
+                camera::drag_replay::run(this, cx).await;
             } else if mode == "channels" {
                 camera::readback::channel_replay::run(this, cx).await;
             }
