@@ -1,9 +1,9 @@
-"""Install the optional custom Inspector probe or run its 14 attached EditMode tests.
+"""Install the optional custom Inspector probe or run its 16 attached EditMode tests.
 
 Use prepare on a closed, fresh North Pier clone. Install the matching bridge
-separately. For the optional 16-case run, also install the current lab's
+separately. For the optional 18-case run, also install the current lab's
 Tests/PreviewInspectorReadTests.cs, Pier.Tests.asmdef and PierWalk.cs. Use
-run LAB --pid PID --scripts instead of the 14-case run. The two modes share
+run LAB --pid PID --scripts instead of the 16-case run. The two modes share
 one receipt and can never run twice. This helper never launches Unity.
 """
 import argparse
@@ -29,7 +29,7 @@ BRIDGE = tuple(COMMANDS + name for name in (
 ))
 ASSEMBLY = "Pier.Tests"
 REQUEST = {"mode": "EditMode", "assemblies": [ASSEMBLY], "filter": "MagsInspectorProbeTests"}
-COUNTS = dict(passed=14, failed=0, skipped=0, inconclusive=0)
+COUNTS = dict(passed=16, failed=0, skipped=0, inconclusive=0)
 # The bridge maps semicolon-separated groups to a single OR filter. Anchor
 # both extra method names so future cases in the class cannot enter this run.
 SCRIPT_FILTER = ";".join((
@@ -171,7 +171,7 @@ def run(root, pid, *, scripts=False):
     counts = COUNTS
     if scripts:
         request.update(filter=SCRIPT_FILTER, editorEpoch=initial["epoch"])
-        counts = dict(COUNTS, passed=16)
+        counts = dict(COUNTS, passed=18)
     directory.mkdir()
     ticket = uuid.uuid4().hex
     write(directory / "issued.json", dict(ticket=ticket, pid=pid, request=request, assetsSha256=before))

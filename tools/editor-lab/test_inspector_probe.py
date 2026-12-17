@@ -82,11 +82,23 @@ class Probe(unittest.TestCase):
         check.prepare(self.root)
         self.expected_request.update(filter=check.SCRIPT_FILTER, editorEpoch="original")
 
+    def test_probe_requires_current_rotation_cases_and_refuses_the_earlier_count(self):
+        check.prepare(self.root)
+        tests = (self.root / check.PROBE[1]).read_text()
+        self.assertEqual(len(re.findall(r"\[(?:Test|TestCase)\b", tests)), check.COUNTS["passed"])
+        self.assertIn("UnitRotationNeedsTheExactFieldPageAndSignedValueAndUndoesOnce", tests)
+        self.assertIn('[TestCase("facing", "Quaternion")]', tests)
+        self.result["passed"] = 14
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests.count("run_tests"), 1)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
     def test_single_exact_scripts_request_and_shared_ticket(self):
         self.matching_scripts()
-        self.result["passed"] = 16
+        self.result["passed"] = 18
         result = check.run(self.root, 37, scripts=True)
-        self.assertEqual(result["passed"], 16)
+        self.assertEqual(result["passed"], 18)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
         issued = json.loads((self.root / check.RECORD / "issued.json").read_text())
@@ -128,7 +140,7 @@ class Probe(unittest.TestCase):
         result = check.run(self.root, 37)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
-        self.assertEqual(result["passed"], 14)
+        self.assertEqual(result["passed"], 16)
         self.assertNotIn(str(self.root), json.dumps(result))
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
@@ -205,7 +217,7 @@ class Probe(unittest.TestCase):
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_failure_details_are_not_copied_into_an_evidence_receipt(self):
-        self.result.update(passed=13, failed=1, failures=[{"stack": "sensitive stack"}])
+        self.result.update(passed=15, failed=1, failures=[{"stack": "sensitive stack"}])
         check.prepare(self.root)
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)

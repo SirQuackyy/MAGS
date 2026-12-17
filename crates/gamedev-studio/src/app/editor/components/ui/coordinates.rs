@@ -66,6 +66,9 @@ fn layers(p: &Value, values: &[Value]) -> Option<Preview> {
 
 pub(super) fn edit_kind(p: &Value) -> Option<&str> {
     let kind = p["coordinateEdit"].as_str()?;
+    if kind == rotation::KIND {
+        return rotation::offered(p).then_some(kind);
+    }
     if !matches!(
         kind,
         "Vector2Int" | "Vector3Int" | "Rect" | "RectInt" | "Bounds" | "BoundsInt"
