@@ -1,0 +1,168 @@
+//! Only fixture files and in-memory database state. Handoff checks return a
+//! path to the test without calling the system file manager or clipboard.
+use super::*;
+use std::{cell::Cell, fs};
+
+fn fixture(name: &str, bytes: &[u8]) -> (tempfile::TempDir, Item) {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let rel = PathBuf::from(name);
+    let file = root.join(&rel);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, bytes).unwrap();
+    (
+        folder,
+        Item {
+            root,
+            rel,
+            review: None,
+            source: "Project",
+        },
+    )
+}
+
+#[test]
+fn a_proprietary_file_has_an_exact_digest_and_same_size_replacements_block_handoff() {
+    let (_tmp, item) = fixture("Assets/Market.BLEND", b"BLENDER-v300");
+    let Selection::Loaded(data) = inspect_selection(&item, || true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(item.format(), "3D source  ·  BLEND");
+    assert!(!item.can_render(AssetKind::Model));
+    assert!(item.reason().contains("GLB"));
+    assert_eq!(data.bytes, 12);
+    assert_eq!(
+        data.sha,
+        "884af5a2cf423319f9cf03651b8d1850b220f04f43213390791e48017350d02d"
+    );
+    assert!(data.photo.is_none() && data.text.is_none() && data.comparison.is_none());
+    let check = || verify(&item, &data.path, data.bytes, &data.sha, || true);
+    assert_eq!(check().unwrap(), data.path);
+    fs::write(&data.path, b"BLENDER-v301").unwrap();
+    assert!(check().is_err());
+    let mut b = Browser::default();
+    b.loaded = Some(data);
+    assert!(b.show_file_report());
+    b.loading = true;
+    assert!(!b.show_file_report());
+}
+
+#[test]
+fn large_source_is_stat_only_and_never_masquerades_as_loaded() {
+    let (_tmp, item) = fixture("Assets/large.psb", b"");
+    let size = LIMIT_MIB * MIB + 1;
+    File::options()
+        .write(true)
+        .open(item.file().unwrap())
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let checks = Cell::new(0);
+    let selected = inspect_selection(&item, || {
+        checks.set(checks.get() + 1);
+        checks.get() == 1
+    })
+    .unwrap();
+    let Selection::Oversized(length) = selected else {
+        panic!()
+    };
+    assert_eq!(length, size);
+    assert_eq!(checks.get(), 1);
+    let mut b = Browser::default();
+    b.report.oversized = Some(length);
+    assert!(b.show_file_report() && b.loaded.is_none());
+    assert!(read(&item, || true, LIMIT_MIB, false).is_err());
+}
+
+#[test]
+fn unsupported_files_do_not_retain_bodies_or_bypass_cancellation_and_lfs_checks() {
+    let (_tmp, mut item) = fixture("Assets/level.opaque", &[42u8; 70000]);
+    assert_eq!(item.format(), "File  ·  OPAQUE");
+    let data = read(&item, || true, 1, true).unwrap();
+    assert!(data.input.is_empty());
+    assert_eq!(data.bytes, 70000);
+    let checks = Cell::new(0);
+    assert!(verify(&item, &data.path, data.bytes, &data.sha, || {
+        checks.set(checks.get() + 1);
+        checks.get() < 3
+    })
+    .is_err());
+    fs::write(
+        &data.path,
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 70000\n",
+            data.sha
+        ),
+    )
+    .unwrap();
+    assert!(inspect_selection(&item, || true).is_err());
+    item.rel = "../private.blend".into();
+    assert!(inspect_selection(&item, || true).is_err());
+    item.rel = "Assets".into();
+    assert!(inspect_selection(&item, || true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn leaf_and_parent_symlink_replacements_fail_even_with_identical_bytes() {
+    use std::os::unix::fs::symlink;
+    let (_a, item) = fixture("Assets/panel.psd", b"art");
+    let (_b, outside) = fixture("foreign/panel.psd", b"art");
+    let data = inspect(&item).unwrap();
+    let check = || verify(&item, &data.path, data.bytes, &data.sha, || true);
+    fs::remove_file(&data.path).unwrap();
+    symlink(outside.file().unwrap(), &data.path).unwrap();
+    assert!(check().is_err() && inspect_selection(&item, || true).is_err());
+    fs::remove_file(&data.path).unwrap();
+    fs::remove_dir(item.root.join("Assets")).unwrap();
+    symlink(outside.root.join("foreign"), item.root.join("Assets")).unwrap();
+    assert!(check().is_err() && inspect_selection(&item, || true).is_err());
+}
+
+#[test]
+fn only_verified_included_art_can_be_inspected_from_a_source_report() {
+    use studio_core::{db::Db, review::sha256_file};
+    let (_tmp, mut item) = fixture("_Staging/pier/models/boat.blend", b"source");
+    let render = item.file().unwrap().with_file_name("boat_reference.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+        .save(&render)
+        .unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let id = db
+        .insert_review_item(
+            "pier",
+            Some("boat"),
+            AssetKind::Model,
+            Role::Modeling3d,
+            &item.root,
+            item.rel.to_str().unwrap(),
+            &json!({}),
+            true,
+            "",
+            &[item.root.join("missing.png")],
+            &sha256_file(&item.file().unwrap()).unwrap(),
+        )
+        .unwrap();
+    item.review = db.review_item(id).unwrap().map(Box::new);
+    item.source = "Review";
+    let data = inspect(&item).unwrap();
+    assert!(data.comparison.is_some() && !item.can_render(AssetKind::Model));
+    let image = included_image(&item, &data).unwrap();
+    assert_eq!(image.file().unwrap(), render);
+    assert!(image.decision_target().is_none() && inspect(&image).unwrap().photo.is_some());
+    fs::write(render, b"new").unwrap();
+    assert!(inspect(&image).is_err() && inspect(&item).is_err());
+    assert_eq!(
+        db.review_item(id).unwrap().unwrap().status,
+        ReviewStatus::Pending
+    );
+}
+
+#[test]
+fn queued_actions_do_not_survive_reselecting_the_same_file() {
+    let mut report = State::default();
+    let owner = Arc::downgrade(&report.owner);
+    assert!(report.owns(&owner));
+    report = State::default();
+    assert!(!report.owns(&owner) && owner.upgrade().is_none());
+}

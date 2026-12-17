@@ -11,6 +11,7 @@ use studio_core::blueprint::AssetKind;
 #[cfg(debug_assertions)]
 mod audio_levels;
 mod comparison;
+mod file_report;
 mod index;
 mod probe;
 mod repeat;
@@ -267,7 +268,7 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     Ok(data)
 }
 fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
-    decode_bounded(item, active, 512)
+    decode_bounded(item, active, file_report::LIMIT_MIB)
 }
 
 /// Decoded media only. The Project dock never owns submission state or a receipt.
@@ -308,40 +309,10 @@ pub(super) fn project_samples(
 }
 
 fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Result<Loaded> {
-    let path = item.file()?;
-    let mut file = std::fs::File::open(&path)?;
-    let bytes = file.metadata()?.len();
-    ensure!(
-        bytes <= limit_mib * 1024 * 1024,
-        "Over {limit_mib} MiB · open in its authoring tool"
-    );
-    let mut hash = Sha256::new();
-    let mut input = Vec::new();
+    #[allow(unused_mut, unused_variables)]
+    let file_report::Snapshot { path, mut file, bytes, input, sha } =
+        file_report::read(item, &active, limit_mib, true)?;
     let picture = item.category() == "Image";
-    let mut buf = [0u8; 65536];
-    let mut seen = 0;
-    loop {
-        ensure!(active(), "Selection changed");
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        seen += n as u64;
-        ensure!(seen <= bytes, "Output changed while reading");
-        hash.update(&buf[..n]);
-        if bytes <= 4096 || (picture && bytes <= 64 * 1024 * 1024) {
-            input.extend_from_slice(&buf[..n])
-        } else if item.category() == "Text" && input.len() < 65536 {
-            input.extend_from_slice(&buf[..n])
-        }
-    }
-    ensure!(seen == bytes, "Output changed while reading");
-    if bytes <= 4096 {
-        if let Some((_, size)) = studio_core::gitops::inspection::lfs_pointer(&input) {
-            anyhow::bail!("Git LFS pointer only · {size} bytes expected. Check Workspace → LFS, restore the file and refresh.");
-        }
-    }
-    let sha: String = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
     let mut included = vec![];
     if let Some(r) = &item.review {
         if let Some(parent) = item.parent_submission() {
@@ -518,6 +489,7 @@ pub(super) struct Browser {
     loading: bool,
     limited: bool,
     loaded: Option<Loaded>,
+    report: file_report::State,
     error: Option<String>,
     pending: Option<Arc<()>>,
     receipts: std::collections::HashMap<i64, ImportReceipt>,
@@ -607,6 +579,7 @@ impl Browser {
         self.drag = None;
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
+        self.report = Default::default();
         self.picked = None;
         self.probe = None;
         if let Some(viewer) = self.viewer.take() {
@@ -864,7 +837,7 @@ impl StudioApp {
             let worker = current.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { inspect_active(&input, || worker.strong_count() > 0) })
+                .spawn(async move { file_report::inspect_selection(&input, || worker.strong_count() > 0) })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 let b = &mut s.editor.outputs;
@@ -877,7 +850,11 @@ impl StudioApp {
                 }
                 b.loading = false;
                 match result {
-                    Ok(data) => {
+                    Ok(file_report::Selection::Oversized(bytes)) => {
+                        b.report.oversized = Some(bytes);
+                        b.error = Some(format!("Over {} MiB · file contents unchecked", file_report::LIMIT_MIB));
+                    }
+                    Ok(file_report::Selection::Loaded(data)) => {
                         let review = it
                             .review
                             .as_ref()
@@ -888,7 +865,7 @@ impl StudioApp {
                             _ => None,
                         });
                         if let Some(kind) =
-                            kind.filter(|k| data.photo.is_none() && *k != AssetKind::Sprite)
+                            kind.filter(|k| data.photo.is_none() && it.can_render(*k))
                         {
                             let viewer = cx.new(|_| AssetPreview::in_review());
                             let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
@@ -1497,7 +1474,7 @@ impl StudioApp {
                     .overflow_y_scroll()
                     .children(filtered.iter().enumerate().map(|(i, it)| {
                         let item = (*it).clone();
-                        let kind = it.category();
+                        let kind = it.display_kind();
                         let icon = match kind {
                             "Audio" => "♫",
                             "Image" => "▧",
@@ -1596,7 +1573,7 @@ impl StudioApp {
                 .px_2()
                 .child("Inspector")
                 .child(div().flex_1())
-                .child(label(entry.map(Item::category).unwrap_or("Output"))),
+                .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
         );
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(item) = entry {
@@ -2054,6 +2031,9 @@ impl StudioApp {
                 .bg(rgb(LINE))
                 .font_family("Menlo")
                 .child(text.clone())
+                .into_any_element()
+        } else if let Some(item) = entry.filter(|_| !thumbnail && b.show_file_report()) {
+            b.file_report(item, w, self.editor.lab.is_none() && !cfg!(test), cx)
                 .into_any_element()
         } else {
             let msg = if thumbnail {
