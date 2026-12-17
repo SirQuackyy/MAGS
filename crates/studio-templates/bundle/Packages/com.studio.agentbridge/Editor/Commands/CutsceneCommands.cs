@@ -154,7 +154,7 @@ namespace Studio.AgentBridge
 
         static Quaternion Yaw(Transform t) => t != null ? Quaternion.Euler(0f, t.eulerAngles.y, 0f) : Quaternion.identity;
 
-        static AnimationUtility.TangentMode PositionMode(JObject shot, int index)
+        internal static AnimationUtility.TangentMode PositionMode(JObject shot, int index)
         {
             var mode = shot["cameraInterpolation"];
             if (mode == null) return AnimationUtility.TangentMode.ClampedAuto;
