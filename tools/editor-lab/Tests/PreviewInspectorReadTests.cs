@@ -399,6 +399,119 @@ public sealed class PreviewInspectorReadTests
     }
 #endif
 
+    public class CurveFields : ScriptableObject
+    {
+        public AnimationCurve trajectory = new AnimationCurve();
+        public AnimationCurve[] channels = { new AnimationCurve(new Keyframe(-2f, 4f)) };
+    }
+
+    [Test]
+    public void WeightedCurveKeepsNativeSamplesAndExactKeysWithoutAnEdit()
+    {
+        var sample = ScriptableObject.CreateInstance<CurveFields>();
+        try
+        {
+            sample.trajectory = new AnimationCurve(
+                new Keyframe(-1f, 2f, 0f, 3f) { outWeight = .25f, weightedMode = WeightedMode.Out },
+                new Keyframe(.25f, -1f, -2f, 0f) { inWeight = .5f, weightedMode = WeightedMode.In },
+                new Keyframe(3f, 8f, 0f, 0f))
+                { preWrapMode = WrapMode.Loop, postWrapMode = WrapMode.PingPong };
+            using var so = new SerializedObject(sample);
+            using var p = so.FindProperty("trajectory");
+            var original = p.contentHash;
+            int undo = Undo.GetCurrentGroup();
+            var row = Pages(so, false)["trajectory"];
+            Assert.That((string)row["kind"], Is.EqualTo("summary"));
+            Assert.That((string)row["value"], Is.EqualTo("AnimationCurve"));
+            Assert.That((bool)row["editable"], Is.False);
+            Assert.That(row["coordinateEdit"], Is.Null);
+            Assert.That(row["numberEdit"], Is.Null);
+            var info = row["curvePreview"];
+            Assert.That((int)info["version"], Is.EqualTo(1));
+            Assert.That((int)info["count"], Is.EqualTo(3));
+            Assert.That((string)info["pre"], Is.EqualTo("Loop"));
+            Assert.That((string)info["post"], Is.EqualTo("PingPong"));
+            var real = p.animationCurveValue;
+            var keys = info["keys"];
+            Assert.That(keys.Count(), Is.EqualTo(real.length));
+            for (int i = 0; i < real.length; i++)
+            {
+                var native = real[i];
+                Assert.That((float)keys[i]["t"], Is.EqualTo(native.time));
+                Assert.That((float)keys[i]["value"], Is.EqualTo(native.value));
+                Assert.That((float)keys[i]["in"], Is.EqualTo(native.inTangent));
+                Assert.That((float)keys[i]["out"], Is.EqualTo(native.outTangent));
+            }
+            Assert.That((float)keys[0]["outWeight"], Is.EqualTo(.25f));
+            Assert.That((float)keys[1]["inWeight"], Is.EqualTo(.5f));
+            Assert.That(keys[1]["outWeight"], Is.Null);
+            Assert.That(info["samples"].Count(), Is.EqualTo(33));
+            for (int i = 0; i <= 32; i++)
+            {
+                float time = -1f + i / 8f;
+                Assert.That((float)info["samples"][i][0], Is.EqualTo(time));
+                Assert.That((float)info["samples"][i][1], Is.EqualTo(real.Evaluate(time)));
+            }
+            Assert.That(so.hasModifiedProperties, Is.False);
+            Assert.That(p.contentHash, Is.EqualTo(original));
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void EmptyAndOversizedCurvesReportOnlyCountsWhileNestedSingletonShowsItsKey()
+    {
+        var sample = ScriptableObject.CreateInstance<CurveFields>();
+        try
+        {
+            using (var so = new SerializedObject(sample))
+            {
+                var empty = Pages(so, false)["trajectory"]["curvePreview"];
+                Assert.That((int)empty["count"], Is.Zero);
+                Assert.That(empty["keys"], Is.Null);
+                Assert.That(empty["samples"], Is.Null);
+                var child = Browse(so, BrowseRoute(so, "channels"))["properties"].Single();
+                Assert.That((bool)child["editable"], Is.False);
+                var nested = child["curvePreview"];
+                Assert.That((int)nested["count"], Is.EqualTo(1));
+                Assert.That(nested["keys"].Count(), Is.EqualTo(1));
+                CollectionAssert.AreEqual(new[] { -2f, 4f }, nested["samples"].Single().Select(x => (float)x).ToArray());
+                Assert.That(so.hasModifiedProperties, Is.False);
+            }
+            sample.trajectory = new AnimationCurve(Enumerable.Range(0, 33).Select(i => new Keyframe(i, i)).ToArray());
+            using var oversized = new SerializedObject(sample);
+            var row = Pages(oversized, false)["trajectory"];
+            Assert.That((bool)row["editable"], Is.False);
+            var large = row["curvePreview"];
+            Assert.That((int)large["count"], Is.EqualTo(33));
+            Assert.That(large["keys"], Is.Null);
+            Assert.That(large["samples"], Is.Null);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void SteppedCurveUsesARealDiscontinuityAndFiniteSamples()
+    {
+        var sample = ScriptableObject.CreateInstance<CurveFields>();
+        try
+        {
+            sample.trajectory = new AnimationCurve(new Keyframe(0f, 1f, 0f, float.PositiveInfinity),
+                new Keyframe(2f, 4f, float.PositiveInfinity, 0f));
+            using var so = new SerializedObject(sample);
+            var row = Pages(so, false)["trajectory"];
+            Assert.That((bool)row["editable"], Is.False);
+            var data = row["curvePreview"];
+            Assert.That((string)data["keys"][0]["out"], Is.EqualTo("step"));
+            Assert.That((string)data["keys"][1]["in"], Is.EqualTo("step"));
+            Assert.That((float)data["samples"][31][1], Is.EqualTo(1f));
+            Assert.That((float)data["samples"][32][1], Is.EqualTo(4f));
+            Assert.That(so.hasModifiedProperties, Is.False);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
     Dictionary<string, JToken> Pages(SerializedObject so, bool truncated)
     {
         JObject At(int page) => (JObject)Call("Detail", so, "test-key", page);

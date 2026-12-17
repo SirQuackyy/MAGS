@@ -295,7 +295,10 @@ impl Cards<'_> {
                 };
             let preview = coordinates::read(p);
             let ramp = gradient::read(p);
-            let value = if let Some(ramp) = &ramp {
+            let curve = curve::read(p);
+            let value = if let Some(curve) = &curve {
+                curve.copy_text()
+            } else if let Some(ramp) = &ramp {
                 ramp.copy_text()
             } else {
                 preview
@@ -324,6 +327,7 @@ impl Cards<'_> {
                 hint.push_str(&format!("  ·  {}", badge.help));
             }
             let wide = preview.is_some()
+                || curve.is_some()
                 || browse.is_some()
                 || matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
@@ -361,9 +365,10 @@ impl Cards<'_> {
                     .overflow_scroll()
                     .py_1()
                     .text_color(rgb(if missing { WARN } else { MUTED }))
-                    .child(match (&ramp, &preview) {
-                        (Some(gradient), _) => gradient.paint(index, &self.app.editor),
-                        (_, Some(display)) => display.paint(),
+                    .child(match (&curve, &ramp, &preview) {
+                        (Some(curve), _, _) => curve.paint(index),
+                        (_, Some(gradient), _) => gradient.paint(index, &self.app.editor),
+                        (_, _, Some(display)) => display.paint(),
                         _ => div().whitespace_nowrap().child(caption),
                     });
                 field = field.child(read);

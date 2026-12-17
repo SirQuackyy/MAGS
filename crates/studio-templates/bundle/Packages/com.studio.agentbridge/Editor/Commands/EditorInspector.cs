@@ -729,6 +729,7 @@ namespace Studio.AgentBridge
             if (kind == "summary")
             {
                 DescribeCoordinates(p, field, writable);
+                if (p.propertyType == SerializedPropertyType.AnimationCurve) DescribeCurve(p, field);
 #if UNITY_6000_5_OR_NEWER
                 if (p.propertyType == SerializedPropertyType.Gradient) DescribeGradient(p, field);
 #endif
