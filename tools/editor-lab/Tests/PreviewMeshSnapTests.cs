@@ -1,0 +1,288 @@
+#if UNITY_6000_0_OR_NEWER && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
+
+// Component-only proof. No saved fixture, command, scene edit, Undo entry,
+// physical collider or rendered frame is used as evidence of a snap.
+public sealed class PreviewMeshSnapTests
+{
+    const int Pixels = 800;
+    Type type;
+    Scene scene;
+    Camera camera;
+    GameObject root;
+    MeshRenderer source, target;
+    Material opaque;
+    readonly List<Mesh> meshes = new List<Mesh>();
+
+    GameObject Node(string name)
+    {
+        var go = new GameObject(name);
+        SceneManager.MoveGameObjectToScene(go, scene);
+        return go;
+    }
+
+    Mesh Triangle()
+    {
+        var mesh = new Mesh();
+        meshes.Add(mesh);
+        mesh.vertices = new[] { new Vector3(-.5f,-.5f,0), new Vector3(0,.5f,0), new Vector3(.5f,-.5f,0) };
+        mesh.triangles = new[] { 0, 1, 2 };
+        return mesh;
+    }
+
+    MeshRenderer Face(string name, Vector3 center)
+    {
+        var go = Node(name);
+        go.transform.position = center;
+        go.AddComponent<MeshFilter>().sharedMesh = Triangle();
+        var renderer = go.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = opaque;
+        return renderer;
+    }
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable")) Assert.Ignore("Disposable projects only");
+        type = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a => a.GetType("Studio.AgentBridge.PreviewMeshSnap")).FirstOrDefault(t => t != null);
+        Assert.NotNull(type, "The read-only mesh proof is absent. Check the URP bridge.");
+        var shader = Shader.Find("Universal Render Pipeline/Lit");
+        Assert.NotNull(shader, "Requires URP Lit");
+        opaque = new Material(shader);
+        opaque.SetFloat("_Cull", 2);
+        opaque.SetFloat("_Surface", 0);
+        opaque.SetFloat("_AlphaClip", 0);
+        scene = EditorSceneManager.NewPreviewScene();
+        camera = Node("Synthetic snap lens").AddComponent<Camera>();
+        camera.enabled = false;
+        camera.orthographic = true;
+        camera.orthographicSize = 2;
+        camera.aspect = 1;
+        camera.nearClipPlane = .1f;
+        camera.farClipPlane = 30;
+        root = Node("Synthetic source root");
+        source = Face("Source", new Vector3(-.8f,0,3));
+        source.transform.SetParent(root.transform, true);
+        target = Face("Target", new Vector3(.8f,0,5));
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (scene.IsValid() && scene.isLoaded) EditorSceneManager.ClosePreviewScene(scene);
+        foreach (var mesh in meshes) if (mesh) Object.DestroyImmediate(mesh);
+        meshes.Clear();
+        if (opaque) Object.DestroyImmediate(opaque);
+    }
+
+    object Capture() => type.GetMethod("Capture").Invoke(null, new object[]{ camera, root, 7L, 9L, Pixels, Pixels });
+    object Probe(object captured, string kind, Vector2 uv, long revision = 7, long stamp = 9,
+        GameObject selected = null) => type.GetMethod("Query").Invoke(captured,
+            new object[] { camera, selected ?? root, revision, stamp, uv, Enum.Parse(type.GetNestedType("Kind"), kind) });
+    static T Field<T>(object hit, string key) => (T)hit.GetType().GetField(key).GetValue(hit);
+    static void Rejected(object hit, string why)
+    {
+        Assert.AreEqual(why, Field<string>(hit,"Issue"));
+        Assert.IsNull(Field<MeshRenderer>(hit,"Renderer"));
+        Assert.AreEqual(-1, Field<int>(hit,"Vertex"));
+        Assert.AreEqual(-1, Field<int>(hit,"Triangle"));
+    }
+    static void Confirmed(object hit, MeshRenderer expected, Vector3 point, int vertex = -1)
+    {
+        Assert.AreEqual("", Field<string>(hit,"Issue"));
+        Assert.AreSame(expected, Field<MeshRenderer>(hit,"Renderer"));
+        Assert.Less(Vector3.Distance(point,Field<Vector3>(hit,"Point")), .0002f);
+        Assert.AreEqual(vertex, Field<int>(hit,"Vertex"));
+        Assert.AreEqual(0, Field<int>(hit,"Triangle"));
+    }
+    Vector2 UV(Vector3 world)
+    {
+        var p = camera.WorldToViewportPoint(world);
+        return new Vector2(p.x, 1 - p.y);
+    }
+    static Vector3 Apex(MeshRenderer face) => face.transform.TransformPoint(new Vector3(0,.5f,0));
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ExactTriangleIntersectionsWithoutColliderOrBoundsFallback(bool orthographic)
+    {
+        camera.orthographic = orthographic;
+        Assert.IsNull(target.GetComponent<Collider>());
+        var captured = Capture();
+        var center = target.transform.position;
+        Confirmed(Probe(captured,"Surface",UV(center)),target,center);
+        // Inside the local AABB, but clearly outside the triangle.
+        Rejected(Probe(captured,"Surface",UV(center + new Vector3(.44f,.4f,0))),"miss");
+        Rejected(Probe(captured,"Surface",UV(source.transform.position)),"miss");
+        Rejected(Probe(captured,"Surface",new Vector2(float.NaN,0)),"outside");
+        Rejected(Probe(captured,"Surface",new Vector2(.25f,1.1f)),"outside");
+    }
+
+    [Test]
+    public void SourceAndDestinationVerticesUseImagePixelsAndExcludeTheMovedSubtree()
+    {
+        var from = Apex(source);
+        var to = Apex(target);
+        var captured = Capture();
+        Confirmed(Probe(captured,"SourceVertex",UV(from) + Vector2.right * (9f/Pixels)),source,from,1);
+        Confirmed(Probe(captured,"TargetVertex",UV(to) - Vector2.up * (8f/Pixels)),target,to,1);
+        Rejected(Probe(captured,"SourceVertex",UV(to)),"miss");
+        Rejected(Probe(captured,"TargetVertex",UV(from)),"miss");
+        Rejected(Probe(captured,"TargetVertex",UV(to) + Vector2.right * (11f/Pixels)),"miss");
+    }
+
+    [Test]
+    public void NearestFrontFacingTriangleWinsAndCoincidentTargetsAreAmbiguous()
+    {
+        var front = Face("Closer",new Vector3(.8f,0,2));
+        var uv = UV(target.transform.position);
+        Confirmed(Probe(Capture(),"Surface",uv),front,front.transform.position);
+        front.transform.position = target.transform.position;
+        Rejected(Probe(Capture(),"Surface",uv),"ambiguous");
+        front.transform.position = new Vector3(.8f,0,2);
+        front.GetComponent<MeshFilter>().sharedMesh.triangles = new[] { 2, 1, 0 };
+        Confirmed(Probe(Capture(),"Surface",uv),target,target.transform.position);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AVisibleInterveningTriangleOccludesAVertex(bool fromSource)
+    {
+        var face = fromSource ? source : target;
+        var top = Apex(face);
+        var blocker = Face("Blocker",new Vector3(top.x,top.y,1));
+        string kind = fromSource ? "SourceVertex" : "TargetVertex";
+        Rejected(Probe(Capture(),kind,UV(top)),"occluded");
+        blocker.forceRenderingOff = true;
+        Confirmed(Probe(Capture(),kind,UV(top)),face,top,1);
+    }
+
+    [Test]
+    public void NonpickableForegroundBlocksHiddenSurfacesButCulledLayersDoNot()
+    {
+        var blocker = Face("Locked",new Vector3(.8f,0,2));
+        blocker.gameObject.hideFlags = HideFlags.NotEditable;
+        var uv = UV(target.transform.position);
+        Rejected(Probe(Capture(),"Surface",uv),"occluded");
+        blocker.gameObject.layer = 8;
+        camera.cullingMask &= ~(1 << 8);
+        Confirmed(Probe(Capture(),"Surface",uv),target,target.transform.position);
+    }
+
+    [TestCase("unreadable", "unreadable")]
+    [TestCase("animated", "dynamic")]
+    [TestCase("line", "unsupported")]
+    [TestCase("alpha", "unsupported")]
+    [TestCase("slots", "unsupported")]
+    [TestCase("singular", "singular")]
+    [TestCase("budget", "limit")]
+    public void UnsupportedForegroundNeverFallsThroughToTheTarget(string condition, string reason)
+    {
+        var blocker = Face("Uncertain",new Vector3(.8f,0,2));
+        var mesh = blocker.GetComponent<MeshFilter>().sharedMesh;
+        switch (condition)
+        {
+            case "unreadable": mesh.UploadMeshData(true); break;
+            case "animated": blocker.gameObject.AddComponent<Animator>(); break;
+            case "line": mesh.SetIndices(new[]{0,1},MeshTopology.Lines,0); break;
+            case "alpha": opaque.SetFloat("_AlphaClip",1); break;
+            case "slots": blocker.sharedMaterials = new[]{opaque,opaque}; break;
+            case "singular": blocker.transform.localScale = new Vector3(1,0,1); break;
+            case "budget": mesh.vertices = new Vector3[24001]; break;
+        }
+        var query = Capture();
+        Rejected(Probe(query,"Surface",UV(target.transform.position)),reason);
+        Rejected(Probe(query,"TargetVertex",UV(Apex(target))),reason);
+    }
+
+    [Test]
+    public void TooManyNearVerticesReturnALimitInsteadOfAPartialWinner()
+    {
+        for (int i = 0; i < 16; i++) Face("Dense",new Vector3(.8f,0,6+i));
+        Rejected(Probe(Capture(),"TargetVertex",UV(Apex(target))),"limit");
+    }
+
+    [TestCase("selection")]
+    [TestCase("revision")]
+    [TestCase("projection")]
+    [TestCase("lens")]
+    [TestCase("pose")]
+    [TestCase("mesh")]
+    [TestCase("vertices")]
+    [TestCase("indices")]
+    [TestCase("foreground")]
+    [TestCase("removed")]
+    public void RevalidatesObjectGeometryCameraAndStampBeforeReturningAHit(string changed)
+    {
+        var uv = UV(target.transform.position);
+        var captured = Capture();
+        var filter = target.GetComponent<MeshFilter>();
+        switch (changed)
+        {
+            case "lens": camera.orthographicSize = 3; break;
+            case "pose": source.transform.localPosition += Vector3.right * .02f; break;
+            case "mesh": filter.sharedMesh = Triangle(); break;
+            case "vertices":
+                var points = filter.sharedMesh.vertices;
+                points[0].y -= .25f;
+                filter.sharedMesh.vertices = points;
+                break;
+            case "indices": filter.sharedMesh.triangles = new[]{1,2,0}; break;
+            case "foreground": Face("Arrived",new Vector3(.8f,0,2)); break;
+            case "removed": Object.DestroyImmediate(target.gameObject); break;
+        }
+        Rejected(Probe(captured,"Surface",uv,changed=="revision" ? 8 : 7,
+            changed=="projection" ? 10 : 9,changed=="selection" ? source.gameObject : root),"stale");
+    }
+
+    [Test]
+    public void WorkerQueryFailsBeforeAnyUnityAccess()
+    {
+        var captured = Capture();
+        var uv = UV(target.transform.position);
+        var args = new object[]{camera,root,7L,9L,uv,Enum.Parse(type.GetNestedType("Kind"),"Surface")};
+        var method = type.GetMethod("Query");
+        object hit = null;
+        Exception error = null;
+        var worker = new Thread(() => {
+            try { hit = method.Invoke(captured,args); }
+            catch (Exception ex) { error = ex; }
+        }) { IsBackground = true };
+        worker.Start();
+        Assert.IsTrue(worker.Join(2000), "The query waited on the Editor thread");
+        Assert.IsNull(error);
+        Rejected(hit,"thread");
+    }
+
+    [Test]
+    public void RepeatedQueriesPreserveSelectionSceneStateAndTransform()
+    {
+        var selection = Selection.activeObject;
+        var active = SceneManager.GetActiveScene();
+        var stageDirty = active.isDirty;
+        var dirty = scene.isDirty;
+        var matrix = root.transform.localToWorldMatrix;
+        var group = Undo.GetCurrentGroup();
+        var captured = Capture();
+        for (int i = 0; i < 3; i++)
+            Confirmed(Probe(captured,"Surface",UV(target.transform.position)),target,target.transform.position);
+        Assert.AreEqual(selection,Selection.activeObject);
+        Assert.AreEqual(active,SceneManager.GetActiveScene());
+        Assert.AreEqual(stageDirty,active.isDirty);
+        Assert.AreEqual(dirty,scene.isDirty);
+        Assert.AreEqual(matrix,root.transform.localToWorldMatrix);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+    }
+}
+#endif
