@@ -108,6 +108,13 @@ impl ReviewUi {
             "destination":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t|
                 serde_json::json!({"branch": t.branch,"base":t.base,"head":t.head,"checked":t.checked_ms})),
             // A bounded label only. Real merge errors may contain local paths or plugin diagnostics.
+            "notice":self.target.as_ref().and_then(|t| t.as_ref().err()).map(|reason| {
+                let note = blocker::describe(reason, &self.diff);
+                serde_json::json!({"label": note.label,
+                    "limit":note.text.contains("Assets/_Project/Scripts/Limit.cs"),
+                    "recheck":note.text.to_lowercase().contains("recheck"),
+                    "raw":note.text.contains("branch(es)") || note.text.contains("project-base")})
+            }),
             "failure":self.target.as_ref().and_then(|t| t.as_ref().err()).map(|reason| {
                 if reason.contains("target or integration revision is unchecked") { "moved" }
                 else if reason.contains("conflicts:") && reason.contains("project-base") { "conflict" }
@@ -149,6 +156,7 @@ impl AssetData {
 }
 
 mod snapshot;
+mod blocker;
 
 fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f: &FileReview) -> Result<AssetData, String> {
     let old = snapshot::load(root, base, f.old_path.as_deref().unwrap_or(&f.path), f.old_oid.as_deref(), None, f.kind)
@@ -1234,12 +1242,17 @@ impl StudioApp {
                                     .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head))),
                             Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
                                 .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
-                            Err(reason) => row.child(chip("Merge unavailable", WARN))
-                                .child(div().min_w_0().flex_1().text_color(rgb(TEXT)).child(reason.clone()))
+                            Err(reason) => {
+                                let notice = blocker::describe(reason, &rv.diff);
+                                row.child(chip(notice.label, WARN))
+                                .child(div().id("review-blocker").min_w_0().flex_1().text_color(rgb(TEXT))
+                                    .tooltip(crate::app::perf::tip(reason.clone()))
+                                    .child(notice.text.into_owned()))
                                 .when(rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
                                     measure_review(self, "rv-recheck", button("rv-recheck", "Recheck merge", ACCENT))
                                         .tooltip(crate::app::perf::tip("Run integration checks and refresh the diff. Applying changes is a separate step."))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx))))),
+                                        .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx)))))
+                            },
                         })
                     }))
                     .child(body),

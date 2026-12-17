@@ -68,7 +68,9 @@ class CheckRecovery(unittest.TestCase):
             proof = {**pin, "tree": git("rev-parse", head + "^{tree}")}
             if i == 0:
                 cls.events.append(("PROOF", proof))
-            view = dict(id=idea, generation=1 if i < 4 else 2, busy=False, discard=False,
+            title = {1: "Review out of date", 2: "Merge conflict", 3: "Unsaved changes"}.get(i)
+            view = dict(notice=None if not title else dict(label=title, limit=i == 2, recheck=True, raw=False),
+                        id=idea, generation=1 if i < 4 else 2, busy=False, discard=False,
                         quick=False, confirm=None, retry=bool(failure), available=not failure,
                         base=shown, head=head, files=[LIMIT, TALLY], failure=failure,
                         destination=None if failure else dict(pin, branch="main"))
@@ -100,6 +102,9 @@ class CheckRecovery(unittest.TestCase):
     def test_stale_or_unavailable_receipts(self):
         for index, path, value in (
             (3, ("review", "failure"), "other"),
+            (5, ("review", "notice", "limit"), False),
+            (5, ("review", "notice", "raw"), True),
+            (7, ("review", "notice", "recheck"), False),
             (5, ("review", "available"), True),
             (6, ("blocked", "gate", "count"), 0),
             (8, ("blocked", "checked"), 200),

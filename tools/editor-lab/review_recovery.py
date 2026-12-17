@@ -64,6 +64,9 @@ def verify(root, git, lines):
              and v["base"] == proof["base"] and v["head"] == proof["head"]
              and v["files"] == [LIMIT, TALLY] and v["failure"] == reason
              and v["destination"] == expected, f"Wrong displayed review or blocked state at {i}")
+        title = {1: "Review out of date", 2: "Merge conflict", 3: "Unsaved changes"}.get(i)
+        notice = None if title is None else dict(label=title, limit=i == 2, recheck=True, raw=False)
+        need(v["notice"] == notice, f"Missing recovery action or raw queue text at {i}")
         if i in (2, 3):
             gate = "conflicts" if i == 2 else "integration"
             need(action["blocked"]["gate"] == {"gate": gate, "state": "blocked", "count": 1},
