@@ -56,7 +56,7 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
 #endif
 
     public int[] checkpoints = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
-    [SerializeField] float[] gains = { .75f, .25f };
+    [UnityEngine.Serialization.FormerlySerializedAs("oldGains"), SerializeField] float[] gains = { .75f, .25f };
     public bool[] gates = { false, true };
     public Vector2[] offsets = { Vector2.one };
     public System.Collections.Generic.List<Vector3> waypoints =

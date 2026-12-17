@@ -522,6 +522,20 @@ public sealed class MagsInspectorProbeTests
         var request=Item(panel,index,JToken.Parse(literal));
         Assert.AreEqual(kind,(string)request["kind"]);
         Assert.AreEqual(2,(int)request["elementEdit"]["slot"]);
+        if (path=="gains")
+        {
+            // A FormerlySerializedAs value is a migration hint. It is never
+            // an alternate target, even for the same [SerializeField] slot.
+            Assert.AreEqual("gains",(string)request["elementEdit"]["parent"]);
+            Assert.AreEqual("gains.Array.data[0]",(string)request["path"]);
+            int group=Undo.GetCurrentGroup();
+            var alias=(JObject)request.DeepClone();
+            alias["path"]="oldGains.Array.data[0]";
+            Reject(()=>Apply(alias));
+            alias["elementEdit"]["parent"]="oldGains";
+            Reject(()=>Apply(alias));
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+        }
         Apply(JObject.Parse(request.ToString()));
         var result=(JObject)Call(read,"ReadEditedElement",go,request);
         var detail=result["detail"];
