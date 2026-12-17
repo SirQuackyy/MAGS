@@ -98,9 +98,13 @@ import SwiftUI
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
     var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
     var confirmedDesktopCount:Int? {
-        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex,
-              (0..<75).contains(Date().timeIntervalSince(deviceCheck)),
-              let active=liveIndex.active(devices:devices,elapsed:Date().timeIntervalSince(liveChecked)) else{return nil}
+        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex else{return nil}
+        // A connected desktop may have reported 74 seconds ago. A phone
+        // refresh does not grant that desktop another full presence lease.
+        let now=Date(),elapsed=now.timeIntervalSince(deviceCheck)
+        guard (0..<75).contains(elapsed),
+              devices.allSatisfy({!$0.online || ($0.age>=0 && Double($0.age)+elapsed<75)}),
+              let active=liveIndex.active(devices:devices,elapsed:now.timeIntervalSince(liveChecked)) else{return nil}
         // A newer checkpoint may already contain a transition absent from
         // the live snapshot. Avoid an exact zero until the channels converge.
         if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
@@ -121,7 +125,7 @@ import SwiftUI
     }
     func pollWorkflows() async {
         guard let scope=space?.scope else { return }
-        let probe=UUID()
+        let probe=UUID(),requested=Date()
         liveProbe=probe
         do {
             let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
@@ -129,7 +133,7 @@ import SwiftUI
             guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
             liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
             liveIndex=page
-            liveChecked=Date()
+            liveChecked=requested
             liveDelayed=false
             liveFailure=nil
         } catch {
@@ -300,13 +304,13 @@ import SwiftUI
     private var deviceProbe=UUID()
     func pollDesktops() async {
         guard let base=space else { return }
-        let stamp=UUID()
+        let stamp=UUID(),requested=Date()
         deviceProbe=stamp
         do {
             let rows=try await client().desktops(in:base)
             guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
             devices=rows
-            deviceCheck=Date()
+            deviceCheck=requested
             deviceError=false
         } catch {
             guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }

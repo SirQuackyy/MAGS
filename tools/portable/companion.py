@@ -14,6 +14,7 @@ import zipfile
 NODE = "mags-node.exe" if os.name == "nt" else "mags-node"
 MANIFEST = "AccountSync/manifest.json"
 ENTRY = "AccountSync/clients/account-companion.mjs"
+PICKUP = "AccountSync/clients/account-local.mjs"
 LICENSE = "AccountSync/Node-LICENSE"
 LIMIT = 320 * 1024 * 1024
 
@@ -35,8 +36,8 @@ def inventory(payload, pin, node):
     require(re.fullmatch("[0-9a-f]{64}", pin or "")
             and hashlib.sha256(payload).hexdigest() == pin, "Untrusted Companion manifest")
     files = json.loads(payload)
-    require(isinstance(files, dict) and len(files) <= 2048 and {node, ENTRY, LICENSE} <= files.keys(),
-            "Missing Companion runtime, entry or license")
+    require(isinstance(files, dict) and len(files) <= 2048 and {node, ENTRY, PICKUP, LICENSE} <= files.keys(),
+            "Missing Companion runtime, sync or pickup entry, or license")
     # The release producer emits canonical, compact JSON. Also rejects duplicate keys.
     require(json.dumps(files, sort_keys=True, separators=(",", ":")).encode() == payload,
             "Noncanonical manifest")

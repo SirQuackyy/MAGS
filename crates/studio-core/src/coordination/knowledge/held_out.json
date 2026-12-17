@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "projects": [
+    {
+      "name":"tidal-yard",
+      "cutoff":400,
+      "history":[
+        {"id":"pilot","at":80,"title":"Restore a stranded crew member","summary":"ResumeBoatControl resets propulsion only after ladder exit.","checkpoint":"a9c13f99dd82d3ab7087f705f20993445405bcda"},
+        {"id":"spray","at":91,"title":"Deck splash take","summary":"Reuse the reviewed sound at \"Assets/Harbor Sound/Deck Spray.wav\" after import."},
+        {"id":"tail","at":100,"title":"Wake lifetime","summary":"Recycle WakeRibbonEmitter particles after despawn."},
+        {"id":"tunnel","at":101,"title":"Flooded engine room","summary":"WaterlineProbe reports each compartment's flood band."},
+        {"id":"chain","at":104,"title":"Mooring chain","summary":"Keep the anchor chain constrained while docked. Mesh guid abcdefabcdefabcdefabcdefabcdefab."},
+        {"id":"peers","at":165,"title":"QA verdict on cross-host boarding","summary":"QA HOLD. Two physical peers disagreed on ladder ownership. Check RiderLeaseRecord before publication."},
+        {"id":"raft","at":201,"title":"Raft vibration mix","summary":"Keep the surface sample \"Assets/Harbor Sound/Deck Shake.wav\"."},
+        {"id":"turn","at":250,"title":"Dock turn assist","summary":"Ignore angular drag after leaving the ramp."},
+        {"id":"cable","at":321,"title":"Deck spray listener attenuation","summary":"Deck spray sound mixing for the sample at \"Assets/Outdoor Sound/Deck Spray.wav\"."},
+        {"id":"memo","at":324,"title":"Find the exact candidate for boarding","summary":"A note mentions a9c13f99dd82d3ab7087f705f20993445405bcda. It does not own that revision."},
+        {"id":"marker","at":356,"title":"Bay compass","summary":"Magnetic bearing is reset when entering the east channel."},
+        {"id":"paper","at":391,"title":"Dock map legend","summary":"Icons use a brown outline."},
+        {"id":"old-lease","at":323,"title":"RiderLeaseRecord boarding QA resolved","summary":"ResumeBoatControl WaterlineProbe WakeRibbonEmitter","exclude":"deleted"},
+        {"id":"wrong-asset","at":356,"title":"Deck spray audio","summary":"Reuse \"Assets/Harbor Sound/Deck Spray.wav\" and abcdefabcdefabcdefabcdefabcdefab","exclude":"cancelled"},
+        {"id":"staged","at":386,"title":"ResumeBoatControl ownership and rider check","summary":"RiderLeaseRecord and WakeRibbonEmitter","exclude":"unapproved"},
+        {"id":"upcoming","at":442,"title":"ResumeBoatControl and RiderLeaseRecord final fix","summary":"WaterlineProbe WakeRibbonEmitter abcdefabcdefabcdefabcdefabcdefab","exclude":"future","checkpoint":"a9c13f99dd82d3ab7087f705f20993445405bcda"}
+      ],
+      "queries":[
+        {"ask":"Which receipt recorded the exact candidate A9C13F99DD82D3AB7087F705F20993445405BCDA?","need":["pilot"],"first":"pilot"},
+        {"ask":"Validate ResumeBoatControl alongside the RiderLeaseRecord QA hold before the next build.","need":["pilot","peers"]},
+        {"ask":"Reuse the sample \"Assets\\Harbor Sound\\Deck Spray.wav\" after import.","need":["spray"],"first":"spray"},
+        {"ask":"Recover the model bound to ABCDEFABCDEFABCDEFABCDEFABCDEFAB.","need":["chain"],"first":"chain"},
+        {"ask":"Does WaterlineProbe already provide compartment data for WakeRibbonEmitter?","need":["tunnel","tail"]},
+        {"ask":"Investigate ladder ownership with two physical peers.","need":["peers"]},
+        {"ask":"Why does the vessel regain thrust when the sailor climbs back aboard?","need":["pilot"]}
+      ]
+    },
+    {
+      "name":"paper-observatory",
+      "cutoff":750,
+      "history":[
+        {"id":"print","at":210,"title":"Press plate exporter","summary":"The stencil cache is produced by CutoutPlateWriter and validated against `Docs/Pop Up/Press Plate.json`."},
+        {"id":"align","at":223,"title":"Letterpress alignment","summary":"Registration marks define the corner origin. Keep the plate flat while aligning layers."},
+        {"id":"fold","at":235,"title":"Paper hinge limits","summary":"Use FoldRangeConfig to clamp each flap before the page opens.","checkpoint":"07dc86194b42c09015afe0c3cf9ed7083293ce51"},
+        {"id":"sound","at":242,"title":"Corner fold transient","summary":"AUDIO-V7 is the reviewed crinkle for the folded map."},
+        {"id":"ink","at":278,"title":"Bloomed ink debugging","summary":"PrintProofRegression compares the crop against an alpha mask."},
+        {"id":"lever","at":325,"title":"Binder click","summary":"AUDIO-V70 locks the ring binder, independently of page turning."},
+        {"id":"seal","at":445,"title":"Blueprint stamping","summary":"Mark every stage in `Docs/City/Press Plate.json`."},
+        {"id":"book","at":489,"title":"Boarding passes","summary":"Registration marks define the voucher edge. Source pair uses RiderLeaseRecord as unrelated sample text."},
+        {"id":"lens","at":502,"title":"Camera cart","summary":"Pan across the open map with effects off."},
+        {"id":"gilt","at":597,"title":"Gold edge","summary":"Use gold ink along the top margin with the line mask."},
+        {"id":"memo","at":610,"title":"Candidate restore report","summary":"07dc86194b42c09015afe0c3cf9ed7083293ce51 is copied from an unrelated checklist."},
+        {"id":"drops","at":701,"title":"Ink droplet","summary":"Tune ink rate and crop size during capture."},
+        {"id":"discard","at":651,"title":"PrintProofRegression alpha mask","summary":"CutoutPlateWriter and FoldRangeConfig","exclude":"discarded"},
+        {"id":"crash","at":652,"title":"FoldRangeConfig paired with AUDIO-V7","summary":"No valid take was captured.","exclude":"failed"},
+        {"id":"draft","at":700,"title":"Registration marks corner origin","summary":"PrintProofRegression and AUDIO-V7","exclude":"unapproved"},
+        {"id":"later","at":782,"title":"AUDIO-V7 for CutoutPlateWriter","summary":"FoldRangeConfig, PrintProofRegression and `Docs/Pop Up/Press Plate.json`","exclude":"future","checkpoint":"07dc86194b42c09015afe0c3cf9ed7083293ce51"}
+      ],
+      "queries":[
+        {"ask":"Check CutoutPlateWriter against PrintProofRegression before shipping.","need":["print","ink"]},
+        {"ask":"Which imported recording is AUDIO-V7?","need":["sound"],"first":"sound"},
+        {"ask":"Find the actual producer for 07dc86194b42c09015afe0c3cf9ed7083293ce51.","need":["fold"],"first":"fold"},
+        {"ask":"Which tool creates `Docs/Pop Up/Press Plate.json`?","need":["print"],"first":"print"},
+        {"ask":"Recheck the corner origin of the registration marks for the plate.","need":["align"]},
+        {"ask":"Locate FoldRangeConfig and the reviewed crinkle before altering flap movement.","need":["fold","sound"]},
+        {"ask":"Why do the pages stop rotating at a fixed angle?","need":["fold"]}
+      ]
+    }
+  ]
+}

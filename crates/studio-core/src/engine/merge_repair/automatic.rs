@@ -1,7 +1,6 @@
 //! Automatic recovery is initiated only for a freshly blocked scheduler run.
 //! It never treats an already published manual draft as automation consent.
 use super::*;
-use std::collections::HashSet;
 use std::process::Stdio;
 
 fn negative_qa(summary: &str) -> bool {
@@ -47,7 +46,7 @@ impl Studio {
                 })
         })
     }
-    fn auto_allowed(&self, id: &str) -> Result<()> {
+    pub(super) fn auto_allowed(&self, id: &str) -> Result<()> {
         let policy = self.cfg.read().autopilot.clone();
         ensure!(
             policy.auto_resolve_conflicts
@@ -119,7 +118,6 @@ impl Studio {
         }
     }
     async fn auto_repair_loop(self: Arc<Self>, idea: &str) -> Result<()> {
-        let mut seen = HashSet::new();
         let limit = self
             .db
             .tasks(idea)?
@@ -141,36 +139,14 @@ impl Studio {
                 self.save_repair(&before)?;
                 bail!("Desktop review required");
             }
-            // Bind attempts to immutable Git inputs. A different queue timestamp,
-            // restart or a repeated phone tap must not pay for the same decision.
-            let key = format!("merge-ai-attempt:{idea}");
-            let fingerprint = digest(&serde_json::to_string(&(
-                self.phone_pin(idea)?,
-                self.reviewed_heads(idea)?,
-                &before.files,
-                self.repair_policy(idea)?,
-            ))?);
-            if self.db.meta_get(&key)?.as_deref() == Some(&fingerprint) {
-                before.validation.push("These versions were already checked. Review the files or give the agent new context.".into());
-                before.backup = seed.backup.clone();
-                self.save_repair(&before)?;
-                bail!("Same conflict already attempted");
-            }
-            ensure!(
-                !before.files.is_empty() && seen.insert(before.snapshot.clone()),
-                "No new resolvable change"
-            );
-            // Also remember A→B→A, including a restart between attempts.
-            let unique=format!("merge-attempt-v2:{idea}:{fingerprint}");
-            ensure!(self.db.with(|c|c.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')",[unique]))?==1,
-                "These inputs were already attempted. Change the evidence or request a reviewed repair");
-            self.db.meta_set(&key, &fingerprint)?;
+            before.backup=seed.backup.clone();
+            self.claim_automatic_repair(&mut before)?;
             self.toast(
                 "Resolving merge conflicts",
                 "Preparing a repair from the completed task branches.",
             );
             self.clone()
-                .perform_repair(&seed, "repair-plan", None, "", true)
+                .perform_repair(&before, "repair-plan", None, "", true)
                 .await?;
             let mut plan = self.repair_view(idea)?;
             ensure!(plan.snapshot == before.snapshot, "The conflict changed");

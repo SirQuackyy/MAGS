@@ -13,6 +13,48 @@ struct SignIn {
 }
 
 @main struct Reconnect {
+    @MainActor static func livePresence(_ profile:Profile) async throws {
+        let app=Studio(),scope=String(repeating:"a",count:40)
+        app.space=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        let feeds=(0..<2).map{_ in UUID().uuidString.lowercased()}
+        var sessions=feeds.map{_ in UUID().uuidString.lowercased()}
+        var ages=[0,74]
+        var sawDeviceQuery=false,sawActivityQuery=false
+        app.testTransport=Transport(profile:profile,token:"fixture") { req in
+            let url=req.url!
+            precondition(req.httpMethod=="POST")
+            let response:[String:Any]
+            if url.path.contains("/desktop-requests/") {
+                sawDeviceQuery=true
+                let rows=feeds.indices.map{i in ["feed":feeds[i],"session":sessions[i],"label":"Desktop","online":true,"age":ages[i]] as [String:Any]}
+                response=["devices":rows]
+            } else {
+                precondition(url.path.hasSuffix("/repository/"+scope))
+                sawActivityQuery=true
+                let sources=feeds.indices.map{i in ["source":"mac-"+feeds[i],"running":1,"total":1,"observed":1000,"session":sessions[i]] as [String:Any]}
+                let rows=feeds.map{feed in ["source":"mac-"+feed,"id":"mac-"+feed+"/same","title":"Demo","state":"running","stamp":10] as [String:Any]}
+                response=["runs":rows,"sources":sources,"revision":String(repeating:"e",count:32),"total":2,"observed":1001,"hasMore":false]
+            }
+            return (try JSONSerialization.data(withJSONObject:response),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        await app.pollDesktops()
+        await app.pollWorkflows()
+        precondition(sawDeviceQuery && sawActivityQuery && app.devices.count==2)
+        app.deviceCheck=Date().addingTimeInterval(-2)
+        precondition(app.confirmedDesktopCount==nil)
+        ages=[0,1]
+        await app.pollDesktops()
+        precondition(app.confirmedDesktopCount==2)
+        sessions[1]=UUID().uuidString.lowercased()
+        await app.pollDesktops()
+        precondition(app.confirmedDesktopCount==nil)
+        await app.pollWorkflows()
+        precondition(app.confirmedDesktopCount==2)
+        app.suspendDesktops()
+        precondition(app.confirmedDesktopCount==nil && app.liveIndex==nil)
+        print("PASS • heartbeat expiry, two desktop sessions, replacement, reconciled activity and suspension")
+    }
     @MainActor static func syncPreferences(_ profile:Profile) async throws {
         let scope=String(repeating:"c",count:40),feed=UUID().uuidString.lowercased()
         let edit=PreferenceEdit(feed:feed,name:"autoResolve",value:1,version:12,stamp:UUID())
@@ -191,6 +233,7 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await livePresence(p)
         let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
         let device=UUID().uuidString.lowercased(),scope=try Workspace.scope(for:"notifications")
         let token=String(repeating:"af",count:32)

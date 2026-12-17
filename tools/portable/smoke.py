@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import uuid
 
-from companion import ENTRY, NODE, digest, require, verify
+from companion import ENTRY, NODE, PICKUP, digest, require, verify
 
 
 def profile(home):
@@ -57,24 +57,40 @@ def host_smoke(root, home):
           INSERT INTO tasks VALUES('idea', 'finished', 'done', 1);
           INSERT INTO tasks VALUES('idea', 'working', 'running', 1);
         """)
+        before = digest(db)
+        expected = {
+            "hostProtocol": 2, "database": True, "companion": False,
+            "project": hashlib.sha256(str(project).encode()).hexdigest(),
+            "binding": hashlib.sha256(b"null").hexdigest(),
+        }
+        # Hold the existing coordinator's write reservation through both
+        # checks. A replacement cannot migrate, recover, or claim a task here.
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("UPDATE tasks SET attempts=99 WHERE task_id='working'")
+        report = json.loads(probe([exe, "--mags-preflight", project], home))
+        require(report == expected, "The host did not verify the expected offline project")
+        output = probe([exe, "--mags-worker", project, "--standby"], home,
+                       stdin=b"RECHECK\nCANCEL\n", success=False)
+        require(output.splitlines() == [b"MAGS_WORKER_READY", b"MAGS_WORKER_VERIFIED"],
+                "Standby did not recheck before the cancelled transfer")
+        require(con.in_transaction and con.execute(
+            "SELECT attempts FROM tasks WHERE task_id='working'").fetchone() == (99,),
+            "Standby displaced the existing writer")
+        con.rollback()
+        require(json.loads(probe([exe, "--mags-preflight", project], home)) == expected,
+                "Read-only preflight changed after rollback")
     finally:
         con.close()
-    before = digest(db)
-    report = json.loads(probe([exe, "--mags-preflight", project], home))
-    require(report == {
-        "hostProtocol": 2, "database": True, "companion": False,
-        "project": hashlib.sha256(str(project).encode()).hexdigest(),
-        "binding": hashlib.sha256(b"null").hexdigest(),
-    }, "The host did not verify the expected offline project")
-    output = probe([exe, "--mags-worker", project, "--standby"], home,
-                   stdin=b"RECHECK\nCANCEL\n", success=False)
-    require(output.splitlines() == [b"MAGS_WORKER_READY", b"MAGS_WORKER_VERIFIED"],
-            "Standby did not recheck before the cancelled transfer")
     require(digest(db) == before and list(db.parent.iterdir()) == [db],
             "Standby wrote to the project or changed a task")
 
 
 def companion_smoke(root, home):
+    # The helper must reject invalid identities before it can open a browser,
+    # contact a service or start a Codex process.
+    rejected = probe([root / NODE, root / PICKUP, "--studio"], home,
+                     stdin=b'{"owner":"invalid","project":"invalid"}\n')
+    require(json.loads(rejected) == {"event": "failed"}, "Pickup did not reject an invalid identity")
     project = home / "adapter fixture"
     project.mkdir()
     folder = str(project)

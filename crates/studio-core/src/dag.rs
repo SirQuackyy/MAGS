@@ -86,6 +86,11 @@ impl<'de> Deserialize<'de> for Dag {
 }
 impl Dag {
     pub fn from_nodes(nodes: Vec<TaskNode>) -> Result<Self, DagError> {
+        Self::from_nodes_with_order(nodes).map(|(dag, _)| dag)
+    }
+
+    /// Keep the validated ordering for schedulers that also need critical paths.
+    pub(crate) fn from_nodes_with_order(nodes: Vec<TaskNode>) -> Result<(Self, Vec<String>), DagError> {
         let mut dag = Dag::default();
         for mut n in nodes {
             let mut seen = BTreeSet::new();
@@ -100,7 +105,7 @@ impl Dag {
             dag.order.push(n.id.clone());
             dag.nodes.insert(n.id.clone(), n);
         }
-        dag.validate()?;
+        let order = dag.validated_order()?;
         for (index,id) in dag.order.iter().enumerate() {
             let node = &dag.nodes[id];
             let pending = node.deps.iter().filter(|d| dag.nodes[*d].status != TaskStatus::Done).count();
@@ -109,10 +114,14 @@ impl Dag {
                 dag.frontier.insert(index);
             }
         }
-        Ok(dag)
+        Ok((dag, order))
     }
 
     pub fn validate(&self) -> Result<(), DagError> {
+        self.validated_order().map(drop)
+    }
+
+    fn validated_order(&self) -> Result<Vec<String>, DagError> {
         for n in self.nodes.values() {
             for d in &n.deps {
                 if !self.nodes.contains_key(d) {
@@ -125,7 +134,18 @@ impl Dag {
             let cyc = crate::coordination::cycles(&self.nodes.iter().map(|(k,n)|(k.clone(),n.deps.clone())).collect()).into_iter().flatten().collect();
             return Err(DagError::Cycle(cyc));
         }
-        Ok(())
+        Ok(topo)
+    }
+
+    /// Compare the entire unfiltered frontier and its counters. Checking
+    /// ready(empty_assets) alone hides errors until the final asset is approved.
+    pub(crate) fn same_scheduler_state(&self, other: &Self) -> bool {
+        self.order == other.order
+            && self.nodes == other.nodes
+            && self.remaining == other.remaining
+            && self.frontier == other.frontier
+            && self.indices == other.indices
+            && self.children == other.children
     }
 
     /// Kahn's algorithm, stable w.r.t. insertion order.
@@ -305,6 +325,21 @@ mod tests {
             status: TaskStatus::Pending,
             attempts: 0,
         }
+    }
+
+    #[test]
+    fn scheduler_shadow_detects_asset_hidden_frontier_and_counter_drift() {
+        let mut consumer = n("wire", Role::UnitySystems, &[]);
+        consumer.consumes_assets.push("model".into());
+        let clean = Dag::from_nodes(vec![consumer]).unwrap();
+        let mut damaged = clean.clone();
+        damaged.frontier.clear();
+        let none = BTreeSet::new();
+        assert_eq!(clean.ready(&none), damaged.ready(&none));
+        assert!(!clean.same_scheduler_state(&damaged));
+        let mut damaged = clean.clone();
+        damaged.remaining[0] = 1;
+        assert!(!clean.same_scheduler_state(&damaged));
     }
 
     #[test]

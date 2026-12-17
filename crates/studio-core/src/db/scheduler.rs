@@ -3,7 +3,7 @@
 use super::*;
 use crate::coordination::Estimate;
 use crate::dag::Dag;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +25,7 @@ struct Entry {
     held: BTreeSet<String>,
     dag: Arc<Dag>,
     order: Vec<String>,
-    position: BTreeMap<String, usize>,
+    position: HashMap<String, usize>,
     weights: Arc<Estimate>,
     medians: BTreeMap<String, u64>,
     seen: u64,
@@ -102,55 +102,99 @@ fn nodes(tx: &Connection, idea: &str, held: &BTreeSet<String>) -> rusqlite::Resu
     rows.collect()
 }
 impl Entry {
-    fn new(version: Version, held: BTreeSet<String>, dag: Dag, seen: u64) -> Self {
-        let order = dag.topo_order();
+    fn new(
+        version: Version,
+        held: BTreeSet<String>,
+        nodes: Vec<TaskNode>,
+        medians: &BTreeMap<String, u64>,
+        seen: u64,
+    ) -> Result<Self> {
+        let (dag, order) = Dag::from_nodes_with_order(nodes)?;
+        let position: HashMap<_, _> = order
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
         let mut weights = Estimate::default();
-        // Admission caps the fanout bonus at 30. Finding 30 distinct
-        // descendants is sufficient even on graphs with quadratic closure.
-        for id in &order {
-            let mut found = HashSet::new();
-            let mut stack = vec![id];
+        // Admission caps the fanout score at 30. If a child already reaches
+        // 29 distinct descendants, it and its descendants saturate the parent
+        // even when other branches overlap. Smaller cones share a dense mark
+        // array and stack, so diamonds count each reachable task exactly once.
+        const CAP: usize = 30;
+        let mut counts = vec![0usize; order.len()];
+        let mut marks = vec![usize::MAX; order.len()];
+        let mut stack = Vec::new();
+        for (index, id) in order.iter().enumerate().rev() {
+            stack.clear();
+            stack.push(index);
+            let mut count = 0;
             'walk: while let Some(current) = stack.pop() {
-                for child in dag.dependents(current) {
-                    if found.insert(child) {
-                        if found.len() >= 30 {
-                            break 'walk;
-                        }
-                        stack.push(child);
+                for child in dag.dependents(&order[current]) {
+                    let next = position[child];
+                    if marks[next] == index {
+                        continue;
                     }
+                    if counts[next] >= CAP - 1 || count == CAP - 1 {
+                        count = CAP;
+                        break 'walk;
+                    }
+                    marks[next] = index;
+                    count += 1;
+                    stack.push(next);
                 }
             }
-            weights.impacted.insert(id.clone(), found.len());
+            counts[index] = count;
+            weights.impacted.insert(id.clone(), count);
+            // Cold starts already visit each node after its children. Avoid
+            // building a second all-node dirty set and enqueueing every edge.
+            let cost = Self::cost(&dag, dag.get(id).unwrap(), medians, &weights);
+            weights.remaining.insert(id.clone(), cost);
         }
-        Self {
+        Ok(Self {
             version,
             held,
             dag: Arc::new(dag),
-            position: order
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (id.clone(), i))
-                .collect(),
+            position,
             order,
             weights: Arc::new(weights),
-            medians: BTreeMap::new(),
+            medians: medians.clone(),
             seen,
-        }
+        })
+    }
+
+    fn cost(
+        dag: &Dag,
+        node: &TaskNode,
+        medians: &BTreeMap<String, u64>,
+        weights: &Estimate,
+    ) -> u64 {
+        let own = if node.status == TaskStatus::Done {
+            0
+        } else {
+            medians.get(node.role.dir()).copied().unwrap_or(60_000)
+        };
+        let downstream = dag
+            .dependents(&node.id)
+            .iter()
+            .map(|d| weights.remaining[d])
+            .max()
+            .unwrap_or(0);
+        own.saturating_add(downstream)
     }
 
     fn update_weights(&mut self, medians: &BTreeMap<String, u64>, mut affected: HashSet<String>) {
-        let cold = self.weights.remaining.is_empty();
         let samples_changed = &self.medians != medians;
-        if !cold && !samples_changed && affected.is_empty() {
+        if !samples_changed && affected.is_empty() {
             return;
         }
-        if cold || samples_changed {
+        if samples_changed {
             affected.extend(
                 self.order
                     .iter()
                     .filter(|id| {
                         let role = self.dag.get(id).unwrap().role.dir();
-                        cold || self.medians.get(role) != medians.get(role)
+                        self.medians.get(role) != medians.get(role)
                     })
                     .cloned(),
             );
@@ -165,20 +209,7 @@ impl Entry {
         while let Some(index) = pending.pop_last() {
             let id = &self.order[index];
             let node = self.dag.get(id).unwrap();
-            let role = node.role.dir();
-            let own = if node.status == TaskStatus::Done {
-                0
-            } else {
-                medians.get(role).copied().unwrap_or(60_000)
-            };
-            let downstream = self
-                .dag
-                .dependents(id)
-                .iter()
-                .map(|d| weights.remaining[d])
-                .max()
-                .unwrap_or(0);
-            let cost = own.saturating_add(downstream);
+            let cost = Self::cost(&self.dag, node, medians, weights);
             if weights.remaining.insert(id.clone(), cost) != Some(cost) {
                 pending.extend(node.deps.iter().map(|k| self.position[k]));
             }
@@ -318,9 +349,7 @@ impl Db {
             }
             if let Some(ref baseline) = canonical {
                 let full = Dag::from_nodes(baseline.clone())?;
-                if !entry.dag.nodes().eq(full.nodes())
-                    || entry.dag.ready(&BTreeSet::new()) != full.ready(&BTreeSet::new())
-                {
+                if !entry.dag.same_scheduler_state(&full) {
                     #[cfg(not(test))]
                     {
                         reuse = false;
@@ -331,7 +360,11 @@ impl Db {
             }
         }
         if !reuse {
-            let dag = Dag::from_nodes(canonical.context("Missing authoritative task snapshot")?)?;
+            let nodes = canonical.context("Missing authoritative task snapshot")?;
+            let fresh = Entry::new(version.clone(), holds, nodes, &cache.medians, tick)?;
+            // A fallback can replace task identities. Never apply dirty IDs
+            // from the discarded projection to the freshly rebuilt graph.
+            affected.clear();
             if !cache.graphs.contains_key(idea) && cache.graphs.len() >= 16 {
                 let stale = cache
                     .graphs
@@ -342,10 +375,7 @@ impl Db {
                     .clone();
                 cache.graphs.remove(&stale);
             }
-            cache.graphs.insert(
-                idea.to_owned(),
-                Entry::new(version.clone(), holds, dag, tick),
-            );
+            cache.graphs.insert(idea.to_owned(), fresh);
         }
         let Cache {
             graphs, medians, ..
@@ -421,19 +451,138 @@ mod tests {
         let baseline = Dag::from_nodes(nodes)?;
         let measured = estimate(&baseline, &db.timing_history()?);
         assert_eq!(measured.remaining, view.weights.remaining);
-        for (k, n) in measured.impacted {
-            assert_eq!(view.weights.impacted[&k], n.min(30));
+        for (k, n) in &measured.impacted {
+            assert_eq!(view.weights.impacted[k], (*n).min(30));
         }
+        let accepted = view
+            .verdicts
+            .iter()
+            .filter_map(|(key, verdict)| {
+                matches!(verdict, ReviewStatus::Accepted | ReviewStatus::Imported)
+                    .then(|| key.clone())
+            })
+            .collect::<BTreeSet<_>>();
         let choose = |d: &Dag, stats: &Estimate| {
             let mut q = Queue::default();
-            let eligible = d.ready_workers(&BTreeSet::new(), &HashSet::new());
+            let eligible = d.ready_workers(&accepted, &HashSet::new());
             q.offer(id, d, &eligible, stats, view.priority, 1000);
             (eligible, q.order(1000, 2))
         };
-        let fresh = estimate(&baseline, &db.timing_history()?);
-        assert_eq!(choose(&view.dag, &view.weights), choose(&baseline, &fresh));
-        assert!(baseline.nodes().eq(view.dag.nodes()));
+        assert_eq!(
+            choose(&view.dag, &view.weights),
+            choose(&baseline, &measured)
+        );
+        assert!(baseline.same_scheduler_state(&view.dag));
         Ok(view)
+    }
+
+    #[test]
+    fn cold_and_replayed_weights_match_overlapping_cones_and_cap_boundaries() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        let id = db.create_idea("fanout", "weights", "Full-Feature", None)?;
+        let mut graph = vec![
+            task("source", &[]),
+            task("left", &["source"]),
+            task("right", &["source"]),
+            task("join", &["left", "right", "left"]),
+        ];
+        // Two parents reach the same 26 children. Counting paths or summing
+        // parent scores gives a wrong answer just below the cap.
+        for i in 0..26 {
+            graph.push(task(&format!("leaf{i}"), &["join"]));
+        }
+        // A separate saturated graph is deliberately stored out of topo order.
+        for i in 0usize..40 {
+            let mut n = task(&format!("chain{i}"), &[]);
+            n.deps = (i.saturating_sub(5)..i)
+                .map(|j| format!("chain{j}"))
+                .collect();
+            if i % 2 == 1 {
+                n.role = Role::AudioSound;
+            }
+            graph.push(n);
+        }
+        graph.reverse();
+        db.upsert_tasks(&id, &graph)?;
+        let cold = shadow(&db, &id)?;
+        assert_eq!(cold.weights.impacted["source"], 29);
+        assert_eq!(cold.weights.impacted["chain9"], 30);
+        assert_eq!(cold.weights.impacted["chain10"], 29);
+        db.with(|c| c.execute_batch(
+            "UPDATE tasks SET status='done',attempts=1 WHERE task_id IN ('chain0','chain1','source');
+             INSERT INTO worker_samples VALUES(1,'audio-sound',32000);"))?;
+        let replay = shadow(&db, &id)?;
+        assert_eq!(cold.dag.get("chain1").unwrap().attempts, 0);
+        assert_eq!(replay.dag.get("chain1").unwrap().attempts, 1);
+        assert_ne!(
+            cold.weights.remaining["chain0"],
+            replay.weights.remaining["chain0"]
+        );
+        db.with(|c| {
+            c.execute_batch(
+                "UPDATE tasks SET status='pending',attempts=2 WHERE task_id='chain1';
+             DELETE FROM worker_samples;",
+            )
+        })?;
+        assert_eq!(shadow(&db, &id)?.dag.get("chain1").unwrap().attempts, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn shadow_tracks_asset_reviews_finalizers_owner_holds_and_cancellation() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        let id = workflow(&db)?;
+        let mut consumer = task("join", &["a", "b"]);
+        consumer.consumes_assets = vec!["mesh".into()];
+        db.upsert_tasks(&id, &[consumer])?;
+        let review = db.insert_review_item(
+            &id,
+            Some("mesh"),
+            AssetKind::Model,
+            Role::Modeling3d,
+            Path::new("."),
+            "Assets/Mesh.obj",
+            &serde_json::json!({}),
+            true,
+            "fixture",
+            &[],
+            "fixture",
+        )?;
+        let _ = shadow(&db, &id)?;
+        db.with(|c| {
+            c.execute(
+                "UPDATE tasks SET status='done' WHERE task_id IN ('a','b')",
+                [],
+            )
+        })?;
+        let pending = shadow(&db, &id)?;
+        assert!(pending.dag.ready(&BTreeSet::new()).is_empty());
+        db.decide_review(review, ReviewStatus::Accepted, None, None)?;
+        let accepted = shadow(&db, &id)?;
+        assert_eq!(accepted.verdicts["mesh"], ReviewStatus::Accepted);
+        assert_ne!(accepted.version.policy, pending.version.policy);
+        let assets = BTreeSet::from(["mesh".to_owned()]);
+        let finalizing = HashSet::from(["b".to_owned()]);
+        assert!(accepted.dag.ready_workers(&assets, &finalizing).is_empty());
+        assert_eq!(
+            accepted.dag.ready_workers(&assets, &HashSet::new()),
+            vec!["join"]
+        );
+        assert!(!db.reserve_version(&id, "join", &pending.version)?);
+        let hold = format!("mags-pause:{id}/join");
+        db.meta_set(&hold, "1")?;
+        assert!(!db.reserve_version(&id, "join", &accepted.version)?);
+        assert!(shadow(&db, &id)?.dag.ready(&assets).is_empty());
+        db.meta_delete(&hold)?;
+        let released = shadow(&db, &id)?;
+        assert_eq!(released.dag.ready(&assets), vec!["join"]);
+        db.meta_set(&format!("mags-cancelled:{id}"), "1")?;
+        let stopped = shadow(&db, &id)?;
+        assert!(stopped.cancelled);
+        assert!(!db.reserve_version(&id, "join", &released.version)?);
+        assert!(!db.reserve_version(&id, "join", &stopped.version)?);
+        assert_eq!(stopped.dag.get("join").unwrap().attempts, 0);
+        Ok(())
     }
 
     #[test]

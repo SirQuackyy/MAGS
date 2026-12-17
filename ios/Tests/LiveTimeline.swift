@@ -44,6 +44,94 @@ import Foundation
             try apply(page(rows,base+100))
         }
         precondition(timeline.messages.count==2000 && timeline.messages.first?.seq==201 && timeline.after==2200)
-        print("Activity cursors, replacement, stale responses, history bounds, missing records and legacy fallback passed")
+        for size in [201,1001] {try checkWindows(scope,size)}
+        if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
+        print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
+    }
+}
+
+extension TimelineContract {
+    static func checkWindows(_ scope:String,_ size:Int)throws {
+        let feeds=["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]
+        let sessions=feeds.map{_ in UUID().uuidString.lowercased()}
+        func device(_ i:Int,session:String?=nil,online:Bool=true,age:Int=0)throws->DesktopDevice {
+            let value:[String:Any]=["feed":feeds[i],"session":session ?? sessions[i],"online":online,"age":age,"label":"Desktop"]
+            return try JSONDecoder().decode(DesktopDevice.self,from:JSONSerialization.data(withJSONObject:value))
+        }
+        let devices=try [device(0),device(1)]
+        let sources=feeds.indices.map { i in
+            LiveIndex.Source(source:"mac-"+feeds[i],running:1,total:size,observed:1000,session:sessions[i])
+        }
+        var rows=[LiveRun]()
+        for n in [0]+Array((1..<size).reversed()) {
+            for i in feeds.indices {
+                let source=sources[i].source
+                let state=n==0 ? (i==0 ? "running":"checking merge"):"done"
+                rows.append(LiveRun(id:source+"/r"+String(n),title:"Demo",state:state,source:source,stamp:Int64(n+1),nodes:nil))
+            }
+        }
+        let revision=String(repeating:"b",count:32)
+        func page(_ start:Int,swap:Bool=false,key:String?=nil)->LiveIndex {
+            let end=min(start+250,rows.count)
+            var chunk=Array(rows[start..<end])
+            if swap {chunk.swapAt(0,1)}
+            let last=chunk.last!
+            let next=LiveIndex.Cursor(scope:scope,revision:key ?? revision,id:last.id,stamp:last.stamp,active:last.active ? 1:0)
+            return LiveIndex(runs:chunk,total:rows.count,sources:sources,revision:key ?? revision,observed:2000,hasMore:end<rows.count,
+                             reset:nil,next:end<rows.count ? next:nil)
+        }
+        var window=LiveWorkflowWindow()
+        let first=page(0)
+        try window.receive(first)
+        let checked=Date(timeIntervalSince1970:100)
+        func sourceView(_ peers:[DesktopDevice],elapsed:Double=0,down:Bool=false)->WorkflowSources {
+            WorkflowSources(peers,index:first,liveChecked:checked,deviceCheck:checked,delayed:down,deviceError:false,
+                            now:checked.addingTimeInterval(elapsed))
+        }
+        let fresh=sourceView(devices)
+        precondition(fresh.visibility(rows[0]) == .current && fresh.visibility(rows[1]) == .current)
+        let replacement=try sourceView([device(0,session:UUID().uuidString.lowercased()),device(1)])
+        precondition(replacement.visibility(rows[0]) == .checking && replacement.visibility(rows[1]) == .current)
+        let disconnected=try sourceView([device(0,online:false),device(1,age:74)],elapsed:1)
+        precondition(disconnected.visibility(rows[0]) == .offline && disconnected.visibility(rows[1]) == .unavailable)
+        precondition(disconnected.visibility(rows[0]).label(rows[0])=="Last seen running")
+        precondition(sourceView(devices,elapsed:74).visibility(rows[0]) == .unavailable)
+        precondition(sourceView(devices,down:true).visibility(rows[1]) == .unavailable)
+        precondition(first.active(devices:devices,elapsed:0)==2)
+        let initial=window.next
+        do {try window.receive(page(250,swap:true),after:initial);preconditionFailure("reversed tie accepted")} catch {}
+        precondition(window.runs.count==250 && window.next==initial)
+        while let next=window.next {
+            try window.receive(page(window.runs.count),after:next)
+            let accepted=try window.receive(first)
+            precondition(!accepted)
+        }
+        precondition(window.runs.map(\.id)==rows.map(\.id))
+        try window.receive(page(0,key:String(repeating:"e",count:32)))
+        do {try window.receive(page(250),after:initial);preconditionFailure("stale window accepted")} catch {}
+        precondition(window.runs.count==250)
+    }
+
+    // Optional Node-generated pages exercise the exact deployed response shape.
+    static func checkWire(_ path:String)throws {
+        let data=try Data(contentsOf:URL(fileURLWithPath:path))
+        let fixture=try JSONSerialization.jsonObject(with:data) as! [String:Any]
+        let scope=fixture["scope"] as! String
+        for entry in fixture["windows"] as! [[String:Any]] {
+            var window=LiveWorkflowWindow()
+            for raw in entry["pages"] as! [[String:Any]] {
+                let cursor=window.next
+                let page=try LiveIndex.parse(raw,scope:scope,after:cursor)
+                try window.receive(page,after:cursor)
+            }
+            precondition(window.next==nil && window.runs.count==entry["total"] as! Int)
+            precondition(window.runs.filter(\.active).count==2)
+        }
+        let stream=try JSONDecoder().decode([LivePage].self,from:JSONSerialization.data(withJSONObject:fixture["timeline"]!))
+        var timeline=LiveTimeline()
+        let initial=stream[0].runs[0]
+        for page in stream {try timeline.apply(page,scope:scope,initial:initial)}
+        precondition(timeline.messages.count==137 && timeline.messages.first?.key=="replacement-1")
+        print("Service output decoded through live Companion pages and a restored timeline")
     }
 }

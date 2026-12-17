@@ -4,30 +4,69 @@ use super::*;
 use crate::db::Db;
 use anyhow::Result;
 use rusqlite::params;
+fn index_word(word: &str) -> bool {
+    word.len() >= 4
+        && !matches!(
+            word,
+            "with"
+                | "from"
+                | "this"
+                | "that"
+                | "only"
+                | "into"
+                | "assets"
+                | "docs"
+                | "project"
+                | "should"
+                | "must"
+                | "task"
+                | "tests"
+        )
+}
 fn terms(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|t| t.len() >= 4)
         .take(600)
         .map(str::to_ascii_lowercase)
-        .filter(|x| {
-            !matches!(
-                x.as_str(),
-                "with"
-                    | "from"
-                    | "this"
-                    | "that"
-                    | "only"
-                    | "into"
-                    | "assets"
-                    | "docs"
-                    | "project"
-                    | "should"
-                    | "must"
-                    | "task"
-                    | "tests"
-            )
-        })
+        .filter(|t| index_word(t))
         .collect()
+}
+/// Reuse the project knowledge tokenizer's morphology and identifier
+/// splitting on the query side only. Preserve original inflections and
+/// never turn a derived component into a literal path, symbol or hash hit.
+fn query_terms(text: &str) -> (HashSet<String>, HashSet<String>) {
+    let mut literal = HashSet::new();
+    let mut concepts = HashSet::new();
+    for raw in text
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| (4..=96).contains(&s.len()))
+        .take(600)
+    {
+        let aliases = crate::knowledge::tokenize(raw);
+        if aliases.is_empty() {
+            continue;
+        }
+        // Keep original spellings for FTS and overlap. Only normalized terms
+        // that pass the encoder's length cutoff can seed a fuzzy association.
+        for alias in aliases.into_iter().filter(|s| index_word(s)) {
+            concepts.insert(alias.clone());
+            literal.insert(alias);
+            if literal.len() == 600 {
+                return (literal, concepts);
+            }
+        }
+        for token in raw
+            .split('_')
+            .map(str::to_ascii_lowercase)
+            .filter(|s| index_word(s))
+        {
+            literal.insert(token);
+            if literal.len() == 600 {
+                return (literal, concepts);
+            }
+        }
+    }
+    (literal, concepts)
 }
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension};
@@ -38,7 +77,7 @@ use std::sync::{Arc, LazyLock};
 /// eligibility query. Never share documents between database handles.
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<Option<Arc<Snapshot>>>);
-const VERSION: &str = "task-search-v4:fts5:ri96:32768";
+const VERSION: &str = "task-search-v5:fts5:ri96:32768";
 #[derive(Serialize, PartialEq, Eq)]
 struct Document {
     idea: String,
@@ -64,23 +103,55 @@ struct Snapshot {
 fn identifiers(text: &str) -> BTreeSet<String> {
     static ID: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-        r"(?i)\b(?:assets|docs|packages|projectsettings|design|tests)/[a-z0-9_./-]+\.[a-z0-9_]+|\b[a-f0-9]{32}\b|\b[a-z_][a-z0-9_]*(?:[.-][a-z0-9_]+)*\b"
+        r"(?i)\b(?:assets|docs|packages|projectsettings|design|tests)/[a-z0-9_./-]+\.[a-z0-9_]+|\b(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})\b|\b[a-z_][a-z0-9_]*(?:[.-][a-z0-9_]+)*\b"
     ).unwrap()
     });
-    ID.find_iter(text)
-        .filter_map(|m| {
-            let s = m.as_str();
-            (s.len() <= 512
-                && ((text[..m.start()].ends_with('`') && text[m.end()..].starts_with('`'))
-                    || s.contains(['/', '_', '.', '-'])
-                    || s.bytes().any(|b| b.is_ascii_digit())
-                    || s.as_bytes()
-                        .windows(2)
-                        .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())))
-            .then(|| s.to_ascii_lowercase())
+    // Unity paths can contain spaces. Compare the full quoted path on both
+    // sides, including Windows spelling. A basename is not a file identity.
+    static QUOTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?:`([^`\r\n]{1,512})`|"([^"\r\n]{1,512})")"#).unwrap()
+    });
+    let mut found: BTreeSet<String> = QUOTED
+        .captures_iter(text)
+        .filter_map(|capture| {
+            let path = capture
+                .get(1)
+                .or_else(|| capture.get(2))?
+                .as_str()
+                .trim()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            let (root, file) = path.split_once('/')?;
+            if !matches!(
+                root,
+                "assets" | "docs" | "packages" | "projectsettings" | "design" | "tests"
+            ) || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || !file.rsplit('/').next()?.contains('.')
+            {
+                return None;
+            }
+            Some(path.strip_suffix(".meta").unwrap_or(&path).to_owned())
         })
-        .take(128)
-        .collect()
+        .take(32)
+        .collect();
+    found.extend(
+        ID.find_iter(text)
+            .filter_map(|m| {
+                let s = m.as_str();
+                (s.len() <= 512
+                    && ((text[..m.start()].ends_with('`') && text[m.end()..].starts_with('`'))
+                        || matches!(s.len(), 32 | 40 | 64)
+                            && s.bytes().all(|b| b.is_ascii_hexdigit())
+                        || s.contains(['/', '_', '.', '-'])
+                        || s.bytes().any(|b| b.is_ascii_digit())
+                        || s.as_bytes()
+                            .windows(2)
+                            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())))
+                .then(|| s.to_ascii_lowercase())
+            })
+            .take(128),
+    );
+    found
 }
 impl Cache {
     fn get(&self, docs: &[Document]) -> Result<Arc<Snapshot>> {
@@ -111,7 +182,11 @@ impl Cache {
                 );
                 tokens.push(terms(&text));
                 titles.push(terms(&d.title));
-                exact.push(identifiers(&text));
+                let mut anchors = identifiers(&text);
+                if let Some(checkpoint) = &d.revision {
+                    anchors.insert(checkpoint.to_ascii_lowercase());
+                }
+                exact.push(anchors);
                 put.execute(params![
                     i as i64 + 1,
                     d.title,
@@ -138,7 +213,7 @@ impl Cache {
 impl Snapshot {
     fn rank(&self, docs: &[Document], n: &TaskNode) -> Result<Vec<usize>> {
         let text = format!("{} {} {}", n.title, n.detail, n.consumes_assets.join(" "));
-        let q = terms(&text);
+        let (q, concepts) = query_terms(&text);
         let mut ids = identifiers(&text);
         ids.extend(admission::claims(n));
         let mut channels: [Vec<(usize, usize)>; 4] = Default::default();
@@ -187,7 +262,7 @@ impl Snapshot {
             }
         }
         let mut scores = BTreeMap::new();
-        for mut channel in channels.into_iter().chain([self.encoder.search(&q)]) {
+        for mut channel in channels.into_iter().chain([self.encoder.search(&concepts)]) {
             channel.sort_by_key(|v| (std::cmp::Reverse(v.0), v.1));
             for (rank, (_, k)) in channel.into_iter().enumerate() {
                 *scores.entry(k).or_insert(0usize) += 100000 / (61 + rank);
@@ -198,6 +273,14 @@ impl Snapshot {
         // vocabulary matches. Break equal ranks by the stable SQL window.
         ranked.sort_by_key(|(i, v)| {
             (
+                // A checkpoint citation outranks an untrusted summary that
+                // merely quotes its hash.
+                std::cmp::Reverse(
+                    docs[*i]
+                        .revision
+                        .as_ref()
+                        .is_some_and(|r| ids.contains(&r.to_ascii_lowercase())),
+                ),
                 std::cmp::Reverse(self.exact[*i].intersection(&ids).count()),
                 std::cmp::Reverse(*v),
                 *i,
@@ -362,11 +445,24 @@ fn publish(
     let Ok(bp) = serde_json::from_str::<crate::blueprint::FeatureBlueprint>(card) else {
         return Ok(String::new());
     };
-    let Some(task) = bp
-        .tasks
-        .iter()
-        .find(|t| t.id == n.id && t.role == n.role && t.title == n.title && t.detail == n.detail)
-    else {
+    // The compiler adds method, file and advisory handoffs to runtime detail
+    // and resolves dependency edges. Compare with that exact derived task,
+    // never with the undecorated authoring text or with a prefix.
+    let Ok(dag) = bp.to_dag() else {
+        return Ok(String::new());
+    };
+    let Some(compiled) = dag.get(&n.id) else {
+        return Ok(String::new());
+    };
+    if compiled.role != n.role
+        || compiled.title != n.title
+        || compiled.detail != n.detail
+        || compiled.deps != n.deps
+        || compiled.consumes_assets != n.consumes_assets
+    {
+        return Ok(String::new());
+    }
+    let Some(task) = bp.tasks.iter().find(|task| task.id == n.id) else {
         return Ok(String::new());
     };
     let revision = Sha256::digest(serde_json::to_vec(&bp)?)
@@ -417,10 +513,19 @@ pub(crate) fn related_at(
     n: &TaskNode,
     checkout: Option<&std::path::Path>,
 ) -> Result<String> {
+    related_before(db, idea, n, checkout, crate::db::now_ms())
+}
+
+fn related_before(
+    db: &Db,
+    idea: &str,
+    n: &TaskNode,
+    checkout: Option<&std::path::Path>,
+    cutoff: i64,
+) -> Result<String> {
     let Some(card) = db.with(|c| approved_card(c, idea, n))? else {
         return Ok(String::new());
     };
-    let cutoff = crate::db::now_ms();
     let docs = documents(db, idea, cutoff)?;
     let selected = if docs.is_empty() {
         db.retrieval.0.lock().take();
@@ -632,12 +737,16 @@ mod tests {
         let db = Db::open_in_memory()?;
         let (id, mut n) = active(&db, "use", "CheckedInput")?;
         let mut bp = db.idea(&id)?.unwrap().blueprint.unwrap();
+        bp.assets.push(serde_json::from_value(serde_json::json!({"id":"item","name":"Fixture","description":"fixture","budget":"fixture","clips":[],"kind":"model"}))?);
+        bp.tasks.push(serde_json::from_value(serde_json::json!({"id":"producer","title":"maker","role":"3d-modeling","detail":"","deps":[],"producesAssets":["item"],"consumesAssets":[]}))?);
         bp.tasks[0].deps = vec!["producer".into()];
         bp.tasks[0].consumes_assets = vec!["item".into()];
         db.set_blueprint(&id, &bp)?;
         n.deps = bp.tasks[0].deps.clone();
         n.consumes_assets = bp.tasks[0].consumes_assets.clone();
-        db.upsert_tasks(&id, &[node("producer", "maker"), n.clone()])?;
+        let mut maker = node("producer", "maker");
+        maker.role = Role::Modeling3d;
+        db.upsert_tasks(&id, &[maker, n.clone()])?;
         let revision = Sha256::digest(serde_json::to_vec(&bp)?)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -659,7 +768,7 @@ mod tests {
             &sha,
         )?;
         db.decide_review(review, ReviewStatus::Accepted, None, Some("Assets/p.glb"))?;
-        let producer = serde_json::json!({"input":{"role":"unity-systems","task":"producer","plan":plan},"commit":commit});
+        let producer = serde_json::json!({"input":{"role":"3d-modeling","task":"producer","plan":plan},"commit":commit});
         let consumer = serde_json::json!({"plan":plan,"role":"unity-systems","task":"use","predecessors":{"producer":commit},
             "assets":{"item":{"review":review,"revision":1,"sha256":sha}}});
         db.meta_set(&format!("plan-v1:{id}"), &plan.to_string())?;
@@ -686,3 +795,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod evaluation;

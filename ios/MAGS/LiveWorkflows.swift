@@ -61,8 +61,100 @@ struct LiveTimeline {
     }
 }
 
+// Presence and activity can arrive in either order, including when a
+// replacement process reconnects under the same device ID.
+enum WorkflowVisibility:Equatable {
+    case current,offline,checking,unavailable
+    var hint:String? {
+        switch self {
+        case .current:return nil
+        case .offline:return "Offline"
+        case .checking:return "Syncing"
+        case .unavailable:return "Status unavailable"
+        }
+    }
+    func label(_ row:LiveRun)->String {
+        let title=row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
+        if self != .current && row.active {return "Last seen "+title.lowercased()}
+        return title.prefix(1).uppercased()+String(title.dropFirst())
+    }
+}
+
+struct WorkflowSources {
+    private var feeds:[String:WorkflowVisibility]=[:]
+    private var confirmedActive:Set<String>?
+    init(_ devices:[DesktopDevice],index:LiveIndex?,liveChecked:Date?,deviceCheck:Date?,
+         delayed:Bool,deviceError:Bool,now:Date=Date()) {
+        let sources=Dictionary((index?.sources ?? []).map{($0.source,$0)},uniquingKeysWith:{first,_ in first})
+        if let rows=index?.runs,index?.sources != nil,sources.values.reduce(0,{$0+$1.running})<=250 {
+            confirmedActive=Set(rows.filter(\.active).map(\.id))
+        }
+        let liveAge=liveChecked.map{now.timeIntervalSince($0)} ?? -1
+        let deviceAge=deviceCheck.map{now.timeIntervalSince($0)} ?? -1
+        for device in devices {
+            let source="mac-"+device.feed
+            if deviceError || !(0..<75).contains(deviceAge) {feeds[source] = .unavailable;continue}
+            if !device.online {feeds[source] = .offline;continue}
+            if delayed || device.age<0 || Double(device.age)+deviceAge>=75 {feeds[source] = .unavailable;continue}
+            guard let session=device.session,!session.isEmpty,let info=sources[source],info.session==session,
+                  let server=index?.observed,let at=info.observed else {feeds[source] = .checking;continue}
+            feeds[source] = at>0 && at<=server && liveAge>=0 && Double(server-at)/1000+liveAge<75 ? .current:.unavailable
+        }
+    }
+    func visibility(_ row:LiveRun)->WorkflowVisibility {
+        guard row.source.hasPrefix("mac-") else {return .current}
+        let state=feeds[row.source] ?? .unavailable
+        if state == .current,row.active,confirmedActive?.contains(row.id)==false {return .checking}
+        return state
+    }
+}
+
+// Validate the same active-first, descending stamp, binary ID order as SQLite
+// before presenting any newly loaded page. No rejected page changes the list.
+struct LiveWorkflowWindow {
+    private(set) var runs:[LiveRun]=[]
+    private(set) var next:LiveIndex.Cursor?
+    private(set) var loaded=false
+    private var revision:String?
+    private var total:Int?
+
+    @discardableResult mutating func receive(_ page:LiveIndex,after cursor:LiveIndex.Cursor?=nil)throws -> Bool {
+        if let cursor {
+            guard cursor==next,cursor.revision==revision,page.revision==revision,page.total==total else {throw Issue.stale}
+        } else if loaded,let key=page.revision,key==revision {return false}
+        let existing=cursor==nil ? []:runs
+        if let total=page.total {
+            guard page.runs.count==min(250,total-existing.count),
+                  (existing.count+page.runs.count<total)==(page.next != nil) else {throw Issue.invalid}
+            var previous=existing.last
+            var ids=Set(existing.map(\.id))
+            for row in page.runs {
+                guard ids.insert(row.id).inserted else {throw Issue.invalid}
+                if let prev=previous {
+                    let ordered=prev.active != row.active ? prev.active :
+                        prev.stamp != row.stamp ? prev.stamp>row.stamp : prev.id.utf8.lexicographicallyPrecedes(row.id.utf8)
+                    guard ordered else {throw Issue.invalid}
+                }
+                previous=row
+            }
+        }
+        runs=existing+page.runs
+        next=page.next
+        loaded=true
+        total=page.total
+        revision=page.revision
+        return true
+    }
+}
+
 #if !ACTIVITY_REDUCER_TEST
 import SwiftUI
+
+extension Studio {
+    var workflowSources:WorkflowSources {
+        WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError)
+    }
+}
 
 private func feed(_ studio:Studio,_ scope:String,run:String,after:Int64,cursor:LivePage.Stream?) async throws -> LivePage {
     guard await studio.space?.scope==scope else { throw Issue.stale }
@@ -77,6 +169,7 @@ struct RunningStrip:View {
     var showRows=true
     var body:some View {
         let runs=studio.runningDesktops
+        let sources=studio.workflowSources
         let loaded=studio.liveDesktop != nil || studio.verifiedReviews != nil
         VStack(alignment:.leading,spacing:8) {
             if let limit=studio.limitMessage {
@@ -112,9 +205,8 @@ struct RunningStrip:View {
                                 Image(systemName:"desktopcomputer").foregroundStyle(Color.linkBlue)
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(progress.row.title).font(.subheadline.weight(.medium)).lineLimit(2)
-                                    let device=studio.devices.first{$0.id==progress.feed}
-                                    let label=device?.name ?? "Desktop · "+String(progress.feed.prefix(4)).uppercased()
-                                    Text(label+(device?.online==true && !delayed ? (progress.row.state=="checking merge" ? " · Checking merge":" · Running") : " · Last seen running"))
+                                    let status=sources.visibility(progress.row)
+                                    Text(studio.desktopName(progress.feed)+" · "+status.label(progress.row))
                                         .font(.caption).foregroundStyle(Color.quiet)
                                 }
                                 Spacer()
@@ -131,23 +223,21 @@ struct RunningStrip:View {
 struct LiveWorkflows:View {
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
-    @State private var runs:[LiveRun]=[]
+    @State private var window=LiveWorkflowWindow()
     @State private var note:String?
-    @State private var loaded=false
-    @State private var next:LiveIndex.Cursor?
-    @State private var revision:String?
+    private var runs:[LiveRun] {window.runs}
+    private var loaded:Bool {window.loaded}
+    private var next:LiveIndex.Cursor? {window.next}
     @State private var loading=false
     @State private var generation=UUID()
 
     private func show(_ page:LiveIndex) {
-        if loaded,let key=page.revision,key==revision {return}
-        generation=UUID()
-        loading=false
-        runs=page.runs
-        loaded=true
-        revision=page.revision
-        next=page.next
-        note=nil
+        do {
+            guard try window.receive(page) else {return}
+            generation=UUID()
+            loading=false
+            note=nil
+        } catch {note=error.localizedDescription}
     }
 
     private func more() async {
@@ -159,12 +249,7 @@ struct LiveWorkflows:View {
             let raw=try await studio.client().repository(scope:scope,query:["action":"live","cursor":cursor.query])
             let page=try LiveIndex.parse(raw,scope:scope,after:cursor)
             guard !Task.isCancelled,studio.space?.scope==scope,generation==token,next==cursor else{return}
-            let combined=runs+page.runs
-            guard Set(combined.map(\.id)).count==combined.count,
-                  let total=page.total,combined.count<=total,(combined.count<total)==(page.next != nil)
-                  else {throw Issue.invalid}
-            runs=combined
-            next=page.next
+            try window.receive(page,after:cursor)
             note=nil
         } catch Issue.stale {
             if generation==token,studio.space?.scope==scope {
@@ -177,6 +262,7 @@ struct LiveWorkflows:View {
     }
     var body:some View {
         List {
+            let sources=studio.workflowSources
             if let note=note ?? studio.liveFailure { Text(note).foregroundStyle(.orange) }
             if !loaded && studio.liveFailure==nil {ProgressView("Checking workflows…")}
             if loaded && runs.isEmpty {
@@ -194,7 +280,9 @@ struct LiveWorkflows:View {
                 NavigationLink { LiveRunView(initial:run) } label:{
                     VStack(alignment:.leading){
                         Text(run.title)
-                        Text(studio.originName(run.source)+" · "+run.state.capitalized).font(.caption)
+                        let status=sources.visibility(run)
+                        Text(studio.originName(run.source)+" · "+status.label(run)+(status.hint.map{" · "+$0} ?? ""))
+                            .font(.caption).foregroundStyle(status == .current ? Color.secondary:Color.orange)
                     }
                 }
             }
@@ -206,9 +294,9 @@ struct LiveWorkflows:View {
         }.navigationTitle("Live workflows")
         .onReceive(studio.$liveIndex) {page in
             if let page {show(page)}
-            else {generation=UUID();runs=[];loaded=false;revision=nil;next=nil;note=nil;loading=false}
+            else {generation=UUID();window=LiveWorkflowWindow();note=nil;loading=false}
         }
-        .refreshable {await studio.pollWorkflows()}
+        .refreshable {await studio.pollDesktops();await studio.pollWorkflows()}
         .task(id:(studio.space?.scope ?? "")+String(phase == .active)){
             guard studio.space != nil,phase == .active,studio.liveIndex==nil else {return}
             await studio.pollWorkflows()
@@ -242,7 +330,9 @@ struct LiveRunView:View {
         List {
             Section {
                 HStack {
-                    StageLabel(title:timeline.unavailable ? "Unavailable":(run ?? initial).state.capitalized)
+                    let row=run ?? initial
+                    let visibility=studio.workflowSources.visibility(row)
+                    StageLabel(title:timeline.unavailable ? "Unavailable":visibility.label(row))
                     Spacer()
                     Label(studio.originName(initial.source),systemImage:initial.source=="cloud" ? "icloud":"desktopcomputer").foregroundStyle(Color.quiet)
                 }

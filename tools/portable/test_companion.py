@@ -1,19 +1,20 @@
 """Only generated runtime bytes and temporary, credential-free projects."""
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from companion import ENTRY, LICENSE, MANIFEST, archive, digest, stage, verify
+from companion import ENTRY, LICENSE, MANIFEST, PICKUP, archive, digest, stage, verify
 from smoke import companion_smoke, host_smoke, profile
 
 
 def fixture(root, node):
     files = {}
-    for name in (node, ENTRY, LICENSE, "AccountSync/control/shared.mjs"):
+    for name in (node, ENTRY, PICKUP, LICENSE, "AccountSync/control/shared.mjs"):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(("fixture " + name).encode())
@@ -41,8 +42,8 @@ class PortableTests(unittest.TestCase):
                 self.assertEqual(pin, digest(src / MANIFEST))
                 for _ in range(2):
                     stage(filename, out, pin, node)
-                self.assertEqual(len(verify(out, pin, node=node)), 4)
-                for path in (out / node, out / ENTRY, out / "AccountSync/control/shared.mjs"):
+                self.assertEqual(len(verify(out, pin, node=node)), 5)
+                for path in (out / node, out / ENTRY, out / PICKUP, out / "AccountSync/control/shared.mjs"):
                     saved = path.read_bytes()
                     path.write_bytes(b"tampered")
                     with self.assertRaises(ValueError):
@@ -51,6 +52,16 @@ class PortableTests(unittest.TestCase):
                 (out / "AccountSync/extra.mjs").write_bytes(b"not listed")
                 with self.assertRaises(ValueError):
                     verify(out, pin, node=node)
+
+    def test_a_valid_old_manifest_without_pickup_cannot_ship(self):
+        fixture(self.pkg, "mags-node")
+        (self.pkg / PICKUP).unlink()
+        manifest = self.pkg / MANIFEST
+        contents = json.loads(manifest.read_bytes())
+        del contents[PICKUP]
+        manifest.write_bytes(json.dumps(contents, sort_keys=True, separators=(",", ":")).encode())
+        with self.assertRaisesRegex(ValueError, "pickup"):
+            verify(self.pkg, digest(manifest), node="mags-node")
 
     def test_clean_offline_only_and_preexisting_partial_output(self):
         self.out.mkdir()
@@ -103,8 +114,22 @@ class PortableTests(unittest.TestCase):
                     "binding": hashlib.sha256(b"null").hexdigest(),
                 }).encode()
             if args[1] == "--mags-worker":
+                db = args[2] / ".gamedev-studio/studio.db"
+                reader = sqlite3.connect(db, timeout=0)
+                try:
+                    self.assertEqual(reader.execute(
+                        "SELECT task_id,attempts FROM tasks ORDER BY task_id").fetchall(),
+                        [("finished", 1), ("working", 1)])
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        reader.execute("BEGIN IMMEDIATE")
+                finally:
+                    reader.close()
                 self.assertEqual(stdin, b"RECHECK\nCANCEL\n")
                 return b"MAGS_WORKER_READY\nMAGS_WORKER_VERIFIED\n"
+            if args[2:] and args[2] == "--studio":
+                self.assertEqual(args[1], self.pkg / PICKUP)
+                self.assertEqual(json.loads(stdin), {"owner": "invalid", "project": "invalid"})
+                return b'{"event":"failed"}'
             if args[2:] and args[2] == "--standby":
                 return b'{"bridge":2,"verified":true,"readOnly":true}'
             return b""
@@ -112,7 +137,7 @@ class PortableTests(unittest.TestCase):
         with patch("smoke.probe", side_effect=fake):
             host_smoke(self.pkg, self.home)
             companion_smoke(self.pkg, self.home)
-        self.assertEqual([ok for _, ok in calls], [True, False, True, False, True, False, False])
+        self.assertEqual([ok for _, ok in calls], [True, False, True, False, True, True, True, False, False])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
 pub(super) mod automatic;
+mod attempts;
 mod integration;
 mod diagnostics;
 mod draft;
@@ -497,6 +498,7 @@ impl Studio {
         Ok(digest(&serde_json::to_string(&(
             &view.binding,
             self.repair_policy(&view.id)?,
+            self.repair_dependencies(&view.id)?,
             self.phone_pin(&view.id)?,
             heads,
             view.original_files(),
@@ -752,6 +754,10 @@ impl Studio {
             let key = id.clone();
             let mut scan = tokio::task::spawn_blocking(move || s.scan_repair(&key)).await??;
             scan.backup = v.backup.clone();
+            if automatic && op=="repair-plan" {
+                ensure!(prior.snapshot==scan.snapshot,"Conflict changed before automatic review. Refresh the merge checks.");
+                self.check_expansion(prior,&scan)?;
+            }
             if scan.agent=="desktop" && op!="repair-inspect" && op!="repair-plan" {bail!("Resolve this change on the owning desktop");}
             if op == "repair-inspect" || scan.stage == "manual" && op == "repair-plan" {
                 return self.save_repair(&scan);

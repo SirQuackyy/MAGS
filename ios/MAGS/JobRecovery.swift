@@ -34,13 +34,95 @@ enum JobRecovery {
         case job, outbox
         var label:String { self == .job ? "Retry cleanup" : "Retry delivery" }
     }
+    // Reasons and actions are protocol codes, never provider-supplied prose.
+    // A newer code can still be checked without enabling an unknown operation.
+    struct RecoveryIssue:Decodable,Equatable {
+        let scope,state,reason,action:String
+        let attempts:Int
+        let updatedAt,nextCheck:Int64?
+        var title:String {
+            switch scope {
+            case "job":return "Worker cleanup"
+            case "outbox":return "Queue delivery"
+            case "effect":return "Provider receipt"
+            default:return "Recovery"
+            }
+        }
+        var explanation:String {
+            switch reason {
+            case "unexpected-definition":return "The worker’s identity needs verification."
+            case "invalid-record":return "The saved recovery record could not be verified."
+            case "throttled":return "The service reached a rate limit."
+            case "access-denied":return "The service was denied access."
+            case "service-unavailable":return "A required service did not respond."
+            case "cleanup-failed":return "The service could not retire the worker."
+            case "delivery-failed":return "The worker queue did not confirm delivery."
+            case "verification-failed":return "The provider result could not be verified."
+            case "awaiting-cleanup":return "Receipt verification is waiting for worker cleanup."
+            case "awaiting-receipt":return "The service is waiting for the original provider receipt."
+            case "verifying-receipt":return "The service is checking the saved result."
+            case "awaiting-compatible-worker":return "A compatible worker is needed to verify the saved work."
+            case "authorization-changed":return "The job’s original authorization changed."
+            case "checkpoint-required":return "Recovery needs a verified project checkpoint."
+            case "operator-required":return "The service cannot confirm a safe next step."
+            case "uncertain-charge":return "The provider may already have accepted and billed this request."
+            default:return "This version cannot verify the recovery reason."
+            }
+        }
+        var safeMetadata:Bool {
+            guard (0...9_007_199_254_740_991).contains(attempts),
+                  [updatedAt,nextCheck].compactMap({$0}).allSatisfy({(1...253_402_300_799).contains($0)}),
+                  ["job","outbox","effect"].contains(scope) else{return false}
+            let general=["unexpected-definition","invalid-record","throttled","access-denied","service-unavailable"]
+            let fallback=["job":"cleanup-failed","outbox":"delivery-failed","effect":"verification-failed"]
+            let standard=general.contains(reason) || reason==fallback[scope]
+            switch (state,action) {
+            case ("NEEDS_REPAIR","retry-cleanup"),("NEEDS_REPAIR","retry-delivery"):
+                return standard && !["access-denied","invalid-record","unexpected-definition"].contains(reason) &&
+                    ((scope=="job" && action=="retry-cleanup") || (scope=="outbox" && action=="retry-delivery"))
+            case ("NEEDS_REPAIR","check-authorization"):return reason=="access-denied"
+            case ("NEEDS_REPAIR","contact-operator"):return standard
+            case ("RETRYING","wait"),("RETRYING","refresh-status"):
+                return (standard || (scope=="effect" && reason=="awaiting-receipt")) && (action != "wait" || nextCheck != nil)
+            case ("CHECKING","wait"),("CHECKING","refresh-status"):
+                return scope=="effect" && (action != "wait" || nextCheck != nil) &&
+                    ["awaiting-cleanup","awaiting-receipt","verifying-receipt","awaiting-compatible-worker"].contains(reason)
+            case ("BLOCKED","check-authorization"):return scope=="effect" && reason=="authorization-changed"
+            case ("BLOCKED","review-provider"):return scope=="effect" && reason=="uncertain-charge"
+            case ("BLOCKED","refresh-status"):return scope=="effect" && reason=="checkpoint-required"
+            case ("BLOCKED","contact-operator"):return scope=="effect" && reason=="operator-required"
+            default:return false
+            }
+        }
+        var nextStep:String {
+            guard safeMetadata else{return "Check status or ask an operator to verify this job ID."}
+            switch action {
+            case "retry-cleanup":return "Cleanup retires the worker without running this job again."
+            case "retry-delivery":return "Delivery uses the existing queued job ID."
+            case "wait":return "The service will check again."
+            case "check-authorization":return "Review project access and the account connection."
+            case "review-provider":return "Check provider billing and request history before starting another generation."
+            case "contact-operator":return "Ask a service operator to review this job ID."
+            default:return "Check status to see whether recovery can continue."
+            }
+        }
+    }
+
     struct Record:Decodable,Identifiable,Equatable {
         let jobId,projectId,kind,mode,status:String
         let generation:Int
         let saved,dueAt:Int64?
         let device,waitReason,providerFailure,effectState,cleanupState,outboxState:String?
         let editorState,expiryReason:String?
-        let repairScopes:[Repair]?
+        let accountId,cleanupReason:String?
+        let recoveryIssues:[RecoveryIssue]?
+        let repairScopes:[String]?
+        var issues:[RecoveryIssue] {recoveryIssues ?? []}
+        var verifiedActions:Bool {
+            let scopes=repairScopes ?? []
+            return scopes.allSatisfy{Repair(rawValue:$0) != nil} && Set(scopes).count==scopes.count &&
+                Set(issues.map(\.scope)).count==issues.count && issues.allSatisfy(\.safeMetadata)
+        }
         var id:String {jobId}
         var name:String {
             switch kind {
@@ -53,15 +135,27 @@ enum JobRecovery {
             default:return "Account job"
             }
         }
-        var uncertain:Bool {status=="UNCERTAIN" || effectState=="UNCERTAIN"}
+        var uncertain:Bool {
+            status=="UNCERTAIN" || effectState=="UNCERTAIN" ||
+                issues.contains{$0.scope=="effect" && ($0.reason=="uncertain-charge" || $0.action=="review-provider")}
+        }
         var canOffer:Bool {
-            mode=="local" && kind=="codex" && status=="WAITING" && effectState==nil && generation>0
+            mode=="local" && kind=="codex" && status=="WAITING" && effectState==nil && generation>0 &&
+                verifiedActions && issues.isEmpty && (repairScopes ?? []).isEmpty
         }
         var safeRepairs:[Repair] {
-            (repairScopes ?? []).filter { scope in
+            guard verifiedActions,["cloud","api","subscription"].contains(mode),generation>0 else{return []}
+            return (repairScopes ?? []).compactMap(Repair.init(rawValue:)).filter { scope in
+                if recoveryIssues != nil {
+                    guard let issue=issues.first(where:{$0.scope==scope.rawValue}),issue.state=="NEEDS_REPAIR",
+                          issue.action==(scope == .job ? "retry-cleanup":"retry-delivery") else{return false}
+                    if scope == .job,let cleanupReason,cleanupReason != issue.reason {return false}
+                }
                 switch scope {
-                case .job:return cleanupState=="NEEDS_REPAIR"
-                case .outbox:return outboxState=="NEEDS_REPAIR" && !uncertain && status=="QUEUED" && effectState==nil
+                case .job:return cleanupState=="NEEDS_REPAIR" && ["EXPIRED","FAILED","COMPLETE"].contains(status) &&
+                    !["invalid-record","unexpected-definition","access-denied"].contains(cleanupReason ?? "")
+                case .outbox:return outboxState=="NEEDS_REPAIR" && !uncertain && status=="QUEUED" &&
+                    effectState==nil && !issues.contains(where:{$0.scope=="effect"})
                 }
             }
         }
@@ -80,7 +174,8 @@ enum JobRecovery {
             case "EXPIRED":return "Worker disconnected"
             case "COMPLETE":return "Complete"
             case "LAUNCHED","STARTING":return "Starting"
-            default:return status.replacingOccurrences(of:"_",with:" ").capitalized
+            case "WAITING","RUNNING","FAILED","QUEUED","CANCELLED","DECLINED":return status.capitalized
+            default:return "Check job status"
             }
         }
         var guidance:String {
@@ -113,9 +208,11 @@ enum JobRecovery {
             if status=="EXPIRED" {return "The worker lost its lease. Review the saved progress in Workflows before starting more work."}
             return ""
         }
-        func validate(_ project:String) throws {
+        func validate(_ project:String,owner:String?=nil) throws {
             guard projectId==project,uuid(project),uuid(jobId),device.map(uuid) != false,
-                  generation>0,generation<Int.max,Set(repairScopes ?? []).count==(repairScopes ?? []).count else{throw Failure.invalid}
+                  owner.map(uuid) != false,accountId.map(uuid) != false,
+                  accountId==nil || owner==accountId,
+                  generation>0,generation<Int.max,issues.count<=8,(repairScopes ?? []).count<=8 else{throw Failure.invalid}
         }
     }
     struct Page:Decodable {
@@ -136,7 +233,8 @@ enum JobRecovery {
     static func decode<T:Decodable>(_ json:[String:Any]) throws -> T {
         try JSONDecoder().decode(T.self,from:JSONSerialization.data(withJSONObject:json))
     }
-    @MainActor static func read(project:String,attention:Bool,cursor:String?,send:Request) async throws -> Page {
+    @MainActor static func read(project:String,attention:Bool,cursor:String?,owner:String?=nil,send:Request) async throws -> Page {
+        guard uuid(project),owner.map(uuid) != false else{throw Failure.invalid}
         var known=Set<String>(),next=cursor
         for _ in 0..<4 {
             var body:[String:Any]=["limit":40,"needsAttention":attention]
@@ -144,9 +242,11 @@ enum JobRecovery {
                 guard known.insert(next).inserted else{throw Failure.invalid}
                 body["cursor"]=next
             }
+            try Task.checkCancellation()
             let page:Page=try decode(await send("jobs/page",body))
+            try Task.checkCancellation()
             guard page.jobs.count<=40,Set(page.jobs.map(\.id)).count==page.jobs.count else{throw Failure.invalid}
-            for item in page.jobs {try item.validate(project)}
+            for item in page.jobs {try item.validate(project,owner:owner)}
             if let token=page.next {
                 guard !token.isEmpty,token.utf8.count<=8192,!known.contains(token) else{throw Failure.invalid}
             }
@@ -155,44 +255,91 @@ enum JobRecovery {
         }
         return Page(jobs:[],next:next)
     }
-    @MainActor static func change(_ row:Record,to action:Action,send:Request) async throws -> Record {
-        try row.validate(row.projectId)
-        let path="jobs/"+row.jobId
-        func latest() async throws -> Record {
-            let value:Record=try decode(await send(path+"/status",nil))
-            try value.validate(row.projectId)
-            guard value.jobId==row.jobId else {throw Failure.invalid}
-            return value
+    // This path never fetches a result blob or triggers a repair. The
+    // generation may advance during a read, but it must never go backwards.
+    @MainActor static func status(_ row:Record,project:String,owner:String?=nil,send:Request) async throws -> Record {
+        try row.validate(project,owner:owner)
+        try Task.checkCancellation()
+        let found:Record=try decode(await send("jobs/"+row.jobId+"/status",nil))
+        try Task.checkCancellation()
+        try found.validate(project,owner:owner)
+        guard found.id==row.id,found.kind==row.kind,found.mode==row.mode,
+              found.generation>=row.generation else{throw Failure.stale}
+        return found
+    }
+
+    enum Outcome {case changed,scheduled,offered,unconfirmed}
+    struct Checked {let row:Record;let outcome:Outcome}
+    private struct Receipt:Decodable {
+        let scheduled:Bool?
+        let scope,status,device,jobId,projectId,accountId:String?
+        let generation:Int?
+        static func matches(_ raw:[String:Any],row:Record,owner:String?,action:Action)->Bool {
+            guard let reply:Receipt=try? decode(raw),
+                  raw["jobId"]==nil || reply.jobId==row.jobId,
+                  raw["projectId"]==nil || reply.projectId==row.projectId,
+                  raw["accountId"]==nil || (owner != nil && reply.accountId==owner) else{return false}
+            switch action {
+            case .repair(let scope):
+                return reply.scheduled==true && reply.scope==scope.rawValue &&
+                    (raw["generation"]==nil || reply.generation==row.generation)
+            case .offer(let target):
+                return reply.status=="LOCAL" && reply.generation==row.generation+1 && reply.device==target.id
+            }
         }
-        let current=try await latest()
-        guard current.generation==row.generation,current.status==row.status,current.device==row.device else{throw Failure.stale}
+    }
+    @MainActor static func perform(_ row:Record,to action:Action,project:String,owner:String?=nil,send:Request) async throws -> Checked {
+        try row.validate(project,owner:owner)
         var body:[String:Any]=["generation":row.generation]
+        let path="jobs/"+row.jobId
         let route:String
         switch action {
         case .offer(let target):
-            guard row.canOffer,current.canOffer,uuid(target.id),target.localProject==row.projectId else{throw Failure.stale}
+            guard row.canOffer,uuid(target.id),target.localProject==project else{throw Failure.stale}
             body["device"]=target.id
             route=path+"/offer"
         case .repair(let scope):
-            guard row.safeRepairs.contains(scope),current.safeRepairs.contains(scope) else{throw Failure.stale}
+            guard row.safeRepairs.contains(scope) else{throw Failure.stale}
             body["scope"]=scope.rawValue
             route=path+"/repair"
         }
+        // Compare the full decision shown to the user, including the issue
+        // reason, action and timing which can change within one generation.
+        let current=try await status(row,project:project,owner:owner,send:send)
+        guard current==row else{return Checked(row:current,outcome:.changed)}
         try Task.checkCancellation()
-        // A lost acknowledgement is checked against the actual owner and
-        // generation. It never causes another POST or a new job submission.
-        let acknowledged:Bool
-        do {_=try await send(route,body);acknowledged=true}
-        catch {try Task.checkCancellation();acknowledged=false}
-        guard let fresh=try? await latest() else{throw Failure.uncertain}
+        let reply:[String:Any]?
+        do {reply=try await send(route,body)}
+        catch let error as URLError {
+            guard error.code != .cancelled else{throw CancellationError()}
+            reply=nil
+        } catch Issue.server(let code) where code>=500 {reply=nil}
+        try Task.checkCancellation()
+        // At most one mutation. A transport timeout can only trigger a scoped
+        // status read, never another submission, repair or paid attempt.
+        let fresh:Record
+        do {fresh=try await status(row,project:project,owner:owner,send:send)}
+        catch is CancellationError {throw CancellationError()}
+        catch {throw Failure.uncertain}
+        let matches=reply.map{Receipt.matches($0,row:row,owner:owner,action:action)} ?? false
         switch action {
         case .offer(let target):
-            guard fresh.generation==row.generation+1,fresh.device==target.id else {throw Failure.stale}
+            let offered=fresh.generation==row.generation+1 && fresh.device==target.id &&
+                ["LOCAL","RUNNING","COMPLETE","FAILED"].contains(fresh.status) && (reply==nil || matches)
+            return Checked(row:fresh,outcome:offered ? .offered:.unconfirmed)
         case .repair(let scope):
-            guard fresh.generation==row.generation else{throw Failure.stale}
-            if !acknowledged && fresh.safeRepairs.contains(scope) {throw Failure.uncertain}
+            let state=scope == .job ? fresh.cleanupState:fresh.outboxState
+            let scheduled=matches && fresh.generation==row.generation && state != "NEEDS_REPAIR"
+            return Checked(row:fresh,outcome:scheduled ? .scheduled:.unconfirmed)
         }
-        return fresh
+    }
+    @MainActor static func change(_ row:Record,to action:Action,send:Request) async throws -> Record {
+        let result=try await perform(row,to:action,project:row.projectId,send:send)
+        switch result.outcome {
+        case .scheduled,.offered:return result.row
+        case .changed:throw Failure.stale
+        case .unconfirmed:throw Failure.uncertain
+        }
     }
 }
 
@@ -221,6 +368,8 @@ private struct JobRecoveryList:View {
     @State private var next:String?
     @State private var attention=true
     @State private var checked:Date?
+    @State private var confirmed=Set<String>()
+    @State private var statusTimes=[String:Date]()
     @State private var note:String?
     @State private var targetError=false
     @State private var loading=false
@@ -236,12 +385,25 @@ private struct JobRecoveryList:View {
         account.owner==owner && account.workspace===studio && studio.profile?.projectID==project
     }
     private var request:JobRecovery.Request {
-        {path,body in
-            guard current,phase == .active else{throw Issue.stale}
+        let token=epoch
+        return {path,body in
+            try Task.checkCancellation()
+            guard current,phase == .active,epoch==token else{throw Issue.stale}
             let value=try await account.projectRequest(project,owner,path,body)
-            guard current,phase == .active else{throw Issue.stale}
+            try Task.checkCancellation()
+            guard current,phase == .active,epoch==token else{throw Issue.stale}
             return value
         }
+    }
+    private func invalidate() {
+        epoch=UUID()
+        decision=nil
+        loading=false
+        sending=nil
+        confirmed=[]
+        checked=nil
+        statusTimes=[:]
+        targets=[]
     }
     private func message(_ error:Error)->String {
         switch error {
@@ -257,12 +419,15 @@ private struct JobRecoveryList:View {
         epoch=token
         loading=true
         note=nil
+        decision=nil
         let filter=attention
         defer {if epoch==token {loading=false}}
         do {
-            let page=try await JobRecovery.read(project:project,attention:filter,cursor:more ? next:nil,send:request)
+            let page=try await JobRecovery.read(project:project,attention:filter,cursor:more ? next:nil,owner:owner,send:request)
             try Task.checkCancellation()
             guard current,epoch==token,attention==filter else{return}
+            let prior=Dictionary(uniqueKeysWithValues:items.map{($0.id,$0.generation)})
+            guard page.jobs.allSatisfy({$0.generation >= (prior[$0.id] ?? 0)}) else{throw JobRecovery.Failure.stale}
             var known=Set(page.jobs.map(\.id))
             let rows=more ? items.filter{known.insert($0.id).inserted}+page.jobs : page.jobs
             if rows.contains(where:\.canOffer) {
@@ -279,37 +444,79 @@ private struct JobRecoveryList:View {
                 }
             } else {targets=[];targetError=false}
             items=rows
+            if !more {confirmed=[];statusTimes=[:]}
+            confirmed.formUnion(page.jobs.map(\.id))
             checked=Date()
             next=page.next
         } catch {
-            if !Task.isCancelled,current,epoch==token {note=message(error);checked=nil;targets=[]}
+            if !Task.isCancelled,current,epoch==token {note=message(error);checked=nil;confirmed=[];targets=[]}
+        }
+    }
+    private func check(_ row:JobRecovery.Record) async {
+        guard current,phase == .active,sending==nil,!loading,items.contains(row) else{return}
+        let token=epoch
+        decision=nil
+        sending=row.id
+        note=nil
+        defer {if epoch==token {sending=nil}}
+        do {
+            let fresh=try await JobRecovery.status(row,project:project,owner:owner,send:request)
+            guard current,token==epoch,items.contains(row) else{return}
+            items=items.map{$0.id==fresh.id ? fresh:$0}
+            confirmed.insert(fresh.id)
+            statusTimes[fresh.id]=Date()
+            note=fresh.uncertain ? "Status checked. The provider result is still unconfirmed. No request was resubmitted.":"Status checked. "+fresh.title+"."
+        } catch {
+            guard current,token==epoch else{return}
+            confirmed.remove(row.id)
+            note=message(error)
         }
     }
     private func apply(_ choice:Decision) async {
-        guard current,sending==nil,!loading,checked != nil else{return}
+        guard current,phase == .active,sending==nil,!loading,confirmed.contains(choice.row.id),items.contains(choice.row) else{return}
         let token=epoch
         sending=choice.row.jobId
         note=nil
-        defer {sending=nil}
+        defer {if epoch==token {sending=nil}}
         do {
             if case .offer(let target)=choice.action {
                 let live=try await account.recoveryTargets(project,owner:owner)
                 guard live.contains(target) else{throw JobRecovery.Failure.stale}
             }
-            guard current,token==epoch else{throw Issue.stale}
-            let result=try await JobRecovery.change(choice.row,to:choice.action,send:request)
-            guard current,token==epoch else{return}
-            items=items.map{$0.jobId==result.jobId ? result:$0}
-            switch choice.action {
-            case .offer(let target):note="Offer sent to "+target.label+". "+result.title+"."
-            case .repair:note="Recovery scheduled. Pull down to check progress."
+            guard current,phase == .active,token==epoch else{throw Issue.stale}
+            let result=try await JobRecovery.perform(choice.row,to:choice.action,project:project,owner:owner,send:request)
+            guard current,token==epoch,items.contains(choice.row) else{return}
+            items=items.map{$0.jobId==result.row.jobId ? result.row:$0}
+            statusTimes[result.row.id]=Date()
+            switch result.outcome {
+            case .changed:note="The job changed. Review the updated status before deciding again."
+            case .offered:note="Desktop offer confirmed. "+result.row.title+"."
+            case .scheduled:note="Recovery scheduled. Check status for progress."
+            case .unconfirmed:
+                confirmed.remove(result.row.id)
+                note="The service did not confirm this action. The latest status is shown. Check status before deciding again."
             }
         } catch {
             guard current,token==epoch else{return}
             note=message(error)
-            checked=nil
-            targets=[]
+            confirmed.remove(choice.row.id)
         }
+    }
+    @ViewBuilder private func recoveryDetail(_ issue:JobRecovery.RecoveryIssue)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(issue.title).font(.subheadline.bold())
+            Text(issue.explanation).font(.subheadline)
+            Text(issue.nextStep).font(.subheadline).foregroundStyle(.secondary)
+            if issue.safeMetadata {
+                if issue.attempts>0 {Text("Attempts so far · \(issue.attempts)").font(.caption)}
+                if let stamp=issue.updatedAt {
+                    Text("Updated "+Date(timeIntervalSince1970:Double(stamp)).formatted(date:.abbreviated,time:.shortened)).font(.caption)
+                }
+                if let stamp=issue.nextCheck {
+                    Text("Next check "+Date(timeIntervalSince1970:Double(stamp)).formatted(date:.abbreviated,time:.shortened)).font(.caption)
+                }
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
     }
     @ViewBuilder private func cell(_ row:JobRecovery.Record)->some View {
         VStack(alignment:.leading,spacing:8){
@@ -320,13 +527,24 @@ private struct JobRecoveryList:View {
                 else if let saved=row.saved {Text(Date(timeIntervalSince1970:Double(saved)),style:.relative).font(.caption).foregroundStyle(.secondary)}
             }
             Text(row.title).font(.subheadline.bold()).foregroundStyle(row.uncertain ? Color.orange:Color.primary)
-            if !row.guidance.isEmpty {Text(row.guidance).font(.subheadline)}
+            if !row.guidance.isEmpty && (row.issues.isEmpty || row.uncertain || row.canOffer) {Text(row.guidance).font(.subheadline)}
+            ForEach(row.issues.indices,id:\.self) {i in recoveryDetail(row.issues[i])}
+            if !row.verifiedActions {
+                Text("This version cannot verify all recovery steps. Only status checks are available.").font(.caption).foregroundStyle(.orange)
+            }
             if let device=row.device {
                 let name=targets.first{$0.id==device}?.label ?? ("Desktop · "+String(device.prefix(6)).uppercased())
                 Text(name).font(.caption).foregroundStyle(.secondary)
             }
             Text(row.jobId).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            if row.canOffer {
+            HStack {
+                Button {Task {await check(row)}} label:{Label("Check status",systemImage:"arrow.clockwise")}
+                    .buttonStyle(.borderless).accessibilityIdentifier("recovery.check."+row.id)
+                if let when=statusTimes[row.id] {
+                    Text(when,style:.relative).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if row.canOffer && confirmed.contains(row.id) {
                 if targetError {
                     Text("Desktop availability could not be verified. Pull down to refresh.").font(.caption).foregroundStyle(.orange)
                 } else if targets.isEmpty {
@@ -339,10 +557,12 @@ private struct JobRecoveryList:View {
                     } label:{Label("Choose desktop",systemImage:"desktopcomputer")}
                 }
             }
-            ForEach(row.safeRepairs,id:\.self) {scope in
-                Button(scope.label){decision=Decision(row:row,action:.repair(scope))}.buttonStyle(.borderless)
+            if confirmed.contains(row.id) {
+                ForEach(row.safeRepairs,id:\.self) {scope in
+                    Button(scope.label){decision=Decision(row:row,action:.repair(scope))}.buttonStyle(.borderless)
+                }
             }
-        }.padding(.vertical,5).disabled(checked==nil || sending != nil || loading)
+        }.padding(.vertical,5).disabled(sending != nil || loading || !current || phase != .active)
     }
     var body:some View {
         List {
@@ -369,9 +589,12 @@ private struct JobRecoveryList:View {
                 .disabled(loading || sending != nil || !current)
         }
         .refreshable {await refresh()}
+        .onChange(of:phase) {_,value in if value != .active {invalidate()} }
+        .onChange(of:current) {_,valid in if !valid {invalidate()} }
+        .onDisappear {invalidate()}
         .task(id:"\(current)-\(phase == .active)-\(attention)") {
             guard phase == .active,current else{return}
-            if sending==nil {items=[];checked=nil;next=nil;targets=[]}
+            if sending==nil {items=[];checked=nil;next=nil;targets=[];confirmed=[];statusTimes=[:];decision=nil}
             await refresh()
         }
         .confirmationDialog("Confirm recovery",isPresented:Binding(get:{decision != nil},set:{if !$0 {decision=nil}}),
@@ -381,7 +604,8 @@ private struct JobRecoveryList:View {
         } message:{choice in
             switch choice.action {
             case .offer(let target):Text("Send this existing request to "+target.label+"? The desktop must accept before it starts. Check for local progress first.")
-            case .repair:Text(choice.row.guidance)
+            case .repair(.job):Text("Schedule worker cleanup for this job? This leaves the saved result unchanged. It does not retry a provider request or resolve a charge.")
+            case .repair(.outbox):Text("Schedule delivery of this queued job using its existing ID? A worker can start it once it is delivered.")
             }
         }
     }

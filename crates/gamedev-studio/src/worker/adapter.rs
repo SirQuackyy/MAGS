@@ -42,7 +42,14 @@ fn windows_binding_matches(engine: &str, binding: &str) -> bool {
     }
 }
 
+const SYNC_ENTRY: &str = "account-companion.mjs";
+const PICKUP_ENTRY: &str = "account-local.mjs";
+
 pub(crate) fn companion_paths(exe: &Path) -> Result<(PathBuf, PathBuf)> {
+    package_paths(exe, SYNC_ENTRY)
+}
+
+fn package_paths(exe: &Path, entry: &str) -> Result<(PathBuf, PathBuf)> {
     let dir = exe
         .parent()
         .context("Missing MAGS installation directory")?;
@@ -54,7 +61,7 @@ pub(crate) fn companion_paths(exe: &Path) -> Result<(PathBuf, PathBuf)> {
     #[cfg(not(target_os = "macos"))]
     let assets = dir.to_path_buf();
     let node = dir.join(format!("mags-node{}", std::env::consts::EXE_SUFFIX));
-    let adapter = assets.join("AccountSync/clients/account-companion.mjs");
+    let adapter = assets.join("AccountSync/clients").join(entry);
     ensure!(
         [&node, &adapter]
             .iter()
@@ -112,17 +119,31 @@ fn verify_manifest(root: &Path, pinned: &str, node: &Path, adapter: &Path) -> Re
 }
 
 pub(crate) fn verify(node: &Path, adapter: &Path) -> Result<()> {
+    verify_entry(node, adapter, SYNC_ENTRY)
+}
+
+fn verify_entry(node: &Path, adapter: &Path, entry: &str) -> Result<()> {
+    ensure!(adapter.file_name().is_some_and(|name| name == entry));
     #[cfg(target_os = "macos")]
     {
-        let paths = companion_paths(&std::env::current_exe()?)?;
+        let paths = package_paths(&std::env::current_exe()?, entry)?;
         ensure!(node == paths.0 && adapter == paths.1);
-        let app=node.ancestors().nth(3).context("Missing signed MAGS bundle")?;
-        ensure!(app.extension().is_some_and(|v|v=="app"));
-        ensure!(std::process::Command::new("/usr/bin/codesign")
-            .args(["--verify","--strict","--deep"]).arg(app)
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()).status()?.success(),
-            "The Companion bundle signature is invalid");
+        let app = node
+            .ancestors()
+            .nth(3)
+            .context("Missing signed MAGS bundle")?;
+        ensure!(app.extension().is_some_and(|v| v == "app"));
+        ensure!(
+            std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict", "--deep"])
+                .arg(app)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()?
+                .success(),
+            "The Companion bundle signature is invalid"
+        );
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -177,6 +198,86 @@ pub(crate) fn companion_env() -> Result<BTreeMap<OsString, OsString>> {
     Ok(env)
 }
 
+/// The pickup helper owns a separate browser grant. Neither the parent
+/// process environment nor the sync adapter's credentials travel with it.
+pub(super) fn pickup_command() -> Result<std::process::Command> {
+    let (node, entry) = package_paths(&std::env::current_exe()?, PICKUP_ENTRY)?;
+    verify_entry(&node, &entry, PICKUP_ENTRY)?;
+    let mut cmd = studio_proc::std_command(&node);
+    cmd.arg(&entry)
+        .arg("--studio")
+        .current_dir(entry.parent().context("Missing pickup directory")?)
+        .env_clear()
+        .envs(pickup_env()?);
+    Ok(cmd)
+}
+
+fn pickup_env() -> Result<BTreeMap<OsString, OsString>> {
+    let mut env = companion_env()?;
+    let mut paths: Vec<_> = std::env::split_paths(
+        env.get(std::ffi::OsStr::new("PATH"))
+            .context("Missing system search path")?,
+    )
+    .collect();
+    #[cfg(unix)]
+    {
+        let home = PathBuf::from(
+            env.get(std::ffi::OsStr::new("HOME"))
+                .context("Missing home")?,
+        );
+        ensure!(home.is_absolute());
+        paths.extend([
+            PathBuf::from("/usr/local/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+        ]);
+        for name in ["USER", "LANG", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                env.insert(name.into(), value);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    paths.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/Applications/Codex.app/Contents/Resources"),
+    ]);
+    #[cfg(target_os = "linux")]
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XAUTHORITY",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            env.insert(name.into(), value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        for name in ["WINDIR", "ProgramFiles", "ProgramW6432"] {
+            if let Some(value) = std::env::var_os(name) {
+                env.insert(name.into(), value);
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            paths.push(local.join("Microsoft/WinGet/Links"));
+            paths.push(local.join("Programs/Codex"));
+        }
+        if let Some(programs) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            paths.push(programs.join("nodejs"));
+            paths.push(programs.join("OpenAI/Codex"));
+        }
+    }
+    ensure!(
+        paths.iter().all(|p| p.is_absolute()),
+        "Invalid system search path"
+    );
+    env.insert("PATH".into(), std::env::join_paths(paths)?);
+    Ok(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +302,27 @@ mod tests {
             std::env::var("MAGS_COMPANION_DIGEST").expect("missing expected Companion pin")
         );
         verify(&node, &entry).unwrap();
+        let (node, pickup) = package_paths(&root.join("gamedev-studio"), PICKUP_ENTRY).unwrap();
+        verify_entry(&node, &pickup, PICKUP_ENTRY).unwrap();
+    }
+    #[test]
+    fn pickup_excludes_inherited_auth_and_node_configuration() {
+        let env = pickup_env().unwrap();
+        for field in [
+            "CODEX_HOME",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "OPENAI_API_KEY",
+            "AWS_SESSION_TOKEN",
+            "MAGS_CONFIG_DIR",
+            "MAGS_ACCOUNT_TOKEN",
+            "BROWSER",
+            "LD_PRELOAD",
+        ] {
+            assert!(!env.contains_key(std::ffi::OsStr::new(field)));
+        }
+        let path = env.get(std::ffi::OsStr::new("PATH")).unwrap();
+        assert!(std::env::split_paths(path).all(|p| p.is_absolute()));
     }
 
     #[test]
@@ -223,6 +345,9 @@ mod tests {
         let digest = super::super::hex(&Sha256::digest(&bytes));
         std::fs::write(root.join("AccountSync/manifest.json"), bytes).unwrap();
         verify_manifest(root, &digest, &node, &adapter).unwrap();
+        let unpinned = adapter.with_file_name(PICKUP_ENTRY);
+        std::fs::write(&unpinned, "fixture").unwrap();
+        assert!(verify_manifest(root, &digest, &node, &unpinned).is_err());
         assert!(verify_manifest(root, "wrong", &node, &adapter).is_err());
         std::fs::write(helper, "changed").unwrap();
         assert!(verify_manifest(root, &digest, &node, &adapter).is_err());

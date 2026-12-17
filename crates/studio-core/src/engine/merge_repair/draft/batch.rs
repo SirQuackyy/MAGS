@@ -11,10 +11,42 @@ pub struct Batch {
     pub variants: BTreeMap<String, Vec<String>>,
     pub candidate: String,
 }
+// Billing/retry identity only. A private candidate may be reconstructed as a
+// new commit, or Git may encounter the same pair with ours and theirs swapped.
+// Keep the base and modes, but never use this order-independent key to apply
+// a patch. Approval always requires the stricter ordered repair snapshot.
+fn collision(c: &git2::IndexConflict) -> Result<String> {
+    let entry = |e: &git2::IndexEntry| (e.path.clone(), e.mode, e.id.to_string());
+    let mut sides = [c.our.as_ref().map(entry), c.their.as_ref().map(entry)];
+    sides.sort();
+    planning::digest(&(c.ancestor.as_ref().map(entry), sides))
+}
+
 impl Studio {
     pub(in crate::engine::merge_repair) fn expand_review(
         &self,
         plan: &mut RepairView,
+    ) -> Result<()> {
+        self.expand_traced(plan, None)
+    }
+
+    pub(in crate::engine::merge_repair) fn automatic_conflicts(
+        &self,
+        plan: &mut RepairView,
+    ) -> Result<BTreeSet<String>> {
+        let mut rows = BTreeSet::new();
+        self.expand_traced(plan, Some(&mut rows))?;
+        ensure!(
+            !rows.is_empty(),
+            "No current Git conflict. Refresh the merge checks."
+        );
+        Ok(rows)
+    }
+
+    fn expand_traced(
+        &self,
+        plan: &mut RepairView,
+        mut trace: Option<&mut BTreeSet<String>>,
     ) -> Result<()> {
         let mut original = plan.clone();
         if let Some(batch) = original.batch.take() {
@@ -68,6 +100,13 @@ impl Studio {
         );
         if tasks.len() < 2 {
             ensure!(plan.batch.is_none(), "Task group changed");
+            if let Some(rows) = trace {
+                let incoming = repo.find_commit(pair.incoming.parse()?)?;
+                let index = repo.merge_commits(&parent, &incoming, None)?;
+                for c in index.conflicts()? {
+                    rows.insert(collision(&c?)?);
+                }
+            }
             return Ok(());
         }
         let mut variants = BTreeMap::<String, Vec<String>>::new();
@@ -84,6 +123,9 @@ impl Studio {
                 .conflicts()?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             for c in conflicts {
+                if let Some(rows) = trace.as_deref_mut() {
+                    rows.insert(collision(&c)?);
+                }
                 let ours = c.our.context("A deletion or rename needs review")?;
                 let mut theirs = c.their.context("A deletion or rename needs review")?;
                 let path = String::from_utf8(ours.path.clone())?;

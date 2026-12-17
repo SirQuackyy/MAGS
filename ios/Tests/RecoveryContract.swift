@@ -74,7 +74,7 @@ import Foundation
             if let body {
                 precondition(path=="jobs/"+job+"/repair" && body["scope"] as? String=="job")
                 flags["cleanupState"]="RETRYING";flags["repairScopes"]=[]
-                return ["scheduled":true]
+                return ["scheduled":true,"scope":"job"]
             }
             return flags
         }
@@ -84,6 +84,200 @@ import Foundation
         flags["repairScopes"]=["outbox"]
         let pending:JobRecovery.Record=try JobRecovery.decode(flags)
         precondition(pending.safeRepairs==[.outbox] && !pending.canOffer)
+        try await recoveryIssues(account,project,job)
+        if CommandLine.arguments.count==2 {try await wire(CommandLine.arguments[1])}
         print("Account recovery passed for scoped pagination, consent routing, lost replies, competing owners and quarantined effects")
+    }
+}
+
+extension TestJobRecovery {
+    typealias JSON=[String:Any]
+    @MainActor static func recoveryIssues(_ account:String,_ project:String,_ job:String) async throws {
+        let effect:JSON=["scope":"effect","state":"BLOCKED","reason":"uncertain-charge","action":"review-provider",
+                         "attempts":0,"updatedAt":1_900_000_000]
+        let cleanup:JSON=["scope":"job","state":"NEEDS_REPAIR","reason":"throttled","action":"retry-cleanup",
+                          "attempts":6,"updatedAt":1_900_000_000]
+        let outbox:JSON=["scope":"outbox","state":"NEEDS_REPAIR","reason":"delivery-failed",
+                         "action":"retry-delivery","attempts":6]
+        let pending:JSON=["scope":"effect","state":"CHECKING","reason":"awaiting-receipt","action":"wait",
+                          "attempts":2,"nextCheck":1_900_000_070,"updatedAt":1_900_000_000]
+        let original:JSON=["jobId":job,"projectId":project,"kind":"codex","mode":"api","status":"EXPIRED",
+                           "generation":3,"cleanupState":"NEEDS_REPAIR","cleanupReason":"throttled",
+                           "repairScopes":["job"],"recoveryIssues":[cleanup,pending]]
+        let status="jobs/"+job+"/status",repair="jobs/"+job+"/repair"
+        func record(_ fields:JSON)throws->JobRecovery.Record {try JobRecovery.decode(fields)}
+        let row=try record(original)
+        precondition(row.safeRepairs==[.job] && row.issues.count==2 && !row.canOffer)
+        let detail=row.issues[1]
+        precondition(detail.safeMetadata && detail.attempts==2 && detail.nextCheck==1_900_000_070 && detail.updatedAt==1_900_000_000)
+        precondition(!detail.explanation.isEmpty && !detail.nextStep.isEmpty)
+        var blocked=original
+        blocked["recoveryIssues"]=[effect]
+        blocked["repairScopes"]=[]
+        blocked["cleanupState"]=nil
+        let uncertain=try record(blocked)
+        precondition(uncertain.uncertain && uncertain.safeRepairs.isEmpty && !uncertain.canOffer)
+        var checked=0
+        let readOnly=try await JobRecovery.status(uncertain,project:project,owner:account){path,body in
+            checked+=1
+            precondition(path==status && body==nil)
+            return blocked
+        }
+        precondition(checked==1 && readOnly.uncertain)
+        var delivery=original
+        delivery["status"]="QUEUED"
+        delivery["outboxState"]="NEEDS_REPAIR"
+        delivery["cleanupState"]=nil
+        delivery["cleanupReason"]=nil
+        delivery["repairScopes"]=["outbox"]
+        delivery["recoveryIssues"]=[outbox]
+        let canDeliver=try record(delivery)
+        precondition(canDeliver.safeRepairs==[.outbox])
+        delivery["recoveryIssues"]=[outbox,effect]
+        let quarantined=try record(delivery)
+        precondition(quarantined.uncertain && quarantined.safeRepairs.isEmpty)
+        var attempts=0
+        for unsafe in [quarantined,uncertain] {
+            for scope in [JobRecovery.Repair.job,.outbox] {
+                let result=try? await JobRecovery.perform(unsafe,to:.repair(scope),project:project,owner:account){_,_ in
+                    attempts+=1;return [:]
+                }
+                precondition(result==nil && attempts==0)
+            }
+        }
+        for patch:JSON in [["action":"retry-delivery"],["action":"unknown-secret"],["state":"RETRYING"],
+                           ["scope":"external-secret"],["attempts":-1],["updatedAt":-1],["reason":"secret-provider-exception"]] {
+            let issue=cleanup.merging(patch){_,n in n}
+            var invalid=original
+            invalid["recoveryIssues"]=[issue]
+            let unsafe=try record(invalid)
+            precondition(!unsafe.verifiedActions && !unsafe.canOffer && unsafe.safeRepairs.isEmpty)
+            let info=unsafe.issues[0]
+            precondition(!(info.explanation+info.nextStep+info.title).contains("secret"))
+        }
+        for patch:JSON in [["repairScopes":[]],["repairScopes":["job","effect"]],["repairScopes":["job","job"]],
+                            ["recoveryIssues":[pending]],["recoveryIssues":[cleanup,cleanup]],["status":"RUNNING"],
+                            ["mode":"local"],["cleanupState":"RETRYING"],["cleanupReason":"unexpected-definition"]] {
+            let unsafe=try record(original.merging(patch){_,n in n})
+            precondition(unsafe.safeRepairs.isEmpty)
+        }
+        for patch:JSON in [["projectId":UUID().uuidString.lowercased()],["jobId":UUID().uuidString.lowercased()],
+                           ["accountId":UUID().uuidString.lowercased()],["generation":2],["mode":"local"],["kind":"speech"]] {
+            let invalid=try? await JobRecovery.status(row,project:project,owner:account){path,body in
+                precondition(path==status && body==nil)
+                return original.merging(patch){_,n in n}
+            }
+            precondition(invalid==nil)
+        }
+        let wrong=try? await JobRecovery.status(row,project:UUID().uuidString.lowercased(),owner:account){_,_ in
+            preconditionFailure("wrong project reached transport")
+        }
+        precondition(wrong==nil)
+        var changed=original
+        changed["recoveryIssues"]=[cleanup.merging(["attempts":7]){_,n in n},pending]
+        let observed=try await JobRecovery.perform(row,to:.repair(.job),project:project,owner:account){path,body in
+            precondition(path==status && body==nil)
+            return changed
+        }
+        precondition(observed.outcome == .changed)
+        var after=original
+        after["repairScopes"]=[]
+        after["cleanupState"]="RETRYING"
+        after["recoveryIssues"]=[cleanup.merging(["action":"wait","state":"RETRYING","nextCheck":1_900_000_001]){_,n in n},pending]
+        let valid:JSON=["scheduled":true,"scope":"job","generation":3,"jobId":job,"projectId":project]
+        let bad:[JSON]=[["scheduled":false],["scope":"effect"],["scope":"outbox"],["generation":4],["generation":NSNull()],
+                        ["jobId":UUID().uuidString.lowercased()],["projectId":UUID().uuidString.lowercased()],
+                        ["accountId":UUID().uuidString.lowercased()],["scheduled":1]]
+        for patch in bad+[[:]] {
+            var calls=[String]()
+            let result=try await JobRecovery.perform(row,to:.repair(.job),project:project,owner:account){path,body in
+                calls.append(path)
+                if body != nil {
+                    precondition(path==repair && body?["generation"] as? Int==3 && body?["scope"] as? String=="job")
+                    return valid.merging(patch){_,n in n}
+                }
+                return calls.count==1 ? original:after
+            }
+            precondition(calls==[status,repair,status] && (result.outcome == .scheduled)==patch.isEmpty)
+        }
+        for advanced in [false,true] {
+            var calls=[String]()
+            let result=try await JobRecovery.perform(row,to:.repair(.job),project:project,owner:account){path,body in
+                calls.append(path)
+                if body != nil {
+                    if advanced {return valid}
+                    throw URLError(.timedOut)
+                }
+                if calls.count==1 {return original}
+                return advanced ? after.merging(["generation":4]){_,n in n}:after
+            }
+            precondition(calls==[status,repair,status] && result.outcome == .unconfirmed)
+        }
+        var interrupted=0
+        let stale=try? await JobRecovery.perform(row,to:.repair(.job),project:project,owner:account){_,body in
+            interrupted+=1
+            if body != nil {throw Issue.account}
+            return original
+        }
+        precondition(stale==nil && interrupted==2)
+        print("Read-only charge checks, compatible issues, action gating, fresh preflight, scoped acknowledgements and no replay passed")
+    }
+}
+
+extension TestJobRecovery {
+    @MainActor static func wire(_ path:String) async throws {
+        let data=try Data(contentsOf:URL(fileURLWithPath:path))
+        let fixture=try JSONSerialization.jsonObject(with:data) as! JSON
+        let project=fixture["projectId"] as! String
+        let ids=fixture["ids"] as! [String:String]
+        let byID=fixture["statusById"] as! [String:JSON]
+        var jobs=[JobRecovery.Record]()
+        for attention in [false,true] {
+            let pages=fixture[attention ? "attentionPages":"pages"] as! [JSON]
+            var index=0,cursor:String?
+            var records=[JobRecovery.Record]()
+            repeat {
+                let page=try await JobRecovery.read(project:project,attention:attention,cursor:cursor){path,body in
+                    precondition(path=="jobs/page" && body?["needsAttention"] as? Bool==attention && index<pages.count)
+                    if index>0 {precondition(body?["cursor"] as? String==pages[index-1]["next"] as? String)}
+                    defer {index+=1}
+                    return pages[index]
+                }
+                records.append(contentsOf:page.jobs)
+                cursor=page.next
+            }while cursor != nil
+            precondition(index==pages.count && Set(records.map(\.id)).count==records.count)
+            if attention {
+                precondition(!records.contains{$0.id==ids["healthy"]})
+            } else {jobs=records}
+        }
+        precondition(Set(jobs.map(\.id))==Set(ids.values))
+        for row in jobs {
+            let fresh=try await JobRecovery.status(row,project:project){path,body in
+                precondition(path=="jobs/"+row.id+"/status" && body==nil)
+                return byID[row.id]!
+            }
+            precondition(fresh.verifiedActions)
+            if row.id==ids["uncertain"] {precondition(fresh.uncertain && fresh.safeRepairs.isEmpty)}
+            if row.id==ids["checking"] {precondition(!fresh.issues.isEmpty && fresh.safeRepairs.isEmpty)}
+        }
+        for repair in fixture["repairs"] as! [JSON] {
+            let row:JobRecovery.Record=try JobRecovery.decode(repair["before"] as! JSON)
+            let expected=repair["request"] as! JSON
+            let scope=JobRecovery.Repair(rawValue:expected["scope"] as! String)!
+            precondition(row.safeRepairs==[scope])
+            var calls=0
+            let result=try await JobRecovery.perform(row,to:.repair(scope),project:project){path,body in
+                calls+=1
+                if let body {
+                    precondition(calls==2 && path=="jobs/"+row.id+"/repair" && NSDictionary(dictionary:body).isEqual(to:expected))
+                    return repair["ack"] as! JSON
+                }
+                precondition(path=="jobs/"+row.id+"/status")
+                return repair[calls==1 ? "before":"after"] as! JSON
+            }
+            precondition(calls==3 && result.outcome == .scheduled && result.row.safeRepairs.isEmpty)
+        }
+        print("Local service fixtures passed for all pages, attention pages, job status and both scoped repair acknowledgements")
     }
 }

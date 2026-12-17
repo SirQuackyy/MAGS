@@ -2,10 +2,11 @@
 //! engine until its predecessor releases the canonical project lock.
 mod adapter;
 mod lifecycle;
+pub(crate) mod pickup;
 use crate::{app::SessionHost, backend::Backend};
 pub(crate) use adapter::{companion_env, companion_paths, companion_project, verify as verify_companion};
 use anyhow::{Context, Result, ensure};
-pub(crate) use lifecycle::{needs_recheck,Pulse as HostPulse};
+pub(crate) use lifecycle::{needs_recheck, OwnerWait, Pulse as HostPulse};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, Write},
@@ -68,9 +69,11 @@ pub(crate) fn background_enabled(root: &Path) -> bool {
 }
 
 pub(crate) fn pulse(root: &Path) -> Option<lifecycle::Pulse> {
-    lifecycle::current(
-        &marker(root).ok()?,
-        &binding_hash(root).ok()?,
+    let paths = ProjectPaths::new(root);
+    lifecycle::live_pulse(
+        &marker(&paths.root).ok()?,
+        &binding_hash(&paths.root).ok()?,
+        &paths.studio_dir().join("scheduler.lock"),
         std::time::SystemTime::now(),
     )
 }
@@ -186,8 +189,12 @@ impl Drain {
         b: &Backend,
         mut continue_waiting: impl FnMut() -> bool,
     ) -> Result<Option<Self>> {
+        let loaded = b.engines.loaded();
+        if !continue_waiting() {
+            return Ok(None);
+        }
         let mut guard = Self(vec![], false);
-        for (_, s, _, _) in b.engines.loaded() {
+        for (_, s, _, _) in loaded {
             s.start_drain()?;
             guard.0.push(s);
         }
@@ -576,50 +583,79 @@ pub fn command() -> Result<bool> {
     b.shutdown();
     Ok(true)
 }
-/// On an ordinary UI quit, keep the runtime alive until opted-in operations
-/// have durable checkpoints. The supervisor cannot claim while this process
-/// retains the project lease. No timeout is imposed on healthy Unity work.
+static FOREGROUND: lifecycle::Foreground = lifecycle::Foreground::new();
+
+/// An ordinary quit and a close during preflight must both let active work
+/// checkpoint. A transfer in progress already owns its drain. Wait for that
+/// decision before taking over a failed or cancelled drain.
 pub(crate) fn finish_ui(backend: &Arc<Backend>) {
+    let manual = FOREGROUND.begin_exit();
+    if manual.is_some() {
+        backend.rt.block_on(async {
+            while FOREGROUND.pending() {
+                while backend.rx.try_recv().is_ok() {}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
+    let mut supervise = false;
     let selected: Vec<_> = backend
         .engines
         .loaded()
         .into_iter()
-        .filter(|(root, s, _, _)| !s.draining() && background_enabled(root))
+        .filter_map(|(root, s, _, _)| {
+            let enabled = background_enabled(&root);
+            supervise |= enabled;
+            (enabled || s.draining() || manual.as_ref() == Some(&root)).then_some(s)
+        })
         .collect();
     if selected.is_empty() {
         return;
     }
-    if let Err(e) = start_supervisor() {
-        tracing::warn!("Could not start background supervisor: {e}");
+    if supervise {
+        if let Err(e) = start_supervisor() {
+            tracing::warn!("Could not start background supervisor: {e}");
+        }
     }
     backend.rt.block_on(async {
-        for (_, s, _, _) in &selected {
-            if let Err(e) = s.start_drain() {
-                tracing::warn!("Background admission gate: {e}");
-            }
-        }
         let mut quiet = 0;
         while quiet < 3 {
             while backend.rx.try_recv().is_ok() {}
             let mut ready = true;
-            for (_, s, _, _) in &selected {
-                if !s.draining() {
-                    let _ = s.start_drain();
+            for s in &selected {
+                if !s.draining() && s.start_drain().is_err() {
+                    // Retry an unavailable SQLite phase marker without letting
+                    // the engine admit more work while the window is gone.
+                    s.set_session_ready(false);
+                    ready = false;
                 }
                 ready &= s.drained();
             }
             quiet = if ready { quiet + 1 } else { 0 };
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if quiet < 3 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
         }
     });
 }
 
 pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let Some(s) = backend.studio() else {
+        backend.log(Level::Warn, "background", "Open a project first.");
+        let _ = tx.send(false);
+        return rx;
+    };
+    let Some(reservation) = FOREGROUND.reserve(&s.paths.root) else {
+        backend.log(Level::Info, "background", "A transfer or shutdown is already underway.");
+        let _ = tx.send(false);
+        return rx;
+    };
     let b = backend.clone();
     backend.spawn("background", async move {
-        let s = b.studio().context("Open a project first")?;
-        ensure!(b.engines.loaded().len() == 1, "Close other projects first");
+        let _reservation = reservation;
+        ensure!(b.engines.loaded().len() == 1 && b.studio().is_some_and(|o| Arc::ptr_eq(&o, &s)),
+                "Open project changed or another project was opened");
         let mut cmd = studio_proc::tokio_command(std::env::current_exe()?);
         cmd.arg("--mags-worker")
             .arg(&s.paths.root)
@@ -640,7 +676,14 @@ pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
             "background",
             "Worker verified. Finishing active operations before handing over.",
         );
-        let gate = Drain::wait(&b).await?;
+        // Do not freeze new admissions for a long Unity run if the candidate
+        // died, the window abandoned the request, or another project took over.
+        let gate = Drain::wait_while(&b, || {
+            (!tx.is_closed() || FOREGROUND.exiting())
+                && child.try_wait().is_ok_and(|status| status.is_none())
+                && b.engines.loaded().len() == 1
+                && b.studio().is_some_and(|o| Arc::ptr_eq(&o, &s))
+        }).await?.context("Background transfer cancelled. The desktop is resuming.")?;
         ensure!(
             b.studio().is_some_and(|o| Arc::ptr_eq(&o, &s)) && child.try_wait()?.is_none(),
             "Worker or open project changed"
@@ -649,12 +692,19 @@ pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
         pipe.write_all(b"RECHECK\n").await?;
         let verified=tokio::time::timeout(Duration::from_secs(75),lines.next_line()).await??;
         ensure!(verified.as_deref()==Some("MAGS_WORKER_VERIFIED")
+            && (!tx.is_closed() || FOREGROUND.exiting())
             && b.studio().is_some_and(|o|Arc::ptr_eq(&o,&s)) && b.engines.loaded().len()==1
             && s.drained() && child.try_wait()?.is_none(),
             "Worker could not renew its credentials. The desktop is resuming.");
         pipe.write_all(b"TRANSFER\n").await?;
+        if tx.send(true).is_err() && !FOREGROUND.exiting() {
+            // The initiating window disappeared while the pipe write was
+            // pending. This exact standby child cannot own the project while
+            // gate holds the old Studio. Revoke it before rolling the gate back.
+            let _ = child.start_kill();
+            anyhow::bail!("Background transfer lost its window. The desktop is resuming.");
+        }
         gate.commit();
-        let _ = tx.send(true);
         Ok(())
     });
     rx

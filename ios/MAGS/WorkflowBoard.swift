@@ -42,7 +42,9 @@ struct WorkflowBoard: View {
             if !query.isEmpty && !item.row.title.localizedCaseInsensitiveContains(query) &&
                 !studio.desktopName(item.feed).localizedCaseInsensitiveContains(query) {return false}
             let state=item.row.state.lowercased().replacingOccurrences(of:"-",with:" ")
-            if state == "checking merge" { return filter == .all || filter == .active }
+            // A just-resumed run may still have a failure in its older file
+            // checkpoint. Surface the current run in Active immediately.
+            if item.running { return filter == .all || filter == .active }
             let failed=saved?.failed==true || saved?.mergeBlocked==true || ["failed","planning failed","merge blocked"].contains(state)
             let review=saved?.gate=="awaiting-approval" || saved?.mergeBlocked==true || ["awaiting approval","merge blocked","ready to merge","review"].contains(state)
             let archived=["cancelled","discarded","rejected","merged","done","completed","applied"].contains(state) ||
@@ -234,6 +236,7 @@ struct WorkflowBoard: View {
             let rows=matches
             if !rows.isEmpty {
                 let byID=desktopByID
+                let sources=studio.workflowSources
                 Section((studio.liveIndex?.next==nil ? "On desktop · ":"Desktop results shown · ")+String(rows.count)) {
                     ForEach(rows) { item in
                         let source=byID[item.id]?.0
@@ -244,7 +247,7 @@ struct WorkflowBoard: View {
                                 return nil
                             }()).id(item.id)
                         } label: {
-                            WorkflowLine(item:item,device:studio.desktopName(item.feed),online:studio.onlineFeeds.contains(item.feed),saved:saved)
+                            WorkflowLine(item:item,device:studio.desktopName(item.feed),visibility:sources.visibility(item.row),saved:saved)
                         }
                     }
                 }.listRowBackground(Color.panel)
@@ -439,7 +442,8 @@ struct WorkflowBoard: View {
 private struct WorkflowLine:View {
     let item:DesktopProgress
     let device:String
-    let online:Bool
+    let visibility:WorkflowVisibility
+    private var online:Bool {visibility == .current}
     let saved:DesktopActivity.Run?
     private var nodes:[LiveNode] {
         if let rows=item.row.nodes,!rows.isEmpty{return rows}
@@ -463,13 +467,13 @@ private struct WorkflowLine:View {
                 Image(systemName:"desktopcomputer")
                 Text(device).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength:4)
-                if !online {Text("Offline")}
+                if let hint=visibility.hint {Text(hint)}
                 else {Text(Date(timeIntervalSince1970:Double(item.row.stamp)/1000),style:.relative).monospacedDigit()}
             }.font(.caption).foregroundStyle(Color.quiet)
         }.padding(.vertical,7).accessibilityElement(children:.combine)
     }
     private func status(_ text:String,_ tint:Color)->some View {
-        Label(!online && item.running ? "Last seen running":text.prefix(1).uppercased()+String(text.dropFirst()),
+        Label(visibility.label(item.row),
               systemImage:!online ? "clock" : item.running ? "waveform" : text.contains("block") ? "exclamationmark.triangle":"circle.fill")
             .foregroundStyle(!online ? Color.quiet : tint)
     }
@@ -1230,11 +1234,12 @@ struct DesktopControlSection: View {
                     if let last=device.last { Text(last.message).font(.callout) }
                 }.padding(.vertical,4)
                 if !reviewsOnly {
+                    let sources=studio.workflowSources
                     ForEach(studio.runningDesktops.filter{$0.feed==device.feed}) { progress in
                         NavigationLink { LiveRunView(initial:progress.row) } label: {
                             VStack(alignment:.leading,spacing:4) {
                                 Text(progress.row.title).font(.callout.weight(.medium))
-                                Text(device.online ? "Running" : "Last seen running").font(.caption).foregroundStyle(.secondary)
+                                Text(sources.visibility(progress.row).label(progress.row)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

@@ -2,6 +2,8 @@
 
 #[path = "account.rs"]
 pub(super) mod account;
+#[path = "account_pickup.rs"]
+mod pickup;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -126,6 +128,15 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
     (json.len() <= 65536).then_some(json)
 }
 
+fn restore_account_project(data:&mut account::Overview,previous:&account::Overview,bound:Option<(String,String)>){
+    if !data.signed_in || data.selected.is_some() {return}
+    let ready=|id:&String|data.projects.iter().any(|p|p.id==*id && p.status=="READY");
+    // An explicit cloud selection wins across same-account refreshes. On
+    // reopen, use only a verified binding for the current local folder.
+    let remembered=previous.selected.as_ref().filter(|id|previous.owner==data.owner && ready(id)).cloned();
+    data.selected=remembered.or_else(||bound.and_then(|(owner,id)|(owner==data.owner && ready(&id)).then_some(id)));
+}
+
 pub struct SettingsForm {
     attempted: bool,
     email: Entity<TextInput>,
@@ -134,6 +145,7 @@ pub struct SettingsForm {
     step: account::Step,
     pending_create: Option<(String,String,String)>,
     account: account::Overview,
+    pickup: Option<pickup::Pickup>,
     account_busy: bool,
     account_note: String,
     account_name: Entity<TextInput>,
@@ -170,7 +182,7 @@ impl SettingsForm {
             password:cx.new(|cx|TextInput::new(cx,"Password",false).masked()),
             code:cx.new(|cx|TextInput::new(cx,"Verification code",false).masked()),
             step:Default::default(),
-            attempted: false,pending_create:None, account: Default::default(), account_busy: false, account_note: String::new(),
+            attempted: false,pending_create:None, pickup:None, account: Default::default(), account_busy: false, account_note: String::new(),
             account_name: input(cx, "New project name", String::new()),
             cloud_model: input(cx, "Cloud model ID", String::new()),
             local_model: input(cx, "Local model ID or default", String::new()),
@@ -215,6 +227,7 @@ impl StudioApp {
             self.settings.attempted=true;
             if std::env::var_os("MAGS_CHECK_DRAW").is_none(){self.account_action(account::Action::Resume,cx);}
         }
+        self.pickup_tick(cx);
         // The host owns synchronization, including when no window renders.
     }
     pub(super) fn sync_label(&self)->String{
@@ -266,9 +279,117 @@ impl StudioApp {
             });
         }).detach();
     }
+    fn job_request(&mut self,request:account::recovery::Request,cx:&mut Context<Self>){
+        use account::recovery::Request;
+        let settings=&mut self.settings;
+        if settings.account_busy || !settings.account.signed_in {return}
+        let Some(project)=settings.account.selected.clone() else{return};
+        let owner=settings.account.owner.clone();
+        let state=&mut settings.account.jobs;
+        let more=matches!(&request,Request::List{cursor:Some(_),..});
+        if state.pending.is_some() {return}
+        if let Request::List{attention,cursor}= &request {
+            if cursor.is_some() && (cursor!=&state.next || state.all==*attention || !state.checked){return}
+            if state.all==*attention {*state=account::recovery::View{all:!*attention,..Default::default()};}
+        }
+        if let Request::Status(row)= &request {
+            if !state.checked || !state.rows.contains(row){return}
+        }
+        if let Request::Repair(row,op)= &request {
+            if !state.checked || state.confirm.as_ref()!=Some(&(row.job_id.clone(),*op)) || !state.rows.contains(row){return}
+        }
+        let epoch=account::epoch();
+        let key=uuid::Uuid::new_v4();
+        state.pending=Some(key);state.confirm=None;state.message=None;
+        cx.notify();
+        cx.spawn(async move |this,cx|{
+            let target=project.clone();
+            let subject=owner.clone();
+            let reply=cx.background_executor().spawn(async move{account::recovery::run(&subject,&target,epoch,request)}).await;
+            let _=this.update(cx,|app,cx|{
+                let active=&mut app.settings.account;
+                if active.owner!=owner || active.selected.as_ref()!=Some(&project) || active.jobs.pending!=Some(key){return}
+                if account::epoch()==epoch && active.signed_in {active.jobs.accept(key,more,reply);}
+                else {active.jobs=Default::default();}
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn job_panel(&self,cx:&mut Context<Self>)->gpui::Div{
+        use account::recovery::{Request,Repair};
+        let jobs=&self.settings.account.jobs;
+        let all=jobs.all;
+        let enabled=jobs.pending.is_none() && !self.settings.account_busy;
+        let mut header=div().flex().flex_wrap().items_center().gap_2()
+            .child(div().text_sm().child("Account jobs"));
+        if enabled {
+            for (title,attention) in [("Needs attention",true),("All jobs",false)] {
+                header=header.child(button(title,title,if all!=attention {ACCENT}else{MUTED})
+                    .on_click(cx.listener(move|app,_,_,cx|app.job_request(Request::List{attention,cursor:None},cx))));
+            }
+            header=header.child(button("refresh-account-jobs","Refresh",ACCENT)
+                .on_click(cx.listener(move|app,_,_,cx|app.job_request(Request::List{attention:!all,cursor:None},cx))));
+        }else if jobs.pending.is_some(){header=header.child(div().text_xs().child("Checking job status…"))}
+        let mut pane=div().flex().flex_col().gap_2().p_2().child(header);
+        if let Some(message)=jobs.message {
+            pane=pane.child(div().text_sm().text_color(rgb(if jobs.checked {MUTED}else{WARN})).child(message));
+        }
+        if jobs.checked && enabled && jobs.rows.is_empty(){
+            let text=if jobs.next.is_some(){"More jobs are available to check."}else if all{"No account jobs."}else{"No jobs need attention."};
+            pane=pane.child(div().text_xs().text_color(rgb(MUTED)).child(text));
+        }
+        if !jobs.checked && !jobs.rows.is_empty(){pane=pane.child(div().text_xs().text_color(rgb(WARN)).child("Last verified records · refresh before taking action"));}
+        for (index,row) in jobs.rows.iter().enumerate() {
+            let mut card=div().flex().flex_col().p_2().gap_1().rounded_md().bg(rgb(PANEL2))
+                .child(div().text_sm().child(row.summary()));
+            for issue in &row.recovery_issues {
+                card=card.child(div().text_xs().text_color(rgb(WARN)).child(issue.detail()));
+            }
+            if enabled && jobs.checked {
+                if !row.recovery_issues.is_empty() {
+                    let record=row.clone();
+                    card=card.child(button(("check-account-job",index as u64),"Check status",ACCENT)
+                        .on_click(cx.listener(move|this,_,_,cx|this.job_request(Request::Status(record.clone()),cx))));
+                }
+                for op in [Repair::Cleanup,Repair::Delivery] {
+                    if !row.can_repair(op){continue}
+                    let record=row.clone();
+                    let confirmed=jobs.confirm.as_ref()==Some(&(row.job_id.clone(),op));
+                    let mut actions=div().flex().items_center().gap_2().flex_wrap();
+                    if confirmed {
+                        let warning=match op {
+                            Repair::Cleanup=>"Retire expired worker resources. Saved results will stay intact.",
+                            Repair::Delivery=>"Resend the original queued job. Its worker can use your compute budget.",
+                        };
+                        actions=actions.child(div().text_xs().child(warning))
+                            .child(button(("confirm-repair",index as u64),"Confirm",WARN)
+                                .on_click(cx.listener(move|this,_,_,cx|this.job_request(Request::Repair(record.clone(),op),cx))))
+                            .child(button(("cancel-repair",index as u64),"Cancel",MUTED)
+                                .on_click(cx.listener(|this,_,_,cx|{this.settings.account.jobs.confirm=None;cx.notify()})));
+                    }else{
+                        actions=actions.child(button((op.label(),index as u64),op.label(),ACCENT)
+                            .on_click(cx.listener(move|this,_,_,cx|{
+                                let state=&mut this.settings.account.jobs;
+                                if state.pending.is_none() && state.checked && state.rows.contains(&record) {
+                                    state.confirm=Some((record.job_id.clone(),op));cx.notify();
+                                }
+                            })));
+                    }
+                    card=card.child(actions);
+                }
+            }
+            pane=pane.child(card);
+        }
+        if let Some(next)=jobs.next.clone().filter(|_|enabled && jobs.checked){
+            pane=pane.child(button("more-account-jobs","More jobs",ACCENT)
+                .on_click(cx.listener(move|app,_,_,cx|app.job_request(Request::List{attention:!all,cursor:Some(next.clone())},cx))));
+        }
+        pane
+    }
     fn account_action(&mut self, action:account::Action, cx:&mut Context<Self>){
         if self.settings.account_busy {return}
         let signing_out=matches!(&action,account::Action::Logout);
+        if signing_out {self.settings.pickup=None;}
         let creating=matches!(&action,account::Action::Create(..));
         let silent=!self.settings.attempted || matches!(&action,account::Action::Resume) && !self.settings.account.signed_in && self.settings.account_note.is_empty();
         self.settings.attempted=true;
@@ -282,6 +403,7 @@ impl StudioApp {
             let _=this.update(cx,|app,cx|{
                 let s=&mut app.settings;
                 s.account_busy=false;
+                let mut refresh_jobs=false;
                 if signing_out {
                     for (root,engine,_,_) in app.backend.engines.loaded(){
                         if account::has_binding(&root){engine.set_session_ready(false);}
@@ -307,15 +429,23 @@ impl StudioApp {
                             }
                         }
                         if data.owner!=s.account.owner || creating {s.pending_create=None;}
-                        if data.owner==s.account.owner && data.selected.is_none() && data.projects.iter().any(|p|Some(&p.id)==s.account.selected.as_ref() && p.status=="READY") {
-                            data.selected=s.account.selected.clone();
+                        let bound=app.backend.studio().and_then(|v|account::binding(&v.paths.root));
+                        restore_account_project(&mut data,&s.account,bound);
+                        if data.owner==s.account.owner && data.selected.is_some() && data.selected==s.account.selected {
+                            data.jobs=std::mem::take(&mut s.account.jobs);
+                            data.jobs.pending=None;data.jobs.confirm=None;data.jobs.checked=false;
                         }
+                        refresh_jobs=data.signed_in && data.selected.is_some();
                         s.account=data;
                         s.account_note.clear();
                         if signing_out||creating {s.account_name.update(cx,|t,cx|{t.text.clear();cx.notify()});}
                     },
                     Err(_) if silent=>s.account_note.clear(),
                     Err(_)=>s.account_note=if signing_out {"Couldn’t confirm sign-out. Remove this device from another session."}else if model_edit.is_some(){"Couldn’t save the model. Refresh to review recent changes and check the model ID."}else{"Couldn’t sync this account. Check your connection or sign in again."}.into(),
+                }
+                if refresh_jobs {
+                    let attention=!app.settings.account.jobs.all;
+                    app.job_request(account::recovery::Request::List{attention,cursor:None},cx);
                 }
                 cx.notify();
             });
@@ -365,7 +495,8 @@ impl StudioApp {
                 }
                 panel=panel.child(row);
                 if selected{
-                    panel=panel.child(div().text_xs().text_color(rgb(MUTED)).child(if s.account.jobs.is_empty(){"No recent jobs".into()}else{s.account.jobs.join("    ")}));
+                    if ready {panel=panel.child(self.pickup_panel(cx));}
+                    panel=panel.child(self.job_panel(cx));
                 }
             }
             panel=panel
@@ -627,6 +758,24 @@ pub(crate) fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> 
 #[cfg(test)]
 mod project_session_tests {
     use super::*;
+    #[test]
+    fn job_history_reopens_only_for_an_authorized_ready_project(){
+        let mut data=account::Overview{owner:"owner".into(),signed_in:true,..Default::default()};
+        for (id,state) in [("bound","READY"),("chosen","READY"),("pending","PENDING")]{
+            data.projects.push(account::Project{id:id.into(),name:id.into(),status:state.into(),repo:String::new()});
+        }
+        let mut old=account::Overview{owner:"other".into(),selected:Some("chosen".into()),..Default::default()};
+        for (owner,id) in [("other","bound"),("owner","pending"),("owner","deleted")]{
+            restore_account_project(&mut data,&old,Some((owner.into(),id.into())));
+            assert!(data.selected.is_none());
+        }
+        let binding=Some(("owner".into(),"bound".into()));
+        restore_account_project(&mut data,&old,binding.clone());
+        assert_eq!(data.selected.as_deref(),Some("bound"));
+        data.selected=None;old.owner="owner".into();
+        restore_account_project(&mut data,&old,binding);
+        assert_eq!(data.selected.as_deref(),Some("chosen"));
+    }
     #[test]
     fn reconnect_retries_cold_start_after_sleep_without_duplicate_watches() {
         use std::time::{Duration, SystemTime};

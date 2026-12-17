@@ -342,6 +342,7 @@ impl Backend {
             let unattended=std::env::args_os().any(|s|s=="--mags-worker");
             let pinned=crate::app::SessionHost::identity(&root);
             let mut takeover=None;
+            let mut owner_wait = crate::worker::OwnerWait::default();
             let lease = loop {
                 if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
                 if this.engines.get(&root).is_some() { break None; }
@@ -367,6 +368,15 @@ impl Backend {
                 if !unattended && takeover.is_none() {
                     anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project binding changed during transfer.");
                     takeover=crate::worker::request_verified_return(&root)?;
+                }
+                if !unattended {
+                    // A second foreground window and older clients may have
+                    // no transfer endpoint. Stop waiting, never break a lease.
+                    let acknowledged = takeover.is_some()
+                        && crate::worker::pulse(&root).is_some_and(|host| host.draining);
+                    if !owner_wait.observe(acknowledged, std::time::SystemTime::now()) {
+                        bail!("Another MAGS session holds this project. This window stopped waiting. Use the other window or retry from Workspace after it finishes. You can open another project now.");
+                    }
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 if let Some(request)=takeover.as_ref() {

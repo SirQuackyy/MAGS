@@ -18,7 +18,7 @@ python tools/portable/companion.py pack adapter-input --archive adapter.zip
 ```
 
 Use `node.exe` on Windows. The printed SHA-256 is the digest of
-`AccountSync/manifest.json`. It protects the exact runtime, license, entrypoint,
+`AccountSync/manifest.json`. It protects the exact runtime, license, sync and local pickup entrypoints,
 and imported modules. Record the source revision, runtime version and manifest
 digest with the release review. Publish only the approved archive at an immutable
 HTTPS location. Use an address without credentials or query tokens.
@@ -53,7 +53,8 @@ Then build with the normal desktop command. Run
 `python tools/portable/smoke.py target/release` on the target OS. The smoke test
 uses a disposable local profile, cancels its standby transfer and checks the
 database contents. It also exercises a valid binding, a mismatched account and
-a migration hold directly against the pinned adapter. It never submits a task.
+a migration hold directly against the pinned adapter. It checks that local pickup
+rejects an invalid identity before login. It never submits a task.
 
 For source-only builds, leave the digest unset and use a clean target directory
 with no adapter files. Ordinary Windows and Linux CI runs the isolated host

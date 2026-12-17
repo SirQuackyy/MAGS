@@ -10,6 +10,72 @@ use std::{
 };
 use uuid::Uuid;
 
+/// A second desktop window can hold the project lease without running a
+/// headless host. Only acknowledgement of *our* drain extends the wait.
+/// Healthy Unity work may take hours. A silent owner never grants authority.
+#[derive(Default)]
+pub(crate) struct OwnerWait(Option<SystemTime>);
+
+impl OwnerWait {
+    pub(crate) fn observe(&mut self, acknowledged: bool, now: SystemTime) -> bool {
+        if acknowledged {
+            self.0 = None;
+            return true;
+        }
+        let first = *self.0.get_or_insert(now);
+        now.duration_since(first)
+            .is_ok_and(|age| age < Duration::from_secs(60))
+    }
+}
+
+// A manual transfer starts before the child runs its preflight. If the UI
+// exits in that interval, keep the runtime (and project lease) alive until
+// the transfer either commits or rolls back. A one-shot transfer never
+// implies consent to enable persistent background execution.
+pub(super) struct Foreground(std::sync::Mutex<Window>);
+struct Window {
+    exiting: bool,
+    transfer: Option<PathBuf>,
+}
+pub(super) struct Reservation<'a>(&'a Foreground);
+
+impl Foreground {
+    pub(super) const fn new() -> Self {
+        Self(std::sync::Mutex::new(Window {
+            exiting: false,
+            transfer: None,
+        }))
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, Window> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+    pub(super) fn reserve(&self, path: &Path) -> Option<Reservation<'_>> {
+        let mut state = self.state();
+        if state.exiting || state.transfer.is_some() {
+            return None;
+        }
+        state.transfer = Some(path.to_owned());
+        Some(Reservation(self))
+    }
+    pub(super) fn begin_exit(&self) -> Option<PathBuf> {
+        let mut state = self.state();
+        state.exiting = true;
+        state.transfer.clone()
+    }
+    pub(super) fn pending(&self) -> bool {
+        self.state().transfer.is_some()
+    }
+    pub(super) fn exiting(&self) -> bool {
+        self.state().exiting
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.state().transfer = None;
+    }
+}
+
 fn read_small(path: &Path) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
     ensure!(meta.is_file() && meta.len() <= 2048, "Invalid host record");
@@ -147,6 +213,23 @@ pub(super) fn write_pulse(
 pub(super) fn current(path: &Path, binding: &str, clock: SystemTime) -> Option<Pulse> {
     let record = owner_pulse(path)?;
     (record.binding == binding && seconds(clock)?.checked_sub(record.at)? <= 20).then_some(record)
+}
+
+// A crash can leave a very recent heartbeat behind. The UI would otherwise
+// open as a monitor with no engine and no owner to take control from. Never
+// create, truncate or remove the scheduler lock to answer a display query.
+pub(super) fn live_pulse(
+    path: &Path,
+    binding: &str,
+    lease: &Path,
+    clock: SystemTime,
+) -> Option<Pulse> {
+    let pulse = current(path, binding, clock)?;
+    if !lease.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let file = File::open(lease).ok()?;
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)).then_some(pulse)
 }
 
 // An older worker writes the identity file but never publishes a pulse. A
@@ -356,6 +439,55 @@ mod tests {
         replace(&path, token.as_bytes()).unwrap();
         write_pulse(&path, &token, "user", 0, true, false, SystemTime::now()).unwrap();
         (dir, path, token)
+    }
+    #[test]
+    fn unacknowledged_owner_is_bounded_but_a_healthy_drain_has_no_time_limit() {
+        let start = SystemTime::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut silent = OwnerWait::default();
+        assert!(silent.observe(false, at(0)));
+        assert!(silent.observe(false, at(59)));
+        assert!(!silent.observe(false, at(60)));
+
+        let mut active = OwnerWait::default();
+        assert!(active.observe(false, at(0)));
+        assert!(active.observe(true, at(12)));
+        assert!(active.observe(true, at(86_400)));
+        assert!(active.observe(false, at(86_401)));
+        assert!(active.observe(false, at(86_460)));
+        assert!(!active.observe(false, at(86_461)));
+        assert!(!active.observe(false, at(1)));
+    }
+    #[test]
+    fn close_during_preflight_remembers_the_project_until_the_request_settles() {
+        let ui = Foreground::new();
+        let root = Path::new("A");
+        let first = ui.reserve(root).unwrap();
+        assert!(ui.reserve(Path::new("B")).is_none());
+        drop(first);
+        let second = ui.reserve(root).unwrap();
+        assert!(!ui.exiting());
+        assert_eq!(ui.begin_exit().as_deref(), Some(root));
+        assert!(ui.exiting() && ui.pending());
+        drop(second);
+        assert!(!ui.pending());
+        assert!(ui.reserve(root).is_none());
+    }
+    #[test]
+    fn a_fresh_pulse_cannot_suppress_reopening_after_project_lock_release() {
+        let (dir, path, token) = host();
+        let lease = dir.path().join("scheduler.lock");
+        let now = SystemTime::now();
+        write_pulse(&path, &token, "owner", 2, true, false, now).unwrap();
+        assert!(live_pulse(&path, "owner", &lease, now).is_none());
+        assert!(!lease.exists());
+        let owner = exclusive(&lease).unwrap().unwrap();
+        assert_eq!(live_pulse(&path, "owner", &lease, now).unwrap().active, 2);
+        assert!(live_pulse(&path, "other", &lease, now).is_none());
+        drop(owner);
+        assert!(current(&path, "owner", now).is_some());
+        assert!(live_pulse(&path, "owner", &lease, now).is_none());
+        assert!(exclusive(&lease).unwrap().is_some());
     }
     #[test]
     fn suspended_ui_does_not_own_a_transfer_after_its_heartbeat_expires() {
