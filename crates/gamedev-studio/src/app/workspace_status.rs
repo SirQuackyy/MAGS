@@ -42,6 +42,7 @@ const PAGE: usize = 6;
 pub(super) struct ReadStamp {
     serial: u64,
     started: Instant,
+    journal: Option<[u8; 32]>,
 }
 
 impl ReadStamp {
@@ -50,6 +51,7 @@ impl ReadStamp {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
             serial: NEXT.fetch_add(1, Ordering::Relaxed),
+            journal: None,
             started: Instant::now(),
         }
     }
@@ -71,9 +73,28 @@ impl JournalSummary {
         }
     }
 
+    pub(super) fn observe_resume(&mut self, mut read: ReadStamp, result: Option<((usize, usize), [u8; 32])>) {
+        let totals = result.map(|(counts, digest)| {
+            read.journal = Some(digest);
+            counts
+        });
+        self.observe(read, totals);
+    }
+
     fn latest<T>(mut self, owner: &Arc<T>, page: Option<&ReceiptPage<T>>) -> Self {
         if let Some(page) = page.filter(|p| p.owned(owner)) {
-            self.observe(page.read, page.totals);
+            // An automatic folder resume can finish just after someone opens
+            // the journal. Preserve paging only for an identical full SQL
+            // snapshot. Keep the newer watermark in Connection so a late
+            // callback cannot supersede it. Claims and failed reads invalidate.
+            if self.read.is_some_and(|r| r.serial > page.read.serial
+                && r.journal.is_some() && r.journal == page.read.journal)
+                && page.totals.is_some() && self.totals == page.totals
+            {
+                self.read = Some(page.read);
+            } else {
+                self.observe(page.read, page.totals);
+            }
         }
         self
     }
@@ -422,7 +443,7 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { cloud_submission::receipts(&studio.db) })
+                .spawn(async move { cloud_submission::checked_receipts(&studio.db) })
                 .await;
             let _ = this.update(cx, move |app, cx| {
                 let current = app.backend.studio().is_some_and(|s| {
@@ -440,7 +461,12 @@ impl StudioApp {
                 state.request = None;
                 if current {
                     state.first = 0;
-                    state.page = Some(ReceiptPage::new(owner, read, result.ok()));
+                    let mut read = read;
+                    let rows = result.ok().map(|(rows, digest)| {
+                        read.journal = Some(digest);
+                        rows
+                    });
+                    state.page = Some(ReceiptPage::new(owner, read, rows));
                 }
                 cx.notify();
             });
@@ -602,6 +628,28 @@ mod tests {
                 id: acknowledged.then(|| "fixture-job".into()),
             }]),
         )
+    }
+
+    #[test]
+    fn equal_journal_resume_keeps_the_exact_painted_page_and_rejects_old_counts() {
+        let owner = Arc::new(());
+        let mut page = journal_page(&owner, false);
+        page.read.journal = Some([7; 32]);
+        let mut counts = JournalSummary::default();
+        let late = ReadStamp::begin();
+        let newest = ReadStamp::begin();
+        counts.observe_resume(newest, Some(((0, 1), [7; 32])));
+        assert_eq!(counts.latest(&owner, Some(&page)).read, Some(page.read));
+        counts.observe(late, Some((1, 0)));
+        assert_eq!(counts.read.unwrap().serial, newest.serial);
+        assert_eq!(counts.latest(&owner, Some(&page)).read, Some(page.read));
+        assert_ne!(counts.latest(&Arc::new(()), Some(&page)).read, Some(page.read));
+        counts.observe_resume(ReadStamp::begin(), Some(((0, 1), [8; 32])));
+        assert_ne!(counts.latest(&owner, Some(&page)).read, Some(page.read));
+        counts.observe_resume(ReadStamp::begin(), None);
+        assert_eq!(counts.latest(&owner, Some(&page)).totals, None);
+        counts.observe(ReadStamp::begin(), page.totals);
+        assert_ne!(counts.latest(&owner, Some(&page)).read, Some(page.read));
     }
 
     #[test]

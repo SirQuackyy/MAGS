@@ -117,16 +117,31 @@ impl Claim {
     }
 }
 
-pub(super) fn counts(db: &Db) -> Result<(usize, usize)> {
+type JournalHash = [u8; 32];
+
+/// One ordered SQL read. Include the full request key and value, even when
+/// the UI shows only a short reference or redacts the pending claim entirely.
+fn verified_rows(db: &Db) -> Result<(Vec<(String, String)>, JournalHash)> {
     let rows = db.meta_prefixed(PREFIX)?;
-    let mut known = 0;
+    let mut digest = Sha256::new();
     for (key, value) in &rows {
-        // A malformed key cannot contribute an apparently valid count
-        // while the detail view correctly refuses the same journal.
         request_prefix(key)?;
-        known += usize::from(valid_job(value));
+        for field in [key, value] {
+            digest.update((field.len() as u64).to_le_bytes());
+            digest.update(field.as_bytes());
+        }
     }
-    Ok((known, rows.len() - known))
+    Ok((rows, digest.finalize().into()))
+}
+
+pub(super) fn checked_counts(db: &Db) -> Result<((usize, usize), JournalHash)> {
+    let (rows, digest) = verified_rows(db)?;
+    let known = rows.iter().filter(|(_, value)| valid_job(value)).count();
+    Ok(((known, rows.len() - known), digest))
+}
+
+pub(super) fn counts(db: &Db) -> Result<(usize, usize)> {
+    Ok(checked_counts(db)?.0)
 }
 
 #[cfg(test)]
@@ -238,9 +253,15 @@ fn request_prefix(key: &str) -> Result<&str> {
     Ok(&digest[..12])
 }
 
+#[cfg(any(test, debug_assertions))]
 pub(super) fn receipts(db: &Db) -> Result<Vec<Receipt>> {
-    let mut result = Vec::new();
-    for (key, value) in db.meta_prefixed(PREFIX)? {
+    Ok(checked_receipts(db)?.0)
+}
+
+pub(super) fn checked_receipts(db: &Db) -> Result<(Vec<Receipt>, JournalHash)> {
+    let (rows, digest) = verified_rows(db)?;
+    let mut result = Vec::with_capacity(rows.len());
+    for (key, value) in rows {
         result.push(Receipt {
             prefix: request_prefix(&key)?.into(),
             id: valid_job(&value).then_some(value),
@@ -253,7 +274,32 @@ pub(super) fn receipts(db: &Db) -> Result<Vec<Receipt>> {
             .cmp(&b.id.is_some())
             .then(a.prefix.cmp(&b.prefix))
     });
-    Ok(result)
+    Ok((result, digest))
+}
+
+#[cfg(test)]
+#[test]
+fn same_visible_receipts_cannot_hide_a_changed_claim_or_colliding_short_key() {
+    let db = Db::open_in_memory().unwrap();
+    let a = format!("{PREFIX}{}a", "1".repeat(63));
+    let b = format!("{PREFIX}{}b", "1".repeat(63));
+    db.meta_set(&a, "pending-a").unwrap();
+    let (visible, original) = checked_receipts(&db).unwrap();
+    assert_eq!(checked_counts(&db).unwrap(), ((0, 1), original));
+    db.meta_set(&a, "pending-b").unwrap();
+    let (same, changed) = checked_receipts(&db).unwrap();
+    assert_eq!(same, visible);
+    assert_ne!(changed, original);
+    db.meta_delete(&a).unwrap();
+    db.meta_set(&b, "pending-b").unwrap();
+    let (still_same, replaced) = checked_receipts(&db).unwrap();
+    assert_eq!(still_same, visible);
+    assert_ne!(replaced, changed);
+    assert_eq!(checked_counts(&db).unwrap(), ((0, 1), replaced));
+    db.meta_set(&b, "cloud-12aabbcc-1122-4433-9abc-deadbeef1234").unwrap();
+    let (counts, confirmed) = checked_counts(&db).unwrap();
+    assert_eq!(counts, (1, 0));
+    assert_ne!(confirmed, replaced);
 }
 
 #[cfg(test)]

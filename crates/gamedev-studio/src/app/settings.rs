@@ -283,7 +283,7 @@ impl StudioApp {
             let connection = connections.entry(root.clone()).or_default();
             connection.bind_reports(&studio);
             if !connection.claim_resume(std::time::SystemTime::now()) { return; }
-            connection.submitted.observe(workspace_status::ReadStamp::begin(),cloud_submission::counts(&studio.db).ok());
+            connection.submitted.observe_resume(workspace_status::ReadStamp::begin(),cloud_submission::checked_counts(&studio.db).ok());
         }
         let marker = root.join(".mags-workspace.json");
         if std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() <= 4096)
