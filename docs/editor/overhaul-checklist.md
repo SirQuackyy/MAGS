@@ -437,6 +437,9 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Play an actual generated Timeline in a disposable Editor. Compare the linked target, another Lamp sharing its controller and an unlinked control. Verify one delivery per case and cleanup.
 - [x] Read Trigger names and transition hints on exact controller targets in Unity EditMode. Check omitted entries and reject ambiguous targets and stale arguments.
 - [x] Use the native GPUI picker against a reopened Unity controller. Show LightUp and its Idle to Lit transition, omit the Bool, recheck the chosen Trigger, review the draft and verify unchanged sources.
+- [x] Recheck the exact camera, move binding, time and enabled state in the attached plain-camera fixture. Restore the Director time and camera state after a failed evaluation.
+- [x] Reject replacement of an edited playable, a generated rig with an additional component or child, a copied scene and a listener whose target would be destroyed.
+- [x] Build and reopen a saved Timeline using the animation role in a disposable Editor. Confirm the scene hierarchy, source files, requested time and visual framing. The first comparison found a one-pixel difference in the close shot. See the shutdown incident in the ledger.
 - [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
