@@ -25,6 +25,7 @@ pub(super) struct Components {
     confirm: Option<Value>,
     token: Option<Arc<()>>,
     origin: Value,
+    protection: Value,
     stamp: Value,
     field: Option<field::Draft>,
     picker: ui::catalog::Picker,
@@ -69,7 +70,22 @@ impl Components {
                 self.renew();
             }
         }
-        if self.pending || self.origin.is_null() {
+        if self.origin.is_null() {
+            return;
+        }
+        let issue = &state["selection"]["hierarchyIssue"];
+        if self.protection != *issue {
+            // A status or gesture receipt can arrive without a component page.
+            // Invalidate immediately, including when the object unlocks. Keep
+            // typed draft text available to copy, but retire its write ticket.
+            self.protection = issue.clone();
+            self.confirm = None;
+            self.catalog = Value::Null;
+            self.data = Value::Null;
+            self.notice.clear();
+            self.renew();
+        }
+        if self.pending {
             return;
         }
         let stamp = &state["inspectorStamp"];
@@ -170,6 +186,10 @@ impl Components {
         if matches!(action.as_str(), "read" | "catalog") {
             return Ok(q);
         }
+        ensure!(
+            self.protection.is_null(),
+            "Show and unlock the object and its parents in Unity."
+        );
         if action == "revert" {
             ensure!(
                 ui::revert_request(&self.data, q["path"].as_str().unwrap_or_default()).as_ref()
@@ -322,6 +342,14 @@ impl StudioApp {
         ) && e.state["playing"] != false
         {
             c.notice = "Components are read-only in Play Mode.".into();
+            return;
+        }
+        if !matches!(
+            q["op"].as_str(),
+            Some("read" | "findAttached" | "jumpToChild" | "findReference")
+        ) && !e.state["selection"]["hierarchyIssue"].is_null()
+        {
+            c.notice = "Show and unlock the object and its parents in Unity.".into();
             return;
         }
         if op == "findReference" {
@@ -559,6 +587,33 @@ mod tests {
         assert!(c.data.is_null());
         assert!(c.prepare(edit("f", "x")).is_err());
     }
+    #[test]
+    fn hidden_ancestor_retires_the_review_even_without_a_new_component_page() {
+        let mut state = json!({"epoch":"A","componentInspector":1,"playing":false,
+            "selection":{"id":"lamp","scene":"pier"},"inspectorStamp":"s","inspector":prefab_panel().data});
+        let mut c = Components::default();
+        c.update(&state, true);
+        let ticket = c.token.clone();
+        c.confirm = Some(ui::revert_request(&c.data, "m_Intensity").unwrap());
+        c.catalog = json!({"items":[]});
+        state["selection"]["hierarchyIssue"] =
+            json!("Show this object and its parents in Unity to edit.");
+        state["inspector"] = Value::Null;
+        c.update(&state, true);
+        assert!(!c.accepts(&ticket));
+        assert!(c.confirm.is_none() && c.catalog.is_null() && c.data.is_null());
+        let protected = c.token.clone();
+        state["inspector"] = prefab_panel().data;
+        c.update(&state, true);
+        let stale = ui::revert_request(&c.data, "m_Intensity").unwrap();
+        assert!(c.prepare(stale.clone()).is_err());
+        assert!(c.prepare(json!({"op":"read","page":0})).is_ok());
+        state["selection"]["hierarchyIssue"] = Value::Null;
+        c.update(&state, true);
+        assert!(!c.accepts(&ticket) && !c.accepts(&protected));
+        assert!(c.confirm.is_none() && c.prepare(stale).is_ok());
+    }
+
     #[test]
     fn add_requires_the_reviewed_catalog_page_and_a_fresh_confirmation() {
         let mut c = Components::default();

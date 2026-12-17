@@ -18,6 +18,7 @@ namespace Studio.AgentBridge
         static long revision = 1, treeRevision = 1, snapshotRevision;
         static string previous, generation;
         static GameObject target, lastSelection;
+        static bool lastProtected;
         static string gesture, previewOwner;
         static long gestureRevision;
         static Scene gestureScene;
@@ -98,7 +99,7 @@ namespace Studio.AgentBridge
         // Tie overlays to the same selection and epoch as the last status.
         // A changed selection is hidden until the next authoritative poll.
         internal static long ProjectionRevision(GameObject go) =>
-            generation==Bridge.Epoch && Selection.count==1 && go && go==lastSelection && go.scene.isLoaded &&
+            generation==Bridge.Epoch && !lastProtected && Selection.count==1 && go && go==lastSelection && go.scene.isLoaded &&
             !EditorApplication.isPlayingOrWillChangePlaymode && PrefabStageUtility.GetCurrentPrefabStage()==null
                 ? revision : 0;
 
@@ -163,12 +164,20 @@ namespace Studio.AgentBridge
 #endif
             var group=EditorSelectionGroup.Snapshot();
             var selected=group==null ? SelectionState(Selection.activeGameObject) : null;
+            var issue=selected==null || EditorApplication.isPlaying ? "" :
+                EditorInspectorEdit.HierarchyIssue(Selection.activeGameObject);
+            lastProtected=issue!="";
+            if (lastProtected) selected["hierarchyIssue"]=issue;
             var active=SceneManager.GetActiveScene();
             string key=active.path+"|"+active.isDirty+"|"+(selected ?? group)?.ToString(Newtonsoft.Json.Formatting.None);
             if (Selection.activeGameObject && Selection.activeGameObject.scene.isLoaded)
             {
                 var t=Selection.activeGameObject.transform;
                 key+="|"+t.localToWorldMatrix.ToString("R");
+                // Replacing a Light with one of identical intensity must also
+                // invalidate an in-flight scalar gesture.
+                if (selected!=null && t.TryGetComponent<Light>(out var light))
+                    key+="|"+EditorInspector.Key(light);
             }
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
@@ -184,7 +193,8 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             var follow=ViewportCommand.FollowState(selected==null ? null : Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
             if (follow!=null) state["cameraFollow"]=follow;
-            var handles=ViewportCommand.HandleState(selected==null ? null : Selection.activeGameObject,selected==null ? "" : (string)selected["id"],revision);
+            var handles=ViewportCommand.HandleState(selected==null || lastProtected ? null : Selection.activeGameObject,
+                selected==null || lastProtected ? "" : (string)selected["id"],revision);
             if (handles!=null) state["handleModes"]=handles;
 #endif
             return state;
@@ -479,6 +489,9 @@ namespace Studio.AgentBridge
             if (Selection.count!=1 || !selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
+            if ((op=="begin" || op=="commit" || op=="handleMode" || op=="alignToView") &&
+                state["selection"]?["hierarchyIssue"]?.Type==JTokenType.String)
+                throw new CliException((string)state["selection"]["hierarchyIssue"]);
             if (op=="reviewDelete" || op=="deleteObject")
             {
                 if ((string)args["expectedEpoch"]!=Bridge.Epoch || (long?)args["treeRevision"]!=treeRevision ||

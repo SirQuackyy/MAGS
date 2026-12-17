@@ -79,6 +79,7 @@ namespace Studio.AgentBridge
         internal static string Stamp(GameObject go)
         {
             var stamp = new System.Text.StringBuilder();
+            stamp.Append(EditorInspectorEdit.HierarchyIssue(go));
             foreach (var c in go.GetComponents<Component>())
             {
                 if (c) stamp.Append(EditorInspector.Key(c)).Append('.').Append(EditorUtility.GetDirtyCount(c));

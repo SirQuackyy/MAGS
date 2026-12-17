@@ -300,23 +300,33 @@ impl StudioApp {
                     .or_else(|| detail["page"].as_u64())
                     .unwrap_or(0));
             }
-            title = title
-                .child(cards.control(
-                    "component-refresh",
+            title = title.child(cards.control(
+                "component-refresh",
+                0,
+                "↻",
+                "Refresh this component page from Unity",
+                request,
+                cx,
+            ));
+            title = if let Some(issue) = e.state["selection"]["hierarchyIssue"].as_str() {
+                title.child(cards.control(
+                    "component-unity",
                     0,
-                    "↻",
-                    "Refresh this component page from Unity",
-                    request,
+                    "Open in Unity",
+                    issue.to_owned(),
+                    json!({"op":"unity"}),
                     cx,
                 ))
-                .child(cards.control(
+            } else {
+                title.child(cards.control(
                     "component-search",
                     0,
                     "+ Add",
                     "Find a component to add",
                     json!({"op":"search"}),
                     cx,
-                ));
+                ))
+            };
         }
         body = body.child(title);
         if !panel.notice.is_empty() {
