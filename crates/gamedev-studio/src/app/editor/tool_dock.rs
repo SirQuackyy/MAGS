@@ -125,6 +125,7 @@ pub(super) struct Dock {
     pub visit_token: std::sync::Arc<()>,
     pub tab_scroll: gpui::ScrollHandle,
     pub moving: Option<std::sync::Arc<()>>,
+    pub moving_tab: Option<std::sync::Arc<()>>,
     pub context: ContextTab,
     pub tree: bool,
     pub scene_focus: bool,
@@ -141,7 +142,9 @@ impl Dock {
     // Focus callbacks can both run between two paints. A later activation
     // must never make the original drag eligible for a layout write again.
     pub(super) fn cancel_tool_drag(&mut self) -> bool {
-        self.moving.take().is_some()
+        let panel = self.moving.take();
+        let tab = self.moving_tab.take();
+        panel.is_some() || tab.is_some()
     }
 
     #[cfg(test)]
@@ -174,7 +177,7 @@ impl Dock {
         }
         self.visit_token = std::sync::Arc::new(());
         self.leave_asset_row();
-        self.moving = None;
+        self.cancel_tool_drag();
         self.history.retain(|old| *old != tab);
         self.history.insert(0, tab);
         self.history.truncate(5);

@@ -2,6 +2,9 @@
 //! never opens a project, resumes an operation or restores a transcript.
 use super::*;
 use crate::app::nav;
+use gpui::{AppContext, Div, Stateful};
+use std::sync::Weak;
+use studio_core::engine::Studio;
 use serde::{Deserializer, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -77,7 +80,7 @@ impl Tabs {
 impl Dock {
     fn owns_tab(&self, tab: Tab) -> bool {
         // Side-pane visibility is independent of actual GPUI text focus.
-        self.history.first() == Some(&tab) && self.moving.is_none() && !self.scene_focus && !self.asset_focus
+        self.history.first() == Some(&tab) && self.moving.is_none() && self.moving_tab.is_none() && !self.scene_focus && !self.asset_focus
     }
     fn adjacent_tool(&self, tabs: Tabs, tab: Tab, right: bool) -> Option<usize> {
         self.owns_tab(tab)
@@ -193,6 +196,8 @@ impl<'de> Deserialize<'de> for Tabs {
 pub(in crate::app::editor) fn strip(
     e: &Editor,
     current: Tab,
+    w: &Window,
+    owner: Option<Arc<Studio>>,
     cx: &Context<StudioApp>,
 ) -> Option<gpui::AnyElement> {
     let mode = e.mode;
@@ -204,7 +209,7 @@ pub(in crate::app::editor) fn strip(
         .id("layout-tool-tabs")
         .track_scroll(&e.dock.tab_scroll)
         .overflow_x_scroll();
-    for tab in tabs.iter() {
+    for (index, tab) in tabs.iter().enumerate() {
         let measure = |button: gpui::Stateful<gpui::Div>, _remove: bool| {
             #[cfg(debug_assertions)]
             if let Some(key) = match (tab, _remove) {
@@ -256,9 +261,25 @@ pub(in crate::app::editor) fn strip(
                                 b.tooltip(crate::app::perf::tip(labels.join("\n")))
                             })
                         })
+                        .map(|button| {
+                            if tabs.iter().count() < 2 {
+                                return button;
+                            }
+                            TabDrag {
+                                tab,
+                                mode,
+                                tabs,
+                                window: w.window_handle(),
+                                size: w.viewport_size(),
+                                visit: Arc::downgrade(&e.dock.visit_token),
+                                owner: owner.as_ref().map(Arc::downgrade),
+                                token: Arc::new(()),
+                            }
+                            .bind(button, index, cx)
+                        })
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if !valid(app, w, cx, mode, tabs, &visit) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, tabs, &visit) {
                                 return;
                             }
                             w.focus(&app.pane_focus(w), cx);
@@ -281,7 +302,7 @@ pub(in crate::app::editor) fn strip(
                         .tooltip(crate::app::perf::tip("Remove this tab from the layout"))
                         .hover(|d| d.bg(rgb(0x4a5465)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if !valid(app, w, cx, mode, tabs, &remove) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, tabs, &remove) {
                                 return;
                             }
                             let e = &mut app.editor;
@@ -294,6 +315,92 @@ pub(in crate::app::editor) fn strip(
         );
     }
     Some(strip.into_any_element())
+}
+
+struct TabDrag {
+    tab: Tab,
+    mode: Mode,
+    tabs: Tabs,
+    window: gpui::AnyWindowHandle,
+    size: gpui::Size<gpui::Pixels>,
+    visit: Weak<()>,
+    owner: Option<Weak<Studio>>,
+    token: Arc<()>,
+}
+
+impl TabDrag {
+    fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+        self.window == w.window_handle()
+            && self.size == w.viewport_size()
+            && valid(app, w, cx, self.mode, self.tabs, &self.visit)
+            && match (&self.owner, app.backend.studio()) {
+                (None, None) => true,
+                (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
+                _ => false,
+            }
+    }
+
+    fn bind(self, button: Stateful<Div>, index: usize, cx: &Context<StudioApp>) -> Stateful<Div> {
+        let app = cx.weak_entity();
+        let target = self.tab;
+        button
+            .on_drag(self, move |source, _, w, cx| {
+                let app = app.clone();
+                let token = source.token.clone();
+                let _ = app.update(cx, |s, cx| {
+                    if !source.current(s, w, cx) {
+                        return;
+                    }
+                    let focus = s.pane_focus(w);
+                    w.focus(&focus, cx);
+                    if focus.is_focused(w) {
+                        s.editor.release();
+                        s.editor.dock.scene_focus = false;
+                        s.editor.dock.leave_asset_row();
+                        s.editor.dock.moving_tab = Some(token.clone());
+                        cx.notify();
+                    }
+                });
+                cx.new(move |cx| {
+                    cx.on_release(move |_, cx| {
+                        let _ = app.update(cx, |s, cx| {
+                            if s.editor.dock.moving_tab.as_ref().is_some_and(|active| Arc::ptr_eq(active, &token)) {
+                                s.editor.dock.moving_tab = None;
+                                cx.notify();
+                            }
+                        });
+                    }).detach();
+                    super::edges::Preview
+                })
+            })
+            .drag_over::<Self>(move |style, source, w, _| {
+                if source.tab != target && source.window == w.window_handle() {
+                    style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |app, source: &Self, w, cx| {
+                if source.tab == target
+                    || !source.current(app, w, cx)
+                    || !app.pane_focus(w).is_focused(w)
+                    || !app.editor.dock.moving_tab.as_ref().is_some_and(|active| Arc::ptr_eq(active, &source.token))
+                {
+                    return;
+                }
+                let e = &mut app.editor;
+                let tabs = &mut e.layouts.tools[e.mode as usize].tabs;
+                if tabs.iter().nth(index) != Some(target) {
+                    return;
+                }
+                e.dock.moving_tab = None;
+                if tabs.move_to(source.tab, index) {
+                    e.dock.tab_scroll.scroll_to_item(index);
+                    e.save_layout();
+                }
+                cx.notify();
+            }))
+    }
 }
 
 fn valid(

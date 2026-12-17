@@ -39,7 +39,7 @@ impl Drag {
 
 // GPUI needs a drag view for its typed drop lifecycle. The grip and the
 // destination already identify the move, so the pointer needs no title badge.
-struct Preview;
+pub(super) struct Preview;
 impl gpui::Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size(px(0.))

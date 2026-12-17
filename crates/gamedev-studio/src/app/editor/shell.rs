@@ -1806,7 +1806,7 @@ impl StudioApp {
                     },
                     false,
                 ));
-            let tool = col().when(!changes, |tool| tool.child(header).children(tool_dock::tabs::strip(e, self.tab, cx))).child(
+            let tool = col().when(!changes, |tool| tool.child(header).children(tool_dock::tabs::strip(e, self.tab, w, self.backend.studio(), cx))).child(
                 div()
                     .flex()
                     .flex_col()

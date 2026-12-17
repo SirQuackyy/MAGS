@@ -3,6 +3,7 @@
 use super::*;
 mod cycle;
 mod keys;
+mod pointer;
 use crate::app::{nav, palette::Cmd};
 use gpui::{AsyncApp, EntityInputHandler, Keystroke, WeakEntity};
 
@@ -316,6 +317,9 @@ pub(super) async fn run(
     } else {
         Lighting
     };
+    if matches!(phase, "tabs-pointer" | "tabs-pointer-cold") {
+        return s.pointer_tabs(cx, hold).await;
+    }
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
     if cycle::enabled(phase) {
         s.cycle_tabs(cx, hold).await?;

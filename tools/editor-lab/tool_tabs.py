@@ -169,4 +169,37 @@ def run(args, binary, out, root, previous, exe, before):
     if getattr(args, "tab_order", False):
         import tool_tab_order
         result["order"] = tool_tab_order.run(args, binary, out, root, previous, exe, before)
+    if getattr(args, "tab_pointer", False):
+        result["pointer"] = pointer_reorder(args, binary, out, root, previous, exe, before)
     return result
+
+
+def pointer_reorder(args, binary, out, root, previous, exe, before):
+    phases = {"tabs-pointer": "down grip hover blur refocus late-release unchanged down grip hover commit reordered",
+              "tabs-pointer-cold": "cold"}
+    old = previous["saved"]
+    start = previous["modified"]
+    for phase, expected in phases.items():
+        rows = base.launch(args, binary, out, root, phase)
+        prefix = "MAGS_TOOL_POINTER "
+        events = [json.loads(line.removeprefix(prefix))
+                  for line in (out/f"{phase}.log").read_text().splitlines() if line.startswith(prefix)]
+        need([row["step"] for row in events] == expected.split() and len(rows) == len(events),
+             "Missing pointer drag observations")
+        for row, event in zip(rows, events):
+            reordered = event["step"] in ("reordered", "cold")
+            layout = deepcopy(old)
+            if reordered:
+                layout["tools"][0]["tabs"] = list(reversed(IDS))
+            need(row["layout"] == row["saved"] == event["layout"] == layout, "Unexpected layout write")
+            need(event["tabs"] == layout["tools"][0]["tabs"], "Changed tab order")
+            need((event["modified"] != start) == reordered, "Unexpected save during drag")
+            base.check_paint(row, "bottom", phase)
+        final = events[-1]
+        if phase == "tabs-pointer":
+            committed = final["modified"]
+        else:
+            need(final["modified"] == committed, "Restart rewrote tab order")
+        need(base.files(root) == before and base.digest(binary) == exe, "Project or executable changed")
+    print("Passed tab drag, stale release after blur, and restart")
+    return dict(order=final["tabs"], rejectedLateRelease=True, coldReopen=True)
