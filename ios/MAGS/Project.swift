@@ -1624,6 +1624,125 @@ struct DesktopReport:Decodable,Identifiable {
     }
 }
 
+// A synced report describes a past comparison. It cannot serve as a live
+// restore ticket. Keep this optional projection separate so a newer or broken
+// checkpoint schema cannot suppress an independent merge or usage report.
+struct AgentCheckpointSource: Equatable {
+    let account, scope, feed: String
+    let session, idea, task: String?
+    let head: Pointer
+    let activity, report: Entry
+
+    init?(account: String, space: Workspace, feed: String, devices: [DesktopDevice],
+          idea: String? = nil, task: String? = nil) {
+        guard account.isDigest, space.scope.isRef, space.head.digest.isDigest,
+              space.head.revision > 0, space.head.revision == space.manifest.revision,
+              UUID(uuidString: feed)?.uuidString.lowercased() == feed,
+              idea?.matches("[a-zA-Z0-9_-]{1,128}") != false,
+              task?.matches("[a-zA-Z0-9_-]{1,128}") != false, task == nil || idea != nil
+        else { return nil }
+        let owners = devices.filter { $0.feed == feed }
+        guard owners.count <= 1 else { return nil }
+        if let live = owners.first, live.online {
+            guard let value = live.session, UUID(uuidString: value) != nil else { return nil }
+            session = value
+        } else { session = nil }
+        let files = space.visible
+        let reports = files.filter { $0.path == "Docs/Studio/Reports/" + feed + ".json" }
+        let feeds = files.filter { $0.path == "Docs/Studio/Desktop/" + feed + ".json" }
+        guard reports.count == 1, feeds.count == 1,
+              let blob = reports[0].blob, (1...1_500_000).contains(blob.size), blob.h.isDigest,
+              feeds[0].blob?.h.isDigest == true else { return nil }
+        self.account = account
+        self.scope = space.scope
+        self.feed = feed
+        self.head = space.head
+        self.idea = idea
+        self.task = task
+        activity = feeds[0]
+        report = reports[0]
+    }
+
+    struct Point: Decodable, Identifiable {
+        enum State: String, Decodable { case reviewed, blocked, unconfirmed, unavailable }
+        let idea, task, snapshot: String
+        let step: Int
+        let state: State
+        let head, parent: String?
+        let files, reset: Int?
+        let thread: Bool?
+        var slot: String { "\(idea)/\(task)/\(step)" }
+        var id: String { slot + "/" + snapshot }
+        private func commit(_ oid: String?) -> Bool {
+            guard let oid else { return false }
+            return oid.isRef && oid.contains(where: { $0 != "0" })
+        }
+        var valid: Bool {
+            guard idea.matches("[a-zA-Z0-9_-]{1,128}"), task.matches("[a-zA-Z0-9_-]{1,128}"),
+                  step > 0, commit(snapshot) else { return false }
+            let empty = head == nil && parent == nil && files == nil && reset == nil && thread == nil
+            if empty { return state != .reviewed }
+            guard state != .unavailable, commit(head), commit(parent),
+                  let files, (0...512).contains(files), let reset, reset >= 1, thread != nil else { return false }
+            return true
+        }
+    }
+
+    struct Summary {
+        struct Row: Identifiable {
+            let point: Point
+            let workflow, title, role: String
+            var id: String { point.id }
+        }
+        let captured: Int64
+        let digest: String
+        let truncated: Bool
+        let unmatched: Int
+        let rows: [Row]
+    }
+
+    private struct Envelope: Decodable {
+        struct Reports: Decodable {
+            struct Project: Decodable {
+                struct Batch: Decodable {
+                    let v: Int
+                    let truncated: Bool
+                    let items: [Point]
+                }
+                let agentCheckpoints: Batch?
+            }
+            let project: Project?
+        }
+        let reports: Reports
+    }
+
+    func review(_ bytes: Data, current: Self?, index: ReviewIndex, space: Workspace) throws -> Summary? {
+        guard current == self, space.scope == scope, space.head == head,
+              index.matches(space), index.entries.contains(activity),
+              report.blob?.size == bytes.count, report.blob?.h == bytes.digest else { throw Issue.stale }
+        let owners = index.desktop.filter { $0.feed == feed }
+        guard owners.count == 1, let owner = owners.first else { throw Issue.stale }
+        let verified = try DesktopReport.decode(bytes, feed: feed)
+        guard let batch = try JSONDecoder().decode(Envelope.self, from: bytes).reports.project?.agentCheckpoints
+        else { return nil }
+        guard batch.v == 1, batch.items.count <= 40, batch.items.allSatisfy(\.valid),
+              Set(batch.items.map(\.slot)).count == batch.items.count else { throw Issue.invalid }
+        var rows = [Summary.Row]()
+        var unmatched = 0
+        for point in batch.items where (idea == nil || idea == point.idea) && (task == nil || task == point.task) {
+            let runs = owner.items.filter { $0.id == point.idea }
+            let tasks = runs.first?.tasks.filter { $0.id == point.task } ?? []
+            guard runs.count == 1, tasks.count == 1 else {
+                unmatched += 1
+                continue
+            }
+            rows.append(.init(point: point, workflow: runs[0].displayTitle, title: tasks[0].title, role: tasks[0].role))
+        }
+        return Summary(captured: verified.captured, digest: verified.digest,
+                       truncated: batch.truncated, unmatched: unmatched, rows: rows)
+    }
+}
+
 // Portable library items contain only assets the owner chose to share with this
 // repository. A fetched descriptor must agree with this exact workspace revision.
 struct WorkspaceLibraryItem:Identifiable {

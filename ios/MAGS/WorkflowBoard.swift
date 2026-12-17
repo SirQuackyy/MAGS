@@ -3165,6 +3165,13 @@ struct DesktopWorkflowControl:View {
         if task==nil {
             WorkflowFilm(idea:run.id,feed:feed).id(feed + "/" + run.id + "/" + (studio.space?.scope ?? ""))
         }
+        if let scope = studio.space?.scope, !run.tasks.isEmpty {
+            NavigationLink {
+                AgentCheckpointReview(scope: scope, feed: feed, idea: run.id, task: task?.id)
+            } label: {
+                Label(task == nil ? "Agent checkpoints" : "Checkpoints for this task", systemImage: "clock.arrow.circlepath")
+            }
+        }
         Group {
             if run.controlRevision != nil,device?.pauseVersion==1 {
                 if let task {
