@@ -249,7 +249,7 @@ impl Lab<'_> {
         Ok(())
     }
 
-    async fn key(&self, cx: &mut AsyncApp, key: &str) -> Result<()> {
+    async fn key(&self, cx: &mut AsyncApp, key: &'static str) -> Result<()> {
         let focus = self.app.update(cx, |s, _| -> Result<_> {
             self.check(s)?;
             s.nav
