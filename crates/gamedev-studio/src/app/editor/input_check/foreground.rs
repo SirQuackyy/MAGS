@@ -1,0 +1,526 @@
+//! One active-window rotation through a painted local Y ring. The external
+//! observer checks Unity's actual history and explicitly releases Ctrl+S.
+use super::*;
+use gpui::{point, AnyWindowHandle, FocusHandle, Point};
+use std::cell::Cell;
+use std::path::Path;
+
+const SCENE: &str = "Assets/North Pier.unity";
+const TARGET: &str =
+    "GlobalObjectId_V1-2-b22afe56fe4e24e77b2f0ea0dac1bf46-8276777273954396562-664965552";
+const OTHER: &str =
+    "GlobalObjectId_V1-2-b22afe56fe4e24e77b2f0ea0dac1bf46-8276777273954396562-237581290";
+const PIER: &str = "GlobalObjectId_V1-2-b22afe56fe4e24e77b2f0ea0dac1bf46-533015516-0";
+
+// Only the synchronous control dispatch below can issue a single mutation.
+thread_local! { static PERMIT: Cell<Option<(&'static str,u64)>> = const { Cell::new(None) }; }
+
+pub(in crate::app::editor) fn allowed(op: &Operation) -> bool {
+    let Operation::Objects(a) = op else {
+        return false;
+    };
+    let action = a["action"].as_str().unwrap_or("");
+    match action {
+        "snapshot" | "status" | "cancel" => return true,
+        "inspect" => return matches!(a["op"].as_str(), Some("read" | "findAttached")),
+        _ => {}
+    }
+    let Some((name, revision)) = PERMIT.take() else {
+        return false;
+    };
+    name == action
+        && a["revision"] == revision
+        && a["id"] == TARGET
+        && match name {
+            "begin" => {
+                a["tool"] == 2 && a["axis"] == 1 && a["projection"].is_u64() && a["stream"].is_u64()
+            }
+            "commit" => {
+                a["field"] == "rotation"
+                    && a["axis"] == 1
+                    && a["value"].as_f64().is_some_and(|v| (v - 25.).abs() < 0.001)
+            }
+            "save" => true,
+            _ => false,
+        }
+}
+
+fn baseline(root: &Path) -> Result<()> {
+    ensure!(root.canonicalize()? == root && !root.join(".git").try_exists()?);
+    for (rel, sha) in [
+        (".mags-disposable", ""),
+        (".mags-foreground-menu", ""),
+        (
+            "Assets/Editor/ReviewEvidence.cs",
+            "e5357fe99460ad1f605da4bcba189ba881bda940e0e09a73f6c2f7b7031a7a99",
+        ),
+        (
+            SCENE,
+            "e6e384f3e86a0ab5cf4ba704d3be15450aa3b65d886747ca0a236fce9c9fffad",
+        ),
+        (
+            "Assets/North Pier.unity.meta",
+            "e9cf00b5fc078bed3dea318e9dc1fae9c47212014c9a38b91acd6ca91d2c72ed",
+        ),
+        (
+            "Assets/Lantern.prefab",
+            "03f434fda0399a35bdb603b15fb75042b224a3caf9a27dfa8874fec7b59d17fb",
+        ),
+    ] {
+        let path = root.join(rel);
+        ensure!(
+            path.canonicalize()? == path && path.is_file() && path.metadata()?.len() <= 1024 * 1024
+        );
+        ensure!(if sha.is_empty() {
+            path.metadata()?.len() == 0
+        } else {
+            studio_core::review::sha256_file(&path)? == sha
+        });
+    }
+    Ok(())
+}
+
+struct Lab {
+    root: PathBuf,
+    session: EditorSession,
+    window: AnyWindowHandle,
+    pane: FocusHandle,
+    owner: Arc<AtomicU8>,
+    stream: u64,
+}
+
+impl Lab {
+    fn editor<'a>(&self, s: &'a StudioApp) -> Result<&'a Editor> {
+        let e = &s.editor;
+        let state = &e.state;
+        let o = &state["selection"];
+        let near = |k: &str, want: [f64; 3]| {
+            want.into_iter()
+                .enumerate()
+                .all(|(i, n)| o[k][i].as_f64().is_some_and(|v| (v - n).abs() < 0.001))
+        };
+        ensure!(
+            s.backend.studio().is_none()
+                && s.editor_visible()
+                && s.editor_unobstructed()
+                && s.tab == Tab::Home
+                && e.windows.main == Some(self.window)
+                && Arc::ptr_eq(&e.keys, &self.owner)
+                && e.lab.as_ref() == Some(&self.root)
+                && e.link.as_ref().is_some_and(|c| c.root == self.root)
+                && e.connected
+                && e.modern
+                && !e.capture
+                && e.camera_drag.is_none()
+                && !e.showing_reference()
+                && !e.vertex_held
+                && e.snap_steps(2).is_none()
+                && e.panel == Panel::Scene
+                && e.tool == 2
+                && e.picture.as_ref().is_some_and(|p| p.stream == self.stream
+                    && p.camera_ack == Some(0)
+                    && now().saturating_sub(p.capture) < 500),
+            "lost live Scene"
+        );
+        ensure!(
+            state["epoch"].as_str() == self.session.epoch.as_deref()
+                && state["activeScene"] == SCENE
+                && state["playing"] == false
+                && state["paused"] == false
+                && state["selectionGroup"].is_null()
+                && state["handleModes"]["global"] == false
+                && state["handleModes"]["center"] == false
+                && e.rows.len() == 47
+                && e.rows[3]["id"] == TARGET
+                && e.rows[11]["id"] == OTHER
+                && o["id"] == TARGET
+                && o["parent"] == PIER
+                && o["prefab"] == true
+                && o["scene"] == SCENE
+                && o["name"] == "Pier Lantern"
+                && o["dirty"] == state["dirty"]
+                && o.get("hierarchyIssue").is_none()
+                && near("position", [1.4, 1.6, 0.9])
+                && near("scale", [0.7, 1., 0.45]),
+            "selection, session or pose changed"
+        );
+        Ok(e)
+    }
+
+    fn dispatch(
+        &self,
+        cx: &mut gpui::AsyncApp,
+        permit: Option<(&'static str, u64)>,
+        f: impl FnOnce(&mut Window, &mut gpui::App),
+    ) -> Result<()> {
+        cx.update_window(self.window, |_, w, cx| -> Result<()> {
+            ensure!(
+                w.is_window_active() && self.pane.is_focused(w),
+                "lost foreground"
+            );
+            PERMIT.set(permit);
+            f(w, cx);
+            ensure!(
+                PERMIT.take().is_none(),
+                "input did not reach intended operation"
+            );
+            Ok(())
+        })??;
+        Ok(())
+    }
+
+    async fn authorize(&self, cx: &mut gpui::AsyncApp, step: &str, revision: u64) -> Result<()> {
+        let id = std::env::var("MAGS_FOREGROUND_RUN")?;
+        ensure!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let path = self.root.join(format!("Library/foreground-{id}-{step}"));
+        let start = Instant::now();
+        while !path.try_exists()? {
+            ensure!(
+                start.elapsed() < Duration::from_secs(12),
+                "observer withheld approval"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(45))
+                .await;
+        }
+        ensure!(
+            path.canonicalize()? == path
+                && path.is_file()
+                && path.metadata()?.len() < 24
+                && std::fs::read_to_string(path)? == revision.to_string()
+        );
+        ensure!(!self.session.validate()?.is_playing);
+        baseline(&self.root)
+    }
+}
+
+impl StudioApp {
+    pub(super) fn check_foreground_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.editor.lab.clone() else {
+            return;
+        };
+        if self.backend.studio().is_some()
+            || std::env::var_os("MAGS_DISABLE_STREAM").is_some()
+            || std::env::var("MAGS_FOREGROUND_SAVE").as_deref() != Ok("1")
+            || baseline(&root).is_err()
+        {
+            eprintln!("MAGS_FOREGROUND_FAILED fixture");
+            cx.quit();
+            return;
+        }
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(error) = replay(&this, cx, root).await {
+                // Keep paths, opaque tokens and backend errors out of the log.
+                let code = error.to_string();
+                eprintln!(
+                    "MAGS_FOREGROUND_FAILED {}",
+                    if code.len() < 92 && !code.contains(['/', '\\']) {
+                        &code
+                    } else {
+                        "guard"
+                    }
+                );
+            }
+            cx.update(|cx| cx.quit());
+        }));
+    }
+}
+
+fn angle(e: &Editor, expected: f64, dirty: bool) -> bool {
+    let v = &e.state["selection"]["rotation"];
+    e.state["dirty"] == dirty
+        && [0., expected, 0.]
+            .into_iter()
+            .enumerate()
+            .all(|(i, n)| v[i].as_f64().is_some_and(|x| (x - n).abs() < 0.003))
+}
+
+async fn replay(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    root: PathBuf,
+) -> Result<()> {
+    for (key, cmd) in [
+        ("ctrl-1", Command::Panel(Panel::Scene)),
+        ("e", Command::Tool(2)),
+        ("ctrl-s", Command::Save),
+    ] {
+        ensure!(
+            profile::resolve(&Keystroke::parse(key).unwrap()) == Some(cmd),
+            "different profile"
+        );
+    }
+    let backend = this.update(cx, |s, _| s.backend.clone())?;
+    let copy = root.clone();
+    let session = backend
+        .rt
+        .spawn(async move { EditorSession::attach(&copy).await })
+        .await??;
+    ensure!(
+        session.pid == std::env::var("MAGS_FOREGROUND_PID")?.parse::<u32>()?
+            && session.epoch.as_deref() == Some(std::env::var("MAGS_FOREGROUND_EPOCH")?.as_str())
+            && session.version == "6000.5.10f1"
+            && !session.validate()?.is_playing
+    );
+    let initial = std::env::var("MAGS_FOREGROUND_REVISION")?.parse::<u64>()?;
+    let start = Instant::now();
+    let (window, pane, owner, stream) = loop {
+        ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "missing first frame"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+        if let Some(v) = this.update(cx, |s, _| {
+            let e = &s.editor;
+            let p = e.picture.as_ref()?;
+            if !e.navigable(p.stream)
+                || e.busy
+                || e.rows.len() != 47
+                || e.state["selection"]["id"] != TARGET
+                || e.gizmo(p).is_none()
+            {
+                return None;
+            }
+            Some((e.windows.main?, s.focus.clone(), e.keys.clone(), p.stream))
+        })? {
+            break v;
+        }
+    };
+    cx.update_window(window, |_, w, cx| {
+        cx.activate(true);
+        w.activate_window();
+        w.focus(&pane, cx);
+    })?;
+    let lab = Lab {
+        root,
+        session,
+        window,
+        pane,
+        owner,
+        stream,
+    };
+    let start = Instant::now();
+    while !cx.update_window(window, |_, w, _| {
+        w.is_window_active() && lab.pane.is_focused(w)
+    })? {
+        ensure!(start.elapsed() < Duration::from_secs(4), "not active");
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    lab.dispatch(cx, None, |w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-1").unwrap(), cx);
+        w.dispatch_keystroke(Keystroke::parse("e").unwrap(), cx);
+    })?;
+    let mut previous = 0;
+    for (step, degrees, dirty) in [
+        ("ready", 0., false),
+        ("committed", 25., true),
+        ("undone", 0., false),
+        ("redone", 25., true),
+        ("saved", 25., false),
+    ] {
+        let start = Instant::now();
+        let revision = loop {
+            ensure!(
+                start.elapsed() < Duration::from_secs(14),
+                "state timeout {step}"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+            let r = this.update(cx, |s, _| -> Result<Option<u64>> {
+                let e = &s.editor;
+                let Some(rev) = e.state["revision"].as_u64() else {
+                    return Ok(None);
+                };
+                if e.busy
+                    || e.drag.is_some()
+                    || rev <= previous
+                    || !angle(e, degrees, dirty)
+                    || e.handle_projection().is_none()
+                    || e.state["treeRevision"] != e.tree_revision
+                {
+                    return Ok(None);
+                }
+                lab.editor(s)?;
+                Ok(Some(rev))
+            })??;
+            if let Some(r) = r {
+                break r;
+            }
+        };
+        lab.dispatch(cx, None, |_, _| {})?;
+        ensure!(step != "ready" || revision == initial, "preflight changed");
+        println!(
+            "MAGS_FOREGROUND {}",
+            json!({"step":step,"active":true,"revision":revision,"id":TARGET,"angle":degrees,"dirty":dirty,"stream":stream})
+        );
+        match step {
+            "ready" => {
+                lab.authorize(cx, "press", revision).await?;
+                drag(this, cx, &lab, revision).await?;
+            }
+            "redone" => {
+                lab.authorize(cx, "save", revision).await?;
+                this.update(cx, |s, _| -> Result<()> {
+                    let e = lab.editor(s)?;
+                    ensure!(
+                        !e.busy
+                            && e.drag.is_none()
+                            && angle(e, 25., true)
+                            && e.state["revision"] == revision
+                    );
+                    Ok(())
+                })??;
+                lab.dispatch(cx, Some(("save", revision)), |w, cx| {
+                    w.dispatch_keystroke(Keystroke::parse("ctrl-s").unwrap(), cx);
+                })?;
+            }
+            _ => {}
+        }
+        previous = revision;
+    }
+    Ok(())
+}
+
+fn motion(p: Point<Pixels>, held: bool) -> PlatformInput {
+    PlatformInput::MouseMove(MouseMoveEvent {
+        position: p,
+        pressed_button: held.then_some(MouseButton::Left),
+        modifiers: Default::default(),
+    })
+}
+
+async fn drag(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    lab: &Lab,
+    revision: u64,
+) -> Result<()> {
+    let started = Instant::now();
+    let (at, dir, projection) = loop {
+        ensure!(
+            started.elapsed() < Duration::from_secs(6),
+            "missing fresh painted ring"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(31))
+            .await;
+        let hit=this.update(cx,|s,_|->Result<_>{
+            let e=lab.editor(s)?;
+            ensure!(angle(e,0.,false) && e.state["revision"]==revision && e.drag.is_none());
+            if e.busy {return Ok(None)}
+            let p=e.picture.as_ref().unwrap();
+            let (Some(view),Some(bounds),Some(g))=(e.align_paint.get(),e.camera_bounds.get(),e.gizmo(p)) else {return Ok(None)};
+            // Align-to-view itself is deliberately blocked under this non-uniform
+            // parent. Its completed paint record is still a precise frame stamp.
+            if view.stream!=lab.stream || view.sequence!=p.seq || view.captured!=p.capture || view.ack!=0 || view.projection!=g.revision() || now().saturating_sub(p.capture)>250 {return Ok(None)}
+            let Some(([x,y],unit))=g.test_handle(bounds,1) else {return Ok(None)};
+            let at=point(px(x),px(y));
+            ensure!(shell::pick_point(bounds,at).is_some() && g.hit(bounds,at).is_some_and(|h|h.axis==1 && h.field=="rotation" && h.increment.is_none()));
+            println!("MAGS_FOREGROUND_RING {}",json!({"seq":p.seq,"age":now().saturating_sub(p.capture),"projection":g.revision(),"stream":lab.stream,"axis":1,"x":x,"y":y}));
+            Ok(Some((at,unit,g.revision())))
+        })??;
+        if let Some(v) = hit {
+            break v;
+        }
+    };
+    lab.dispatch(cx, Some(("begin", revision)), |w, cx| {
+        w.dispatch_event(motion(at, false), cx);
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: 1,
+                first_mouse: false,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+    })?;
+    let offset = |factor: f32| point(at.x + px(factor * dir[0]), at.y + px(factor * dir[1]));
+    let grip = |s: &StudioApp| -> Result<(bool, f64, bool, f32)> {
+        let e = lab.editor(s)?;
+        ensure!(
+            angle(e, 0., false)
+                && e.state["revision"] == revision
+                && e.handle_projection() == Some(projection),
+            "target moved"
+        );
+        let Some(d) = &e.drag else {
+            anyhow::bail!("lost rotation")
+        };
+        ensure!(d.field == "rotation" && d.axis == 1 && d.initial == 0. && d.finish.is_none());
+        let h = d
+            .handle
+            .ok_or_else(|| anyhow::anyhow!("not a Scene grip"))?;
+        let rate = h.delta(offset(10.)) / 10.;
+        ensure!(rate.is_finite() && rate > 0.1 && rate <= 2.001);
+        let ready = !e.busy
+            && d.token
+                .as_ref()
+                .is_some_and(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()));
+        let full = offset((25. / rate) as f32);
+        ensure!(shell::pick_point(
+            e.camera_bounds
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("missing bounds"))?,
+            full
+        )
+        .is_some());
+        Ok((
+            ready,
+            d.value,
+            d.preview_since.is_some(),
+            (25. / rate) as f32,
+        ))
+    };
+    let started = Instant::now();
+    let length = loop {
+        ensure!(started.elapsed() < Duration::from_secs(4), "begin timeout");
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+        let (ready, value, _, length) = this.update(cx, |s, _| grip(s))??;
+        ensure!(value == 0.);
+        if ready {
+            break length;
+        }
+    };
+    for i in 1..=50 {
+        let p = offset(length * i as f32 / 50.);
+        lab.dispatch(cx, None, |w, cx| {
+            w.dispatch_event(motion(p, true), cx);
+        })?;
+        let (ready, value, _, _) = this.update(cx, |s, _| grip(s))??;
+        ensure!(
+            ready && (value - i as f64 / 2.).abs() < 0.001,
+            "unexpected rotation delta"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(12))
+            .await;
+    }
+    let (ready, value, preview, _) = this.update(cx, |s, _| grip(s))??;
+    ensure!(ready && preview && (value - 25.).abs() < 0.001 && !lab.session.validate()?.is_playing);
+    baseline(&lab.root)?;
+    lab.dispatch(cx, Some(("commit", revision)), |w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: offset(length),
+                click_count: 1,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+    })?;
+    println!(
+        "MAGS_FOREGROUND_RELEASE {}",
+        json!({"active":true,"moves":50,"axis":1,"value":value,"preview":preview,"revision":revision})
+    );
+    Ok(())
+}

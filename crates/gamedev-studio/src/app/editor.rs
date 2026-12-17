@@ -772,6 +772,14 @@ impl Editor {
     fn send(&mut self, op: Operation) {
         #[cfg(debug_assertions)]
         if self.lab.is_some()
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("foreground-menu")
+            && !input_check::foreground::allowed(&op)
+        {
+            eprintln!("MAGS_FOREGROUND_FAILED unexpected operation");
+            return;
+        }
+        #[cfg(debug_assertions)]
+        if self.lab.is_some()
             && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards")
             && !input_check::snap_guards::allowed_for_lab(&op)
         {

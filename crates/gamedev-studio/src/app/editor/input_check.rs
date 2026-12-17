@@ -6,6 +6,7 @@ mod save_as;
 mod documents;
 mod follow;
 mod handles;
+pub(super) mod foreground;
 mod fly_guards;
 pub(super) mod snap_guards;
 #[cfg(target_os = "macos")]
@@ -88,6 +89,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-documents") {
             self.check_scene_documents(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("foreground-menu") {
+            self.check_foreground_menu(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("align") {
