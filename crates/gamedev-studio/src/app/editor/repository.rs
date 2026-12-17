@@ -931,6 +931,22 @@ impl StudioApp {
 }
 
 impl StudioApp {
+    /// Identity of the last Git observation, for stale UI callbacks only.
+    /// This snapshot cannot authorize a transfer or establish a service digest.
+    pub(in crate::app) fn workspace_branch_observation(
+        &self,
+    ) -> Option<(Option<String>, Option<String>, bool)> {
+        let e = &self.editor;
+        if self.output_root().as_ref() != Some(&e.link.as_ref()?.root)
+            || e.repo_checked.is_none()
+            || e.repo_resample
+        {
+            return None;
+        }
+        let repo = e.repo.as_ref()?;
+        Some((repo.branch.clone(), repo.head.clone(), repo.detached))
+    }
+
     pub(in crate::app) fn workspace_repository_labels(&self) -> (String, String) {
         use crate::app::workspace::sections::age;
         let e = &self.editor;

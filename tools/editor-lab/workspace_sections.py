@@ -57,8 +57,9 @@ class CheckpointPeer:
                  "Local response changed")
 
 
-def run(binary, out, capture=None, sync=False, contradictions=False):
-    sync = sync or contradictions
+def run(binary, out, capture=None, sync=False, contradictions=False, details=False):
+    need(not (details and contradictions), "Choose a single offline sync peer")
+    sync = sync or contradictions or details
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
@@ -86,6 +87,8 @@ def run(binary, out, capture=None, sync=False, contradictions=False):
     peer = CheckpointPeer(root) if contradictions else None
     if peer:
         env["MAGS_SYNC_PEER"] = "1"
+    if details:
+        env["MAGS_SYNC_DETAILS"] = "1"
     (root / "Assets").mkdir()
     (root / "Assets/Lighting.txt").write_text("day\n")
     git("add", "Assets")
@@ -165,11 +168,43 @@ def run(binary, out, capture=None, sync=False, contradictions=False):
                 json.dump(peer.requests, output, indent=2)
             verify_contradictions(manual)
             print("PASS offline Sync once. Two requests, two ignored repeats, two visible warnings, watch retained")
+        elif details:
+            verify_details(manual)
+            print("PASS offline Sync once. One manual acknowledgement, independent watch, inspected twice, no repeat")
         else:
             verify_manual(manual)
             print("PASS offline Sync once panel, pending click ignored, five simulated outcomes and retained receipt")
     verify(rows, bool(capture))
     print(f"{len(rows)} focused native inputs, 4 sections, both directions, hidden Git and other tab protected")
+
+
+def verify_details(manual):
+    # Each observation is taken before the named action, after a fresh paint.
+    expected = [
+        ("click", "idle", None, False), ("repeat", "pending", None, False),
+        ("checkpoint", "pending", None, False), ("inspect", "confirmed", 7, False),
+        ("advance", "confirmed", 7, True), ("hide", "confirmed", 11, True),
+        ("inspect-again", "confirmed", 11, False), ("show", "confirmed", 11, True),
+        ("return", "confirmed", 11, True),
+    ]
+    need(len(manual) == len(expected), "Wrong receipt inspection count")
+    for i, ((panel, row), (step, state, watch, expanded)) in enumerate(zip(manual, expected)):
+        need(type(panel) is int and panel == (11 if step == "return" else 2),
+             "Receipt reached the wrong Workspace panel")
+        details = None
+        if watch:
+            direction = "an older" if watch == 7 else "a newer"
+            details = dict(title=f"Last watch reported {direction} checkpoint", warning=True,
+                           observation=f"Before 7  ·  Manual 8  ·  Last watch {watch}",
+                           expanded=expanded, visible=True,
+                           process="Adapter finished and acknowledged sync" if expanded else None,
+                           limits=("The adapter supplies no service-accepted manifest digest, "
+                                   "archive commit or device delivery receipt.") if expanded else None)
+        target = dict(state=state, attempts=int(i > 0), disabled=state == "pending",
+                      receipt=watch is not None, connected=False, details=details)
+        wanted = dict(step=step, observed=target, mainFocus=True, online=False, source="simulation")
+        need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
+             f"Unexpected receipt or active watch at {i} ({step})")
 
 
 def verify_manual(manual):
@@ -255,5 +290,7 @@ if __name__ == "__main__":
     parser.add_argument("--sync", action="store_true", help="Exercise simulated manual sync controls without any adapter")
     parser.add_argument("--sync-contradictions", action="store_true",
                         help="Use a disposable local peer to test warnings for conflicting route and checkpoint reports")
+    parser.add_argument("--sync-details", action="store_true",
+                        help="Inspect one simulated confirmation while the independent watch advances")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions)
+    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details)

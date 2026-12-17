@@ -3,8 +3,15 @@
 #[cfg(debug_assertions)]
 #[path = "manual_sync/check.rs"]
 pub(super) mod check;
+#[cfg(debug_assertions)]
+#[path = "manual_sync/inspect_check.rs"]
+mod inspect_check;
 #[path = "manual_sync/checkpoint.rs"]
 mod checkpoint;
+#[path = "manual_sync/receipt.rs"]
+mod receipt;
+#[path = "manual_sync/inspector.rs"]
+mod inspector;
 #[path = "manual_sync/scenes.rs"]
 mod scenes;
 pub(super) use scenes::Gate;
@@ -18,6 +25,8 @@ pub(super) struct Ledger {
     version: Arc<()>,
     last: Option<(Outcome, Instant)>,
     reported_head: Option<u64>,
+    receipt: Option<receipt::Receipt>,
+    detail_open: bool,
     scenes: Option<SceneCheck>,
 }
 
@@ -205,6 +214,12 @@ impl Attempt {
             }
             view.note_sync("sync", "MAGS_SYNCED");
         }
+        view.manual.receipt = Some(receipt::Receipt {
+            before: receipt::number(&self.scope.head),
+            started,
+            succeeded: success,
+            acknowledged: self.acknowledged,
+        });
         view.manual.last = Some((result, Instant::now()));
         view.manual.scenes = self.scenes;
         let description = view.manual.description(result);
@@ -238,6 +253,8 @@ impl Connection {
         // If the parent watch closes before this child exits, its ticket is
         // retired. Never let an earlier success reappear as this attempt.
         self.manual.last = None;
+        self.manual.detail_open = false;
+        self.manual.receipt = None;
         self.manual.reported_head = None;
         self.manual.scenes = None;
         self.manual.running = Some(ticket.clone());
@@ -282,6 +299,7 @@ impl Ledger {
     pub(super) fn leave_project(&mut self) {
         // Invalidate even a queued click that has not yet claimed the slot.
         // Keep completed evidence on the originating project.
+        self.detail_open = false;
         self.version = Arc::new(());
     }
     pub(super) fn reset(&mut self) {
@@ -289,6 +307,8 @@ impl Ledger {
         // adapter's slot until its own result arrives.
         self.version = Arc::new(());
         self.last = None;
+        self.detail_open = false;
+        self.receipt = None;
         self.reported_head = None;
         self.scenes = None;
     }
