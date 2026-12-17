@@ -1734,22 +1734,48 @@ impl Studio {
         delivery: &crate::db::PhoneWorkflowDelivery,
         reply: &crate::db::PhonePlanningReply,
     ) -> Result<bool> {
-        let classification = router::classify(
-            &format!("Feature request: {}", delivery.prompt),
-            &["feature".to_owned()],
-        );
-        anyhow::ensure!(classification.kind == TaskKind::FullFeature, "Expected a feature plan");
-        let title = title_from(&delivery.prompt);
+        let (classification, title) = Self::phone_plan_kind(&delivery.prompt)?;
         let decision = self.consume_phone_planning(
             account_project, desktop, delivery, reply, &title, classification.kind.label(),
         )?;
+        self.run_consumed_phone_plan(&delivery.prompt, title, classification, decision).await
+    }
+
+    pub async fn plan_fenced_phone_workflow(
+        self: Arc<Self>, account_project: &str, desktop: &crate::db::PhoneDesktopSession<'_>,
+        saved: &crate::db::PhonePlannerReservation, reply: &crate::db::PhonePlannerLaunch,
+    ) -> Result<bool> {
+        let (classification, title) = Self::phone_plan_kind(&saved.delivery.prompt)?;
+        let decision = {
+            let _connection = self.phone_planner_connection(account_project)?;
+            self.db.consume_fenced_phone_launch(
+                account_project, desktop, saved, reply, &title, classification.kind.label(),
+            )?
+        };
+        self.run_consumed_phone_plan(&saved.delivery.prompt, title, classification, decision).await
+    }
+
+    fn phone_plan_kind(prompt: &str) -> Result<(Classification, String)> {
+        let classification = router::classify(
+            &format!("Feature request: {}", prompt),
+            &["feature".to_owned()],
+        );
+        anyhow::ensure!(classification.kind == TaskKind::FullFeature, "Expected a feature plan");
+        let title = title_from(&prompt);
+        Ok((classification, title))
+    }
+
+    async fn run_consumed_phone_plan(
+        self: Arc<Self>, prompt: &str, title: String, classification: Classification,
+        decision: crate::db::PhonePlanningDecision,
+    ) -> Result<bool> {
         let crate::db::PhonePlanningDecision::Start(identity) = decision else {
             return Ok(false);
         };
         self.emit(StudioEvent::IdeaCreated { idea: identity.idea.clone(), title });
         self.emit(StudioEvent::Classified {
             idea: Some(identity.idea.clone()),
-            prompt: delivery.prompt.clone(),
+            prompt: prompt.to_owned(),
             classification: classification.clone(),
         });
         if let Err(error) = self.clone().plan(&identity.idea, &classification).await {

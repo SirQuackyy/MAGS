@@ -9,7 +9,7 @@ pub(crate) mod durable;
 pub(crate) mod registration;
 mod phone_intake;
 pub use phone_intake::{
-    PhoneDesktopSession, PhonePlanningDecision, PhonePlanningReply, PhoneWorkflowDelivery,
+    PhoneDesktopSession, PhonePlannerLaunch, PhonePlannerReservation, PhonePlanningDecision, PhonePlanningReply, PhoneWorkflowDelivery,
     PhoneWorkflowIdentity,
 };
 pub(crate) mod scheduler;
@@ -389,6 +389,7 @@ impl Db {
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         conn.execute_batch(include_str!("db/registration.sql"))?;
         conn.execute_batch(include_str!("db/phone_intake.sql"))?;
+        conn.execute_batch(include_str!("db/phone_planner.sql"))?;
         Self::with_scheduler_readers(conn, path)
     }
 
@@ -444,6 +445,7 @@ impl Db {
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         conn.execute_batch(include_str!("db/registration.sql"))?;
         conn.execute_batch(include_str!("db/phone_intake.sql"))?;
+        conn.execute_batch(include_str!("db/phone_planner.sql"))?;
         Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 

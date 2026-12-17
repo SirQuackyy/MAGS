@@ -3,6 +3,10 @@ use crate::phone_assets::digest;
 use anyhow::{Context, ensure};
 use uuid::Uuid;
 
+#[path = "phone_planner.rs"]
+mod fenced;
+pub use fenced::{PhonePlannerLaunch, PhonePlannerReservation};
+
 const BAD: &str = "Cannot verify the delivered phone workflow identity";
 const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -309,7 +313,8 @@ pub(super) fn registration_evidence(
             && valid_number(recorded)
             && valid_number(expires)
             && recorded / 1000 < expires
-            && expires <= delivery.deliver_by
+            && (fenced::validate_fence(c, binding, &delivery, &identity, &claim)?.is_some()
+                || expires <= delivery.deliver_by)
             && grant_check == planning_checksum(&identity.ticket, &claim, expires, recorded)?,
         BAD
     );
@@ -360,9 +365,31 @@ fn consume_planning(
         (false, None, Some("reconcile")) => 0,
         _ => anyhow::bail!(BAD),
     };
+    ensure!(
+        fenced::validate_fence(tx, binding, delivery, &identity, &claim)?.is_none(),
+        BAD
+    );
+    record_planning_grant(
+        tx,
+        identity,
+        &claim,
+        expires,
+        clock,
+        Some(delivery.deliver_by),
+    )
+}
+
+fn record_planning_grant(
+    tx: &Connection,
+    identity: PhoneWorkflowIdentity,
+    claim: &str,
+    expires: i64,
+    clock: i64,
+    deliver_by: Option<i64>,
+) -> Result<PhonePlanningDecision> {
     let existing = tx.query_row(
         "SELECT claim,expires,recorded_ms,checksum FROM phone_workflow_planning_v1 WHERE ticket=?1",
-        [&delivery.id],
+        [&identity.ticket],
         |row| Ok((row.get::<_, String>(0)?,row.get::<_, i64>(1)?,row.get::<_, i64>(2)?,
             row.get::<_, String>(3)?)),
     ).optional()?;
@@ -381,7 +408,7 @@ fn consume_planning(
     ensure!(
         expires == 0
             || (clock / 1000 < expires
-                && expires <= delivery.deliver_by
+                && deliver_by.is_none_or(|limit| expires <= limit)
                 && expires <= clock / 1000 + 20),
         BAD
     );
@@ -393,7 +420,7 @@ fn consume_planning(
             claim,
             expires,
             clock,
-            planning_checksum(&identity.ticket, &claim, expires, clock)?
+            planning_checksum(&identity.ticket, claim, expires, clock)?
         ],
     )?;
     if expires == 0 {
@@ -504,6 +531,7 @@ mod tests {
              INSERT INTO ideas(id,seq) VALUES('idea-0004-existing',4);",
         )?;
         conn.execute_batch(include_str!("phone_intake.sql"))?;
+        conn.execute_batch(include_str!("phone_planner.sql"))?;
         Ok(conn)
     }
 
@@ -535,6 +563,7 @@ mod tests {
         tx.commit()?;
 
         conn.execute_batch(include_str!("phone_intake.sql"))?;
+        conn.execute_batch(include_str!("phone_planner.sql"))?;
         assert_eq!(next_sequence(&conn)?, 6);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let retry = reserve_identity(&tx, "account/project", "repo", &request, 25_000)?;
@@ -571,6 +600,7 @@ mod tests {
         let first = reserve_identity(&tx, "fixture/project", "repo", &delivery, clock)?;
         tx.commit()?;
         conn.execute_batch(include_str!("phone_intake.sql"))?;
+        conn.execute_batch(include_str!("phone_planner.sql"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         assert_eq!(
             reserve_identity(&tx, "fixture/project", "repo", &delivery, clock + 10_000)?,
@@ -621,6 +651,7 @@ mod tests {
             );
             tx.commit()?;
             conn.execute_batch(include_str!("phone_intake.sql"))?;
+            conn.execute_batch(include_str!("phone_planner.sql"))?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             reply.claimed = true;
             reply.expires = Some(25);

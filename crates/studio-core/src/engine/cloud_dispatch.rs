@@ -297,6 +297,38 @@ impl Studio {
         self.wake.notify_waiters();
     }
 
+    pub(super) fn phone_planner_connection(
+        &self, account_project: &str,
+    ) -> Result<parking_lot::RwLockReadGuard<'_, Control>> {
+        anyhow::ensure!(
+            !self.draining() && !self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                && binding(&self.paths.root)?.as_deref() == Some(account_project),
+            "The phone request's desktop session changed"
+        );
+        let state = self.dispatch_control.read();
+        anyhow::ensure!(
+            state.durable && matches!(&state.enrollment, Enrollment::Required(current) if current == account_project)
+                && state.integrations_ready(crate::db::now_ms()),
+            "Reconnect the original account before starting phone workflow planning"
+        );
+        Ok(state)
+    }
+
+    pub fn reserve_fenced_phone_workflow(
+        &self, account_project: &str, desktop: &crate::db::PhoneDesktopSession<'_>,
+        delivery: &crate::db::PhoneWorkflowDelivery,
+    ) -> Result<(crate::db::PhoneWorkflowIdentity, String)> {
+        let _connection = self.phone_planner_connection(account_project)?;
+        self.db.reserve_fenced_phone_workflow(account_project, desktop, delivery)
+    }
+
+    pub fn pending_phone_launches(
+        &self, account_project: &str, desktop: &crate::db::PhoneDesktopSession<'_>, scope: &str,
+    ) -> Result<Vec<crate::db::PhonePlannerReservation>> {
+        let _connection = self.phone_planner_connection(account_project)?;
+        self.db.pending_phone_launches(account_project, desktop, scope)
+    }
+
     /// Reserve the identity from a verified account delivery. The caller
     /// supplies the current desktop owner independently of the response.
     /// This does not create a runnable workflow or start the planner.

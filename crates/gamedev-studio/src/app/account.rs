@@ -314,7 +314,7 @@ pub(super) fn build_post(path: &str, auth: String, body: Value)
 fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
     let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
-        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "register-phone-workflow-v2" | "claim-phone-planning-v1")));
+        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "register-phone-workflow-v2" | "claim-phone-planning-v1" | "claim-phone-planning-v2" | "start-phone-planner-v2")));
     let phone_poll = body.as_ref().is_some_and(|v| v["op"] == "poll-phone-start-v1");
     let inspect = body.as_ref().is_some_and(|v| v["op"] == "inspect");
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
@@ -1072,6 +1072,7 @@ pub(super) struct RegistrationProof {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct DispatchProof {
     pub(super) registration: Option<RegistrationProof>,
+    pub(super) phone_planner_v2: bool,
     lease: LeaseId,
     pub(super) scope: String,
     pub(super) durable: bool,
@@ -1097,14 +1098,15 @@ fn task_proof(me: &Value, project: &str, target: &str, state: &Value, lease: &Le
     }
     let scope = primary_scope(name);
     let registration = registration::proof(me, row, target, state, &scope, std::time::SystemTime::now());
-    Some(DispatchProof { lease: lease.clone(), scope, registration,
+    let phone_planner_v2 = state["phonePlanner"] == "v2" && registration.as_ref().is_some_and(|r| r.policy.is_some());
+    Some(DispatchProof { lease: lease.clone(), scope, registration, phone_planner_v2,
         target: target.to_owned(), draining,
         durable: state["taskAdmission"] == "v2", starts: state["taskAdmissionReady"] == true })
 }
 
 #[cfg(test)]
 pub(super) fn test_hold_proof(scope: &str) -> DispatchProof {
-    DispatchProof {lease: LeaseId::new("fixture", 3), scope: scope.into(), registration: None,
+    DispatchProof {lease: LeaseId::new("fixture", 3), scope: scope.into(), registration: None, phone_planner_v2:false,
         target: "00000000-0000-4000-8000-0000000000dd".into(),
         durable: true, starts: false, draining: true}
 }
