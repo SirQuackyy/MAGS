@@ -164,7 +164,7 @@ Start from texture set, shader or selected mesh. Keep lit object, channel and sh
 
 #### VFX · `vfx`
 
-Start from emitter or effect preset. Keep loop, filmstrip and slow scrub in view. Inspector covers spawn, timing and frame budget.
+Start from an emitter or effect preset. The built prefab preview has a contact sheet, individually selectable timed samples with particle counts and an optional GIF. The exact sample opens in Review alongside Scene. The opener scopes the result to the generating project and effect. Keep playback speed, the transparent background option, spawn bounds and performance follow-ups in view.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
