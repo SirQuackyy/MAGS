@@ -462,6 +462,7 @@ impl StudioApp {
                     .kill_on_drop(!reviews);
                 let mut child = if let Some(request) = &mut once {
                     if let Some(gate) = scene_gate {
+                        request.guard_checkpoint();
                         // A read-only, same-session scene check. No lock spans
                         // Unity I/O and no adapter has been started at this point.
                         let valid = state.lock().unwrap().get(&root).is_some_and(|v| v.reports_for(&studio)
@@ -498,7 +499,7 @@ impl StudioApp {
                         // progress, commands or receipts in another Studio.
                         if !state.lock().unwrap().get(&root).is_some_and(|v| v.reports_for(&studio)
                             && request.current(v, &report, &studio, b.studio().as_ref())) {continue;}
-                        request.observe(&line);
+                        if !request.observe(&line) { continue; }
                         // A later conflict or failed exit overrides the acknowledgement.
                         if line == "MAGS_SYNCED" { continue; }
                     }
@@ -661,7 +662,7 @@ impl StudioApp {
                         if !line.starts_with("MAGS_QUEUED ") && !state.lock().unwrap().get(&root).is_some_and(|v|
                             v.reports_for(&studio) && v.reports.current(&report)
                             && workspace_status::scoped_line(action,v.watch_open,&line)) {continue;}
-                        let reports = if line.starts_with("MAGS_HEAD ") {
+                        let mut reports = if line.starts_with("MAGS_HEAD ") {
                             let path=root.clone();
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
                         } else {None};
@@ -678,6 +679,8 @@ impl StudioApp {
                         // The MAGS_HEAD read above may have outlived the owner.
                         if once.as_mut().is_some_and(|request|
                             !request.current(view, &report, &studio, b.studio().as_ref())) {continue;}
+                        if line.starts_with("MAGS_HEAD ") && once.as_mut().is_some_and(|request|
+                            request.hold_checkpoint_flows(&mut reports)) {continue;}
                         view.note_sync(action,&line);
                         if line=="MAGS_CONNECTED" {
                             if !view.connected { view.job_session=Some(std::sync::Arc::new(())); }

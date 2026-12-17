@@ -30,7 +30,8 @@ impl StudioApp {
                 if !rendered.matches(&lab.view) || lab.attempt.is_some() {
                     return;
                 }
-                if let Some(attempt) = lab.view.reserve_sync() {
+                if let Some(mut attempt) = lab.view.reserve_sync() {
+                    attempt.guard_checkpoint();
                     lab.started += 1;
                     lab.attempt = Some(attempt);
                     cx.notify();
@@ -90,7 +91,7 @@ impl StudioApp {
         } else {
             match ledger.last.map(|x| x.0) {
                 None => "idle",
-                Some(Outcome::Unconfirmed) => "unconfirmed",
+                Some(Outcome::Unconfirmed | Outcome::SourceChanged) => "unconfirmed",
                 Some(Outcome::NotStarted) => "not-started",
                 Some(Outcome::Conflict) => "conflict",
                 Some(Outcome::Restricted) => "restricted",
