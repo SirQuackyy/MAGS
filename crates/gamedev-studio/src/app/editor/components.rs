@@ -13,6 +13,7 @@ mod field;
 mod handoff;
 mod nested;
 mod reference;
+mod reply;
 mod runtime;
 pub(super) mod scrub;
 mod ui;
@@ -117,8 +118,13 @@ impl Components {
         self.confirm = None;
         self.renew();
         let Ok(state) = result else {
-            self.notice = if args["op"] == "read" && self.origin[3] == true {
-                "Runtime read not confirmed. Pause and refresh the Inspector.".into()
+            self.notice = if result
+                .as_ref()
+                .is_err_and(|error| error.is::<reply::ChangedRead>())
+            {
+                reply::CHANGED.into()
+            } else if args["op"] == "read" && self.origin[3] == true {
+                reply::RUNTIME_FAILURE.into()
             } else if args["op"] == "read" && args["nested"].is_object() {
                 "This field group could not be verified. Refresh the component and browse again."
                     .into()

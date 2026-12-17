@@ -1039,6 +1039,11 @@ impl Editor {
                 self.message = self.with_save_notice(s);
             }
             Reply::Result(op, result, start) => {
+                // Validate once before either the Inspector or the shared
+                // Editor state can install a read reply from a retired card.
+                let Some(result) = self.checked_inspector_reply(&op, result) else {
+                    return;
+                };
                 self.busy = false;
                 let ms = start.elapsed().as_millis();
                 if let Operation::Play(action) = &op {

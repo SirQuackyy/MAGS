@@ -338,7 +338,7 @@ impl StudioApp {
         }
         body = body.child(title);
         if !panel.notice.is_empty() {
-            body = body.child(div().text_color(rgb(WARN)).child(panel.notice.clone()));
+            body = body.child(div().text_color(rgb(WARN)).child(e.inspector_notice()));
         }
         if let Some(reason) = cards.blocked {
             body = body.child(label(reason));
