@@ -4,7 +4,11 @@
 pub(super) mod account;
 #[path = "account_pickup.rs"]
 mod pickup;
+#[path = "sync_health.rs"]
+mod sync_health;
+use sync_health::SyncHealth;
 use super::StudioApp;
+use crate::backend::reconnect::Backoff;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use studio_core::config::StudioConfig;
@@ -26,7 +30,6 @@ struct Connection {
     cloud_error: bool,
     connected: bool,
     adapter_unavailable: bool,
-    resume_checked: bool,
     watch_open: bool,
     verification: Option<std::time::SystemTime>,
     owner: Option<(String,String)>,
@@ -41,21 +44,10 @@ struct Connection {
     disconnected: bool,
     retry_at: Option<std::time::SystemTime>,
     failures: u8,
-    activity_delayed: bool,
-    sync_limited: bool,
-    activity_limited: bool,
-    linked_paused: bool,
+    health: SyncHealth,
     pending_pair: Option<(&'static str, String)>,
 }
 impl Connection {
-    // Use wall time for backoff so time asleep counts towards the deadline.
-    fn claim_resume(&mut self, now: std::time::SystemTime) -> bool {
-        if self.watch_open || self.disconnected || self.connected { return false; }
-        if self.resume_checked && !self.retry_at.is_some_and(|at| now >= at) { return false; }
-        self.resume_checked = true;
-        self.retry_at = None;
-        true
-    }
     fn retry_later(&mut self, now: std::time::SystemTime) {
         if self.disconnected { return; }
         let delay = (5u64 << self.failures.min(4)).min(60);
@@ -137,8 +129,29 @@ fn restore_account_project(data:&mut account::Overview,previous:&account::Overvi
     data.selected=remembered.or_else(||bound.and_then(|(owner,id)|(owner==data.owner && ready(&id)).then_some(id)));
 }
 
+pub(crate) fn account_epoch() -> u64 { account::epoch() }
+
+struct AccountResume {
+    epoch: u64,
+    pending: Option<Backoff>,
+    // The account may finish loading before the foreground engine is published.
+    selection: Option<std::path::PathBuf>,
+}
+impl AccountResume {
+    fn take(&mut self, now: std::time::SystemTime, epoch: u64) -> Option<Backoff> {
+        if self.epoch != epoch {
+            self.cancel();
+        }
+        self.pending.take_if(|retry| retry.due(now))
+    }
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.selection = None;
+    }
+}
+
 pub struct SettingsForm {
-    attempted: bool,
+    resume: AccountResume,
     email: Entity<TextInput>,
     password: Entity<TextInput>,
     code: Entity<TextInput>,
@@ -176,13 +189,18 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 }
 
 impl SettingsForm {
-    pub fn new(cfg: &StudioConfig, sessions: &SessionPool, cx: &mut Context<StudioApp>) -> Self {
+    pub fn new(cfg: &StudioConfig, sessions: &SessionPool, foreground: bool, cx: &mut Context<StudioApp>) -> Self {
         Self {
             email:input(cx,"Email",String::new()),
             password:cx.new(|cx|TextInput::new(cx,"Password",false).masked()),
             code:cx.new(|cx|TextInput::new(cx,"Verification code",false).masked()),
             step:Default::default(),
-            attempted: false,pending_create:None, pickup:None, account: Default::default(), account_busy: false, account_note: String::new(),
+            resume: AccountResume {
+                epoch: account::epoch(),
+                pending: (foreground && std::env::var_os("MAGS_CHECK_DRAW").is_none()).then(Backoff::default),
+                selection: cfg.last_project.as_ref().map(|p| studio_core::config::ProjectPaths::new(p).root),
+            },
+            pending_create:None, pickup:None, account: Default::default(), account_busy: false, account_note: String::new(),
             account_name: input(cx, "New project name", String::new()),
             cloud_model: input(cx, "Cloud model ID", String::new()),
             local_model: input(cx, "Local model ID or default", String::new()),
@@ -223,32 +241,56 @@ impl StudioApp {
     }
 
     pub(super) fn account_tick(&mut self,cx:&mut Context<Self>){
-        if !self.settings.attempted && !self.settings.account_busy {
-            self.settings.attempted=true;
-            if std::env::var_os("MAGS_CHECK_DRAW").is_none(){self.account_action(account::Action::Resume,cx);}
+        let s = &mut self.settings;
+        if !s.account_busy && !s.account.signed_in {
+            if let Some(retry) = s.resume.take(std::time::SystemTime::now(), account::epoch()) {
+                if s.email.read(cx).text.is_empty() && s.password.read(cx).text.is_empty() {
+                    self.run_account_action(account::Action::Resume, Some(retry), cx);
+                } else {
+                    s.resume.cancel();
+                }
+            }
+        } else if !s.account_busy && s.resume.selection.is_some() {
+            if let Some(engine) = self.backend.studio() {
+                let root = &engine.paths.root;
+                if s.resume.selection.take().as_ref() == Some(root) && s.account.selected.is_none()
+                    && s.resume.epoch == account::epoch() && !studio_core::config::account_migration_held(root)
+                {
+                    restore_account_project(&mut s.account, &Default::default(), account::binding(root));
+                    if s.account.selected.is_some() {
+                        self.job_request(account::recovery::Request::List{attention:true,cursor:None},cx);
+                    }
+                }
+            }
         }
         self.pickup_tick(cx);
         // The host owns synchronization, including when no window renders.
     }
     pub(super) fn sync_label(&self)->String{
-        if !self.settings.account.signed_in{return "Sign in".into()}
+        if !self.settings.account.signed_in {
+            if self.settings.account_busy {return "Checking account…".into()}
+            if self.settings.resume.pending.is_some_and(Backoff::retrying) {
+                return "Offline · retrying".into()
+            }
+            return "Sign in".into()
+        }
         let Some(studio)=self.backend.studio() else{return "Projects".into()};
         if let Some((a,id))=account::binding(&studio.paths.root){
             if a!=self.settings.account.owner{return "Different account".into()}
             let map=self.settings.connections.lock().unwrap();
-            let state=map.get(&studio.paths.root);
-            if state.is_some_and(|s|s.retry_at.is_some()&&!s.connected){return "Offline · retrying".into()}
-            if state.is_some_and(|s|s.connected && s.adapter_unavailable){return "Status only · adapter unavailable".into()}
-            if state.is_some_and(|s|s.connected){
-                if let Some(p)=self.settings.account.projects.iter().find(|p|p.id==id){return format!("Synced · {}",p.name.chars().take(20).collect::<String>())}
+            let Some(state)=map.get(&studio.paths.root) else{return "Connecting…".into()};
+            if state.owner.as_ref()!=Some(&(a,id)) || state.owner_epoch!=account::epoch(){
+                return "Checking account…".into()
             }
-            return "Connecting…".into()
+            return state.delivery_label(std::time::SystemTime::now()).into()
         }
         "Select project".into()
     }
     fn change_form(&mut self,step:account::Step,cx:&mut Context<Self>){
         let s=&mut self.settings;
         if s.account_busy{return}
+        s.resume.cancel();
+        self.backend.cancel_restore();
         s.step=step;s.account_note.clear();
         for field in [&s.password,&s.code] {field.update(cx,|t,cx|{t.text.clear();cx.notify()});}
         cx.notify();
@@ -256,6 +298,8 @@ impl StudioApp {
     fn submit_auth(&mut self,resend:bool,cx:&mut Context<Self>){
         let s=&mut self.settings;
         if s.account_busy{return}
+        s.resume.cancel();
+        self.backend.cancel_restore();
         let stage=s.step.clone();
         let email=s.email.read(cx).text.clone();
         let password=s.password.update(cx,|f,cx|{cx.notify();f.take()});
@@ -396,21 +440,58 @@ impl StudioApp {
     }
     fn account_action(&mut self, action:account::Action, cx:&mut Context<Self>){
         if self.settings.account_busy {return}
+        // Pressing Resume during backoff brings the read forward, without
+        // repeating the original registration if its response was lost.
+        if matches!(&action, account::Action::Resume) && !self.settings.account.signed_in
+            && self.settings.resume.epoch == account::epoch()
+        {
+            if let Some(retry) = self.settings.resume.pending.take() {
+                self.run_account_action(action, Some(retry), cx);
+                return;
+            }
+        }
+        self.settings.resume.cancel();
+        if matches!(&action, account::Action::Login(_) | account::Action::Logout |
+            account::Action::Select(..) | account::Action::Create(..) | account::Action::Retry(..)) {
+            self.backend.cancel_restore();
+        }
+        self.run_account_action(action, None, cx);
+    }
+    fn run_account_action(&mut self, action:account::Action, automatic:Option<Backoff>, cx:&mut Context<Self>){
         let signing_out=matches!(&action,account::Action::Logout);
         if signing_out {self.settings.pickup=None;}
         let creating=matches!(&action,account::Action::Create(..));
-        let silent=!self.settings.attempted || matches!(&action,account::Action::Resume) && !self.settings.account.signed_in && self.settings.account_note.is_empty();
-        self.settings.attempted=true;
+        let silent = automatic.is_some();
         let model_edit=match &action {account::Action::SaveModel(mode,..)=>Some(*mode),_=>None};
         self.settings.account_busy=true;
         self.settings.account_note="Connecting securely…".into();
 
         cx.notify();
         cx.spawn(async move |this,cx|{
-            let result=cx.background_executor().spawn(async move{account::perform(action)}).await;
+            let result=cx.background_executor().spawn(async move{
+                // Only the initial resume may register this device. A dropped
+                // response can never replay registration or any user action.
+                if automatic.is_some_and(Backoff::retrying) {account::recover_overview()}
+                else {account::perform(action)}
+            }).await;
             let _=this.update(cx,|app,cx|{
                 let s=&mut app.settings;
                 s.account_busy=false;
+                if let Some(mut retry) = automatic {
+                    if s.resume.epoch != account::epoch() {
+                        s.resume.cancel();
+                        s.account_note.clear();
+                        cx.notify();
+                        return;
+                    }
+                    if result.as_ref().is_err_and(account::transient) {
+                        let seconds=retry.defer(std::time::SystemTime::now());
+                        s.resume.pending=Some(retry);
+                        s.account_note=format!("Account unavailable. Retrying in {seconds}s.");
+                        cx.notify();
+                        return;
+                    }
+                }
                 let mut refresh_jobs=false;
                 if signing_out {
                     for (root,engine,_,_) in app.backend.engines.loaded(){
@@ -490,6 +571,8 @@ impl StudioApp {
                                 if this.settings.account_busy || this.settings.account.owner!=owner || this.settings.account.selected.as_ref()!=Some(&id) || !this.backend.studio().is_some_and(|s|s.paths.root==root){return}
                                 let result=if linked{account::unbind(&root,&owner,&id)}else{account::bind(&root,&owner,&id)};
                                 if result.is_ok(){
+                                    this.backend.cancel_restore();
+                                    this.settings.resume.cancel();
                                     this.settings.connections.lock().unwrap().remove(&root);
                                     if let Some(engine)=this.backend.engines.get(&root){
                                         if linked {engine.use_local_session();} else {engine.set_session_ready(false);}
@@ -787,22 +870,44 @@ mod project_session_tests {
     #[test]
     fn reconnect_retries_cold_start_after_sleep_without_duplicate_watches() {
         use std::time::{Duration, SystemTime};
-        let mut c = Connection::default();
+        let mut resume = AccountResume {
+            epoch: 5,
+            pending: Some(Backoff::default()),
+            selection: Some("last-project".into()),
+        };
         let start = SystemTime::now();
-        assert!(c.claim_resume(start));
-        assert!(!c.claim_resume(start));
-        c.retry_later(start);
-        assert!(!c.claim_resume(start + Duration::from_secs(4)));
+        let mut attempt = resume.take(start, 5).unwrap();
+        assert!(!attempt.retrying(), "only the first attempt may register a device");
+        assert!(resume.take(start, 5).is_none());
+        assert_eq!(attempt.defer(start), 5);
+        resume.pending = Some(attempt);
+        assert!(resume.take(start + Duration::from_secs(4), 5).is_none());
         let wake = start + Duration::from_secs(3600);
-        assert!(c.claim_resume(wake));
-        assert!(!c.claim_resume(wake));
-        for _ in 0..12 { c.retry_later(wake); }
-        assert_eq!(c.retry_at, Some(wake + Duration::from_secs(60)));
-        c.watch_open = true;
-        assert!(!c.claim_resume(wake + Duration::from_secs(61)));
-        c.watch_open = false;
-        c.disconnected = true;
-        assert!(!c.claim_resume(wake + Duration::from_secs(61)));
+        assert!(resume.take(wake, 5).unwrap().retrying());
+        assert!(resume.take(wake, 5).is_none());
+        for seconds in [10, 20, 40, 60, 60] {
+            assert_eq!(attempt.defer(wake), seconds);
+        }
+        assert!(attempt.due(start), "wall clock rollback cannot strand a retry");
+        resume.pending = Some(attempt);
+        assert!(resume.take(wake + Duration::from_secs(60), 6).is_none());
+        assert!(resume.selection.is_none());
+        assert!(resume.take(wake + Duration::from_secs(61), 5).is_none());
+        resume.pending = Some(attempt);
+        resume.cancel();
+        assert!(resume.take(wake + Duration::from_secs(62), 5).is_none());
+    }
+
+    #[test]
+    fn reconnect_loaded_session_backoff_respects_disconnect() {
+        let now = std::time::SystemTime::now();
+        let mut session = Connection::default();
+        for _ in 0..12 { session.retry_later(now); }
+        let due = Some(now + std::time::Duration::from_secs(60));
+        assert_eq!(session.retry_at, due);
+        session.disconnected = true;
+        session.retry_later(now + std::time::Duration::from_secs(61));
+        assert_eq!(session.retry_at, due);
     }
     #[test]
     fn desktop_status_never_relays_unstructured_text() {
@@ -844,6 +949,32 @@ impl StudioApp {
     pub(super) fn movie_cloud_sources(&self)->(bool,Vec<super::cloud_records::CloudFlow>){
         let Some(s)=self.backend.studio() else{return Default::default()};
         self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).map(|v|(v.connected,v.cloud_flows.clone()))).unwrap_or_default()
+    }
+}
+
+impl Connection {
+    fn delivery_label(&self, now: std::time::SystemTime) -> &'static str {
+        if self.disconnected { return "Disconnected"; }
+        if !self.connected {
+            return if self.retry_at.is_some() { "Offline · retrying" } else { "Connecting…" };
+        }
+        if self.last_tick.is_none_or(|t| crate::worker::needs_recheck(t, now))
+            || self.verification.is_none_or(|t| !now.duration_since(t).is_ok_and(|age| age < std::time::Duration::from_secs(90))) {
+            return "Checking account…";
+        }
+        if self.adapter_unavailable { return "Status only · adapter unavailable"; }
+        #[cfg(any(target_os="macos",target_os="linux",windows))]
+        if !self.companion_open {
+            return if self.companion_retry.is_some() { "Sync retrying…" } else { "Connecting…" };
+        }
+        self.health.label(now)
+    }
+
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
+    fn owns_adapter(&self, id: uuid::Uuid, epoch: u64, expected: &(String, String)) -> bool {
+        self.connected && !self.disconnected && self.companion_open
+            && self.adapter_id == Some(id) && self.owner_epoch == epoch
+            && self.owner.as_ref() == Some(expected)
     }
 }
 
@@ -981,8 +1112,11 @@ impl SessionHost {
         let root=root.to_owned();
         {
             let mut map=state.lock().unwrap();
-            let view=map.entry(root.clone()).or_default();
-            if !view.connected || view.companion_open || view.companion_retry.is_some_and(|t|t>std::time::Instant::now()) {return}
+            let Some(view)=map.get_mut(&root) else{return};
+            if !view.connected || view.disconnected || view.owner_epoch!=epoch || view.owner.as_ref()!=Some(&expected)
+                || view.companion_open || view.companion_retry.is_some_and(|t|t>std::time::Instant::now()) {return}
+            view.health=SyncHealth::default();
+            view.companion_retry=None;
             view.companion_open=true;
             view.adapter_id=Some(adapter_id);
         }
@@ -993,7 +1127,11 @@ impl SessionHost {
             let result:anyhow::Result<()>=async {
                 let (runtime,script)=(node.clone(),adapter.clone());
                 let verified=tokio::task::spawn_blocking(move||crate::worker::verify_companion(&runtime,&script)).await?;
-                if let Some(view)=state.lock().unwrap().get_mut(&root){view.adapter_unavailable=verified.is_err();}
+                {
+                    let mut map=state.lock().unwrap();
+                    let Some(view)=map.get_mut(&root).filter(|v|v.owns_adapter(adapter_id,epoch,&expected)) else{return Ok(())};
+                    view.adapter_unavailable=verified.is_err();
+                }
                 verified?;
                 let mut child=studio_proc::tokio_command(&node)
                     .arg(&adapter).arg(crate::worker::companion_project(&root)?).current_dir(adapter.parent().unwrap())
@@ -1014,7 +1152,7 @@ impl SessionHost {
                     anyhow::ensure!(account::epoch()==epoch && account::binding(&root).as_ref()==Some(&expected)
                         && !studio_core::config::account_migration_held(&root)
                         && b.engines.get(&root).is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
-                        && state.lock().unwrap().get(&root).is_some_and(|v|v.adapter_id==Some(adapter_id)&&v.companion_open&&v.connected));
+                        && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){
@@ -1023,7 +1161,7 @@ impl SessionHost {
                         let folder=root.clone();
                         let mut grant=tokio::task::spawn_blocking(move||account::companion_grant(&folder,&key)).await??;
                         anyhow::ensure!(account::epoch()==epoch && studio.session_ready() && !studio.draining()
-                            && state.lock().unwrap().get(&root).is_some_and(|v|v.adapter_id==Some(adapter_id)));
+                            && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
                         grant["request"]=serde_json::Value::String(nonce.into());
                         let mut bytes=serde_json::to_vec(&grant)?;
                         bytes.push(b'\n');
@@ -1031,10 +1169,8 @@ impl SessionHost {
                         continue;
                     }
                     if line == "MAGS_CONNECTED" {
-                        let mut map = state.lock().unwrap();
-                        let entry = map.entry(root.clone()).or_default();
-                        if entry.disconnected { return Ok(()); }
-                        entry.failures = 0;
+                        // The account probe alone controls execution and its retry budget.
+                        if !state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)) {return Ok(())}
                         watching = true;
                         if let Err(error) = studio.db.meta_set("mags-sync-paused","no") {
                             b.log(Level::Warn,"sync",format!("Could not save the reconnect preference: {error}"));
@@ -1044,7 +1180,7 @@ impl SessionHost {
                         if watching && raw.len()<4096 {
                             if let Ok(doc)=serde_json::from_str::<serde_json::Value>(raw) {
                                 let mut map=state.lock().unwrap();
-                                let view=map.entry(root.clone()).or_default();
+                                let Some(view)=map.get_mut(&root).filter(|v|v.owns_adapter(adapter_id,epoch,&expected)) else{return Ok(())};
                                 if doc["fields"].is_object(){view.cloud_settings=Some(doc.clone());}
                                 if doc["reply"].is_string() && view.cloud_edit.as_ref().is_some_and(|e|e["ticket"]==doc["reply"]){
                                     view.cloud_edit=None;
@@ -1149,7 +1285,9 @@ impl SessionHost {
                     if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
                         let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
                         if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
-                            state.lock().unwrap().entry(root.clone()).or_default().tools=tools.into_iter().map(str::to_owned).collect();
+                            let mut map=state.lock().unwrap();
+                            let Some(view)=map.get_mut(&root).filter(|v|v.owns_adapter(adapter_id,epoch,&expected)) else{return Ok(())};
+                            view.tools=tools.into_iter().map(str::to_owned).collect();
                         }
                         continue;
                     }
@@ -1160,16 +1298,9 @@ impl SessionHost {
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
                         } else {None};
                         let mut map = state.lock().unwrap();
-                        let view = map.entry(root.clone()).or_default();
-                        if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
-                        if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
-                        if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
-                        if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
-                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_limited=false;}
-                        if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
-                        if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
-                        if line=="MAGS_LINKED_PAUSED" {view.linked_paused=true;}
-                        if line=="MAGS_LINKED_CURRENT" {view.linked_paused=false;}
+                        // A background read may have outlived this account or adapter.
+                        let Some(view)=map.get_mut(&root).filter(|v|v.owns_adapter(adapter_id,epoch,&expected)) else{return Ok(())};
+                        if !view.health.refresh(&line, std::time::SystemTime::now()) {continue}
                         if line.starts_with("MAGS_QUEUED ") {
                             view.receipt = text.clone();
                             view.message = "Follow the job from either device.".into();
@@ -1201,6 +1332,8 @@ impl SessionHost {
             }.await;
             if let Some(v)=state.lock().unwrap().get_mut(&root).filter(|v|v.owner_epoch==epoch && v.owner.as_ref()==Some(&expected) && v.adapter_id==Some(adapter_id)) {
                 v.companion_open=false;
+                v.adapter_id=None;
+                v.health=SyncHealth::default();
                 v.companion_retry=Some(std::time::Instant::now()+std::time::Duration::from_secs(12));
             }
             if result.is_err(){b.log(Level::Warn,"sync","Companion sync interrupted. Waiting for a verified project session.");}

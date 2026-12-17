@@ -35,7 +35,7 @@ pub enum Next {
     Form(Step, &'static str),
     SignedIn(Login),
 }
-pub struct Login(Value);
+pub struct Login(Value, Clock);
 fn field(data: &Value, key: &str) -> Result<String> {
     Ok(data[key]
         .as_str()
@@ -56,6 +56,12 @@ fn cognito(action: &str, body: Value) -> Result<Value> {
         .build()
         .send(body.to_string())?;
     let status = r.status();
+    if status.as_u16() == 429 {
+        return Err(ProbeAgain::Throttled.into());
+    }
+    if matches!(status.as_u16(), 408 | 500..=599) {
+        return Err(ureq::Error::StatusCode(status.as_u16()).into());
+    }
     let value: Value = serde_json::from_str(&r.body_mut().read_to_string()?)?;
     if status != 200 {
         let kind = value["__type"]
@@ -68,7 +74,7 @@ fn cognito(action: &str, body: Value) -> Result<Value> {
             "UserNotConfirmedException" => bail!("unverified"),
             "InvalidPasswordException" => bail!("policy"),
             "CodeMismatchException" | "ExpiredCodeException" => bail!("invalid-code"),
-            "TooManyRequestsException" | "LimitExceededException" => bail!("throttled"),
+            "TooManyRequestsException" | "LimitExceededException" => return Err(ProbeAgain::Throttled.into()),
             _ => bail!("authorization failed"),
         }
     }
@@ -86,7 +92,7 @@ fn normalize(v: &Value) -> Result<Value> {
 }
 fn next(r: Value, email: &str) -> Result<Next> {
     if r.get("AuthenticationResult").is_some() {
-        return Ok(Next::SignedIn(Login(normalize(&r)?)));
+        return Ok(Next::SignedIn(Login(normalize(&r)?, Clock::now())));
     }
     let session = field(&r, "Session")?;
     let user = r["ChallengeParameters"]["USERNAME"]
@@ -265,17 +271,42 @@ fn exchange(fields: &[(&str, &str)]) -> Result<Value> {
     ensure!(r.status() == 200);
     Ok(serde_json::from_str(&r.body_mut().read_to_string()?)?)
 }
-fn call(access: &str, path: &str, body: Option<Value>) -> Result<Value> {
+fn call_once<T>(
+    access: &AccessGrant,
+    now: Clock,
+    session: u64,
+    send: impl FnOnce() -> std::result::Result<T, ureq::Error>,
+    reject: impl FnOnce(&LeaseId) -> Result<bool>,
+) -> Result<T> {
+    ensure!(access.id.epoch == session, "Account changed");
+    if !access.valid(now) {
+        reject(&access.id)?;
+        return Err(ProbeAgain::Expired.into());
+    }
+    match send() {
+        Err(ureq::Error::StatusCode(401)) => {
+            // A delayed reply must not clear another project's newer grant.
+            // Never resubmit the call, even if a refresh would now succeed.
+            if reject(&access.id)? && access.cached {
+                return Err(ProbeAgain::RejectedCache.into());
+            }
+            Err(ureq::Error::StatusCode(401).into())
+        }
+        other => Ok(other?),
+    }
+}
+
+fn call(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<Value> {
     let url = format!("{API}/{path}");
-    let auth = format!("Bearer {access}");
-    let mut r = match body {
+    let auth = format!("Bearer {}", access.token);
+    let mut r = call_once(access, Clock::now(), epoch(), || match body {
         Some(v) => agent()
             .post(url)
             .header("Authorization", auth)
             .header("Content-Type", "application/json")
-            .send(v.to_string())?,
-        None => agent().get(url).header("Authorization", auth).call()?,
-    };
+            .send(v.to_string()),
+        None => agent().get(url).header("Authorization", auth).call(),
+    }, reject_access)?;
     ensure!(r.status() == 200);
     Ok(serde_json::from_str(&r.body_mut().read_to_string()?)?)
 }
@@ -347,32 +378,285 @@ use credential_linux as keyring;
 static ACCOUNT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(super) fn epoch() -> u64 { ACCOUNT_EPOCH.load(std::sync::atomic::Ordering::Acquire) }
 static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static ACCESS: std::sync::Mutex<Option<(String, String, Instant)>> = std::sync::Mutex::new(None);
+#[derive(Debug)]
+enum ProbeAgain {
+    Busy,
+    Expired,
+    RejectedCache,
+    Throttled,
+}
+
+impl std::fmt::Display for ProbeAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "Another project is refreshing the account. Retrying shortly.",
+            Self::Expired => "The account access window expired. Recheck the connection.",
+            Self::RejectedCache => "A saved access token expired. Recheck the connection.",
+            Self::Throttled => "throttled",
+        })
+    }
+}
+
+impl std::error::Error for ProbeAgain {}
+
+// This classifies a future read-only probe. It never authorizes replay of a
+// request, and a failed refresh or a rejected fresh token must fail closed.
+pub(crate) fn transient(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind;
+    if error.is::<ProbeAgain>() {
+        return true;
+    }
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(408 | 429 | 500..=599)
+             | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) => true,
+        Some(ureq::Error::Io(err)) => matches!(err.kind(),
+            ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut | ErrorKind::NotConnected | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof | ErrorKind::NetworkDown | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable | ErrorKind::Interrupted | ErrorKind::WouldBlock),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    wall: Duration,
+    monotonic: Instant,
+}
+
+impl Clock {
+    fn now() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            wall: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn follows(self, earlier: Self) -> bool {
+        self.wall >= earlier.wall && self.monotonic >= earlier.monotonic
+    }
+
+    fn within(self, start: Self, ttl: Duration) -> bool {
+        self.follows(start)
+            && self.wall - start.wall < ttl
+            && self.monotonic.duration_since(start.monotonic) < ttl
+    }
+}
+
+fn fingerprint(value: &str) -> String {
+    B64.encode(Sha256::digest(value.as_bytes()))
+}
+
+// Keep the three-field lease readable by older project hosts. Its identity
+// includes the exact token, refresh fingerprint and absolute expiry. Neither
+// the identity nor the grant implements Debug.
+#[derive(Clone, PartialEq, Eq)]
+struct LeaseId {
+    epoch: u64,
+    digest: String,
+}
+
+impl LeaseId {
+    fn new(serialized: &str, epoch: u64) -> Self {
+        Self { epoch, digest: fingerprint(serialized) }
+    }
+}
+
+#[derive(Clone)]
+struct AccessGrant {
+    token: String,
+    id: LeaseId,
+    observed: Clock,
+    ttl: Duration,
+    cached: bool,
+}
+
+impl AccessGrant {
+    fn valid(&self, now: Clock) -> bool {
+        now.within(self.observed, self.ttl)
+    }
+}
+
+fn shared_value(saved: &str, lease: &str) -> Option<(String, u64)> {
+    let (token, hash, until): (String, String, u64) = serde_json::from_str(lease).ok()?;
+    (hash == fingerprint(saved) && !token.is_empty()).then_some((token, until))
+}
+
+const RENEW_EARLY: u64 = 75;
+
+// The timestamp in the persisted lease is authoritative as an upper bound.
+// Cognito's unverified JWT claims can only shorten this local window. The
+// API still validates every token. Reject impossible clocks after restart.
+fn access_ttl(token: &str, until: u64, observed: Clock) -> Option<Duration> {
+    let payload = token.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
+    let issued = claims["iat"].as_u64()?;
+    let expires = claims["exp"].as_u64()?;
+    if issued >= expires || observed.wall.as_secs().saturating_add(RENEW_EARLY) < issued {
+        return None;
+    }
+    let until = until.min(expires.checked_sub(RENEW_EARLY)?);
+    let ttl = Duration::from_secs(until).checked_sub(observed.wall)?;
+    (!ttl.is_zero() && ttl <= Duration::from_secs(3600 - RENEW_EARLY)).then_some(ttl)
+}
+
+fn renewed_ttl(token: &str, until: u64, observed: Clock, now: Clock) -> Result<Duration> {
+    let lifetime = Duration::from_secs(until)
+        .checked_sub(observed.wall)
+        .filter(|t| !t.is_zero())
+        .context("Invalid account access lifetime")?;
+    // A refresh issued before suspend can finish with a new refresh credential
+    // and an already-expired access window. Retain the former and don't send
+    // the latter, even if the issuer clock now differs from the request clock.
+    if !now.within(observed, lifetime) {
+        return Err(ProbeAgain::Expired.into());
+    }
+    let ttl = access_ttl(token, until, observed).context("Invalid account access window")?;
+    if !now.within(observed, ttl) {
+        return Err(ProbeAgain::Expired.into());
+    }
+    Ok(ttl)
+}
+
+#[derive(Default)]
+struct AccessCache {
+    live: Option<(AccessGrant, Clock)>,
+    blocked: Option<LeaseId>,
+}
+
+impl AccessCache {
+    fn reject(&mut self, id: &LeaseId) {
+        if self.live.as_ref().is_some_and(|(live, _)| &live.id == id) {
+            self.live = None;
+            self.blocked = Some(id.clone());
+        }
+    }
+
+    fn reuse(&mut self, saved: &str, lease: &str, epoch: u64, now: Clock) -> Option<AccessGrant> {
+        let id = LeaseId::new(lease, epoch);
+        if self.blocked.as_ref() == Some(&id) {
+            return None;
+        }
+        let (token, until) = shared_value(saved, lease)?;
+        if let Some((grant, last)) = self.live.as_mut().filter(|(g, _)| g.id == id) {
+            if !grant.valid(now) || !now.follows(*last) {
+                // Do not manufacture a fresh monotonic window for this same
+                // shared lease on a clock regression or after expiry.
+                self.reject(&id);
+                return None;
+            }
+            *last = now;
+            let mut cached = grant.clone();
+            cached.cached = true;
+            return Some(cached);
+        }
+        let Some(ttl) = access_ttl(&token, until, now) else {
+            self.blocked = Some(id);
+            return None;
+        };
+        let grant = AccessGrant { token, id, observed: now, ttl, cached: true };
+        self.live = Some((grant.clone(), now));
+        Some(grant)
+    }
+}
+
+static ACCESS: std::sync::Mutex<AccessCache> = std::sync::Mutex::new(AccessCache {
+    live: None,
+    blocked: None,
+});
+
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
+fn credential_lock() -> Result<(std::path::PathBuf, std::fs::File)> {
     // The UI and independent project workers share one rotating account
     // session. Hold an OS lock across the complete read, refresh and replace.
     let dir=studio_core::config::studio_config_dir().context("configuration unavailable")?;
     std::fs::create_dir_all(&dir)?;
     let guard=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("account-refresh.lock"))?;
-    let started=Instant::now();
+    let started=Clock::now();
     loop {
         match guard.try_lock() {
             Ok(())=>break,
-            Err(std::fs::TryLockError::WouldBlock) if started.elapsed()<Duration::from_secs(22) => {
+            Err(std::fs::TryLockError::WouldBlock) if Clock::now().within(started,Duration::from_secs(22)) => {
                 std::thread::sleep(Duration::from_millis(40));
             }
-            Err(std::fs::TryLockError::WouldBlock) => bail!("Another project is refreshing the account. Retrying shortly."),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(ProbeAgain::Busy.into()),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
     }
+    Ok((dir, guard))
+}
+
+fn clear_if_rejected(
+    id: &LeaseId,
+    session: u64,
+    refresh: &str,
+    lease: Option<&str>,
+    clear: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let Some(raw) = lease else {return Ok(false)};
+    if id.epoch != session || *id != LeaseId::new(raw, session)
+        || shared_value(refresh, raw).is_none() {
+        return Ok(false);
+    }
+    clear()?;
+    Ok(true)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn reject_access(id: &LeaseId) -> Result<bool> {
+    if epoch() != id.epoch {
+        return Ok(false);
+    }
+    // Same lock ordering as authorize. Even if the secure store is temporarily
+    // unavailable, this process must not reactivate the rejected lease.
+    let locked = credential_lock();
+    ACCESS.lock().map_err(|_| anyhow::anyhow!("locked"))?.reject(id);
+    let (_dir, _guard) = locked?;
+    if epoch() != id.epoch {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let store = crate::device_session::Store::new(&_dir)?;
+        let Some(bytes) = store.read()? else {return Ok(false)};
+        let (refresh, lease): (String, Option<String>) = serde_json::from_slice(&bytes)?;
+        clear_if_rejected(id, epoch(), &refresh, lease.as_deref(), || {
+            // Preserve the sealed refresh grant. Never import a legacy session
+            // or remove a logout tombstone while handling an HTTP failure.
+            store.save(&serde_json::to_vec(&(&refresh, None::<String>))?)?;
+            Ok(())
+        })
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let key = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?;
+        let shared = keyring::Entry::new("studio.mags.cloud.v2", "access-lease")?;
+        let refresh = key.get_password()?;
+        let lease = shared.get_password()?;
+        clear_if_rejected(id, epoch(), &refresh, Some(&lease), || {
+            shared.delete_credential()?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn reject_access(_: &LeaseId) -> Result<bool> {
+    bail!("secure credential store unavailable")
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn authorize(flow: Option<Login>, logout: bool) -> Result<(AccessGrant, String)> {
+    let (_dir, _guard) = credential_lock()?;
     // Invalidate outstanding commands while holding the cross-process credential
     // lock. A caller after this point cannot obtain an old cached grant.
     if flow.is_some() || logout {
         ACCOUNT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
     #[cfg(target_os = "macos")]
-    let store = crate::device_session::Store::new(&dir)?;
+    let store = crate::device_session::Store::new(&_dir)?;
     #[cfg(any(windows, target_os = "linux"))]
     let key = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?;
     #[cfg(any(windows, target_os = "linux"))]
@@ -406,29 +690,19 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
         #[cfg(any(windows, target_os = "linux"))]
         { key.delete_credential()?; let _=shared.delete_credential(); }
     }
-    let fingerprint = |s: &str| B64.encode(Sha256::digest(s.as_bytes()));
-    if let (Some((token, digest, until)), Some(refresh)) = (cache.as_ref(), saved.as_ref()) {
-        if *until > Instant::now() && *digest == fingerprint(refresh) {
-            let granted = (token.clone(), digest.clone());
+    let session = epoch();
+    if let (Some(refresh), Some(lease)) = (saved.as_deref(), lease.as_deref()) {
+        if let Some(granted) = cache.reuse(refresh, lease, session, Clock::now()) {
             if logout {
-                *cache = None;
+                *cache = AccessCache::default();
             }
-            return Ok(granted);
+            return Ok((granted, fingerprint(refresh)));
         }
     }
-    *cache = None;
-    let clock=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    if !logout {
-        if let Some(refresh)=saved.as_deref(){
-            if let Some((value,hash,until))=lease.and_then(|v|serde_json::from_str::<(String,String,u64)>(&v).ok()){
-                let ttl=until.saturating_sub(clock());
-                if hash==fingerprint(refresh) && (1..=3600).contains(&ttl){
-                    *cache=Some((value.clone(),hash.clone(),Instant::now()+Duration::from_secs(ttl)));
-                    return Ok((value,hash))
-                }
-            }
-        }
-    }
+    cache.live = None;
+    // Include network and storage time even if the process sleeps while a
+    // refresh is in flight. A rotated refresh grant must still be saved.
+    let observed = flow.as_ref().map_or_else(Clock::now, |f| f.1);
     let grant = if let Some(flow) = flow {
         flow.0
     } else if let Some(refresh) = saved.as_deref().and_then(|s| s.strip_prefix("native:")) {
@@ -442,41 +716,91 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
             ("refresh_token", saved.as_deref().context("signed out")?),
         ])?
     };
-    let token = grant["access_token"]
-        .as_str()
-        .context("invalid grant")?
-        .to_owned();
+    let token = field(&grant, "access_token")?;
     let next = grant["refresh_token"]
         .as_str()
+        .filter(|s| !s.is_empty())
         .or(saved.as_deref())
         .context("missing refresh")?;
     let digest = fingerprint(next);
+    let secs = grant["expires_in"]
+        .as_u64()
+        .unwrap_or(120)
+        .min(3600)
+        .saturating_sub(RENEW_EARLY);
+    let until = observed.wall.as_secs().saturating_add(secs);
+    let lease = serde_json::to_string(&(&token, &digest, until))?;
+    let id = LeaseId::new(&lease, session);
+    let ttl = renewed_ttl(&token, until, observed, Clock::now());
+    let reusable = ttl.is_ok() && cache.blocked.as_ref() != Some(&id);
     if !logout {
         #[cfg(any(windows, target_os = "linux"))]
-        if saved.as_deref() != Some(next) {
-            key.set_password(next)?;
+        {
+            if saved.as_deref() != Some(next) {
+                key.set_password(next)?;
+            }
+            // Absence of the shared slot also invalidates other hosts' RAM caches.
+            if reusable {
+                shared.set_password(&lease)?;
+            } else if let Ok(current) = shared.get_password() {
+                clear_if_rejected(&id, session, next, Some(&current), || {
+                    shared.delete_credential()?;
+                    Ok(())
+                })?;
+            }
         }
-        let secs = grant["expires_in"]
-            .as_u64()
-            .unwrap_or(120)
-            .min(3600)
-            .saturating_sub(75);
-        let lease=serde_json::to_string(&(&token,&digest,clock()+secs))?;
-        #[cfg(any(windows, target_os = "linux"))]
-        let _=shared.set_password(&lease);
         #[cfg(target_os = "macos")]
-        store.save(&serde_json::to_vec(&(next, Some(lease)))?)?;
-        *cache = Some((
-            token.clone(),
-            digest.clone(),
-            Instant::now() + Duration::from_secs(secs),
-        ));
+        store.save(&serde_json::to_vec(&(next, reusable.then_some(&lease)))?)?;
     }
-    Ok((token, digest))
+    let now = Clock::now();
+    let ttl = ttl?;
+    if !reusable || !now.within(observed, ttl) {
+        cache.blocked = Some(id);
+        return Err(ProbeAgain::Expired.into());
+    }
+    let access = AccessGrant { token, id, observed, ttl, cached: false };
+    if !logout {
+        cache.live = Some((access.clone(), now));
+        cache.blocked = None;
+    }
+    Ok((access, digest))
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn account_summary(
+    register: bool,
+    mut request: impl FnMut(&str, Option<Value>) -> Result<Value>,
+) -> Result<(Value, String, Option<String>)> {
+    let me = request("me", None)?;
+    let owner = field(&me, "accountId")?;
+    if register {
+        request("devices", Some(json!({"name":desktop_label()})))?;
+    }
+    let link = request("github", None)?;
+    let github = link["login"]
+        .as_str()
+        .filter(|_| link["connected"] == true)
+        .map(str::to_owned);
+    Ok((me, owner, github))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn perform(action: Action) -> Result<Overview> {
+    perform_account(action, true)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(super) fn recover_overview() -> Result<Overview> {
+    perform_account(Action::Resume, false)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(super) fn recover_overview() -> Result<Overview> {
+    bail!("secure credential store unavailable")
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn perform_account(action: Action, register: bool) -> Result<Overview> {
     let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
     let logout = matches!(&action, Action::Logout);
     let (flow, op) = match action {
@@ -484,22 +808,12 @@ pub fn perform(action: Action) -> Result<Overview> {
         other => (None, other),
     };
     let (token, _) = authorize(flow, logout)?;
-    let access = token.as_str();
+    let access = &token;
     if logout {
         call(access, "logout", Some(json!({})))?;
         return Ok(Overview::default());
     }
-    let mut me = call(access, "me", None)?;
-    let owner = me["accountId"]
-        .as_str()
-        .context("missing subject")?
-        .to_owned();
-    call(access, "devices", Some(json!({"name":desktop_label()})))?;
-    let link = call(access, "github", None)?;
-    let github = link["login"]
-        .as_str()
-        .filter(|_| link["connected"] == true)
-        .map(str::to_owned);
+    let (mut me, owner, github) = account_summary(register, |path, body| call(access, path, body))?;
     let mut selected = None;
     match op {
         Action::Create(name, id, expected) => {
@@ -666,7 +980,7 @@ pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result
     ensure!(me["devices"].as_array().context("devices")?.iter().any(|d|d["current"]==true));
     ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
     ensure!(session_epoch == epoch());
-    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token}))
+    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token.token}))
 }
 fn activity_page_digest(rows: &[Value]) -> Result<String> {
     use std::collections::BTreeMap;
@@ -750,7 +1064,7 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
                 .map(|r|r["id"].clone()).take(16).collect();
             if ids.is_empty() { vec![] } else {
                 session()?;
-                let asked=Instant::now();
+                let asked=Clock::now();
                 let auth=call(&token,&path,Some(json!({"op":"authorize","target":target,
                     "revision":state["revision"],"ids":ids})))?;
                 ensure!(auth["projectId"]==p && auth["target"]==target && auth["revision"]==state["revision"]);
@@ -760,7 +1074,7 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
                     let until=auth["authorizedUntil"].as_u64().context("authorization expiry")?;
                     ensure!(until>clock && until-clock<=20);
                     // Include request transit time. A slow response cannot extend authority.
-                    grant_deadline=Some(asked + Duration::from_secs(until-clock));
+                    grant_deadline=Some((asked, Duration::from_secs(until-clock)));
                 }
                 commands.clone()
             }
@@ -774,8 +1088,8 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
             let stamp=field(&req,"stamp")?;
             ensure!(Uuid::parse_str(&id)?.to_string()==id && req["state"]=="waiting"
                 && matches!(op.as_str(),"pause-workflow"|"resume-workflow"|"pause-auto"|"resume-auto"));
-            if let Some(limit)=grant_deadline {
-                if Instant::now()>=limit {break;}
+            if let Some((asked, ttl))=grant_deadline {
+                if !Clock::now().within(asked, ttl) {break;}
             } else if req["expires"].as_i64().unwrap_or(0)<=studio_core::db::now_ms()/1000 { continue; }
             session()?;
             ensure!(!studio_core::config::account_migration_held(root));
@@ -854,6 +1168,174 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
 pub fn sync(_: Engine, _: tokio::runtime::Handle) -> Result<()> {
     bail!("unsupported platform")
 }
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn base() -> Clock {
+        Clock { wall: Duration::from_secs(10_000), monotonic: Instant::now() }
+    }
+
+    fn advance(start: Clock, wall: u64, mono: u64) -> Clock {
+        Clock {
+            wall: start.wall + Duration::from_secs(wall),
+            monotonic: start.monotonic + Duration::from_secs(mono),
+        }
+    }
+
+    fn fixture(refresh: &str, name: &str, until: u64) -> String {
+        let body = B64.encode(br#"{"iat":10000,"exp":13600}"#);
+        serde_json::to_string(&(format!("test.{body}.{name}"), fingerprint(refresh), until)).unwrap()
+    }
+
+    fn cached() -> (AccessCache, AccessGrant, String) {
+        let raw = fixture("fixture", "old", 10_300);
+        let mut cache = AccessCache::default();
+        let grant = cache.reuse("fixture", &raw, 3, base()).unwrap();
+        (cache, grant, raw)
+    }
+
+    #[test]
+    fn either_clock_expires_access_and_the_same_shared_lease_stays_blocked() {
+        for (wall, mono) in [(300, 1), (1, 300), (301, 301)] {
+            let (mut cache, grant, raw) = cached();
+            let start = grant.observed;
+            assert!(grant.valid(advance(start, 299, 299)));
+            assert!(cache.reuse("fixture", &raw, 3, advance(start, wall, mono)).is_none());
+            assert!(cache.reuse("fixture", &raw, 3, advance(start, 5, 5)).is_none());
+            assert!(cache.live.is_none());
+        }
+    }
+
+    #[test]
+    fn backward_clock_rejects_an_existing_lease_and_a_rolled_back_new_process() {
+        let (mut cache, grant, raw) = cached();
+        let start = grant.observed;
+        assert!(cache.reuse("fixture", &raw, 3, advance(start, 100, 100)).is_some());
+        assert!(cache.reuse("fixture", &raw, 3, advance(start, 85, 101)).is_none());
+        let rolled = Clock { wall: start.wall - Duration::from_secs(76), ..start };
+        assert!(AccessCache::default().reuse("fixture", &raw, 3, rolled).is_none());
+        assert!(!rolled.within(start, Duration::from_secs(20)));
+        assert!(!advance(start, 20, 1).within(start, Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn cross_host_lease_needs_refresh_binding_and_jwt_cannot_extend_expiry() {
+        let (_, grant, raw) = cached();
+        let start = grant.observed;
+        assert!(AccessCache::default().reuse("different", &raw, 3, start).is_none());
+        let mut other = AccessCache::default();
+        let imported = other.reuse("fixture", &raw, 3, advance(start, 290, 0)).unwrap();
+        assert_eq!(imported.ttl, Duration::from_secs(10));
+        assert!(!imported.valid(advance(start, 300, 1)));
+        assert_eq!(access_ttl(&grant.token, 11_000, start), Some(Duration::from_secs(1000)));
+        assert_eq!(access_ttl(&grant.token, 98_000, start), Some(Duration::from_secs(3525)));
+        assert_eq!(access_ttl("invalid", 10_300, start), None);
+    }
+
+    #[test]
+    fn exact_401_discards_only_access_and_next_probe_requires_refresh() {
+        let (mut cache, grant, raw) = cached();
+        let persisted = Cell::new(true);
+        let sends = Cell::new(0);
+        let rejection = call_once(&grant, grant.observed, 3, || {
+            sends.set(sends.get()+1);
+            Err::<(),_>(ureq::Error::StatusCode(401))
+        }, |id| {
+            cache.reject(id);
+            clear_if_rejected(id, 3, "fixture", Some(&raw), || {
+                persisted.set(false);
+                Ok(())
+            })
+        }).unwrap_err();
+        assert!(transient(&rejection));
+        assert_eq!(sends.get(), 1);
+        assert!(!persisted.get());
+        assert!(cache.reuse("fixture", &raw, 3, grant.observed).is_none());
+        let next = fixture("fixture", "renewed", 10_301);
+        assert!(cache.reuse("fixture", &next, 3, grant.observed).is_some());
+    }
+
+    #[test]
+    fn delayed_rejection_cannot_clear_a_new_lease_refresh_or_login() {
+        let (mut cache, old, raw) = cached();
+        let renewed = fixture("fixture", "new", 10_300);
+        let newer = cache.reuse("fixture", &renewed, 3, old.observed).unwrap();
+        cache.reject(&old.id);
+        assert!(cache.live.as_ref().is_some_and(|(g, _)| g.id == newer.id));
+        for (generation, saved, shared) in [
+            (3, "fixture", Some(renewed.as_str())),
+            (3, "changed", Some(raw.as_str())),
+            (4, "fixture", Some(raw.as_str())),
+            (3, "fixture", None),
+            (3, "fixture", Some("malformed")),
+        ] {
+            assert!(!clear_if_rejected(&old.id, generation, saved, shared, || panic!("newer grant")).unwrap());
+        }
+        assert!(call_once::<()>(&old, old.observed, 4, || panic!("session changed"), |_| panic!("new session")).is_err());
+    }
+
+    #[test]
+    fn ambiguous_response_and_fresh_rejection_never_replay_a_mutation() {
+        let (_cache, mut grant, _) = cached();
+        grant.cached = false;
+        for (status, retryable) in [(401,false), (403,false), (408,true), (409,false), (429,true), (503,true)] {
+            let mut attempts = 0;
+            let mut rejected = false;
+            let error = call_once(&grant, grant.observed, 3, || {
+                attempts += 1;
+                Err::<(),_>(ureq::Error::StatusCode(status))
+            }, |_| {
+                rejected = true;
+                Ok(true)
+            }).unwrap_err();
+            assert_eq!(attempts, 1);
+            assert_eq!(rejected, status == 401);
+            assert_eq!(transient(&error), retryable);
+        }
+        let lost = call_once(&grant, grant.observed, 3,
+            || Err::<(),_>(ureq::Error::Io(std::io::ErrorKind::ConnectionReset.into())),
+            |_| panic!("ambiguous result")).unwrap_err();
+        assert!(transient(&lost));
+        assert!(transient(&anyhow::Error::new(ProbeAgain::Busy)));
+        assert!(!transient(&anyhow::anyhow!("signed out")));
+        assert!(!transient(&anyhow::anyhow!("HTTP 503")));
+        let expired = call_once::<()>(&grant, advance(grant.observed, 500, 0), 3,
+            || panic!("expired access"), |_| Ok(true)).unwrap_err();
+        assert!(transient(&expired));
+    }
+
+    #[test]
+    fn wake_during_renewal_keeps_rotated_refresh_without_reusing_late_access() {
+        let (_, grant, raw) = cached();
+        let now = advance(grant.observed, 301, 1);
+        let ttl = renewed_ttl(&grant.token, 10_300, grant.observed, now);
+        assert!(transient(ttl.as_ref().unwrap_err()));
+        let saved = serde_json::to_vec(&("rotated", ttl.is_ok().then_some(&raw))).unwrap();
+        let restored: (String, Option<String>) = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored, ("rotated".into(), None));
+        assert!(!transient(&renewed_ttl("invalid", 10_300, grant.observed, grant.observed).unwrap_err()));
+    }
+
+    #[test]
+    fn automatic_overview_only_uses_gets() {
+        let mut paths = Vec::new();
+        let (_me, owner, github) = account_summary(false, |path, body| {
+            assert!(body.is_none());
+            paths.push(path.to_owned());
+            Ok(match path {
+                "me" => json!({"accountId":"fixture"}),
+                "github" => json!({"connected":true,"login":"test-login"}),
+                _ => panic!("Unexpected route"),
+            })
+        }).unwrap();
+        assert_eq!(paths, ["me", "github"]);
+        assert_eq!(owner, "fixture");
+        assert_eq!(github.as_deref(), Some("test-login"));
+    }
+}
+
 #[cfg(test)]
 mod project_tests {
     use super::*;
@@ -961,10 +1443,10 @@ pub fn competing_work(
         }
         ensure!(epoch()==session_epoch);
         let mut reply = call(&token, &format!("projects/{}/studio",other.project),Some(request))?;
-        let start = Instant::now();
+        let start = Clock::now();
         loop {
             let receipt = &reply["request"];
-            ensure!(receipt["id"] == ticket && start.elapsed() < Duration::from_secs(65));
+            ensure!(receipt["id"] == ticket && Clock::now().within(start, Duration::from_secs(65)));
             if receipt["state"] == "started" { break; }
             ensure!(receipt["state"] == "waiting");
             std::thread::sleep(Duration::from_secs(2));

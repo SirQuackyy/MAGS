@@ -66,9 +66,8 @@ mod dubbing;
 mod items;
 mod progression;
 mod settings;
-#[cfg(target_os = "macos")]
-
-pub(crate) use settings::{SessionHost,SessionPool};
+pub(crate) use settings::{SessionHost, SessionPool, account_epoch};
+pub(crate) use settings::account::{transient as transient_account_error, verify as verify_saved_project};
 mod soak;
 mod timeline;
 mod tutorial;
@@ -336,7 +335,7 @@ impl StudioApp {
         let game_ci = game_ci::GameCiUi::new(cx);
         let licenses = licenses::LicensesUi::new(cx);
         let release_ui = release::ReleaseUi::new(cx);
-        let settings = settings::SettingsForm::new(&backend.config(), &backend.sessions, cx);
+        let settings = settings::SettingsForm::new(&backend.config(), &backend.sessions, !check, cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
         let timeline_ui = timeline::TimelineUi::new(cx);
@@ -480,7 +479,7 @@ impl StudioApp {
             }
             if let Some(last)=cfg.last_project {
                 monitoring=crate::worker::pulse(&last).is_some();
-                if !monitoring {backend.open_project(&last);}
+                if !monitoring {backend.restore_project(&last);}
             }
             backend.refresh_codex();
         }
