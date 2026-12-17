@@ -4,6 +4,7 @@ use super::*;
 mod moves;
 #[cfg(debug_assertions)]
 mod replay;
+mod thumbnail;
 use super::storage::Source;
 use crate::widgets::{
     button,
@@ -494,7 +495,6 @@ impl StudioApp {
             items = items.child(label("Save your first layout below.").text_sm().py_2());
         }
         for (i, r) in entries.iter().enumerate() {
-            let floats = r.windows.iter().flatten().count();
             items = items.child(
                 row()
                     .flex_none()
@@ -512,14 +512,16 @@ impl StudioApp {
                             .rounded_md()
                             .when(i == selected, |d| d.bg(rgb(0x244778)))
                             .hover(|d| d.bg(rgb(0x354868)))
-                            .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
+                            .tooltip(crate::app::perf::tip(r.description()))
+                            .child(r.diagram())
                             .child(
-                                label(format!(
-                                    "{:?} · {} · {floats} floating",
-                                    r.mode,
-                                    if r.tool.below { "Below" } else { "Beside" }
-                                ))
-                                .text_xs(),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(r.name.clone()))
+                                    .child(label(r.summary()).truncate().text_xs()),
                             )
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.layout_action(Action::Apply(i), cx)
