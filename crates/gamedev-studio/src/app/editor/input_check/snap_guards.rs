@@ -5,6 +5,7 @@ use std::path::Path;
 use studio_core::review::sha256_file;
 
 mod geometry;
+mod increment;
 
 const SCENE: &str = "Assets/North Pier.unity";
 
@@ -148,6 +149,8 @@ async fn replay(
     cx: &mut gpui::AsyncApp,
     root: PathBuf,
 ) -> Result<()> {
+    let increments = std::env::var("MAGS_SNAP_INCREMENT").as_deref() == Ok("1");
+    ensure!(!increments || std::env::var("MAGS_SNAP_GEOMETRY").as_deref() != Ok("1"));
     let expected = std::env::var("MAGS_SNAP_PID")?.parse::<u32>()?;
     ensure!(expected > 0);
     let files = fixture(&root)?;
@@ -242,6 +245,9 @@ async fn replay(
     let mut last = 0;
     for step in ["v", "shift-v", "ctrl-shift", "cmd-shift"] {
         ensure!(!lab.session.validate()?.is_playing && fixture(&lab.root)? == files);
+        if increments {
+            increment::click(this, cx, &lab, window, &pane, step).await?;
+        }
         let started = Instant::now();
         let (at, seq, baseline) = loop {
             cx.background_executor()
@@ -345,6 +351,9 @@ async fn replay(
             cx.background_executor()
                 .timer(Duration::from_millis(25))
                 .await;
+        }
+        if increments {
+            this.update(cx, |s, _| increment::grip(lab.editor(s)?, step))??;
         }
         println!("MAGS_SNAP_TOKEN {step}");
         let vertex = step.ends_with('v');

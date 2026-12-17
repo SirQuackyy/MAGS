@@ -173,6 +173,27 @@ pub(super) fn control(
             .when(!active, |d| d.text_color(rgb(MUTED)))
             .into_any_element();
     };
+    #[cfg(debug_assertions)]
+    let button = if e.lab.is_some() && std::env::var("MAGS_SNAP_INCREMENT").as_deref() == Ok("1") {
+        let targets = e.lab_targets.clone();
+        let name = if active { "snap-on" } else { "snap-off" };
+        button.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    let mut measurements = targets.borrow_mut();
+                    measurements.remove(if active { "snap-off" } else { "snap-on" });
+                    measurements.insert(name, bounds);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    } else {
+        button
+    };
     button
         .cursor_pointer()
         .hover(|d| d.bg(rgb(0x404858)))
