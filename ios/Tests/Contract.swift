@@ -3,6 +3,119 @@ import Foundation
 func check(_ condition:@autoclosure () throws -> Bool,_ message:String = #function) rethrows {
     if try !condition() {fatalError(message)}
 }
+private func checkpointReviewContract() throws {
+    typealias Source = AgentCheckpointSource
+    typealias Object = [String: Any]
+    let feed = UUID().uuidString.lowercased(), session = UUID().uuidString.lowercased()
+    let scope = try Workspace.scope(for: "pier"), account = Data("test-account".utf8).digest
+    let snapshot = String(repeating: "a", count: 40), head = String(repeating: "b", count: 40)
+    let base: Object = ["idea":"pier", "task":"light", "step":4, "state":"reviewed", "snapshot":snapshot,
+                        "head":head, "parent":String(repeating:"c",count:40), "files":2, "reset":3, "thread":true]
+    func bytes(_ rows: [Object]?, version: Int = 1, author: String? = nil, corrupt: Bool = false) throws -> Data {
+        var project: Object = ["initialized":true, "bundleCommitted":true, "bridgeOnline":false, "mergeChecks":[]]
+        if let rows { project["agentCheckpoints"] = ["v": version, "truncated":true, "items":rows] as Object }
+        let raw = try JSONSerialization.data(withJSONObject:["v":1, "project":project] as Object)
+        let digest = corrupt ? account : raw.digest
+        let prefix = "{\"v\":1,\"captured\":900,\"feed\":\"\(author ?? feed)\",\"digest\":\"\(digest)\",\"reports\":"
+        return Data(prefix.utf8) + raw + Data("}\n".utf8)
+    }
+    func device(_ id: String) throws -> DesktopDevice {
+        let raw: Object = ["feed":feed, "label":"Mac", "online":true, "session":id, "age":2]
+        return try JSONDecoder().decode(DesktopDevice.self,from:JSONSerialization.data(withJSONObject:raw))
+    }
+    let online = try device(session)
+    let task: Object = ["id":"light", "title":"Glow", "role":"unity-systems", "status":"done", "attempts":0, "retries":0]
+    func fixture(_ data: Data, duplicate: Bool = false, idea: String = "pier") throws -> (Workspace, ReviewIndex) {
+        let run: Object = ["id":idea, "updated":1, "gate":"approved", "title":"North Pier", "tasks":duplicate ? [task,task] : [task]]
+        let raw = try JSONSerialization.data(withJSONObject:["v":1, "feed":feed, "items":[run]] as Object)
+        let activity = try JSONDecoder().decode(DesktopActivity.self, from:raw)
+        let entry = Entry(path:"Docs/Studio/Desktop/\(feed).json",blob:.init(h:raw.digest,size:raw.count,parts:[raw.digest]))
+        let report = Entry(path:"Docs/Studio/Reports/\(feed).json",blob:.init(h:data.digest,size:data.count,parts:[data.digest]))
+        let manifest = Manifest(v:1,revision:3,parent:"",files:[entry,report])
+        let pointer = Pointer(revision:3,digest:try JSONEncoder().encode(manifest).digest)
+        return (Workspace(scope:scope,head:pointer,manifest:manifest),
+                ReviewIndex(scope:scope,entries:[entry],cloud:[],desktop:[activity]))
+    }
+    func inspect(_ data: Data, duplicate: Bool = false) throws -> Source.Summary? {
+        let (space, index) = try fixture(data, duplicate:duplicate)
+        guard let source = Source(account:account,space:space,feed:feed,devices:[]) else { throw Issue.invalid }
+        return try source.review(data,current:source,index:index,space:space)
+    }
+    func changed(_ field: String, _ value: Any) -> Object {
+        var copy = base; copy[field] = value; return copy
+    }
+    // Use the producer's exact sample, including its original serialized bytes.
+    let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/agent-checkpoints.json")
+    let golden = try Data(contentsOf:path)
+    let prefix = #"{"v":1,"project":{"initialized":true,"bundleCommitted":true,"bridgeOnline":false,"agentCheckpoints":"#
+    let body = Data(prefix.utf8) + golden + Data("}}".utf8)
+    let envelope = "{\"v\":1,\"captured\":900,\"feed\":\"\(feed)\",\"digest\":\"\(body.digest)\",\"reports\":"
+    let wrapped = Data(envelope.utf8) + body + Data("}\n".utf8)
+    let (goldenSpace, goldenIndex) = try fixture(wrapped,idea:"idea-0001-beacon")
+    let goldenSource = Source(account:account,space:goldenSpace,feed:feed,devices:[])!
+    let parsed = try goldenSource.review(wrapped,current:goldenSource,index:goldenIndex,space:goldenSpace)!
+    check(!parsed.truncated && parsed.rows.count == 1 && parsed.unmatched == 0)
+    let point = parsed.rows[0].point
+    check(point.idea == "idea-0001-beacon" && point.task == "light" && point.step == 1)
+    check(point.snapshot == String(repeating:"1",count:40) && point.state == .unavailable && point.head == nil)
+    let unavailable: Object = ["idea":"pier","task":"light","step":1,"state":"unavailable","snapshot":head]
+    var blocked = changed("state", "blocked"); blocked["step"] = 2
+    var pending = changed("state", "unconfirmed"); pending["step"] = 3
+    let data = try bytes([base, pending, blocked, unavailable, changed("task", "other"), changed("idea", "other")])
+    let (space, index) = try fixture(data)
+    let source = Source(account:account,space:space,feed:feed,devices:[online],idea:"pier",task:"light")!
+    let summary = try source.review(data,current:source,index:index,space:space)!
+    check(summary.rows.map(\.point.state) == [.reviewed,.unconfirmed,.blocked,.unavailable])
+    check(summary.truncated && summary.captured == 900 && summary.digest.isDigest && summary.unmatched == 0)
+    check(summary.rows[0].title == "Glow" && summary.rows[0].point.snapshot == snapshot && summary.rows[0].point.head == head)
+    check(summary.rows[0].point.files == 2 && summary.rows[0].point.reset == 3 && summary.rows[0].point.thread == true)
+    try check(inspect(data)?.unmatched == 2)
+    try check(inspect(data,duplicate:true)?.rows.isEmpty == true)
+    try check(inspect(bytes(nil)) == nil)
+    try check(inspect(bytes([]))?.rows.isEmpty == true)
+    let different = try device(UUID().uuidString.lowercased())
+    let other = Data("other-account".utf8).digest
+    let newSpace = Workspace(scope:try Workspace.scope(for:"other-project"),head:space.head,manifest:space.manifest)
+    let nextSpace = Workspace(scope:scope,head:.init(revision:3,digest:other),manifest:space.manifest)
+    let (newReport, _) = try fixture(bytes([changed("snapshot", head)]))
+    for current in [
+        Source(account:other,space:space,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:newSpace,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:nextSpace,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:newReport,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[different],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[online],idea:"pier",task:"other"),
+        Source(account:account,space:space,feed:feed,devices:[online],idea:"other",task:"light"),
+        nil
+    ] {
+        rejects { _ = try source.review(data,current:current,index:index,space:space) }
+    }
+    check(Source(account:account,space:space,feed:session,devices:[online]) == nil)
+    check(Source(account:account,space:space,feed:feed,devices:[online,online]) == nil)
+    check(Source(account:account,space:space,feed:feed,devices:[],task:"light") == nil)
+    rejects { _ = try source.review(bytes([changed("snapshot",head)]),current:source,index:index,space:space) }
+    rejects { _ = try inspect(bytes([base],author:session)) }
+    rejects { _ = try inspect(bytes([base],corrupt:true)) }
+    rejects { _ = try inspect(bytes([base],version:2)) }
+    rejects { _ = try inspect(bytes([base,changed("snapshot",head)])) }
+    rejects { _ = try inspect(bytes((1...41).map{changed("step",$0)})) }
+    try check(inspect(bytes([changed("files",512)]))?.rows.first?.point.files == 512)
+    for key in ["snapshot","head","parent"] {
+        for oid in [String(repeating:"0",count:40),String(repeating:"F",count:40),String(repeating:"1",count:41)] {
+            rejects { _ = try inspect(bytes([changed(key,oid)])) }
+        }
+    }
+    for bad in [changed("files",513),changed("idea","../wrong"),changed("task","a/b"),changed("state","live"),changed("step",0),
+                changed("snapshot","short"),changed("files",-1),changed("reset",0),changed("head",""),
+                changed("parent",NSNull()),changed("thread",NSNull()),changed("state","unavailable")] {
+        rejects { _ = try inspect(bytes([bad])) }
+    }
+    // An independent merge report still decodes even when only this projection is unsupported.
+    try check(DesktopReport.decode(bytes([changed("step",0)]),feed:feed).reports.project?.mergeChecks?.isEmpty == true)
+    print("PASS • historical agent comparisons, exact task and report, session loss, ambiguous IDs and legacy fallback")
+}
 func rejects(_ block:() throws -> Void) {
     do { try block(); fatalError("Accepted invalid data") } catch {}
 }
@@ -325,6 +438,7 @@ func rejects(_ block:() throws -> Void) {
             do {_=try DesktopReport.decode(corrupt,feed:feed,now:sample);fatalError()}catch Issue.invalid{}
             print("PASS • report integrity, source identity, daily and weekly token windows")
         }
+        try checkpointReviewContract()
         let screen=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
         let card: [String:Any]=["title":"Test","summary":"Plan","tasks":[["id":"qa","title":"Test","role":"qa-telemetry","detail":"Run","deps":[]] as [String:Any]]]
         let review=String(decoding:try JSONSerialization.data(withJSONObject:["idea":"idea-x","card":card]),as:UTF8.self)

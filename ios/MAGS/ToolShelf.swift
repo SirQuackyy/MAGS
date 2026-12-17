@@ -260,7 +260,10 @@ private struct StudioPanelDetail:View {
         case "activity":NavigationLink("Inspect live workflows"){LiveWorkflows()}
         case "review","agent-review":NavigationLink("Review and approve"){ReviewCenter()}
         case "devices":NavigationLink("Paired desktops"){List{DesktopControlSection(reviewsOnly:false)}.navigationTitle("Devices")}
-        case "workspace","checkpoints":NavigationLink("Browse repository"){RepositoryPanel(scope:scope)}
+        case "workspace":NavigationLink("Browse repository"){RepositoryPanel(scope:scope)}
+        case "checkpoints":
+            NavigationLink("Review agent checkpoints") { AgentCheckpointDesktops(scope: scope) }
+            NavigationLink("Browse synced project files") { RepositoryPanel(scope: scope) }
         case "forge":NavigationLink("Browse the shared library"){ProjectLibrary()}
         case "usage","performance","release","jam","crashes":NavigationLink("Project reports"){ProjectReports()}
         case "levels","sketch-level":NavigationLink("Open level generator"){LevelLab()}
@@ -295,6 +298,178 @@ private struct StudioPanelDetail:View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct AgentCheckpointDesktops: View {
+    @EnvironmentObject private var studio: Studio
+    let scope: String
+
+    var body: some View {
+        List {
+            if let space = studio.space, space.scope == scope {
+                let feeds = Set(space.visible.compactMap { DesktopActivity.feedID(from: $0.path) }).sorted()
+                Section {
+                    ForEach(feeds, id: \.self) { feed in
+                        NavigationLink {
+                            AgentCheckpointReview(scope: scope, feed: feed)
+                        } label: {
+                            Label(studio.desktopName(feed), systemImage: "desktopcomputer")
+                        }
+                    }
+                    if feeds.isEmpty {
+                        Text("No desktop workflows have synced to this workspace yet.")
+                    }
+                } header: { Text("Choose the Mac that ran the task") } footer: {
+                    Text("Compare saved agent work. Only the owning Mac can restore a task. Synced project files are separate.")
+                }
+            } else {
+                Text("The workspace changed. Reopen Checkpoints from Tools.")
+            }
+        }.navigationTitle("Agent checkpoints")
+    }
+}
+
+// Capture one visit to one report. The desktop session observed by this phone
+// is a change guard only. The historical report itself has no live session.
+struct AgentCheckpointReview: View {
+    @EnvironmentObject private var studio: Studio
+    let scope, feed: String
+    var idea: String? = nil
+    var task: String? = nil
+    @State private var pinned: AgentCheckpointSource?
+    @State private var expired = false
+    @State private var retry = 0
+    @State private var result: Result<AgentCheckpointSource.Summary?, Error>?
+
+    private var source: AgentCheckpointSource? {
+        guard let base = studio.space, base.scope == scope, studio.paired,
+              let file = studio.savedResults?.journal.file else { return nil }
+        return AgentCheckpointSource(account: Data(file.absoluteString.utf8).digest,
+            space: base, feed: feed, devices: studio.devices, idea: idea, task: task)
+    }
+
+    var body: some View {
+        List {
+            if expired || (pinned != nil && pinned != source) {
+                Label("This workspace, desktop session or report changed. Go back and reopen the review.",
+                      systemImage: "arrow.clockwise").foregroundStyle(.orange)
+            } else if let current = source {
+                Section {
+                    Label(studio.desktopName(feed), systemImage: "desktopcomputer")
+                    Text("Historical comparison only. A current restore check requires this Mac.")
+                    if current.session == nil {
+                        Label("No active desktop session verified.", systemImage: "clock")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                switch result {
+                case .success(let summary?):
+                    content(summary)
+                case .success(nil):
+                    Text("This desktop report doesn’t include agent checkpoints. Open Checkpoints on the owning Mac.")
+                case .failure:
+                    Label("Couldn’t verify this report. Check your connection and the owning Mac.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Button("Retry reading report") { retry += 1 }
+                case nil:
+                    ProgressView("Checking saved comparisons…")
+                }
+            } else {
+                Text("No matching desktop report is available. Sync this workspace with the owning Mac, then reopen Checkpoints.")
+            }
+        }
+        .navigationTitle("Agent checkpoints")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: source) { _, new in
+            if let pinned {
+                if new != pinned { expired = true; result = nil }
+            } else if new != nil { retry += 1 }
+        }
+        .task(id: retry) { await load() }
+    }
+
+    private func load() async {
+        guard !expired, let base = studio.space, let ticket = source,
+              pinned == nil || pinned == ticket else { return }
+        pinned = ticket
+        result = nil
+        do {
+            let index = try await studio.reviews(in: base)
+            try Task.checkCancellation()
+            guard !expired, source == ticket else { return }
+            let client = try await studio.client()
+            try Task.checkCancellation()
+            guard !expired, source == ticket else { return }
+            let data = try await client.contents(ticket.report, in: base)
+            try Task.checkCancellation()
+            guard !expired, let space = studio.space else { return }
+            result = .success(try ticket.review(data, current: source, index: index, space: space))
+        } catch {
+            if !Task.isCancelled && !expired && source == ticket { result = .failure(error) }
+        }
+    }
+
+    @ViewBuilder private func content(_ summary: AgentCheckpointSource.Summary) -> some View {
+        Section {
+            LabeledContent("Report captured") {
+                Text(Date(timeIntervalSince1970: Double(summary.captured) / 1000), format: .dateTime.year().month().day().hour().minute())
+            }
+            if summary.truncated { Text("Only recent checkpoints are included. See the full history on the Mac.") }
+            if summary.unmatched > 0 {
+                Text("Some checkpoints no longer match a unique task in this workflow history.").foregroundStyle(.orange)
+            }
+            if summary.rows.isEmpty { Text("No matching checkpoints in this report.") }
+        }
+        ForEach(summary.rows) { row in
+            Section {
+                AgentCheckpointPoint(row: row)
+            } header: { Text(row.workflow) }
+        }
+        Section("Restore on Mac") {
+            Text("Open Checkpoints on the owning Mac. Match the workflow, task, step and saved commit. Review the file changes and affected tasks again before restoring. Work may restart.")
+        }
+    }
+}
+
+private struct AgentCheckpointPoint: View {
+    let row: AgentCheckpointSource.Summary.Row
+    private var point: AgentCheckpointSource.Point { row.point }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(row.title).font(.headline)
+            Text(row.role + " · Step \(point.step)").font(.subheadline).foregroundStyle(.secondary)
+            switch point.state {
+            case .reviewed:
+                Label("Compared on Mac", systemImage: "arrow.left.arrow.right")
+            case .blocked:
+                Label("Restore blocked at capture. Check the Mac for details.", systemImage: "lock").foregroundStyle(.orange)
+            case .unavailable:
+                Label("Comparison unavailable. Check the task on the Mac.", systemImage: "questionmark.circle")
+            case .unconfirmed:
+                Label("Restore unconfirmed. Check recovery on the Mac before retrying.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        if let files = point.files, let reset = point.reset, let thread = point.thread {
+            LabeledContent("Files affected", value: String(files))
+            LabeledContent("Tasks to reset", value: String(reset))
+            LabeledContent("Revert agent thread", value: thread ? "Yes" : "No")
+        }
+        DisclosureGroup("Step \(point.step) · " + String(point.snapshot.prefix(10))) {
+            revision("Workflow", point.idea)
+            revision("Task", point.task)
+            revision("Saved commit", point.snapshot)
+            if let head = point.head { revision("Task commit at capture", head) }
+            if let parent = point.parent { revision("Checkpoint parent", parent) }
+        }
+    }
+
+    private func revision(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).font(.caption.monospaced()).textSelection(.enabled)
         }
     }
 }
