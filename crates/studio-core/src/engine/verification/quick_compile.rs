@@ -303,10 +303,14 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
         assert_eq!(serde_json::from_slice::<Value>(&fs::read(&broken)?)?, bad);
     }
 
+    #[cfg(not(test))]
+    active::stage("correction");
     let retry = tokio::spawn(studio.clone().retry_failed(id.clone()));
     begin(&mut fake, "fix", &role, "unity_compile").await?;
     assert_eq!(fs::read_to_string(role.join(SOURCE))?, BROKEN);
     fs::write(role.join(SOURCE), CORRECTED)?;
+    #[cfg(not(test))]
+    active::stage("roslyn");
     let good = compile(&role).await?;
     assert!(good["diagnostic"].is_null());
     assert_ne!(good["source"], bad["source"]);
@@ -316,7 +320,11 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
         "STATUS: DONE\nNOTES: Corrected the speed constant and compiled it locally.",
     )
     .await;
+    #[cfg(not(test))]
+    active::stage("integration");
     retry.await??;
+    #[cfg(not(test))]
+    active::stage("gates");
     if seed.is_some() {
         // Surface the refusal (including a rewritten input), never reuse a
         // completed role turn as a substitute for a checked integration.
@@ -324,6 +332,8 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
             bail!("Unity candidate was refused: {why}");
         }
     }
+    #[cfg(not(test))]
+    active::stage("target");
     let mut ready = vec![];
     while let Ok(event) = rx.try_recv() {
         if let StudioEvent::DiffReady { idea, quick, diff } = event {
@@ -354,6 +364,8 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
             .id(),
         blob.id()
     );
+    #[cfg(not(test))]
+    active::stage("proof");
     let proof = studio.verified(&id)?;
     assert_eq!(proof.runs.len(), 1);
     let record = &proof.runs[0];
@@ -367,6 +379,8 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
     assert_eq!(badge.log_sha256, record.log);
     assert_eq!(badge.editor_sha256, record.editor);
     assert!(badge.results_sha256.is_none());
+    #[cfg(not(test))]
+    active::stage("history");
     let (bound, history) = studio.checked_merge_review(&id)?;
     assert_eq!(bound, shown);
     assert_eq!(
@@ -384,10 +398,12 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
             .join(&shown.head)
             .join(&record.archive)
             .join("Compile.log");
+        active::stage("compiler-log");
         seed.confirm(&fs::read(&log)?, false)?;
         ensure!(record.editor == native::EDITOR && review::sha256_file(&log)? == record.log);
         // The app receives the same still-open Studio. The executable hash,
         // completed task, checkout ownership and checked receipt stay intact.
+        active::stage("ownership");
         finish_mode.ready(
             project,
             studio,

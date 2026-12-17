@@ -190,9 +190,13 @@ pub(super) struct Builder {
 impl Builder {
     pub(super) fn project(&self) -> Result<tempfile::TempDir> {
         ensure!(self.owner == same_file::Handle::from_path(&self.lab)?);
-        let project = tempfile::Builder::new()
+        let mut project = tempfile::Builder::new()
             .prefix("active-")
             .tempdir_in(&self.lab)?;
+        // This single-use ticket has already been claimed. Keep the private
+        // DB and sealed logs on error too. The original guard rejects any
+        // subsequent run with an existing project or claim.
+        project.disable_cleanup(true);
         let root = project.path();
         worktree::git(root, &["init", "--template=", "-q", "-b", "main"])?;
         worktree::git(root, &["config", "core.autocrlf", "false"])?;
@@ -235,6 +239,43 @@ impl Builder {
     }
 }
 
+// Keep raw compiler output, paths, DB diagnostics and any service details
+// out of the shared trace. Only this fixed vocabulary leaves the producer.
+fn failure_kind(error: &anyhow::Error) -> &'static str {
+    let text = format!("{error:#}");
+    for (anchor, code) in [
+        ("Unity generated untracked input", "new-import"),
+        ("Unity rewrote", "changed-import"),
+        ("still changing", "unstable-log"),
+        ("no stable verification log", "missing-log"),
+        ("Compile failed (", "editor-exit"),
+        ("Compiler failure or missing log", "compiler-diagnostic"),
+        ("No Assembly-CSharp compilation", "missing-assembly"),
+        ("Unexpected compiler identity", "compiler-identity"),
+        ("Unexpected prompt", "scripted-prompt"),
+        ("Required executable checks", "verification"),
+        ("Could not verify revisions", "revisions"),
+        ("Could not publish", "publish"),
+        ("Unity candidate was refused", "candidate-refused"),
+        ("No clean DLL", "roslyn-output"),
+        ("Input changed or compiler failed", "roslyn-input"),
+        ("Elapsed", "timeout"),
+    ] {
+        if text.contains(anchor) {
+            return code;
+        }
+    }
+    if error.downcast_ref::<std::io::Error>().is_some() {
+        "local-io"
+    } else {
+        "other"
+    }
+}
+
+pub(super) fn stage(name: &'static str) {
+    eprintln!("MAGS_QUICK_STAGE {name}");
+}
+
 /// Must run on a fresh blocking thread, before installing the Studio in GPUI.
 /// An import, compiler failure, approval guard, timeout or lost response stops
 /// the sequence permanently for this specific lab and ticket.
@@ -260,9 +301,17 @@ pub fn start_active_quick_review() -> Result<ActiveQuickReview> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(async {
+    stage("produce");
+    let result = rt.block_on(async {
         timeout(Duration::from_secs(1200), run(&mut builder, Some(&seed))).await?
-    })?;
+    });
+    if let Err(error) = result {
+        eprintln!("MAGS_QUICK_STOP {}", failure_kind(&error));
+        return Err(error);
+    }
+    stage("revalidate");
     native::Seed::load()?;
-    builder.ready.context("No completed Quick Edit")
+    let active = builder.ready.context("No completed Quick Edit")?;
+    stage("ready");
+    Ok(active)
 }
