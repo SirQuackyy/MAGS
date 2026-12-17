@@ -277,6 +277,62 @@ public sealed class PreviewInspectorReadTests
         finally { UnityEngine.Object.DestroyImmediate(sample); }
     }
 
+    public class DisplayFields : ScriptableObject
+    {
+        public Vector2Int tile = new Vector2Int(-7, 19);
+        public Vector3Int cell = new Vector3Int(int.MinValue, 0, int.MaxValue);
+        public Quaternion facing = new Quaternion(-.5f, .5f, -.5f, .5f);
+        public Rect viewport = new Rect(-.25f, .5f, .75f, 1f);
+        public RectInt pixels = new RectInt(-16, 8, 1920, 1080);
+        public Bounds volume = new Bounds(new Vector3(1, 2, 3), new Vector3(4, 6, 8));
+        public BoundsInt grid = new BoundsInt(new Vector3Int(-5, 6, 7), new Vector3Int(1, 3, 5));
+        public LayerMask mixed = int.MinValue | 1;
+        public LayerMask all = -1;
+        public LayerMask none = 0;
+        public Vector2Int[] offsets = { new Vector2Int(-8, 4) };
+    }
+
+    [Test]
+    public void IntegerGeometryRotationAndLayerMasksAddReadOnlyPagePreviewsWithoutChangingTheirWireTypes()
+    {
+        var sample = ScriptableObject.CreateInstance<DisplayFields>();
+        try
+        {
+            var group = Undo.GetCurrentGroup();
+            using var so = new SerializedObject(sample);
+            var rows = Pages(so, false);
+            void Check(string path, string type, params double[] expected)
+            {
+                var row = rows[path];
+                Assert.That((string)row["kind"], Is.EqualTo("summary"), path);
+                Assert.That((string)row["value"], Is.EqualTo(type), path);
+                Assert.That((bool)row["editable"], Is.False, path);
+                Assert.That((string)row["reason"], Is.Not.Empty, path);
+                Assert.That(row["displayValues"].Select(n => (double)n).ToArray(), Is.EqualTo(expected), path);
+            }
+            Check("tile", "Vector2Int", -7, 19);
+            Check("cell", "Vector3Int", int.MinValue, 0, int.MaxValue);
+            Check("facing", "Quaternion", -.5, .5, -.5, .5);
+            Check("viewport", "Rect", -.25, .5, .75, 1);
+            Check("pixels", "RectInt", -16, 8, 1920, 1080);
+            Check("volume", "Bounds", 1, 2, 3, 4, 6, 8);
+            Check("grid", "BoundsInt", -5, 6, 7, 1, 3, 5);
+            Check("mixed", "LayerMask", int.MinValue | 1);
+            Check("all", "LayerMask", -1);
+            Check("none", "LayerMask", 0);
+            CollectionAssert.AreEqual(new[] { LayerMask.LayerToName(0) ?? "", LayerMask.LayerToName(31) ?? "" },
+                rows["mixed"]["layerNames"].Select(n => (string)n).ToArray());
+            Assert.That(rows["all"]["layerNames"], Is.Null);
+            Assert.That(rows["none"]["layerNames"], Is.Null);
+            var nested = Browse(so, BrowseRoute(so, "offsets"))["properties"].Single();
+            Assert.That((bool)nested["editable"], Is.False);
+            CollectionAssert.AreEqual(new[] { -8, 4 }, nested["displayValues"].Select(n => (int)n).ToArray());
+            Assert.That(so.hasModifiedProperties, Is.False);
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(group));
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
     Dictionary<string, JToken> Pages(SerializedObject so, bool truncated)
     {
         JObject At(int page) => (JObject)Call("Detail", so, "test-key", page);

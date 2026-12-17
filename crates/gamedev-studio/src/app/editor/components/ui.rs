@@ -8,6 +8,7 @@ use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELEC
 use gpui::{Div, FontWeight, Stateful};
 mod attached;
 pub(super) mod catalog;
+mod coordinates;
 mod prefab;
 mod properties;
 

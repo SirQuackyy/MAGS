@@ -269,7 +269,10 @@ impl Cards<'_> {
             let name = if title.is_empty() { path } else { title };
             let kind = text(p, "kind");
             let reason = text(p, "reason");
-            let value = formatted(p);
+            let preview = coordinates::read(p);
+            let value = preview
+                .as_ref()
+                .map_or_else(|| formatted(p), coordinates::Preview::copy_text);
             let caption = if value.is_empty() {
                 "(empty)".into()
             } else {
@@ -290,7 +293,8 @@ impl Cards<'_> {
             if let Some(badge) = &badge {
                 hint.push_str(&format!("  ·  {}", badge.help));
             }
-            let wide = browse.is_some()
+            let wide = preview.is_some()
+                || browse.is_some()
                 || matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
                 || value.contains('\n');
@@ -327,7 +331,10 @@ impl Cards<'_> {
                     .overflow_scroll()
                     .py_1()
                     .text_color(rgb(MUTED))
-                    .child(div().whitespace_nowrap().child(caption));
+                    .child(match &preview {
+                        Some(display) => display.paint(),
+                        None => div().whitespace_nowrap().child(caption),
+                    });
                 field = field.child(read);
                 if let Some(action) = browse {
                     field = field.child(
@@ -484,6 +491,19 @@ impl Cards<'_> {
                                 "No verified prefab comparison for this field. Open Unity to review or revert it.",
                                 json!({"op":"unity"}), cx).flex_none());
                     }
+                }
+                if !nested && preview.is_some() && p["override"] != true {
+                    note = note.child(
+                        self.control(
+                            "property-preview-unity",
+                            index,
+                            "Unity ↗",
+                            "Open Unity to edit this read-only preview",
+                            json!({"op":"unity"}),
+                            cx,
+                        )
+                        .flex_none(),
+                    );
                 }
                 entry = entry.child(note);
             }

@@ -389,6 +389,62 @@ namespace Studio.AgentBridge
             return values.Length == 1 ? (JToken)new JValue(values[0]) : new JArray(values);
         }
 
+        // Supplemental display data only. Keep the protocol-1 summary,
+        // type name and edit restrictions even when a desktop understands
+        // these coordinates. No managed getter or serialized child walk.
+        static void DescribeCoordinates(SerializedProperty p, JObject row)
+        {
+            if (p.hasMultipleDifferentValues || p.serializedObject.isEditingMultipleObjects) return;
+            JToken data;
+            switch (p.propertyType)
+            {
+                case SerializedPropertyType.Vector2Int:
+                    var xy = p.vector2IntValue;
+                    data = new JArray(xy.x, xy.y);
+                    break;
+                case SerializedPropertyType.Vector3Int:
+                    var xyz = p.vector3IntValue;
+                    data = new JArray(xyz.x, xyz.y, xyz.z);
+                    break;
+                case SerializedPropertyType.Quaternion:
+                    var q = p.quaternionValue;
+                    data = Numbers(q.x, q.y, q.z, q.w);
+                    break;
+                case SerializedPropertyType.Rect:
+                    var r = p.rectValue;
+                    data = Numbers(r.x, r.y, r.width, r.height);
+                    break;
+                case SerializedPropertyType.RectInt:
+                    var ri = p.rectIntValue;
+                    data = new JArray(ri.x, ri.y, ri.width, ri.height);
+                    break;
+                case SerializedPropertyType.Bounds:
+                    var b = p.boundsValue;
+                    data = Numbers(b.center.x, b.center.y, b.center.z, b.size.x, b.size.y, b.size.z);
+                    break;
+                case SerializedPropertyType.BoundsInt:
+                    var bi = p.boundsIntValue;
+                    data = new JArray(bi.position.x, bi.position.y, bi.position.z, bi.size.x, bi.size.y, bi.size.z);
+                    break;
+                case SerializedPropertyType.LayerMask:
+                    int mask = p.intValue;
+                    data = new JArray(mask);
+                    // Names are supplied by the selected project. Keep bit
+                    // numbers for unnamed slots, including the signed high bit.
+                    if (mask != 0 && mask != -1)
+                    {
+                        var names = new JArray();
+                        for (int bit = 0; bit < 32; bit++)
+                            if ((mask & (1 << bit)) != 0)
+                                names.Add(Shorten(LayerMask.LayerToName(bit), 48));
+                        row["layerNames"] = names;
+                    }
+                    break;
+                default: return;
+            }
+            if (data != null) row["displayValues"] = data;
+        }
+
         // A reference preview never opens an asset, invokes a custom Editor
         // or changes Selection. Send only a verified scene ID for navigation.
         static JObject Reference(Component owner, UnityEngine.Object value, bool missing)
@@ -588,6 +644,7 @@ namespace Studio.AgentBridge
             };
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
             if (options != null) field["options"] = options;
+            if (kind == "summary") DescribeCoordinates(p, field);
             if (reference != null)
             {
                 field["referenceStatus"] = reference["status"];

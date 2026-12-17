@@ -233,6 +233,9 @@ def run(args):
     source, _ = lantern(before)
     original = fingerprint(root)
     out.mkdir(parents=True, exist_ok=False)
+    # Persist the exact post-compile baseline used for this session. A
+    # pre-compile snapshot can have the same PID and a different bridge epoch.
+    (out / "before.json").write_text(json.dumps(before, indent=2))
     home = out / "home"
     home.mkdir()
     ticket = secrets.token_hex(16)
@@ -248,11 +251,13 @@ def run(args):
     try:
         captures, failures = launch(app, out, root, env, helper)
         need(issued.is_file() and not issued.is_symlink() and issued.stat().st_size == 0, "Missing edit dispatch")
+        snapshot = read("snapshot")
+        (out / "after.json").write_text(json.dumps(snapshot, indent=2))
         states, times = verify_trace((out / "input.log").read_text(), before, bool(args.hold_ms))
         last = states[-1]
-        snapshot = read("snapshot")
         check = read("inspect", op="read", id=source, revision=last["revision"], page=0,
                      key=last["key"], propertyPage=last["page"])
+        (out / "after-field.json").write_text(json.dumps(check, indent=2))
         verify_final(before, last, snapshot, check)
     finally:
         final = fingerprint(root)
