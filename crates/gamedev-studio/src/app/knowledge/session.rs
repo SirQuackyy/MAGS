@@ -101,3 +101,104 @@ impl StudioApp {
         .detach();
     }
 }
+
+#[cfg(debug_assertions)]
+pub(in crate::app) struct PendingFixture {
+    origin: EntityId,
+    release: tokio::sync::oneshot::Sender<()>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(debug_assertions)]
+impl PendingFixture {
+    pub(in crate::app) fn release(
+        self,
+        app: &StudioApp,
+    ) -> anyhow::Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        anyhow::ensure!(
+            app.kb_owner(Some(self.origin)).is_none(),
+            "Stale Knowledge owner"
+        );
+        self.release
+            .send(())
+            .map_err(|_| anyhow::anyhow!("Missing pending search"))?;
+        Ok(self.done)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(in crate::app) fn knowledge_fixture(
+        &mut self,
+        label: &str,
+        returned: bool,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(label, "Alpha" | "Beta") && self.tab == super::super::Tab::Knowledge
+        );
+        let ui = &self.knowledge_ui;
+        anyhow::ensure!(
+            ui.searched.is_none() && ui.open.is_none() && ui.answer.is_none() && ui.hits.is_empty()
+        );
+        for (entry, field) in [(&ui.query, "query"), (&ui.remember, "note")] {
+            let input = entry
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Knowledge input not mounted"))?;
+            let value = format!("{label} {field} draft");
+            anyhow::ensure!(
+                input.read(cx).text
+                    == if returned {
+                        value.clone()
+                    } else {
+                        String::new()
+                    }
+            );
+            if !returned {
+                input.update(cx, |v, cx| {
+                    v.text = value;
+                    cx.notify();
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::app) fn delay_knowledge_fixture(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<PendingFixture> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Finished(Arc<AtomicBool>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let origin = self.knowledge_ui.query.as_ref().unwrap().entity_id();
+        let owner = self
+            .kb_owner(Some(origin))
+            .ok_or_else(|| anyhow::anyhow!("Detached fixture"))?;
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = Finished(done.clone());
+        self.kb_background(
+            &owner,
+            Lane::Search,
+            async move {
+                wait.await?;
+                Ok(())
+            },
+            cx,
+            move |app, _| {
+                app.knowledge_ui.searched = Some("Late result".into());
+                drop(finished);
+            },
+        );
+        Ok(PendingFixture {
+            origin,
+            release,
+            done,
+        })
+    }
+}

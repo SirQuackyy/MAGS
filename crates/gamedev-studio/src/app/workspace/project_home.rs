@@ -3,6 +3,23 @@ use super::super::editor::{shortcuts::Command, Panel};
 use super::*;
 use std::sync::Arc;
 
+#[cfg(debug_assertions)]
+mod lab;
+
+// A short disambiguator is visible without hovering. The exact path still
+// owns the action and remains available in the tooltip.
+fn recent_title(entry: &ProjectStatus, statuses: &[ProjectStatus]) -> String {
+    if statuses
+        .iter()
+        .any(|other| other.exists && other.name == entry.name && other.root != entry.root)
+    {
+        if let Some(parent) = entry.root.parent().and_then(|dir| dir.file_name()) {
+            return format!("{} · {}", entry.name, parent.to_string_lossy());
+        }
+    }
+    entry.name.clone()
+}
+
 impl StudioApp {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn home_lab_empty(&self) -> bool {
@@ -43,7 +60,9 @@ impl StudioApp {
             let view = button(id, title, ACCENT)
                 .on_click(cx.listener(move |s, _, _, cx| s.editor_command(cmd, cx)));
             #[cfg(debug_assertions)]
-            let view = if id == "resume-scene" {
+            let view = if id == "resume-scene"
+                || std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1")
+            {
                 Self::home_lab_target(id, view, cx)
             } else {
                 view
@@ -81,7 +100,14 @@ impl StudioApp {
             for (index, status) in projects.into_iter().enumerate() {
                 let dest = status.root.clone();
                 let borrowed = Arc::downgrade(&owner);
-                let draft = self.workspace_ui.drafts.get(&dest).is_some_and(|d| d.unfinished());
+                if dest == owner.paths.root {
+                    continue;
+                }
+                let draft = self
+                    .workspace_ui
+                    .drafts
+                    .get(&dest)
+                    .is_some_and(|d| d.unfinished());
                 let when = ago(status.last_activity_ms, now);
                 let scene = self
                     .workspace_ui
@@ -98,7 +124,12 @@ impl StudioApp {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().truncate().child(status.name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .child(recent_title(status, &self.workspace_ui.statuses)),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -121,7 +152,13 @@ impl StudioApp {
                         .child(
                             button(("recent-switch", index as u64), "Switch", ACCENT).on_click(
                                 cx.listener(move |app, _, _, cx| {
-                                    if app.tab != Tab::Workspace
+                                    if !app
+                                        .backend
+                                        .config()
+                                        .projects
+                                        .iter()
+                                        .any(|project| project.path == dest)
+                                        || app.tab != Tab::Workspace
                                         || app.workspace_ui.section != Section::Projects
                                         || !app.editor_unobstructed()
                                         || !app.backend.studio().is_some_and(|s| {
@@ -144,5 +181,24 @@ impl StudioApp {
             }
         }
         dock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_recent_projects_even_when_the_duplicate_is_active() {
+        let mut entries = ["Alpha", "Beta"].map(|name| ProjectStatus {
+            root: PathBuf::from(name).join("Pier"),
+            name: "Pier".into(),
+            exists: true,
+            ..Default::default()
+        });
+        entries[0].active = true;
+        assert_eq!(recent_title(&entries[1], &entries), "Pier · Beta");
+        entries[0].exists = false;
+        assert_eq!(recent_title(&entries[1], &entries), "Pier");
     }
 }
