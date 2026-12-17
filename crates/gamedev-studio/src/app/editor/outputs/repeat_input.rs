@@ -113,6 +113,10 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
 
 impl StudioApp {
     pub(in crate::app::editor) fn check_repeat(&mut self, cx: &mut Context<Self>) {
+        if texture_impact::input::enabled() {
+            self.check_texture_impact(cx);
+            return;
+        }
         if std::env::var_os("MAGS_CHECK_REVIEW_SCENE").is_some() {
             self.check_review_scene(cx);
             return;

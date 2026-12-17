@@ -743,7 +743,12 @@ impl StudioApp {
                     let mut receipts = receipts::read(studio.as_ref().map(|s| &s.db), &review);
                     #[cfg(debug_assertions)]
                     if sample && review.is_empty() {
-                        if std::env::var_os("MAGS_CHECK_FILE_REPORT").is_some() {
+                        if texture_impact::input::enabled() {
+                            match texture_impact::input::fixture(&path) {
+                                Ok(row) => review.push(row),
+                                Err(_) => eprintln!("MAGS_TEXTURE_BLOCKED fixture"),
+                            }
+                        } else if std::env::var_os("MAGS_CHECK_FILE_REPORT").is_some() {
                             match file_report::input::fixture(&path) {
                                 Ok(rows) => review = rows,
                                 Err(_) => eprintln!("MAGS_REPORT_BLOCKED fixture"),

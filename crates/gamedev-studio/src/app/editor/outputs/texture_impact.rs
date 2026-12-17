@@ -2,6 +2,8 @@
 //! comparisons run on the existing decode worker. No importer assumptions.
 use super::*;
 mod measure;
+#[cfg(debug_assertions)]
+pub(super) mod input;
 use measure::{Changes, Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
