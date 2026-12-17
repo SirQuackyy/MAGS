@@ -1,7 +1,9 @@
 #if STUDIO_HAS_TIMELINE
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -36,6 +38,57 @@ namespace Studio.AgentBridge
             s.All(c => c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
                 c == '.' || c == '-' || c == '_');
 
+        // Paths, display names and the bounded cue list can all stay the same
+        // when an actor or override is replaced. These proof values are local
+        // to this Editor epoch. Never put them into the saved shot script.
+        static string Identity(UnityEngine.Object value)
+        {
+#if UNITY_6000_5_OR_NEWER
+            return value.GetEntityId().ToString();
+#else
+            return value.GetInstanceID().ToString(CultureInfo.InvariantCulture);
+#endif
+        }
+
+        static string Proof(string kind, string identity)
+        {
+            using var sha = SHA256.Create();
+            byte[] bytes = Encoding.UTF8.GetBytes("Animator.v1\0" + Bridge.Epoch + "\0" + kind + "\0" + identity);
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+
+        static string ActorKey(Animator actor)
+        {
+            var scene = actor.gameObject.scene;
+#if UNITY_6000_5_OR_NEWER
+            string handle = scene.handle.GetRawData().ToString(CultureInfo.InvariantCulture);
+#else
+            string handle = scene.handle.ToString(CultureInfo.InvariantCulture);
+#endif
+            return Proof("actor", handle + "\0" + Identity(actor.gameObject) + "\0" + Identity(actor));
+        }
+
+        // Runtime controller first, then each override's source, with the
+        // exact inspected base controller last. ResolveAnimator permits at
+        // most eight override layers. A direct controller has just one key.
+        static JArray ControllerChain(Animator actor, AnimatorController inspected)
+        {
+            var chain = new JArray();
+            var current = actor.runtimeAnimatorController;
+            while (current && chain.Count < 9)
+            {
+                if (current == inspected)
+                {
+                    chain.Add(Proof("base", Identity(current)));
+                    return chain;
+                }
+                if (!(current is AnimatorOverrideController over)) break;
+                chain.Add(Proof("override", Identity(over)));
+                current = over.runtimeAnimatorController;
+            }
+            throw new CliException("The Animator controller changed. Check it again.");
+        }
+
         [CliCommand("cutscene_animator", Description = "Read Trigger parameters and transition hints from one active-scene Animator.")]
         public static object Read(JObject args)
         {
@@ -59,7 +112,7 @@ namespace Studio.AgentBridge
                     !path.EndsWith(".unity", StringComparison.Ordinal))) || (!string.IsNullOrEmpty(expected) && expected != path))
                 throw new CliException("The active scene does not match the script. Open its scene in Unity first.");
 
-            var issue = CutsceneBuilder.ResolveAnimator(SceneContainer.ForScene(scene), target, out _, out var controller, 8192);
+            var issue = CutsceneBuilder.ResolveAnimator(SceneContainer.ForScene(scene), target, out var actor, out var controller, 8192);
             if (issue != null) throw new CliException("Animator lookup: " + issue + ".");
             var lookup = new CutsceneAnimator();
             string name = controller.name;
@@ -68,6 +121,7 @@ namespace Studio.AgentBridge
             if (lookup.labels.Count != 0) lookup.Transitions(controller);
             return new JObject {
                 ["target"] = target, ["scenePath"] = path, ["epoch"] = Bridge.Epoch,
+                ["actorKey"] = ActorKey(actor), ["controllerChain"] = ControllerChain(actor, controller),
                 ["controller"] = name, ["triggers"] = lookup.triggers, ["truncated"] = lookup.truncated
             };
         }

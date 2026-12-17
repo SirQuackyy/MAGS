@@ -115,6 +115,7 @@ fn selected<'a>(
 ) -> Result<Option<&'a str>> {
     ensure!(
         !fresh.epoch.is_empty()
+            && fresh.has_identity()
             && fresh.target == target
             && scene
                 .filter(|s| !s.is_empty())
@@ -452,6 +453,8 @@ mod tests {
             target: "Harbor/Gate".into(),
             scene_path: "Assets/Harbor.unity".into(),
             controller: "HarborGate".into(),
+            actor_key: "1".repeat(64),
+            controller_chain: vec!["2".repeat(64)],
             triggers: vec![
                 AnimatorTriggerOption {
                     name: "Open".into(),
@@ -499,6 +502,33 @@ mod tests {
                 "case {case}"
             );
         }
+    }
+
+    #[test]
+    fn same_labels_cannot_mask_a_replaced_actor_base_or_override() {
+        let mut old = snapshot();
+        old.controller_chain = vec!["2".repeat(64), "3".repeat(64), "4".repeat(64)];
+        assert!(selected(&old, &old.target, None, Some((&old, 0))).is_ok());
+        for case in 0..6 {
+            let mut fresh = old.clone();
+            match case {
+                0 => fresh.actor_key = "5".repeat(64),
+                1..=3 => fresh.controller_chain[case - 1] = "5".repeat(64),
+                4 => fresh.controller_chain.swap(0, 1),
+                _ => {
+                    fresh.controller_chain.remove(0);
+                }
+            }
+            assert!(fresh.has_identity());
+            assert!(
+                selected(&fresh, &old.target, None, Some((&old, 0))).is_err(),
+                "case {case}"
+            );
+        }
+        let mut legacy = old.clone();
+        legacy.controller_chain.clear();
+        assert!(selected(&legacy, &old.target, None, None).is_err());
+        assert!(selected(&legacy, &old.target, None, Some((&legacy, 0))).is_err());
     }
 
     #[test]

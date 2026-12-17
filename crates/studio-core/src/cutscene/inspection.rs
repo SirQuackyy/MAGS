@@ -14,6 +14,12 @@ pub struct AnimatorInspection {
     pub target: String,
     pub scene_path: String,
     pub controller: String,
+    /// Session-bound. Never persist these keys in a cue or a build plan.
+    #[serde(default)]
+    pub actor_key: String,
+    /// Ordered runtime controller through any overrides to the inspected base.
+    #[serde(default)]
+    pub controller_chain: Vec<String>,
     pub triggers: Vec<AnimatorTriggerOption>,
     pub truncated: bool,
 }
@@ -58,6 +64,21 @@ fn arguments(target: &str, scene: Option<&str>) -> Result<Value> {
 }
 
 impl AnimatorInspection {
+    pub fn has_identity(&self) -> bool {
+        let token = |v: &str| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let mut seen = BTreeSet::new();
+        token(&self.actor_key)
+            && (1..=9).contains(&self.controller_chain.len())
+            && self
+                .controller_chain
+                .iter()
+                .all(|key| token(key) && key != &self.actor_key && seen.insert(key))
+    }
+
     fn checked(self, epoch: &str, target: &str, scene: Option<&str>) -> Result<Self> {
         ensure!(
             !epoch.is_empty()
@@ -68,6 +89,10 @@ impl AnimatorInspection {
                     .filter(|s| !s.is_empty())
                     .is_none_or(|s| self.scene_path == s),
             "Unity's scene, target or session changed. Check the controller again."
+        );
+        ensure!(
+            self.has_identity(),
+            "Update AgentBridge to verify this Animator and controller, or enter the Trigger manually."
         );
         ensure!(
             label(&self.controller, 128)
@@ -136,6 +161,7 @@ mod tests {
 
     fn response() -> Value {
         json!({"controller":"Lantern", "scenePath":SCENE, "target":TARGET, "epoch":"a",
+               "actorKey":"1".repeat(64), "controllerChain":["2".repeat(64)],
                "triggers":[{"name":"Dim","transitions":["Idle → Dimmed"]},{"name":"Rise","transitions":[]}],
                "truncated":false})
     }
@@ -178,6 +204,14 @@ mod tests {
         let good = check(response()).unwrap();
         assert_eq!(good.triggers[0].transitions, ["Idle → Dimmed"]);
         for (field, incorrect) in [
+            ("/actorKey", json!("x".repeat(64))),
+            ("/actorKey", json!("A".repeat(64))),
+            ("/actorKey", json!("a".repeat(63))),
+            ("/controllerChain", json!([])),
+            ("/controllerChain", json!(["1".repeat(64)])),
+            ("/controllerChain", json!(["2".repeat(64), "2".repeat(64)])),
+            ("/controllerChain", json!(["2".repeat(64), "C".repeat(64)])),
+            ("/controllerChain", json!(["2".repeat(64), "private path"])),
             ("/controller", json!("/local/secret")),
             ("/controller", json!("X".repeat(129))),
             ("/target", json!("Props/Other Lamp")),
@@ -193,6 +227,27 @@ mod tests {
             *row.pointer_mut(field).unwrap() = incorrect;
             assert!(check(row).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn older_packages_require_manual_entry_and_override_chain_is_bounded() {
+        let check = |v| {
+            serde_json::from_value::<AnimatorInspection>(v)
+                .unwrap()
+                .checked("a", TARGET, Some(SCENE))
+        };
+        for omitted in ["actorKey", "controllerChain"] {
+            let mut legacy = response();
+            legacy.as_object_mut().unwrap().remove(omitted);
+            let message = check(legacy).unwrap_err().to_string();
+            assert!(message.contains("Update AgentBridge") && message.contains("manually"));
+        }
+        let mut row = response();
+        let tokens = (0..10).map(|i| format!("{i:064x}")).collect::<Vec<_>>();
+        row["controllerChain"] = json!(&tokens[..9]);
+        assert_eq!(check(row.clone()).unwrap().controller_chain.len(), 9);
+        row["controllerChain"] = json!(tokens);
+        assert!(check(row).is_err());
     }
 
     #[tokio::test]

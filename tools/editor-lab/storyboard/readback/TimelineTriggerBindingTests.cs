@@ -320,7 +320,8 @@ public sealed class TimelineTriggerBindingTests
     [Serializable]
     sealed class ProbeReply
     {
-        public string target = null, scenePath = null, epoch = null, controller = null;
+        public string target = null, scenePath = null, epoch = null, controller = null, actorKey = null;
+        public string[] controllerChain = null;
         public bool truncated = false;
         public ProbeTrigger[] triggers = null;
     }
@@ -415,6 +416,16 @@ public sealed class TimelineTriggerBindingTests
             Assert.AreEqual("", reply.scenePath);
             Assert.AreEqual(Epoch, reply.epoch);
             Assert.AreEqual(controller.name, reply.controller);
+            Assert.That(reply.actorKey, Does.Match("^[a-f0-9]{64}$"));
+            Assert.AreEqual(useOverride ? 2 : 1, reply.controllerChain.Length);
+            foreach (var key in reply.controllerChain)
+            {
+                Assert.That(key, Does.Match("^[a-f0-9]{64}$"));
+                Assert.AreNotEqual(reply.actorKey, key);
+            }
+            var again = Inspect(path);
+            Assert.AreEqual(reply.actorKey, again.actorKey);
+            CollectionAssert.AreEqual(reply.controllerChain, again.controllerChain);
             Assert.IsFalse(reply.truncated);
             CollectionAssert.AreEquivalent(new[] { "Open", "Close" }, reply.triggers.Select(t => t.name).ToArray());
             CollectionAssert.AreEqual(new[] { "Any State → Opened" }, reply.triggers.Single(t => t.name == "Open").transitions);
@@ -426,6 +437,66 @@ public sealed class TimelineTriggerBindingTests
             Assert.AreEqual(assetDirty, EditorUtility.IsDirty(controller));
             CollectionAssert.AreEqual(roots, active.GetRootGameObjects());
             CollectionAssert.AreEqual(selected, Selection.objects);
+
+            // Keep all visible labels identical. Replace only one identity
+            // between reads, then restore it. These are fixture-owned actors.
+            actor.gameObject.name = "FormerGate";
+            var replacement = new GameObject("Gate");
+            try
+            {
+                replacement.transform.SetParent(actor.transform.parent, false);
+                replacement.SetActive(false);
+                replacement.AddComponent<Animator>().runtimeAnimatorController = original;
+                var other = Inspect(path);
+                Assert.AreEqual(reply.target, other.target);
+                Assert.AreEqual(reply.controller, other.controller);
+                Assert.AreNotEqual(reply.actorKey, other.actorKey);
+                CollectionAssert.AreEqual(reply.controllerChain, other.controllerChain);
+            }
+            finally
+            {
+                Object.DestroyImmediate(replacement);
+                actor.gameObject.name = "Gate";
+            }
+
+            AnimatorOverrideController differentOverride = null;
+            try
+            {
+                if (useOverride)
+                {
+                    differentOverride = new AnimatorOverrideController(controller);
+                    actor.runtimeAnimatorController = differentOverride;
+                }
+                else
+                {
+                    var nested = AssetDatabase.CreateFolder(folder, "Alternate");
+                    Assert.AreEqual(folder + "/Alternate", AssetDatabase.GUIDToAssetPath(nested));
+                    var differentBase = AnimatorController.CreateAnimatorControllerAtPath(folder + "/Alternate/Gate.controller");
+                    differentBase.AddParameter("Open", AnimatorControllerParameterType.Trigger);
+                    differentBase.AddParameter("Close", AnimatorControllerParameterType.Trigger);
+                    differentBase.AddParameter("Enabled", AnimatorControllerParameterType.Bool);
+                    var machine = differentBase.layers[0].stateMachine;
+                    machine.defaultState = machine.AddState("Idle");
+                    machine.AddAnyStateTransition(machine.AddState("Opened")).AddCondition(AnimatorConditionMode.If, 0, "Open");
+                    actor.runtimeAnimatorController = differentBase;
+                }
+                var swapped = Inspect(path);
+                Assert.AreEqual(reply.actorKey, swapped.actorKey);
+                Assert.AreEqual(reply.controller, swapped.controller);
+                CollectionAssert.AreEqual(reply.triggers.Select(t => JsonUtility.ToJson(t)).ToArray(),
+                    swapped.triggers.Select(t => JsonUtility.ToJson(t)).ToArray());
+                Assert.AreEqual(reply.controllerChain.Length, swapped.controllerChain.Length);
+                Assert.AreNotEqual(reply.controllerChain[0], swapped.controllerChain[0]);
+                if (useOverride) Assert.AreEqual(reply.controllerChain[1], swapped.controllerChain[1]);
+            }
+            finally
+            {
+                actor.runtimeAnimatorController = original;
+                if (differentOverride) Object.DestroyImmediate(differentOverride);
+            }
+            var restored = Inspect(path);
+            Assert.AreEqual(reply.actorKey, restored.actorKey);
+            CollectionAssert.AreEqual(reply.controllerChain, restored.controllerChain);
         });
     }
 
