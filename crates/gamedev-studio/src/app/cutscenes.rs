@@ -2,6 +2,7 @@
 //! strip (optionally generated per shot with the OpenAI Images API and the style bible),
 //! "Build in Unity" (Timeline + Cinemachine via the bridge) and a contact sheet of the result.
 
+mod animator;
 mod document;
 mod transport;
 use document::{Editor, Retained, Revision};
@@ -21,6 +22,7 @@ const STORYBOARD_BATCH: usize = 12;
 #[derive(Default)]
 pub struct CutsceneUi {
     transport: transport::Transport,
+    animator_link: Option<animator::Draft>,
     loaded_root: Option<PathBuf>,
     loaded_script: Option<String>,
     list: Vec<ScriptEntry>,
@@ -306,6 +308,7 @@ impl StudioApp {
                             }
                         })));
                 }
+                let links = self.editor_visible().then(|| animator::Cards::new(ui, &revision, &sc, &e.name, cx));
                 for (i, shot) in sc.shots.iter().enumerate() {
                     let p = plan.as_ref().and_then(|p| p.shots.get(i));
                     let sb = storyboard_path(&root, &e.name, shot);
@@ -333,7 +336,9 @@ impl StudioApp {
                                         p.filter(|p| p.blend_in > 0.0).map(|p| format!(" · blend {:.1} s", p.blend_in)).unwrap_or_default(),
                                         if shot.dialogue.is_empty() { String::new() } else { format!(" · {} line(s)", shot.dialogue.len()) }
                                     )))
-                                    .when(!shot.description.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(shot.description.clone()))),
+                                    .min_w_0()
+                                    .when(!shot.description.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(shot.description.clone())))
+                                    .when_some(links.as_ref(), |d, links| d.child(links.card(i, &shot.id, ui, cx))),
                             ),
                     );
                 }

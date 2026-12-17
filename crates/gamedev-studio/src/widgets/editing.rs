@@ -69,6 +69,18 @@ impl TextInput {
 
     pub(crate) fn composition_pending(&self) -> bool {self.edit.marked.is_some()}
 
+    /// Apply one reviewed document change through the same history as typing.
+    pub(crate) fn apply_document_edit(&mut self, expected: &str, next: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.multiline || self.masked || self.composition_pending() || self.text != expected || expected == next {
+            return false;
+        }
+        self.sync();
+        self.replace(0..self.text.len(), next, false);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+        true
+    }
+
     fn sync(&mut self) {
         let hash = fingerprint(&self.text);
         if self.edit.fingerprint != Some(hash) {
