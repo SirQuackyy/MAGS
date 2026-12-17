@@ -4,6 +4,7 @@ use super::*;
 use std::io::Write;
 mod attached;
 mod gradient;
+mod layer_mask;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -167,6 +168,8 @@ async fn replay(
             }
         }
     };
+    let mask = std::env::var_os("MAGS_LAYER_MASK").is_some();
+    ensure!(!mask || layer_mask::marked(root, nonce), "Wrong layer fixture");
     if std::env::var_os("MAGS_GRADIENT_VIEW").is_some() {
         return gradient::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
@@ -178,18 +181,18 @@ async fn replay(
         "ctrl-3",
         "open",
         "picker",
-        "down",
-        "up",
-        "last",
+        if mask { "toggle-on" } else { "down" },
+        if mask { "toggle-off" } else { "up" },
+        if mask { "toggle-again" } else { "last" },
         "cancel",
         "reopen-picker",
-        "race-last",
+        if mask { "race-toggle" } else { "race-last" },
         "race",
         "stale-apply",
         "reject",
         "reopen-component",
         "fresh-picker",
-        "fresh-last",
+        if mask { "fresh-toggle" } else { "fresh-last" },
         "apply",
         "finish",
     ]
@@ -224,8 +227,13 @@ async fn replay(
                     "Fixture owner changed before {step}");
                 ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
                     "Unexpected active window or overlay before {step}");
-                ensure!(expected_picker(i, c.field.as_ref().map(|d| &d.command)),
-                    "Unexpected field or menu order before {step}");
+                let command = c.field.as_ref().map(|d| &d.command);
+                if mask {
+                    ensure!(layer_mask::marked(root, nonce) && e.state["layerFixture"] == true
+                        && layer_mask::picker(i, command), "Wrong layer draft before {step}");
+                } else {
+                    ensure!(expected_picker(i, command), "Unexpected field or menu order before {step}");
+                }
                 if e.busy || c.pending || (step == "stale-apply" && e.state["revision"] == 1) {
                     return Ok(None);
                 }
@@ -237,6 +245,8 @@ async fn replay(
                 let blocked = draft.is_some_and(|d| d.error.as_deref() == Some("The selection changed. Cancel and reopen this field."));
                 let text = draft.map(|d| d.input.read(cx).text.clone());
                 let expected = match i {
+                    3 | 5 | 8 | 14 if mask => Some("0, 31"),
+                    4 | 6 | 9 | 10 | 11 | 15 if mask => Some("0, 5, 31"),
                     3 | 5 | 8 | 14 => Some("Start"),
                     4 => Some("First"),
                     6 | 9 | 10 | 11 | 15 => Some("Last"),
@@ -247,7 +257,9 @@ async fn replay(
                 let detail = &c.data["detail"];
                 let fields = &detail["properties"];
                 let expanded = matches!(i, 2..=9 | 13..=16);
-                if expanded {
+                if expanded && mask {
+                    ensure!(layer_mask::detail(i, detail), "Wrong layer page before {step}");
+                } else if expanded {
                     ensure!(detail["key"] == KEY && fields[0]["path"] == "route" && fields[0]["editable"] == true
                         && fields[0]["value"] == (if i == 16 {2} else {0})
                         && fields[1]["kind"] == "summary" && fields[1]["editable"] == false
@@ -256,6 +268,7 @@ async fn replay(
                 } else { ensure!(detail.is_null(), "Stale detail before {step}"); }
                 let control = match step {
                     "open" | "reopen-component" => Some("component-read"),
+                    "picker" | "reopen-picker" | "fresh-picker" if mask => Some("property-edit"),
                     "picker" | "reopen-picker" | "fresh-picker" => Some("property-enum"),
                     _ => None,
                 };
@@ -271,14 +284,18 @@ async fn replay(
                         return Ok(None);
                     }
                     Some(hit.center())
-                } else if step.ends_with("last") {
+                } else if step.ends_with("last") || (mask && step.contains("toggle")) {
                     let Some(pos) = draft.and_then(|d| d.enum_hit.as_ref()?.get()) else {return Ok(None)};
                     Some(pos)
                 } else { None };
-                let sample = json!({"i":i,"step":step,"revision":rev,"dirty":e.state["dirty"],"text":text,
+                let mut sample = json!({"i":i,"step":step,"revision":rev,"dirty":e.state["dirty"],"text":text,
                     "stale":invalidated,"refused":blocked,"click":at.is_some(),"expanded":expanded,
                     "value":fields[0]["value"],"options":fields[0]["options"],
                     "confirmed":c.notice == "Applied in Unity · Undo available"});
+                if mask {
+                    sample["value"] = fields[0]["displayValues"][0].clone();
+                    sample["options"] = fields[0]["layerTable"][5].clone();
+                }
                 Ok(Some((draft.map(|d| d.input.clone()), at, sample)))
             })??;
             if let Some(ready) = ready {
@@ -347,7 +364,7 @@ async fn replay(
             }
             Ok(())
         })??;
-        if step == "fresh-last" && hold > 0 {
+        if matches!(step, "fresh-last" | "fresh-toggle") && hold > 0 {
             wait(cx, hold).await;
         }
     }

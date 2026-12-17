@@ -69,6 +69,26 @@ pub(in crate::app::editor::components) fn picker(
         } else {
             entry.opacity(0.55)
         };
+        #[cfg(debug_assertions)]
+        let entry = if let Some(hit) = draft.enum_hit.clone().filter(|_| bit == 5 && on.is_some()) {
+            entry.relative().child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let at = bounds.center();
+                        if window.content_mask().bounds.contains(&at) {
+                            hit.set(Some(at));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+        } else {
+            entry
+        };
         list = list.child(entry);
     }
     Some(div().flex().flex_col().gap_1().child(controls).child(list))

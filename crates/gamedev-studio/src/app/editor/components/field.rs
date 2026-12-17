@@ -279,7 +279,9 @@ impl StudioApp {
         });
         c.field = Some(Draft {
             #[cfg(debug_assertions)]
-            enum_hit: (choice.is_some()
+            enum_hit: ((choice.is_some()
+                || (command["kind"] == layers::KIND
+                    && std::env::var("MAGS_LAYER_MASK").as_deref() == Ok("1")))
                 && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum"))
                 .then(Default::default),
             command,

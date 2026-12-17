@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False):
-    need(not (attached and gradient), 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False):
+    need(sum((attached, gradient, layers)) <= 1, 'Select only one Inspector replay')
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
     out = out.resolve()
@@ -165,6 +165,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if layers:
+        env["MAGS_LAYER_MASK"] = "1"
     if gradient:
         env["MAGS_GRADIENT_VIEW"] = "1"
     if attached:
@@ -206,7 +208,9 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    if gradient:
+    if layers:
+        print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
+    elif gradient:
         print("PASS native GPUI synthetic Inspector · gradient swatches · 3 hovers · one read · no edits")
     elif attached:
         print("PASS native GPUI synthetic Inspector · 12 observations · 8 clicks · 8 reads · no edits")
