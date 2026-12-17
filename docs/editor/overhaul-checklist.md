@@ -2,7 +2,7 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have partial evidence. **0 have full acceptance.** The 28 milestone sections below contain 67 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 65 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -110,17 +110,17 @@ The Mac checkout, local Companion updates, remote heads and sibling worktrees we
 
 ### M01 · Connection diagnostics
 
-**Partial** · Depends on M00 · Reference pages 02,06
+**Mac checks complete · Live control and simulated faults** · Depends on M00 · Reference pages 02,06
 
 Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reached the marked project. GPUI received Console and live EditMode responses.
 
 - [x] Reproduce a stale heartbeat after a delayed native Save As. Verify a second 24-second dialog completes with one save and one refreshed snapshot. Confirm cancellation separately without another write.
-- [ ] Exercise wrong project, stale heartbeat, busy, unsupported command and reload through the actual window.
-- [ ] Keep partial request timelines and show the exact last confirmed step after a timeout.
+- [x] Exercise wrong project, stale heartbeat, busy, unsupported command, a same-process epoch change and a PID restart through native GPUI with a synthetic protocol-1 Editor.
+- [x] Retain UTC request timelines after a timeout, including the last confirmed step and desktop receipt. Reconnect to a delayed outbox reply or a separate terminal receipt without a second Undo.
 
 **Acceptance**  Show timestamps through UI receipt. Simulate stale heartbeat, busy and wrong project. No batch fallback on gestures.
 
-**Evidence**  combined64/nav69/missing-beat/input.log · combined64/nav69/resumed-beat/input.log · combined64/nav69/chooser2.log · input-c.log · legacy1.log
+**Evidence**  pass100/history-c.log · pass100/history-c/receipt/report.json · pass100/history-c/receipt/recovered.json · pass100/unity100/rejection.log · pass100/components-b/result.json · combined64/nav69/missing-beat/input.log · combined64/nav69/resumed-beat/input.log · combined64/nav69/chooser2.log · input-c.log · legacy1.log
 
 ### M02 · Live Scene frames
 
