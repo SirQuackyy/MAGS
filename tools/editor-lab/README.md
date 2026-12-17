@@ -536,3 +536,15 @@ python3 -B -m unittest discover -s "$fly" -p 'test_*.py'
 ~~~
 
 The pose check matches Unity sequence, capture time and camera acknowledgement to GPUI observations. The paint check counts only distinct byte-changing frames, with one rolling window per millisecond. Keep the first and last gaps, age, input acknowledgement latency, dropped sequence numbers and peak process memory alongside the minimum frame rate. A changed GPUI paint is a software measurement. Physical input-to-display latency and uniform refresh timing require separate evidence.
+
+## Linked model comparison
+
+Run the signed development build with the local capture helper, which must check the child's exact executable before capturing its window. Give the test a fresh output folder.
+
+```sh
+python3 -Bu tools/editor-lab/linked_model.py --binary "$MAGS_TEST_APP" --capture "$MAGS_WINDOW_CAPTURE" --out "$E/linked-model"
+```
+
+The fixture keeps both GLB documents identical and changes only the adjacent mesh buffer. It checks camera orbit, zoom, measured geometry, both source hashes and the return to Scene. The two captures show the same camera on Current and Proposed. This is a disconnected review. Unity import, permissions, delivery and approval require separate evidence.
+
+For held panel cancellation, add `--focus-loss` to the disposable Lighting rehearsal in `tool_drag.py`. It checks a real GPUI pane blur, a delayed release at the original hover point, four fresh drops and cold reopen. External window deactivation aborts the replay.
