@@ -2458,8 +2458,12 @@ private struct MacMergeFile:View {
             guard try Workspace.scope(for:name)==scope else {throw Issue.stale}
             let link=try await studio.client()
             let tree=try await link.workspace(named:plan.treeName(project:name))
-            guard let entry=tree.visible.first(where:{$0.path==change.path}),let blob=entry.blob,
-                  change.allowsPreview(hash:blob.h,size:blob.size) else{throw Issue.stale}
+            guard studio.space?.scope==scope,let entry=tree.visible.first(where:{$0.path==change.path}),
+                  let blob=entry.blob else{throw Issue.stale}
+            if let issue=change.previewIssue(hash:blob.h,size:blob.size) {
+                notice=issue.rawValue
+                return
+            }
             let file=ResultItem(id:entry.path,name:change.name,source:.project(entry),detail:entry.path)
             let catalog=JobArtifacts(tool:nil,summary:nil,items:[file],deleted:[],scope:tree.scope,files:[entry.path:entry])
             let cache=ArtifactFiles {

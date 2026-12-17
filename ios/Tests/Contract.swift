@@ -162,6 +162,10 @@ private func mergePreviewContract() throws {
     for entry in [file(added,isNew:true),file(modified)] {
         check(entry.valid && entry.previewSize==4 && entry.lfsPointer?.hash==new.digest)
         check(entry.allowsPreview(hash:new.digest,size:4) && entry.matches(new))
+        check(entry.previewIssue(hash:new.digest,size:4)==nil)
+        check(entry.previewIssue(hash:old.digest,size:4) == .lfsHash)
+        check(entry.previewIssue(hash:new.digest,size:5) == .lfsSize)
+        check(entry.previewIssue(hash:"",size:4) == .unverified)
         check(!entry.allowsPreview(hash:old.digest,size:4) && !entry.matches(old))
         check(!entry.allowsPreview(hash:new.digest,size:5) && !entry.matches(new+Data([0])))
     }
@@ -183,6 +187,7 @@ private func mergePreviewContract() throws {
                 file(added.replacingOccurrences(of:"size 4",with:"size 04")),
                 file(modified.replacingOccurrences(of:new.digest,with:old.digest)),
                 file(added.replacingOccurrences(of:"+"+version,with:"+example\n+"+version))] {
+        check(bad.previewIssue(hash:new.digest,size:4) == .unverified)
         check(bad.previewSize==nil && !bad.allowsPreview(hash:new.digest,size:4) && !bad.matches(new))
     }
     let zero = String(repeating:"0",count:40)

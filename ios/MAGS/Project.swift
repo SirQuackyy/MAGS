@@ -1259,11 +1259,21 @@ struct MacMerge: Decodable,Identifiable,Equatable {
             guard after != nil else { return nil }
             return binary ? bytes : lfsPointer?.size
         }
+        enum PreviewIssue: String {
+            case unverified = "No verified copy is available. Refresh the integration branch on the Mac."
+            case fileSize = "The synced file size differs from the proposed file. Sync the branch again on the Mac."
+            case lfsSize = "The synced file size differs from the proposed Git LFS object. Sync it again on the Mac."
+            case lfsHash = "The synced file does not match the proposed Git LFS SHA-256. Sync it again on the Mac."
+        }
+        func previewIssue(hash:String,size:Int) -> PreviewIssue? {
+            guard hash.isDigest, (0...Self.previewLimit).contains(size), after != nil else {return .unverified}
+            if binary {return size==bytes ? nil:.fileSize}
+            guard let pointer=lfsPointer else {return .unverified}
+            guard size==pointer.size else {return .lfsSize}
+            return hash==pointer.hash ? nil:.lfsHash
+        }
         func allowsPreview(hash: String, size: Int) -> Bool {
-            guard hash.isDigest, (0...Self.previewLimit).contains(size), after != nil else { return false }
-            if binary { return size == bytes }
-            guard let pointer = lfsPointer else { return false }
-            return size == pointer.size && hash == pointer.hash
+            previewIssue(hash:hash,size:size)==nil
         }
         private static func gitBlobID(_ data:Data)->String {
             var hash=Insecure.SHA1()
