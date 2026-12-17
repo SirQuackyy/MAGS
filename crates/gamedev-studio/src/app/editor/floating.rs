@@ -16,6 +16,7 @@ pub enum Group {
     GamePreview,
 }
 use Group::*;
+mod lens;
 mod preview;
 impl Group {
     pub(super) const ALL: [Self; 5] = [Hierarchy, Inspector, Assets, ScenePreview, GamePreview];
@@ -137,6 +138,7 @@ pub(super) struct Pane {
 }
 
 struct Floating {
+    lens: lens::Lens,
     owner: WeakEntity<StudioApp>,
     group: Group,
     focus: FocusHandle,
@@ -152,7 +154,7 @@ impl Render for Floating {
                     return div();
                 }
                 if group.preview_index().is_some() {
-                    return preview::monitor(group, &s.editor, focus);
+                    return preview::monitor(group, &s.editor, focus, &mut self.lens, w);
                 }
                 div().size_full().child(
                     div()
@@ -347,6 +349,9 @@ impl Editor {
                         }));
                         subscriptions.push(cx.observe_window_activation(w, move |this, w, cx| {
                             let active = w.is_window_active();
+                            if !active {
+                                this.lens.cancel();
+                            }
                             let _ = this.owner.update(cx, |s, cx| {
                                 let e = &mut s.editor;
                                 if !e.owns_pane(group, handle) {
@@ -390,6 +395,7 @@ impl Editor {
                             });
                         }));
                         Floating {
+                            lens: Default::default(),
                             owner,
                             group,
                             focus,

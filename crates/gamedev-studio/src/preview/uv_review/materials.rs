@@ -161,7 +161,7 @@ impl Panel {
             .flex()
             .flex_none()
             .w_full()
-            .aspect_ratio(512. / 370.)
+            .aspect_ratio(512. / 342.)
             .bg(rgb(BG))
             .rounded_md()
             .items_center()
@@ -204,8 +204,15 @@ impl Panel {
             .child(selector)
             .child(controls)
             .child(surface)
-            .child(source)
-            .child(explanation)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_x_2()
+                    .child(source)
+                    .child(div().text_color(rgb(0x9ec4ff)).child(explanation)),
+            )
             .child(
                 div()
                     .text_color(rgb(MUTED))

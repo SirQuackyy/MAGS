@@ -21,6 +21,8 @@ impl Editor {
         title: &'static str,
         detail: &str,
         image: bool,
+        zoom: f32,
+        offset: [f32; 2],
     ) -> Option<gpui::AnyElement> {
         if self.lab.is_none()
             || std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("preview-windows")
@@ -35,7 +37,7 @@ impl Editor {
                     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
                     let receipt = json!({
                         "title": title, "detail": detail, "image": image,
-                        "size": size, "platform": w.window_title()
+                        "size": size, "platform": w.window_title(), "zoom": zoom, "offset":offset
                     });
                     PAINT.with(|slot| slot.replace(Some((w.window_handle(), group, receipt))));
                 },
@@ -136,7 +138,8 @@ impl Lab {
                 && e.windows.main == Some(self.main)
                 && Arc::ptr_eq(&e.keys, &self.keys)
                 && !e.connected
-                && e.link.is_none()
+                && e.link.as_ref().is_some_and(|link| link.root == self.root)
+                && e.peer.is_none()
                 && e.picture.is_none()
                 && e.game.is_none()
                 && e.still.is_none()
@@ -400,6 +403,29 @@ impl Lab {
                 let button = MouseButton::Left;
                 let modifiers = Default::default();
                 let consumed = match action {
+                    "zoom" | "fit" => {
+                        let dy = if action == "zoom" { 180. } else { -180. };
+                        w.dispatch_event(
+                            PlatformInput::Scroll(gpui::ScrollEvent {
+                                position,
+                                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        None
+                    }
+                    "pan" => {
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: gpui::point(position.x + px(36.), position.y),
+                                pressed_button: Some(button),
+                                modifiers,
+                            }),
+                            cx,
+                        );
+                        None
+                    }
                     "down" => {
                         w.dispatch_event(
                             PlatformInput::MouseDown(MouseDownEvent {
@@ -469,9 +495,21 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
     let start = Instant::now();
     let lab = loop {
         delay(cx, 180).await;
-        if let Some(lab) = app.update(cx, |s, _| {
-            let e = &s.editor;
+        if let Some(lab) = app.update(cx, |s, cx| {
+            let e = &mut s.editor;
             let root = e.lab.as_ref()?;
+            if s.backend.studio().is_none()
+                && clean(root)
+                && !e.connected
+                && e.peer.is_none()
+                && e.link.as_ref().is_some_and(|l| l.root == *root)
+                && e.cached.is_none()
+                && e.cache_request.is_none()
+                && !e.missing_capture
+            {
+                e.show_cached(cx);
+                return None;
+            }
             let candidate = Lab {
                 app: app.clone(),
                 root: root.clone(),
@@ -496,6 +534,11 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
         let controls = ["down", "up", "w", "release", "ctrl-k", "shift-escape"];
         lab.layout(cx, "scene").await?;
         lab.inspect(cx, "scene", scene).await?;
+        lab.input(cx, ScenePreview, &["zoom", "down", "pan", "up"])
+            .await?;
+        lab.inspect(cx, "magnified", scene).await?;
+        delay(cx, lab.hold).await;
+        lab.input(cx, ScenePreview, &["fit"]).await?;
         lab.input(cx, ScenePreview, &controls).await?;
         lab.inspect(cx, "scene-keys", scene).await?;
         delay(cx, lab.hold).await;

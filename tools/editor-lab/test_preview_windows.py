@@ -23,12 +23,14 @@ def sample(phase):
         elif kind == "PROBE":
             i, action = value
             body = json.dumps(dict(step=action, window=["ScenePreview", "GamePreview"][i],
-                                   consumed=None if action in ("down", "up", "release") else True,
+                                   consumed=None if action in ("down", "up", "release", "zoom", "pan", "fit") else True,
                                    capture=False, connected=False, mask=0, center=[425, 265]))
         else:
             mask = (views.OPEN if phase == "open" else views.RESTART)[value]
             positions = [place if flag == "1" else None for flag in mask]
-            panes = [images[i] if flag == "1" else None for i, flag in enumerate(mask)]
+            big = value == "magnified"
+            panes = [dict(images[i], zoom=2 if big else 1, offset=[36, 3.5] if big else [0, 0])
+                     if flag == "1" else None for i, flag in enumerate(mask)]
             live = dict(layout)
             if any(positions):
                 live["previews"] = [positions, [None]*2, [None]*2]
@@ -56,6 +58,13 @@ class MonitorReceipts(unittest.TestCase):
         self.assertIn(old, raw)
         with self.assertRaises(ValueError):
             views.verify(raw.replace(old, new, 1), "restart" if restart else "open", self.saved if restart else None)
+
+    def test_wrong_crop_stale_fit_and_unobserved_drag(self):
+        self.reject('"zoom": 2', '"zoom": 1')
+        self.reject('[36, 3.5]', '[0, 3.5]')
+        self.reject('"step": "pan"', '"step": "up"')
+        self.reject('"zoom": 1', '"zoom": 2', True)
+        self.reject('"zoom": 1', '"zoom": true')
 
     def test_pixel_source_and_actual_platform_title(self):
         for old, new in [('saved still', 'camera preview'), ('Read-only', 'capturable'),
