@@ -106,6 +106,7 @@ pub(super) struct Pair {
     current: PathBuf,
     proposed: PathBuf,
     pub kind: AssetKind,
+    pub linked_only: bool,
 }
 impl Pair {
     pub fn path(&self, current: bool) -> &Path {
@@ -150,6 +151,7 @@ impl Pair {
             current,
             proposed,
             kind,
+            linked_only: false,
         }))
     }
 }
@@ -209,7 +211,7 @@ impl StudioApp {
 
     pub(super) fn compare_media(&mut self, current: bool, cx: &mut Context<Self>) {
         let b = &mut self.editor.outputs;
-        if b.pending.is_some() || b.media_current == current {
+        if b.pending.is_some() || b.confirm || b.loading || b.scan || b.media_current == current {
             return;
         }
         let Some(pair) = b

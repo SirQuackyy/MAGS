@@ -70,6 +70,7 @@ fn same_document_with_different_buffers_previews_both_measured_shapes() {
     assert!(media.warning.is_none());
     assert!(media.note.as_ref().unwrap().contains("1 → 1 linked"));
     let pair = media.pair.as_ref().unwrap();
+    assert!(pair.linked_only);
     let path = pair.path(false).to_owned();
     fs::write(l.item.root.join("Staged/arch data.bin"), vec![0; 36]).unwrap();
     fs::remove_file(l.item.root.join("Assets/arch data.bin")).unwrap();

@@ -131,6 +131,7 @@ pub(super) fn prepare(
                         current: before.path,
                         proposed: new.path,
                         kind: AssetKind::Model,
+                        linked_only: old == &main.proposed,
                     }),
                     note,
                     ..Default::default()

@@ -144,6 +144,15 @@ impl Guard {
                         && v.read(cx).review_sample().0 == kind,
                     "wrong-media-or-side"
                 );
+                if std::env::var("MAGS_CHECK_LINKED_MODEL").as_deref() == Ok("1") {
+                    let resource = c.plan.files.get(1).ok_or_else(|| anyhow::anyhow!("no-buffer"))?;
+                    ensure!(c.plan.files.len() == 2 && c.media.note.is_some() && c.media.warning.is_none()
+                        && old == &pair.proposed && resource.proposed.name == "Lantern.bin"
+                        && resource.current.as_ref().is_some_and(|v| v != &resource.proposed)
+                        && self.lab.join(".mags-linked-model").is_file(),
+                        "wrong-linked-model");
+                    println!("MAGS_LINKED {step} {} {}", resource.current.as_ref().unwrap().sha256, resource.proposed.sha256);
+                }
                 println!(
                     "MAGS_VARIANT_OWNER {step} {kind} {} {}",
                     old.sha256, pair.proposed.sha256

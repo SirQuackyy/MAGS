@@ -2159,12 +2159,23 @@ impl StudioApp {
             let hint = viewer.read(cx).model_hint();
             let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.media.pair.as_ref());
             if pair.is_some() {
+                let switch = |current: bool, cx: &mut Context<StudioApp>| {
+                    let visit = Arc::downgrade(&b.decision_visit);
+                    let before = b.media_current;
+                    cx.listener(move |s, _: &gpui::ClickEvent, _, cx| {
+                        let outputs = &s.editor.outputs;
+                        if visit.ptr_eq(&Arc::downgrade(&outputs.decision_visit)) && before == outputs.media_current {
+                            s.compare_media(current, cx);
+                        }
+                    })
+                };
                 controls = controls.gap_1()
-                    .child(tool("media-current","Current",b.media_current)
-                        .on_click(cx.listener(|s,_,_,cx|s.compare_media(true,cx))))
-                    .child(tool("media-proposed","Proposed",!b.media_current)
-                        .on_click(cx.listener(|s,_,_,cx|s.compare_media(false,cx))))
-                    .when(w>390.,|d|d.child(label(if model { hint } else { "Switching stops playback" })));
+                    .child(tool("media-current","Current",b.media_current).on_click(switch(true,cx)))
+                    .child(tool("media-proposed","Proposed",!b.media_current).on_click(switch(false,cx)))
+                    .when(model && pair.is_some_and(|v| v.linked_only), |d| {
+                        d.child(label("Linked files changed").text_color(rgb(0x96bbff)))
+                    })
+                    .when(w>390. && !pair.is_some_and(|v| v.linked_only),|d|d.child(label(if model { hint } else { "Switching stops playback" })));
             } else {
             controls = controls.child(label(if model {
                 hint
@@ -2458,7 +2469,11 @@ impl StudioApp {
             let receipt = staged && std::env::var_os("MAGS_CHECK_RECEIPT").is_some();
             let variants = staged && std::env::var_os("MAGS_CHECK_VARIANTS").is_some();
             let audio_keys = variants && std::env::var_os("MAGS_CHECK_AUDIO_KEYS").is_some();
-            let steps:&[(&str,f32,f32,f32)] = if audio_keys { &[
+            let linked = variants && !audio_keys && std::env::var("MAGS_CHECK_LINKED_MODEL").as_deref() == Ok("1");
+            let steps:&[(&str,f32,f32,f32)] = if linked { &[
+                ("open",0.,0.,0.),("orbit",485.,341.,84.),("zoom",485.,341.,0.),
+                ("current",255.,130.,0.),("proposed",337.,130.,0.),("linked-return",0.,0.,0.),("finish",0.,0.,0.)
+            ] } else if audio_keys { &[
                 ("open",0.,0.,0.),("first-left",0.,0.,0.),("first-right",0.,0.,0.),("sound",993.,365.,0.),
                 ("play-key",0.,0.,0.),("pause-key",0.,0.,0.),("hold",0.,0.,0.),("resume-key",0.,0.,0.),
                 ("swap-left",0.,0.,0.),("swap-right",0.,0.,0.),("return",0.,0.,0.),("outside",0.,0.,0.),("finish",0.,0.,0.)
@@ -2541,6 +2556,14 @@ impl StudioApp {
                     s.editor.windows.main.unwrap()
                 }).unwrap();
                 if step=="finish" {drop(owner);cx.update(|app|app.quit());return}
+                if linked && matches!(step, "proposed" | "linked-return") {
+                    // Capture the already verified side, then recheck the window before input.
+                    cx.background_executor().timer(Duration::from_millis(2200)).await;
+                    if !owner.as_mut().is_some_and(|g| g.before(&this, cx, step, false).is_ok()) {
+                        eprintln!("MAGS_VARIANT_GUARD step={step} reason=changed-during-capture");
+                        cx.update(|app|app.quit());return;
+                    }
+                }
                 cx.update_window(handle,|_,w,cx|{
                     if audio_keys && matches!(step,"first-left"|"first-right"|"play-key"|"pause-key"|"resume-key"|"swap-left"|"swap-right"|"outside") {
                         let key=if step.ends_with("left"){"left"}else if step.ends_with("right"){"right"}else{"space"};
@@ -2558,7 +2581,7 @@ impl StudioApp {
                         }),cx);
                     }else if matches!(step,"left"|"right"|"space"){
                         w.dispatch_keystroke(Keystroke::parse(step).unwrap(),cx);
-                    }else if matches!(step,"open"|"return"){
+                    }else if matches!(step,"open"|"return"|"linked-return"){
                         w.dispatch_keystroke(Keystroke::parse(if step=="open"{"ctrl-shift-i"}else{"ctrl-1"}).unwrap(),cx);
                     }else if step!="compare" {
                         let at=|d|point(px(x+d),px(y));

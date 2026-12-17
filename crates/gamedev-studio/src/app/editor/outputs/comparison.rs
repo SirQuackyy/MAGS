@@ -142,7 +142,11 @@ impl Comparison {
             .bg(rgb(0x202838))
             .child(
                 row()
-                    .child(div().text_color(rgb(0x96bbff)).child(entry.action()))
+                    .child(div().text_color(rgb(0x96bbff)).child(
+                        if self.media.pair.as_ref().is_some_and(|pair| pair.linked_only) {
+                            "Model file unchanged"
+                        } else { entry.action() }
+                    ))
                     .child(div().flex_1())
                     .child(label("Role worktree")),
             )
