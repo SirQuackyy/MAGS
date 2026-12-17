@@ -265,9 +265,26 @@ impl Hierarchy {
         self.frame_after_select = None;
     }
     pub(super) fn delete_candidate(&self, id: &str) -> bool {
-        self.pending_select.is_none() && self.scene_cursor.is_none() && self.search.is_none()
-            && !self.limited && self.index(id).is_some_and(|i|
-                !self.nodes[i].branch && self.visible("").contains(&i))
+        if self.pending_select.is_some() || self.scene_cursor.is_some() || self.search.is_some()
+            || self.limited || id.is_empty()
+        {
+            return false;
+        }
+        // The button is painted every frame. Walk this leaf's ancestry without
+        // allocating another visible list. Reject an ambiguous snapshot ID.
+        let mut candidates = self.nodes.iter().filter(|n| n.id == id);
+        let Some(leaf) = candidates.next() else { return false };
+        if leaf.branch || candidates.next().is_some() || self.closed.contains(&self.scenes[leaf.group].path) {
+            return false;
+        }
+        let mut parent = leaf.parent;
+        while let Some(i) = parent {
+            if self.folded.contains(&self.nodes[i].id) {
+                return false;
+            }
+            parent = self.nodes[i].parent;
+        }
+        true
     }
     pub(super) fn selected_path(&self, id: Option<&str>) -> Option<String> {
         self.index(id?).map(|i| self.nodes[i].path.clone())

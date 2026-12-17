@@ -260,6 +260,7 @@ impl StudioApp {
         } else {
             "This review is no longer current. Cancel and review the selection again.".into()
         };
+        let height = f32::from(w.viewport_size().height);
         Some(
             div()
                 .absolute()
@@ -272,7 +273,7 @@ impl StudioApp {
                         cx.stop_propagation();
                     }
                 })
-                .pt(px(96.))
+                .pt(px(if height < 420. { 6. } else { 72. }))
                 .px_2()
                 .flex()
                 .justify_center()
@@ -291,11 +292,21 @@ impl StudioApp {
                         .border_color(rgb(0x435672))
                         .child("Delete this GameObject?")
                         .child(
-                            shell::label(d.target.name.clone())
-                                .font_weight(gpui::FontWeight::SEMIBOLD),
+                            div()
+                                .id("review-delete-details")
+                                .max_h(px((height - 200.).clamp(64., 320.)))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    shell::label(d.target.name.clone())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .flex_none(),
+                                )
+                                .child(shell::label(scene).text_xs().flex_none())
+                                .child(shell::label(note).flex_none()),
                         )
-                        .child(shell::label(scene).text_xs())
-                        .child(shell::label(note))
                         .child(buttons),
                 ),
         )

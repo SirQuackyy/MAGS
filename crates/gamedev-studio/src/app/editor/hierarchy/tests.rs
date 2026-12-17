@@ -54,6 +54,15 @@ fn review_delete_needs_an_unambiguous_visible_leaf() {
     assert!(t.delete_candidate("first"));
     t.rebuild(&groups(), true);
     assert!(!t.delete_candidate("first"));
+    t.rebuild(&groups(), false);
+    t.toggle_scene(0);
+    t.scene_cursor = None;
+    assert!(!t.delete_candidate("first"));
+    t.toggle_scene(0);
+    let mut ambiguous = groups();
+    ambiguous[4]["id"] = json!("first");
+    t.rebuild(&ambiguous, false);
+    assert!(!t.delete_candidate("first"));
 }
 
 #[test]
