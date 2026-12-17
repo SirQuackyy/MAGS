@@ -25,9 +25,16 @@ private func checkpointReviewContract() throws {
     }
     let online = try device(session)
     let task: Object = ["id":"light", "title":"Glow", "role":"unity-systems", "status":"done", "attempts":0, "retries":0]
-    func fixture(_ data: Data, duplicate: Bool = false, idea: String = "pier") throws -> (Workspace, ReviewIndex) {
+    func fixture(_ data: Data, duplicate: Bool = false, idea: String = "pier", neighbors: Bool = false) throws -> (Workspace, ReviewIndex) {
         let run: Object = ["id":idea, "updated":1, "gate":"approved", "title":"North Pier", "tasks":duplicate ? [task,task] : [task]]
-        let raw = try JSONSerialization.data(withJSONObject:["v":1, "feed":feed, "items":[run]] as Object)
+        var runs = [run]
+        if neighbors {
+            var otherTask = task; otherTask["id"] = "other"
+            runs[0]["tasks"] = [task,otherTask]
+            var otherRun = run; otherRun["id"] = "other"
+            runs.append(otherRun)
+        }
+        let raw = try JSONSerialization.data(withJSONObject:["v":1, "feed":feed, "items":runs] as Object)
         let activity = try JSONDecoder().decode(DesktopActivity.self, from:raw)
         let entry = Entry(path:"Docs/Studio/Desktop/\(feed).json",blob:.init(h:raw.digest,size:raw.count,parts:[raw.digest]))
         let report = Entry(path:"Docs/Studio/Reports/\(feed).json",blob:.init(h:data.digest,size:data.count,parts:[data.digest]))
@@ -75,6 +82,29 @@ private func checkpointReviewContract() throws {
     try check(inspect(bytes(nil)) == nil)
     try check(inspect(bytes([]))?.rows.isEmpty == true)
     let different = try device(UUID().uuidString.lowercased())
+    // Same title, step and saved commit in two workflows and two distinct
+    // tasks. Walk only this task, in step order, across a missing step.
+    let mixed = try bytes([base, unavailable, changed("task","other"), pending, changed("idea","other")])
+    let (browsing, available) = try fixture(mixed, neighbors:true)
+    let all = Source(account:account,space:browsing,feed:feed,devices:[online])!
+    let list = try all.review(mixed,current:all,index:available,space:browsing)!
+    check(list.rows.count == 5 && list.rows[2].title == list.rows[0].title)
+    let newest = list.selection(list.rows[0])
+    let latest = list.history(newest)!
+    check(latest.count == 3 && latest.later == nil)
+    let middle = list.history(latest.earlier!)!
+    check(middle.current.point.step == 3 && middle.later == newest)
+    let oldest = list.history(middle.earlier!)!
+    check(oldest.current.point.step == 1 && oldest.earlier == nil && oldest.later == latest.earlier)
+    check(list.rows[0].point.step == 4 && list.rows[1].point.step == 1)
+    check(list.history(list.selection(list.rows[2]))?.count == 1)
+    check(list.history(list.selection(list.rows[4]))?.count == 1)
+    let newSession = Source(account:account,space:browsing,feed:feed,devices:[different])!
+    let otherVisit = try newSession.review(mixed,current:newSession,index:available,space:browsing)!
+    check(otherVisit.digest == list.digest && otherVisit.history(newest) == nil)
+    check(list.history(.init(source:all,digest:account,id:newest.id)) == nil)
+    check(list.history(.init(source:all,digest:list.digest,id:"pier/light/4/"+head)) == nil)
+    print("PASS • task history navigation keeps the original desktop, exact snapshot, gaps and workflow boundary")
     let other = Data("other-account".utf8).digest
     let newSpace = Workspace(scope:try Workspace.scope(for:"other-project"),head:space.head,manifest:space.manifest)
     let nextSpace = Workspace(scope:scope,head:.init(revision:3,digest:other),manifest:space.manifest)

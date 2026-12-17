@@ -1694,11 +1694,39 @@ struct AgentCheckpointSource: Equatable {
             let workflow, title, role: String
             var id: String { point.id }
         }
+        let source: AgentCheckpointSource
         let captured: Int64
         let digest: String
         let truncated: Bool
         let unmatched: Int
         let rows: [Row]
+
+        // The same task name and even the same Git commit can occur on other
+        // desktops. A history cursor belongs to one exact report and slot.
+        struct Selection: Equatable {
+            let source: AgentCheckpointSource
+            let digest, id: String
+        }
+        struct History {
+            let current: Row
+            let earlier, later: Selection?
+            let count: Int
+        }
+        func selection(_ row: Row) -> Selection {
+            Selection(source: source, digest: digest, id: row.id)
+        }
+        func history(_ selected: Selection) -> History? {
+            guard selected.source == source, selected.digest == digest,
+                  let current = rows.first(where: { $0.id == selected.id }) else { return nil }
+            let matching = rows.filter {
+                $0.point.idea == current.point.idea && $0.point.task == current.point.task
+            }.sorted { $0.point.step < $1.point.step }
+            guard let index = matching.firstIndex(where: { $0.id == current.id }) else { return nil }
+            return History(current: current,
+                earlier: index > 0 ? selection(matching[index - 1]) : nil,
+                later: index + 1 < matching.count ? selection(matching[index + 1]) : nil,
+                count: matching.count)
+        }
     }
 
     private struct Envelope: Decodable {
@@ -1738,7 +1766,7 @@ struct AgentCheckpointSource: Equatable {
             }
             rows.append(.init(point: point, workflow: runs[0].displayTitle, title: tasks[0].title, role: tasks[0].role))
         }
-        return Summary(captured: verified.captured, digest: verified.digest,
+        return Summary(source: self, captured: verified.captured, digest: verified.digest,
                        truncated: batch.truncated, unmatched: unmatched, rows: rows)
     }
 }
