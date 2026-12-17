@@ -156,9 +156,9 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False, urp_pair=None):
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False, urp_pair=None, audio_pair=False):
     need(urp_pair in (None, "Light", "Camera"), "Choose a built-in Camera or Light")
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child, urp_pair is not None)) <= 1, 'Select only one Inspector replay')
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child, urp_pair is not None, audio_pair)) <= 1, 'Select only one Inspector replay')
     need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
@@ -172,6 +172,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if audio_pair:
+        env["MAGS_AUDIO_PAIR"] = "1"
     if urp_pair:
         env["MAGS_URP_PAIR"] = urp_pair
     if ui_child:
@@ -244,7 +246,9 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    if urp_pair:
+    if audio_pair:
+        print(f"PASS native GPUI synthetic Inspector · {len(observed)} observations · six audio reviews · stale action blocked · silent source and Echo · slots 8 and 9")
+    elif urp_pair:
         print(f"PASS native GPUI synthetic Inspector · {urp_pair} · {len(observed)} observations · stale pipeline denied · one reviewed pair · slots 8 and 9")
     elif ui_child:
         print("PASS native GPUI synthetic Inspector · 15 observations · one empty child · Canvas pending separate review")

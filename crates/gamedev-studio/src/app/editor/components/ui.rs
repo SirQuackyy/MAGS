@@ -1101,11 +1101,12 @@ impl Cards<'_> {
                 };
                 if audio {
                     let source = text(&action["audioPair"], "extra");
+                    let measured = |tag, line| self.measured(tag, action, line);
                     return d
-                        .child(explained_line("confirm-component-object", &target, &full_path))
-                        .child(explained_line("confirm-audio-source", "1  Audio Source", source))
-                        .child(label("No clip · Play On Awake off"))
-                        .child(explained_line("confirm-audio-filter", &format!("2  {name}"), ty).text_color(rgb(ACCENT)))
+                        .child(measured("confirm-component-object", explained_line("confirm-component-object", &target, &full_path)))
+                        .child(measured("confirm-audio-source", explained_line("confirm-audio-source", "1  Audio Source", source)))
+                        .child(measured("confirm-audio-defaults", label("No clip · Play On Awake off").id("confirm-audio-defaults")))
+                        .child(measured("confirm-audio-filter", explained_line("confirm-audio-filter", &format!("2  {name}"), ty).text_color(rgb(ACCENT))))
                         .child(label("No listener added · One Undo"));
                 }
                 if urp {
@@ -1290,6 +1291,7 @@ impl Cards<'_> {
                 ("component-read", "Movement") if _action["key"] == "enum-fixture.route" => {
                     Some("component-read-handoff")
                 }
+                ("component-read", "Audio Source") => Some("component-read-source"),
                 ("component-read", "Camera") => Some("component-read-camera"),
                 ("component-read", "Light") => Some("component-read-light"),
                 ("component-read", "Mesh Renderer" | "MeshRenderer") => {
