@@ -152,8 +152,9 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False):
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False):
     need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags)) <= 1, 'Select only one Inspector replay')
+    need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
@@ -181,7 +182,7 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
     if rendering:
         env["MAGS_RENDERING_VIEW"] = "1"
     if attached:
-        env["MAGS_ATTACHED_FILTERS"] = "scripts" if scripts else "1"
+        env["MAGS_ATTACHED_FILTERS"] = "fields" if fields else "scripts" if scripts else "1"
     for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -233,6 +234,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
         print("PASS native GPUI synthetic Inspector · curve chart · 3 hovers · one read · no edits")
     elif gradient:
         print("PASS native GPUI synthetic Inspector · gradient swatches · 3 hovers · one read · no edits")
+    elif fields:
+        print("PASS native GPUI synthetic Inspector · field search · 12 observations · 6 reads · wrong row refused · no edits")
     elif scripts:
         print("PASS native GPUI synthetic Inspector · 12 observations · 8 reads · stale script assembly refused · no edits")
     elif attached:
