@@ -662,6 +662,7 @@ impl StudioApp {
                     ),
             );
         if !selected.is_null() {
+            let target = components::scrub::Scrub::painted(e);
             inspector = inspector
                 .child(label(if selected["prefab"] == true {
                     "Prefab instance  ·  Local"
@@ -702,6 +703,7 @@ impl StudioApp {
                         // Keep the confirmed pose here and show the drag delta in Scene.
                         .filter(|d| d.handle.is_none() || e.state.get("handleModes").is_none())
                         .map_or(value, |d| d.value);
+                    let painted = target.clone();
                     line = line.child(
                         row()
                             .id(("axis", index * 3 + axis))
@@ -710,7 +712,7 @@ impl StudioApp {
                             .h(px(23.))
                             .rounded_sm()
                             .bg(rgb(SEAM))
-                            .when(!playing && e.connected && e.modern, |d| {
+                            .when(painted.is_some(), |d| {
                                 d.cursor_ew_resize()
                                     .when(e.drag.is_none(), |d| d.hover(|d| d.bg(rgb(COBALT))))
                                     .when(
@@ -726,16 +728,17 @@ impl StudioApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                                    w.focus(&s.pane_focus(w), cx);
-                                    let e = &mut s.editor;
-                                    if e.busy
-                                        || !e.connected
-                                        || !e.modern
-                                        || e.state["playing"] == true
-                                        || e.drag.is_some()
+                                    if !w.is_window_active()
+                                        || !s.editor_visible()
+                                        || !s.editor_unobstructed()
+                                        || !painted.as_ref().is_some_and(|t| {
+                                            t.current(&s.editor, field, axis, value)
+                                        })
                                     {
                                         return;
                                     }
+                                    w.focus(&s.pane_focus(w), cx);
+                                    let e = &mut s.editor;
                                     e.dock.select_scene();
                                     e.panel = Panel::Inspector;
                                     e.drag = Some(Drag {
@@ -750,6 +753,9 @@ impl StudioApp {
                                         finish: None,
                                     });
                                     e.object("begin", json!({}));
+                                    if !e.busy {
+                                        e.drag = None;
+                                    }
                                     cx.notify();
                                 }),
                             ),
@@ -757,7 +763,9 @@ impl StudioApp {
                 }
                 inspector = inspector.child(line);
             }
-            if !playing && e.modern && e.connected && !split {
+            if let Some(issue) = selected["hierarchyIssue"].as_str() {
+                inspector = inspector.child(label(issue.to_owned()).text_color(rgb(WARN)));
+            } else if target.is_some() && !split {
                 inspector = inspector.child(label("Drag a value   ·   Esc cancels"));
             }
             if let Some(light) = selected["light"]

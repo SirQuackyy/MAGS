@@ -12,6 +12,7 @@ mod check;
 mod field;
 mod nested;
 mod reference;
+pub(super) mod scrub;
 mod ui;
 
 #[derive(Default)]
