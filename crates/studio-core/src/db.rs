@@ -126,6 +126,7 @@ CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 pub struct Db {
     conn: Arc<lane::Lane>,
     snapshot_reader: Option<Arc<lane::Lane>>,
+    snapshot_spare: Option<Arc<lane::Lane>>,
     pub(crate) retrieval: Arc<crate::coordination::knowledge::Cache>,
     pub(crate) scheduler: Arc<Mutex<scheduler::Cache>>,
     path: PathBuf,
@@ -308,13 +309,31 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
-        // Use one independent, read-only WAL snapshot for scheduling. The
-        // actual claim still compares all generations on the writer. If the
-        // OS cannot open a reader, fall back to the same serialized lane.
-        let snapshot_reader = if path.is_file() {
-            lane::Lane::reader(path).ok().map(Arc::new)
+        Self::with_scheduler_readers(conn, path)
+    }
+
+    fn with_scheduler_readers(conn: Connection, path: &Path) -> Result<Self> {
+        // Setting journal_mode is a request. A VFS that cannot provide shared
+        // memory may keep rollback journaling without returning an error.
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        // At most two read-only WAL snapshots per project. A hot workflow
+        // can read while another is loading a cold graph. The writer still
+        // fences every claim. Fall back to one reader or the writer as needed.
+        let open_reader = || {
+            let reader = lane::Lane::reader(path).ok()?;
+            // Opening a read-only handle can succeed before SQLite needs its
+            // WAL index. Only keep the lane if a real schema read succeeds.
+            reader.lock().query_row(
+                "SELECT policy FROM scheduler_epoch WHERE singleton=1",
+                [], |row| row.get::<_, i64>(0),
+            ).ok()?;
+            Some(Arc::new(reader))
+        };
+        let snapshot_reader = if mode.eq_ignore_ascii_case("wal") && path.is_file() {
+            open_reader()
         } else { None };
-        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader,
+        let snapshot_spare = snapshot_reader.as_ref().and_then(|_| open_reader());
+        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader, snapshot_spare,
             retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
     }
 
@@ -329,6 +348,7 @@ impl Db {
         Ok(Self {
             conn: Arc::new(lane::Lane::new(conn)),
             snapshot_reader: None,
+            snapshot_spare: None,
             retrieval: Arc::default(),
             scheduler: Arc::default(),
             path: path.to_path_buf(),
@@ -340,7 +360,7 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
-        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
+        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
     pub fn path(&self) -> &Path {

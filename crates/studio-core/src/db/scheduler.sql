@@ -12,9 +12,22 @@ INSERT OR IGNORE INTO scheduler_epoch VALUES(1,0,0);
 CREATE TABLE IF NOT EXISTS dispatch_heartbeat(idea TEXT PRIMARY KEY,at_ms INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS scheduler_asset ON review_items(idea_id,id) WHERE asset_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS scheduler_priority ON backlog(idea_id,priority);
-INSERT OR IGNORE INTO scheduler_versions
- SELECT idea_id,hex(randomblob(16)),0 FROM tasks
- WHERE NOT EXISTS(SELECT 1 FROM meta WHERE key='scheduler-v1') GROUP BY idea_id;
+-- An old copy may retain the migration marker but lack one or more
+-- projection rows. Remove unbound history BEFORE resetting those cursors,
+-- otherwise the next committed status can collide with an old delta.
+-- Probe once per distinct idea via the existing covering primary keys.
+-- A partially restored version can also lag its own retained history.
+-- Rotate only that idea's shape so an earlier permit can never match again.
+DELETE FROM scheduler_versions WHERE shape='' OR typeof(cursor)<>'integer'
+ OR cursor<0 OR cursor=9223372036854775807
+ OR EXISTS(SELECT 1 FROM scheduler_delta d
+           WHERE d.idea=scheduler_versions.idea AND d.cursor>scheduler_versions.cursor);
+DELETE FROM scheduler_delta WHERE idea IN (
+ SELECT d.idea FROM (SELECT DISTINCT idea FROM scheduler_delta) d
+ WHERE NOT EXISTS(SELECT 1 FROM scheduler_versions v WHERE v.idea=d.idea));
+INSERT INTO scheduler_versions(idea,shape,cursor)
+ SELECT t.idea_id,hex(randomblob(16)),0 FROM (SELECT DISTINCT idea_id FROM tasks) t
+ WHERE NOT EXISTS(SELECT 1 FROM scheduler_versions v WHERE v.idea=t.idea_id);
 INSERT OR IGNORE INTO meta VALUES('scheduler-v1','1');
 
 CREATE TRIGGER IF NOT EXISTS scheduler_gate AFTER UPDATE OF gate ON ideas

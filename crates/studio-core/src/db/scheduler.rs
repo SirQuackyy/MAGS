@@ -13,13 +13,60 @@ pub(crate) struct Version {
     pub schema: i64,
     pub policy: i64,
 }
+const MAX_GRAPHS: usize = 16;
+type Graph = Arc<Mutex<Option<Entry>>>;
+type Checkout = (Graph, Option<Graph>, Option<Arc<Mutex<()>>>);
+
 #[derive(Default)]
 pub(crate) struct Cache {
     tick: u64,
-    graphs: BTreeMap<String, Entry>,
+    graphs: BTreeMap<String, (u64, Graph)>,
+    overflow: Arc<Mutex<()>>,
     samples: Option<i64>,
-    medians: BTreeMap<String, u64>,
+    medians: Arc<BTreeMap<String, u64>>,
 }
+
+impl Cache {
+    /// Return a handle, never wait for an idea under the project lock. Keep
+    /// active handles pinned so two readers of one idea cannot publish out of
+    /// order. Return the retired graph for destruction outside the lock.
+    fn acquire(&mut self, idea: &str) -> Checkout {
+        self.tick = self.tick.wrapping_add(1);
+        if let Some((seen, graph)) = self.graphs.get_mut(idea) {
+            *seen = self.tick;
+            return (graph.clone(), None, None);
+        }
+        let graph = Graph::default();
+        let retired = if self.graphs.len() >= MAX_GRAPHS {
+            let Some(old) = self
+                .graphs
+                .iter()
+                .filter(|(_, (_, graph))| Arc::strong_count(graph) == 1)
+                .min_by_key(|(_, (seen, _))| *seen)
+                .map(|(key, _)| key.clone())
+            else {
+                // All 16 are in flight. This read uses a private projection
+                // without displacing a live slot or publishing to the cache.
+                // Serialize overflow builds so a surge cannot allocate an
+                // unbounded number of full graphs. Cached hits bypass this.
+                return (graph, None, Some(self.overflow.clone()));
+            };
+            self.graphs.remove(&old).map(|(_, graph)| graph)
+        } else {
+            None
+        };
+        self.graphs
+            .insert(idea.to_owned(), (self.tick, graph.clone()));
+        (graph, retired, None)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColdPhase {
+    Reading,
+    Building,
+}
+
 struct Entry {
     version: Version,
     held: BTreeSet<String>,
@@ -28,7 +75,6 @@ struct Entry {
     position: HashMap<String, usize>,
     weights: Arc<Estimate>,
     medians: BTreeMap<String, u64>,
-    seen: u64,
 }
 pub(crate) struct View {
     pub version: Version,
@@ -107,7 +153,6 @@ impl Entry {
         held: BTreeSet<String>,
         nodes: Vec<TaskNode>,
         medians: &BTreeMap<String, u64>,
-        seen: u64,
     ) -> Result<Self> {
         let (dag, order) = Dag::from_nodes_with_order(nodes)?;
         let position: HashMap<_, _> = order
@@ -159,7 +204,6 @@ impl Entry {
             order,
             weights: Arc::new(weights),
             medians: medians.clone(),
-            seen,
         })
     }
 
@@ -226,8 +270,27 @@ impl Db {
         )
     }
     fn snapshot(&self, idea: &str, shadow: bool) -> Result<View> {
-        let mut cache = self.scheduler.lock();
-        let mut conn = self.snapshot_reader.as_ref().unwrap_or(&self.conn).lock();
+        self.snapshot_with(idea, shadow, |_| {})
+    }
+
+    fn snapshot_with(
+        &self,
+        idea: &str,
+        shadow: bool,
+        mut observe: impl FnMut(ColdPhase),
+    ) -> Result<View> {
+        let (graph, retired, overflow) = self.scheduler.lock().acquire(idea);
+        drop(retired);
+        let _overflow = overflow.as_ref().map(|gate| gate.lock());
+        // Serialize only readers of this idea. No project-wide lock survives
+        // SQL work, graph validation, shadow comparison or weight propagation.
+        let mut slot = graph.lock();
+        let mut conn = match self.snapshot_reader.as_deref() {
+            Some(lane) => lane
+                .try_lock()
+                .unwrap_or_else(|| self.snapshot_spare.as_deref().unwrap_or(lane).lock()),
+            None => self.conn.lock(),
+        };
         let tx = conn.transaction()?;
         let (shape,cursor,policy,samples,schema):(String,i64,i64,i64,i64)=tx.query_row(
             "SELECT coalesce(v.shape,''),coalesce(v.cursor,0),e.policy,e.samples,(SELECT schema_version FROM pragma_schema_version)
@@ -269,29 +332,50 @@ impl Db {
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        if cache.samples != Some(samples) {
+        let cached = {
+            let cache = self.scheduler.lock();
+            (cache.samples == Some(samples)).then(|| cache.medians.clone())
+        };
+        let medians = if let Some(cached) = cached {
+            cached
+        } else {
             let mut medians = BTreeMap::new();
             for (role, mut times) in crate::coordination::store::history(&tx)? {
                 times.sort_unstable();
                 medians.insert(role, times[times.len() / 2]);
             }
-            cache.medians = medians;
-            cache.samples = Some(samples);
-        }
+            let medians = Arc::new(medians);
+            let mut cache = self.scheduler.lock();
+            // Independent WAL snapshots may finish in reverse order. Always
+            // use this transaction's history, never regress the shared sample.
+            if cache.samples.is_none_or(|epoch| samples > epoch) {
+                cache.medians = medians.clone();
+                cache.samples = Some(samples);
+            }
+            medians
+        };
         let mut deltas = Vec::new();
-        let mut reuse = cache.graphs.get(idea).is_some_and(|e| {
+        let mut reuse = slot.as_ref().is_some_and(|e| {
             !version.shape.is_empty()
                 && e.version.schema == schema
                 && e.version.shape == version.shape
                 && e.held == holds
-                && (0..=2048).contains(&(cursor - e.version.cursor))
+                && e.version.cursor >= 0
+                && cursor
+                    .checked_sub(e.version.cursor)
+                    .is_some_and(|delta| (0..=2048).contains(&delta))
         });
         if reuse {
-            let entry = &cache.graphs[idea];
+            let entry = slot.as_ref().unwrap();
             let prior = entry.version.cursor;
             if prior != cursor {
-                let mut q=tx.prepare_cached("SELECT cursor,task,status,attempts FROM scheduler_delta WHERE idea=? AND cursor>? ORDER BY cursor")?;
-                let mut rows = q.query(params![idea, prior])?;
+                // A copied or damaged journal may contain unrelated future
+                // rows. Only consume the committed window for this snapshot.
+                let mut q = tx.prepare_cached(
+                    "SELECT cursor,task,status,attempts FROM scheduler_delta
+                    WHERE idea=?1 AND cursor>?2 AND cursor<=?3 ORDER BY cursor LIMIT 2048",
+                )?;
+                let mut rows = q.query(params![idea, prior, cursor])?;
                 while let Some(r) = rows.next()? {
                     let item = (
                         r.get::<_, i64>(0),
@@ -307,7 +391,9 @@ impl Db {
                         reuse = false;
                         break;
                     };
-                    if seq != prior + deltas.len() as i64 + 1 || entry.dag.get(&id).is_none() {
+                    if prior.checked_add(deltas.len() as i64 + 1) != Some(seq)
+                        || entry.dag.get(&id).is_none()
+                    {
                         reuse = false;
                         break;
                     }
@@ -320,11 +406,14 @@ impl Db {
                     };
                     deltas.push((id, effective, attempts));
                 }
-                reuse &= prior + deltas.len() as i64 == cursor;
+                reuse &= prior.checked_add(deltas.len() as i64) == Some(cursor);
             }
         }
         // The SQL shadow is optional at runtime. A mismatch always switches
         // back to canonical task rows, including attempt counters and holds.
+        if !reuse {
+            observe(ColdPhase::Reading);
+        }
         let canonical = if !reuse || shadow {
             Some(nodes(&tx, idea, &holds)?)
         } else {
@@ -332,11 +421,9 @@ impl Db {
         };
         tx.commit()?;
         drop(conn);
-        cache.tick = cache.tick.wrapping_add(1);
-        let tick = cache.tick;
         let mut affected = HashSet::new();
         if reuse {
-            let entry = cache.graphs.get_mut(idea).unwrap();
+            let entry = slot.as_mut().unwrap();
             if !deltas.is_empty() {
                 let dag = Arc::make_mut(&mut entry.dag);
                 for (id, status, attempts) in deltas {
@@ -361,29 +448,16 @@ impl Db {
         }
         if !reuse {
             let nodes = canonical.context("Missing authoritative task snapshot")?;
-            let fresh = Entry::new(version.clone(), holds, nodes, &cache.medians, tick)?;
+            observe(ColdPhase::Building);
+            let fresh = Entry::new(version.clone(), holds, nodes, &medians)?;
             // A fallback can replace task identities. Never apply dirty IDs
             // from the discarded projection to the freshly rebuilt graph.
             affected.clear();
-            if !cache.graphs.contains_key(idea) && cache.graphs.len() >= 16 {
-                let stale = cache
-                    .graphs
-                    .iter()
-                    .min_by_key(|(_, e)| e.seen)
-                    .unwrap()
-                    .0
-                    .clone();
-                cache.graphs.remove(&stale);
-            }
-            cache.graphs.insert(idea.to_owned(), fresh);
+            *slot = Some(fresh);
         }
-        let Cache {
-            graphs, medians, ..
-        } = &mut *cache;
-        let entry = graphs.get_mut(idea).unwrap();
-        entry.seen = tick;
+        let entry = slot.as_mut().unwrap();
         entry.version = version.clone();
-        entry.update_weights(medians, affected);
+        entry.update_weights(&medians, affected);
         Ok(View {
             version,
             dag: entry.dag.clone(),
@@ -474,6 +548,229 @@ mod tests {
         );
         assert!(baseline.same_scheduler_state(&view.dag));
         Ok(view)
+    }
+
+    #[test]
+    fn replay_ignores_future_rows_and_rebuilds_on_invalid_cursor_ranges() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        let id = workflow(&db)?;
+        let initial = db.snapshot(&id, false)?;
+        db.with(|c| c.execute("UPDATE tasks SET attempts=1 WHERE task_id='a'", []))?;
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO scheduler_delta VALUES(?1,99999,'b','cancelled',7)",
+                [&id],
+            )
+        })?;
+        let replay = db.snapshot(&id, false)?;
+        assert!(Arc::ptr_eq(&initial.weights, &replay.weights));
+        assert_eq!(replay.dag.get("a").unwrap().attempts, 1);
+        assert_eq!(replay.dag.get("b").unwrap().status, TaskStatus::Pending);
+        let mut previous = replay;
+        for cursor in [i64::MIN, i64::MAX, 0] {
+            db.with(|c| {
+                c.execute(
+                    "UPDATE scheduler_versions SET cursor=?1 WHERE idea=?2",
+                    params![cursor, id],
+                )
+            })?;
+            let fresh = db.snapshot(&id, false)?;
+            assert!(!Arc::ptr_eq(&previous.dag, &fresh.dag));
+            assert!(previous.dag.same_scheduler_state(&fresh.dag));
+            previous = fresh;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_journal_keeps_scheduler_on_the_writer_lane() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("fallback.sqlite");
+        // Exercise the same final reader selection as Db::open on a real
+        // disk file when SQLite reports a different mode than requested.
+        let setup = Db::open(&file)?;
+        let id = workflow(&setup)?;
+        drop(setup);
+        let conn = Connection::open(&file)?;
+        conn.pragma_update(None, "journal_mode", "DELETE")?;
+        let db = Db::with_scheduler_readers(conn, &file)?;
+        assert!(db.journal_mode()?.eq_ignore_ascii_case("delete"));
+        assert!(db.snapshot_reader.is_none() && db.snapshot_spare.is_none());
+        let before = db.scheduler_view(&id)?;
+        db.set_task_status(&id, "a", TaskStatus::Done)?;
+        assert!(!db.reserve_version(&id, "b", &before.version)?);
+        let after = shadow(&db, &id)?;
+        assert_eq!(after.dag.ready(&BTreeSet::new()), vec!["b"]);
+        assert!(db.reserve_version(&id, "b", &after.version)?);
+        Ok(())
+    }
+
+    #[test]
+    fn marked_copy_repairs_missing_versions_without_resetting_healthy_history() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("copy.sqlite");
+        let source = Db::open_in_memory()?;
+        let missing = workflow(&source)?;
+        let healthy = workflow(&source)?;
+        let rewound = workflow(&source)?;
+        source.set_task_status(&rewound, "a", TaskStatus::Done)?;
+        let prior = source.scheduler_view(&rewound)?.version;
+        source.with(|c| {
+            c.execute(
+                "UPDATE scheduler_versions SET cursor=0 WHERE idea=?1",
+                [&rewound],
+            )
+        })?;
+        source.set_task_status(&missing, "a", TaskStatus::Done)?;
+        source.set_task_status(&healthy, "b", TaskStatus::Done)?;
+        let old = source.scheduler_view(&missing)?.version;
+        let kept = source.scheduler_view(&healthy)?.version;
+        assert!(old.cursor > 0 && kept.cursor > 0);
+        source.with(|c| c.execute("DELETE FROM scheduler_versions WHERE idea=?1", [&missing]))?;
+        source.with(|c| {
+            c.execute(
+                "INSERT INTO scheduler_delta VALUES('ghost',1,'gone','done',1)",
+                [],
+            )
+        })?;
+        assert_eq!(source.meta_get("scheduler-v1")?.as_deref(), Some("1"));
+        source.with(|c| c.execute("VACUUM INTO ?1", [file.to_str().unwrap()]))?;
+
+        let db = Db::open(&file)?;
+        let good = shadow(&db, &healthy)?;
+        assert_eq!(good.version.shape, kept.shape);
+        assert_eq!(good.version.cursor, kept.cursor);
+        let fresh = shadow(&db, &missing)?;
+        assert!(!fresh.version.shape.is_empty());
+        assert_ne!(fresh.version.shape, old.shape);
+        assert_eq!(fresh.version.cursor, 0);
+        assert_eq!(fresh.dag.get("a").unwrap().status, TaskStatus::Done);
+        assert_eq!(fresh.dag.ready(&BTreeSet::new()), vec!["b"]);
+        let rows: Vec<(String, i64, String, String)> = db.with(|c| {
+            let mut stmt = c.prepare("SELECT idea,cursor,task,status FROM scheduler_delta")?;
+            let items = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            items.collect()
+        })?;
+        assert_eq!(
+            rows,
+            vec![(healthy.clone(), kept.cursor, "b".into(), "done".into())]
+        );
+        let repaired = shadow(&db, &rewound)?;
+        assert_ne!(repaired.version.shape, prior.shape);
+        assert_eq!(repaired.version.cursor, 0);
+        assert_eq!(repaired.dag.get("a").unwrap().status, TaskStatus::Done);
+        assert!(db.reserve_version(&rewound, "b", &repaired.version)?);
+        assert!(!db.reserve_version(&missing, "b", &old)?);
+        assert!(db.reserve_version(&missing, "b", &fresh.version)?);
+        let claimed = shadow(&db, &missing)?;
+        assert_eq!(claimed.version.cursor, 1);
+        drop(db);
+        let reopened = Db::open(&file)?;
+        let again = shadow(&reopened, &missing)?;
+        assert_eq!(again.version.shape, claimed.version.shape);
+        assert_eq!(again.version.cursor, claimed.version.cursor);
+        assert_eq!(again.dag.get("a").unwrap().status, TaskStatus::Done);
+        assert_eq!(again.dag.get("b").unwrap().status, TaskStatus::Running);
+        Ok(())
+    }
+
+    #[test]
+    fn hot_idea_replays_while_another_reads_and_builds_a_cold_graph() -> Result<()> {
+        use std::sync::{mpsc, Barrier};
+        use std::time::Duration;
+        for phase in [ColdPhase::Reading, ColdPhase::Building] {
+            let dir = tempfile::tempdir()?;
+            let db = Db::open(&dir.path().join("scheduler.sqlite"))?;
+            let cold = workflow(&db)?;
+            let hot = workflow(&db)?;
+            let initial = db.snapshot(&hot, false)?;
+            let barrier = Arc::new(Barrier::new(2));
+            let (entered, waiting) = mpsc::sync_channel(1);
+            let slow = {
+                let db = db.clone();
+                let cold = cold.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    db.snapshot_with(&cold, true, |at| {
+                        if at == phase {
+                            entered.send(()).unwrap();
+                            barrier.wait();
+                        }
+                    })
+                })
+            };
+            waiting.recv_timeout(Duration::from_secs(15))?;
+            let (sent, done) = mpsc::sync_channel(1);
+            let fast = {
+                let db = db.clone();
+                let hot = hot.clone();
+                let cold = cold.clone();
+                std::thread::spawn(move || {
+                    let advance = || -> Result<View> {
+                        db.set_task_status(&cold, "a", TaskStatus::Done)?;
+                        db.set_task_status(&hot, "b", TaskStatus::Done)?;
+                        db.with(|c| {
+                            c.execute(
+                                "INSERT INTO worker_samples VALUES(1,'unity-systems',45000)",
+                                [],
+                            )
+                        })?;
+                        let result = db.snapshot(&hot, false)?;
+                        let baseline = shadow(&db, &hot)?;
+                        assert!(baseline.dag.same_scheduler_state(&result.dag));
+                        assert_eq!(baseline.weights.remaining, result.weights.remaining);
+                        Ok(result)
+                    };
+                    let _ = sent.send(advance());
+                })
+            };
+            // The barrier, rather than a timing comparison, proves overlap.
+            // Always unblock the cold thread before reporting a failure.
+            let progress = done.recv_timeout(Duration::from_secs(15));
+            barrier.wait();
+            let old = slow.join().unwrap()?;
+            fast.join().unwrap();
+            let current = progress.context("another workflow blocked a hot replay")??;
+            assert_eq!(initial.dag.get("b").unwrap().status, TaskStatus::Pending);
+            assert_eq!(current.dag.get("b").unwrap().status, TaskStatus::Done);
+            assert_eq!(current.weights.remaining["a"], 3 * 45_000);
+            assert_eq!(old.dag.get("a").unwrap().status, TaskStatus::Pending);
+            assert_eq!(old.weights.remaining["b"], 3 * 60_000);
+            assert!(!db.reserve_version(&cold, "b", &old.version)?);
+            let next = shadow(&db, &cold)?;
+            assert_eq!(next.dag.get("a").unwrap().status, TaskStatus::Done);
+            assert_eq!(next.weights.remaining["b"], 3 * 45_000);
+            assert_eq!(next.dag.ready(&BTreeSet::new()), vec!["b"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_slots_pin_active_graphs_and_evict_the_idle_lru() {
+        let mut cache = Cache::default();
+        let held = (0..MAX_GRAPHS)
+            .map(|i| cache.acquire(&i.to_string()).0)
+            .collect::<Vec<_>>();
+        let (transient, retired, gate) = cache.acquire("overflow");
+        let gate = gate.unwrap();
+        let busy = gate.lock();
+        let (_, _, other) = cache.acquire("another");
+        assert!(other.unwrap().try_lock().is_none());
+        assert!(cache.acquire("0").2.is_none());
+        drop(busy);
+        assert!(retired.is_none());
+        assert_eq!(cache.graphs.len(), MAX_GRAPHS);
+        assert!(!cache.graphs.contains_key("overflow"));
+        assert!(Arc::ptr_eq(&held[0], &cache.acquire("0").0));
+        drop(held);
+        let (inserted, retired, gate) = cache.acquire("overflow");
+        assert!(gate.is_none());
+        assert!(retired.is_some());
+        assert!(!Arc::ptr_eq(&transient, &inserted));
+        assert_eq!(cache.graphs.len(), MAX_GRAPHS);
+        assert!(cache.graphs.contains_key("0"));
+        assert!(!cache.graphs.contains_key("1"));
+        assert!(Arc::ptr_eq(&inserted, &cache.acquire("overflow").0));
     }
 
     #[test]
