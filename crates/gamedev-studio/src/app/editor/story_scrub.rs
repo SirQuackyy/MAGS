@@ -64,6 +64,8 @@ impl StudioApp {
                 ("release-audio", 2.530),
                 ("down", 0.),
                 ("down-animation", 0.),
+                ("down-trigger", 0.),
+                ("up-from-trigger", 0.),
                 ("up", 0.),
                 ("up-audio", 0.),
                 ("up-dialogue", 0.),
@@ -74,6 +76,8 @@ impl StudioApp {
                 ("palette", 0.),
                 ("palette-row", 0.),
                 ("escape", 0.),
+                ("return-trigger", 0.),
+                ("go-to-shot", 0.),
                 ("finish", 0.),
             ] {
                 // Window-dispatched presses do not hold the physical mouse.
@@ -86,7 +90,11 @@ impl StudioApp {
                         | "release-audio" | "release-missing"
                 ) {
                     cx.background_executor()
-                        .timer(Duration::from_millis(if step == "space" { 1900 } else { 790 }))
+                        .timer(Duration::from_millis(match step {
+                            "space" => 1900,
+                            "up-from-trigger" | "go-to-shot" | "finish" => 2600,
+                            _ => 790,
+                        }))
                         .await;
                 }
                 let Ok(Some((handle, b, voice))) = this.update(cx, |app, _| {
@@ -107,9 +115,15 @@ impl StudioApp {
                         "MAGS_SCRUB {}",
                         json!({"before":step,"frame":frame,"shot":shot,
                         "playing":playing,"board":board,"dragging":dragging,"blend":blend,
+                        "trigger":app.storyboard_trigger(),
                         "lane":lane,"seconds":seconds,"waveforms":waveforms,"palette":app.palette_open,"scene":app.editor.cached.is_some()})
                     );
-                    Some((app.editor.windows.main?, bounds?, voice?))
+                    let target = if step == "go-to-shot" {
+                        app.storyboard_trigger_jump()?
+                    } else {
+                        bounds?
+                    };
+                    Some((app.editor.windows.main?, target, voice?))
                 }) else {
                     break;
                 };
@@ -120,8 +134,8 @@ impl StudioApp {
                     let key = match step {
                         "palette" => Some("ctrl-k"),
                         "space" | "left" | "right" | "down" | "up" | "escape" => Some(step),
-                        "palette-row" | "down-animation" => Some("down"),
-                        "up-audio" | "up-dialogue" => Some("up"),
+                        "palette-row" | "down-animation" | "down-trigger" => Some("down"),
+                        "up-audio" | "up-dialogue" | "up-from-trigger" | "return-trigger" => Some("up"),
                         "right-cue" => Some("right"),
                         "left-cue" => Some("left"),
                         _ => None,
@@ -135,7 +149,11 @@ impl StudioApp {
                     } else {
                         b.center().y
                     };
-                    let position = point(b.origin.x + b.size.width * (at / 9.4f32), y);
+                    let position = if step == "go-to-shot" {
+                        b.center()
+                    } else {
+                        point(b.origin.x + b.size.width * (at / 9.4f32), y)
+                    };
                     let button = MouseButton::Left;
                     let move_to = |pressed_button| {
                         PlatformInput::MouseMove(MouseMoveEvent {
@@ -145,7 +163,7 @@ impl StudioApp {
                         })
                     };
                     match step {
-                        "press" | "rewind" | "audio" | "missing-cue" => {
+                        "press" | "rewind" | "audio" | "missing-cue" | "go-to-shot" => {
                             w.dispatch_event(move_to(None), cx);
                             w.dispatch_event(
                                 PlatformInput::MouseDown(MouseDownEvent {
@@ -157,6 +175,17 @@ impl StudioApp {
                                 }),
                                 cx,
                             );
+                            if step == "go-to-shot" {
+                                w.dispatch_event(
+                                    PlatformInput::MouseUp(MouseUpEvent {
+                                        button,
+                                        position,
+                                        click_count: 1,
+                                        modifiers: Default::default(),
+                                    }),
+                                    cx,
+                                );
+                            }
                         }
                         "release" | "release-out" | "release-audio" | "release-missing" => {
                             w.dispatch_event(

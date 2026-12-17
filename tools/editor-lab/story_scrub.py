@@ -19,17 +19,20 @@ def verify(log):
              if line.startswith("MAGS_SCRUB ")]
     expected = ["space", "press", "blend", "cut", "missing", "release-out", "stray",
                 "left", "rewind", "release", "right", "audio", "release-audio", "down",
-                "down-animation", "up", "up-audio", "up-dialogue", "right-cue", "left-cue",
-                "missing-cue", "release-missing", "palette", "palette-row", "escape", "finish"]
+                "down-animation", "down-trigger", "up-from-trigger", "up", "up-audio", "up-dialogue", "right-cue", "left-cue",
+                "missing-cue", "release-missing", "palette", "palette-row", "escape",
+                "return-trigger", "go-to-shot", "finish"]
     need([t["before"] for t in trace] == expected, "Incomplete ruler trace")
     frames = [0, None, 24, 66, 72, 240, 281, 281, 280, 0, 0, 1,
-              75, 75, 75, 99, 75, 75, 75, 76, 75, 162, 162, 162, 162, 162]
+              75, 75, 75, 99, 144, 99, 75, 75, 75, 76, 75, 162, 162, 162, 162, 162, 144, 72]
     cues = {
         "release-audio": ("Audio", 2.517), "down": ("Audio", 2.517),
-        "down-animation": ("Signals", 2.517), "up": ("Animation", 3.3),
+        "down-animation": ("Signals", 2.517), "down-trigger": ("Animation", 3.3),
+        "up-from-trigger": ("Signals", 4.8), "up": ("Animation", 3.3),
         "up-audio": ("Signals", 2.517), "up-dialogue": ("Audio", 2.517),
         "right-cue": ("Dialogue", 2.517),
-        **{step: ("Audio", 5.4) for step in expected[-5:]},
+        **{step: ("Audio", 5.4) for step in expected[-7:-2]},
+        "go-to-shot": ("Signals", 4.8), "finish": ("Camera", 2.4),
     }
     need(len(frames) == len(trace), "Incomplete timing expectations")
     for i, (t, frame) in enumerate(zip(trace, frames)):
@@ -38,9 +41,16 @@ def verify(log):
         need(t["palette"] == (step in ("palette-row", "escape")), "Palette focus")
         need(t["waveforms"] == 1, "Expected one local waveform and one missing clip")
         need(t["lane"] == cues.get(step, (None,))[0], f"Wrong lane before {step}")
+        if step in ("up-from-trigger", "go-to-shot"):
+            link = t["trigger"]
+            need(link and len(link) == 6 and link[:4] == [1, "beacon", "Lamp", "Dim"]
+                 and abs(link[4] - 4.8) < 1e-8 and abs(link[5] - 2.4) < 1e-8,
+                 "Wrong Animator, parameter, shot cut, or Timeline timestamp")
+        else:
+            need(t["trigger"] is None, f"Trigger details leaked into {step}")
         if step in cues:
             need(abs(t["seconds"] - cues[step][1]) < 1e-8, f"Lost exact timestamp before {step}")
-        need(t["dragging"] == (i in (2, 3, 4, 5, 9, 12, 21)), f"Unexpected drag before {expected[i]}")
+        need(t["dragging"] == (i in (2, 3, 4, 5, 9, 12, 23)), f"Unexpected drag before {expected[i]}")
         if frame is None:
             need(t["frame"] > 0, "Clock did not advance")
             continue
@@ -99,7 +109,7 @@ def run(args):
                        stderr=subprocess.STDOUT, timeout=50)
     need(snapshot(root) == before, "Storyboard preview wrote to the fixture")
     verify(log)
-    print("Passed 26 GPUI storyboard, subframe cue, waveform, marker navigation and focus observations")
+    print("Passed 28 GPUI storyboard, Animator cue, subframe cue, waveform, marker navigation and focus observations")
 
 
 if __name__ == "__main__":

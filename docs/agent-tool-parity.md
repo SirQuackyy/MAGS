@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 292, including 37 added, 93 covered, 108 human-only and 54 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+Engine action rows total 293, including 37 added, 93 covered, 108 human-only and 55 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -90,6 +90,7 @@ Engine action rows total 292, including 37 added, 93 covered, 108 human-only and
 | Cameras: live | `camera_rig_live` (camera_rig.rs) | `camera_rig_live` | covered |  |
 | Cameras: preview | `camera_rig_preview` (camera_rig.rs) | `camera_rig_preview` | covered |  |
 | Cameras tab | `camera_sets` (camera_rig.rs) | `camera_rig` | covered |  |
+| Cutscenes: Animator picker | `cutscene_animator` (inspection.rs) | — | n/a | Read-only parameter and transition suggestions for the desktop picker. No dedicated MCP lookup. |
 | Cutscenes: build | `cutscene_build` (cutscene.rs) | `cutscene_build` | covered |  |
 | Cutscenes: contact sheet | `cutscene_preview` (cutscene.rs) | `cutscene_preview` | covered |  |
 | Cutscenes tab | `cutscenes` (cutscene.rs) | `cutscene_script` | covered |  |
