@@ -24,4 +24,4 @@ Open Workflows and select the workflow. Inspect the current task in Graph, Timel
 
 Local packaging automatically selects a single valid Apple Development identity and checks the signature against the existing app. If several identities are available, set `MAGS_LOCAL_SIGN_IDENTITY` to the matching one. The installer checks the designated requirement before opening an update. A new Mac without an identity can use ad-hoc builds, but changing ad-hoc binaries can cause new Keychain prompts.
 
-The background runner retries account discovery every 18 seconds. An inaccessible Keychain returns an error without opening a dialog. Automatic reconnects also stay silent. On an older installation, use **Settings → MAGS account → Resume session** once on the Mac to authorize the new signer. Only an explicit account action can request a Keychain decision. Keep all credentials in macOS.
+The background runner retries account discovery every 18 seconds. Account refresh and automatic reconnect never open a Keychain dialog. The Mac stores its Cognito session in a device-bound encrypted file. See [Account sessions on Mac](aws-accounts.md#account-sessions-on-mac).

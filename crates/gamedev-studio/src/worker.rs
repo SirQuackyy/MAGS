@@ -299,7 +299,7 @@ fn supervise() -> Result<bool> {
             if waiting != inventory.is_err() {
                 waiting = inventory.is_err();
                 if waiting {
-                    tracing::warn!("Runner account unavailable. Retrying silently. Use Resume session in MAGS to authorize this Mac.");
+                    tracing::warn!("Runner account unavailable. Retrying silently. Sign in to MAGS on this Mac if the session has expired.");
                 } else {
                     tracing::info!("Runner account access restored");
                 }

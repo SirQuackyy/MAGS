@@ -30,3 +30,13 @@ Cloud Codex can inspect project files, run selected project checks and propose t
  Use local Codex on the signed-in desktop for a local session. Hosted ChatGPT subscription execution remains disabled. No provider mode silently falls back to a shared credential.
 
 Installing the iPhone version replaces the existing Companion. A project migration hold keeps the desktop scheduler and syncing paused until the cutover. Historical runs and receipts are read-only and never launch workers.
+
+## Account sessions on Mac
+
+Sign in from the Mac app. The desktop and its background workers share a rotating Cognito session on that Mac. An app update replaces the program and leaves this session in the signed-in macOS user's Application Support folder. No password, recovery code or MFA seed is saved by this feature.
+
+The app uses a Secure Enclave key, P-256 key agreement, HKDF-SHA256 and AES-GCM. The private key stays bound to this Mac. The file includes the opaque device-key representation, an ephemeral public key and authenticated ciphertext. The directory is private to the OS user. This protects offline copies. A compromised logged-in user session remains a security risk. Keep FileVault on. The file is excluded from game repositories and project synchronization.
+
+On first use, MAGS can import a legacy grant only when macOS already permits a silent read. If macOS denies that read, sign in once in MAGS. Normal operation after enrollment does not read or write Keychain items for this session. No credential is stored in cleartext when the Secure Enclave is unavailable. A different Mac, a revoked or expired session or a damaged file requires another sign-in.
+
+Sign-out replaces the encrypted session with a signed-out marker. This prevents an old Keychain login from being silently restored. API keys and subscriptions are managed separately. To exercise encryption, rotation, file protection and recovery across two executable builds on supported hardware, run `tools/macos/test-device-session.sh`.
