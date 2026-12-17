@@ -69,6 +69,11 @@ impl Comparison {
         (self.selected == 0 && matches(files, rows)).then(|| (rows, order(rows, self.impact_first)))
     }
 
+    pub(in super::super) fn sibling_order(&self, files: &[IncludedFile]) -> Option<Vec<usize>> {
+        let rows = self.plan.files.get(1..)?;
+        (self.selected != 0 && matches(files, rows)).then(|| order(rows, self.impact_first))
+    }
+
     pub(in super::super) fn summary(&self) -> (String, String) {
         let mut added = 0;
         let mut replaced = 0;

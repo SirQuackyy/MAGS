@@ -117,6 +117,14 @@ impl Item {
             review: self.review.clone(),
         }
     }
+    fn same_submission(&self, next: &Item) -> bool {
+        self.review.as_deref().zip(next.review.as_deref()).is_some_and(|(a,b)| {
+            self.root==next.root && self.root==a.worktree && a.worktree==b.worktree
+                && a.status==ReviewStatus::Pending && b.status==ReviewStatus::Pending
+                && a.id==b.id && a.revision==b.revision && a.idea_id==b.idea_id
+                && a.role==b.role && a.asset_id==b.asset_id && a.path==b.path && a.sha256==b.sha256
+        })
+    }
     fn id(&self) -> Option<i64> {
         self.review.as_ref().map(|r| r.id)
     }
@@ -858,6 +866,11 @@ impl StudioApp {
     }
     fn open_output(&mut self, it: Item, from_project: bool, cx: &mut Context<Self>) {
         let b = &mut self.editor.outputs;
+        // Carry only a presentation preference, never a decision or loaded
+        // bytes. Even a change to a retained importer invalidates the order.
+        let previous_plan = b.chosen.as_ref().filter(|previous|previous.same_submission(&it))
+            .and_then(|_|b.loaded.as_ref()?.comparison.as_ref())
+            .filter(|c|c.impact_first).map(|c|c.plan.clone());
         b.release(cx);
         b.reset();
         if b.reference.is_none() {
@@ -897,7 +910,10 @@ impl StudioApp {
                         b.report.oversized = Some(bytes);
                         b.error = Some(format!("Over {} MiB · file contents unchecked", file_report::LIMIT_MIB));
                     }
-                    Ok(file_report::Selection::Loaded(data)) => {
+                    Ok(file_report::Selection::Loaded(mut data)) => {
+                        if let Some(comparison)=data.comparison.as_mut() {
+                            comparison.impact_first=previous_plan.as_ref()==Some(&comparison.plan);
+                        }
                         let review = it
                             .review
                             .as_ref()
@@ -1688,6 +1704,10 @@ impl StudioApp {
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
                 let saved = parent.review.as_ref().is_some_and(|r| r.status == ReviewStatus::Imported);
+                let visit=Arc::downgrade(&b.decision_visit);
+                let back=tool("return-submission", if saved { "‹  Back to import" } else { "‹  Back to submission" }, true);
+                #[cfg(debug_assertions)]
+                let back=b.order_hits.mark(back,0);
                 info = info
                     .child(section("INCLUDED FILE"))
                     .child(label(if saved {
@@ -1695,19 +1715,23 @@ impl StudioApp {
                     } else {
                         "Read-only · Review the complete set on the submission."
                     }))
-                    .child(
-                        tool("return-submission", if saved { "‹  Back to import" } else { "‹  Back to submission" }, true).on_click(
-                            cx.listener(move |s, _, _, cx| s.select_output(parent.clone(), cx)),
-                        ),
-                    );
+                    .child(back.on_click(cx.listener(move |s, _, _, cx| {
+                        let b=&s.editor.outputs;
+                        if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
+                            s.select_output(parent.clone(),cx)
+                        }
+                    })));
                 if let Some(owner) = item.parent_submission() {
                     if let Some(files) = owner
                         .review
                         .as_deref()
                         .and_then(|r| studio_core::review::included_files(r).ok())
                     {
-                        for (idx, file) in files.iter().enumerate() {
-                            let next = owner.attachment(file);
+                        let indices = b.loaded.as_ref().and_then(|l|l.comparison.as_ref())
+                            .and_then(|c|c.sibling_order(&files)).unwrap_or_else(|| (0..files.len()).collect());
+                        for idx in indices {
+                            let visit=Arc::downgrade(&b.decision_visit);
+                            let next = owner.attachment(&files[idx]);
                             let current = next.same(item);
                             info = info.child(
                                 row()
@@ -1719,7 +1743,10 @@ impl StudioApp {
                                     .hover(|d| d.bg(rgb(0x405887)))
                                     .child(div().truncate().child(next.name()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.select_output(next.clone(), cx)
+                                        let b=&s.editor.outputs;
+                                        if !current && visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
+                                            s.select_output(next.clone(), cx)
+                                        }
                                     })),
                             );
                         }
@@ -2621,6 +2648,21 @@ mod tests {
         });
         assert_eq!(attachment.refreshed(&files).and_then(Item::id), Some(11));
         assert!(attachment.decision_target().is_none());
+        assert!(prior.same_submission(&attachment));
+        assert!(attachment.same_submission(&prior));
+        assert!(!attachment.same_submission(&files[1]));
+        for change in 0..5 {
+            let mut stale=attachment.clone();
+            let r=stale.review.as_mut().unwrap();
+            match change {
+                0=>r.revision+=1,
+                1=>r.sha256.push('a'),
+                2=>r.idea_id.push('x'),
+                3=>r.worktree.push("other"),
+                _=>r.status=ReviewStatus::Imported,
+            }
+            assert!(!prior.same_submission(&stale));
+        }
     }
 
     #[test]

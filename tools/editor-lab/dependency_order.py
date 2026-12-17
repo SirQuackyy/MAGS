@@ -37,26 +37,28 @@ def sha(data):
 def verify(trace, files):
     need("MAGS_ORDER_ABORT" not in trace and "panicked" not in trace, "Aborted review")
     events = [line for line in trace.splitlines() if line.startswith("MAGS_ORDER")]
-    need(len(events) == 7 and events[1] == "MAGS_ORDER_CAPTURE sorted" and events[-1] == "MAGS_ORDER_DONE",
+    need(len(events) == 9 and events[1] == "MAGS_ORDER_CAPTURE sorted" and events[-1] == "MAGS_ORDER_DONE",
          "Expected one completed click sequence")
     rows = [json.loads(line.split(" ", 1)[1]) for line in events if line.startswith("MAGS_ORDER ")]
-    need([row["step"] for row in rows] == ["initial", "sorted", "restored", "open", "sound"],
+    need([row["step"] for row in rows] == ["initial", "sorted", "restored", "open", "sound", "back", "finish"],
          "Wrong selection or missed step")
     before = len(files[CURRENT])
     after = sum(len(files[path]) for path in [PARENT, TEXTURE, SOUND])
     sizes = f"{before} B → {after/1024:.1f} KiB (+{(after-before)/1024:.1f} KiB)"
-    for i, row in enumerate(rows[:-1]):
-        impact = i in (1, 3)
-        need(row["sha"] == sha(files[PARENT]) and row["button"] == (1, 0, 1, 3)[i]
+    for i, row in enumerate(rows[:4] + rows[5:]):
+        impact = i in (1, 3, 4)
+        need(row["sha"] == sha(files[PARENT]) and type(row["button"]) is int and row["button"] == (1, 0, 1, 3, 0, 4)[i]
              and row["actions"] == ["Replace", "Add"] and row["impact"] is impact
              and row["order"] == ([1, 0] if impact else [0, 1]), "Unexpected sort or parent identity")
         image, sound = row["imageY"], row["soundY"]
         need(all(type(n) in (float, int) and 0 <= n < 5000 for n in (image, sound))
              and abs(image - sound) >= 25 and (sound < image) == impact, "Displayed order mismatch")
         need(row["summary"] == ["2 new · 1 replaced · 0 unchanged", sizes], "Wrong file size totals")
-    need(rows[-1] == dict(step="sound", sha=sha(files[SOUND]), file="Lantern_sound.wav", decision=False),
+    attachment = dict(step="sound", sha=sha(files[SOUND]), file="Lantern_sound.wav", decision=False,
+                      impact=True, order=[1, 0])
+    need(json.dumps(rows[4], sort_keys=True) == json.dumps(attachment, sort_keys=True),
          "Wrong attachment or decision leak")
-    return dict(observations=len(rows), actions=4, changedFiles=0, sizeSummary=sizes, sha=sha(files[PARENT]),
+    return dict(observations=len(rows), actions=6, changedFiles=0, sizeSummary=sizes, sha=sha(files[PARENT]),
                 scope="In-memory review and local test assets. No approval, Unity or cloud connection.")
 
 
@@ -95,7 +97,7 @@ def main():
     need(observed == {k: sha(v) for k,v in files.items()}, "Review changed the project")
     report = verify(log.read_text(), files)
     (out/"result.json").write_text(json.dumps(report, indent=2, ensure_ascii=False)+"\n")
-    print("PASS 5 GPUI observations, both sort directions, exact sound and 4 unchanged sources")
+    print("PASS 7 GPUI observations, both sort directions, exact sound, retained order on return and 4 unchanged sources")
 
 
 if __name__ == "__main__":

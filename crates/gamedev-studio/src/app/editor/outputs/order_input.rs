@@ -74,7 +74,9 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
         ("sorted", true, 0),
         ("restored", false, 1),
         ("open", true, 3),
-        ("sound", false, 4),
+        ("sound", true, 0),
+        ("back", true, 0),
+        ("finish", false, 4),
     ] {
         let start = Instant::now();
         loop {
@@ -103,13 +105,22 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
                     if let Some(plan)=&manifest {ensure!(plan==&c.plan,"Manifest changed")}else{manifest=Some(c.plan.clone());}
                     let visit=Arc::downgrade(&b.decision_visit);
                     if let Some((handle,token))=&owner {
-                        ensure!(*handle==window && token.ptr_eq(&visit)==(step!="sound"),"Review visit changed");
+                        ensure!(*handle==window && token.ptr_eq(&visit)==!matches!(step,"sound"|"back"),"Review visit changed");
                     }
                     if step=="sound" {
                         ensure!(file.parent_submission().is_some() && file.decision_target().is_none()
                             && file.name()=="Lantern_sound.wav" && c.selected().proposed.sha256==l.sha,"Wrong attachment");
-                        println!("MAGS_ORDER {}",json!({"step":step,"sha":l.sha,"file":file.name(),"decision":false}));
-                        return Ok(Some(None));
+                        let Some(back)=b.order_hits.0.get()[0] else {return Ok(None)};
+                        let parent=file.parent_submission().unwrap();
+                        let files=studio_core::review::included_files(parent.review.as_deref().unwrap())?;
+                        let order=c.sibling_order(&files).context("Companions changed")?;
+                        ensure!(c.impact_first && order==[1,0] && back.size.width>px(6.) && back.size.height>px(6.)
+                            && back.origin.x>=px(0.) && back.origin.y>=px(0.) && back.right()<=w.viewport_size().width
+                            && back.bottom()<=w.viewport_size().height,"No visible Back control or lost order");
+                        owner=Some((window,visit));
+                        println!("MAGS_ORDER {}",json!({"step":step,"sha":l.sha,"file":file.name(),"decision":false,
+                            "impact":c.impact_first,"order":order}));
+                        return Ok(Some(Some(back.center())));
                     }
                     ensure!(file.name()=="Lantern.glb" && c.selected().proposed.sha256==l.sha,"Wrong parent");
                     let (rows,order)=c.companions(&l.included).context("Unverified companions")?;
@@ -124,11 +135,11 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
                     ensure!(screen.iter().all(|m|m.origin.x>=px(0.) && m.origin.y>=px(0.) &&
                         m.size.width>=px(10.)&&m.size.height>=px(10.)&&m.right()<=w.viewport_size().width &&
                         m.bottom()<=w.viewport_size().height),"Clipped control");
-                    let at=screen[button].center();
+                    let at=screen.get(button).map(|b|b.center());
                     println!("MAGS_ORDER {}",json!({"step":step,"impact":impact,"order":order,"sha":l.sha,
                         "imageY":f32::from(image.origin.y),"soundY":f32::from(sound.origin.y),"button":button,
                         "summary":c.summary(),"actions":[rows[0].action(),rows[1].action()]}));
-                    Ok(Some(Some(at)))
+                    Ok(Some(at))
                 })??;
                 let Some(at)=state else {return Ok(false)};
                 if let Some(position)=at{
