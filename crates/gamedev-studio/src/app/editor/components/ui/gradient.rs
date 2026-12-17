@@ -153,7 +153,19 @@ impl Preview<'_> {
                     _ => Some("gradient-unexpected"),
                 };
                 let targets = _editor.lab_targets.clone();
-                tile.relative().child(
+                let hovered = targets.clone();
+                tile.on_mouse_move(move |ev, _, _| {
+                    // GPUI routes this callback only to hovered hitboxes.
+                    let mut hits = hovered.borrow_mut();
+                    if let Some(bounds) = marker
+                        .and_then(|tag| hits.get(tag).copied())
+                        .filter(|bounds| bounds.center() == ev.position)
+                    {
+                        hits.insert("gradient-hover", bounds);
+                    }
+                })
+                .relative()
+                .child(
                     gpui::canvas(
                         |_, _, _| {},
                         move |bounds, _, w, _| {

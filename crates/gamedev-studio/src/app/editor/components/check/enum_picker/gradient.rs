@@ -87,6 +87,7 @@ pub(super) async fn run(
                 break ready;
             }
         };
+        let hits = this.update(cx, |s, _| s.editor.lab_targets.clone())?;
         cx.update_window(window, |_, w, cx| -> Result<()> {
             ensure!(
                 w.is_window_active()
@@ -99,6 +100,7 @@ pub(super) async fn run(
             println!("MAGS_GRADIENT {report}");
             std::io::stdout().flush()?;
             if let Some(position) = at {
+                hits.borrow_mut().remove("gradient-hover");
                 w.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -107,7 +109,14 @@ pub(super) async fn run(
                     }),
                     cx,
                 );
-                if step == "open" {
+                if step != "open" {
+                    ensure!(
+                        hits.borrow()
+                            .get("gradient-hover")
+                            .is_some_and(|hit| hit.center() == position),
+                        "Mouse move missed the painted {step} swatch"
+                    );
+                } else {
                     w.dispatch_event(
                         PlatformInput::MouseDown(MouseDownEvent {
                             position,
