@@ -75,7 +75,7 @@ impl Lab {
         field.relative().child(
             gpui::canvas(
                 |_, _, _| {},
-                move |bounds, _, _| {
+                move |bounds, _, _, _| {
                     *lab.output.lock().unwrap() = Some(Observed {
                         token,
                         bounds,
