@@ -374,8 +374,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "finish",
         ],
         "mip-preview" => &[
-            "image", "open", "mip-finer", "mip-coarser", "alpha", "mip-coarser",
-            "compare", "compare", "mip-finer", "mip-finer", "finish",
+            "image", "open", "mip-finer", "resize-preview", "mip-coarser", "alpha", "mip-coarser",
+            "compare", "compare", "mip-finer", "mip-finer", "resize-preview", "finish",
         ],
         "channel-preview" => &[
             "image", "open", "red", "green", "blue", "alpha", "compare", "compare", "rgba", "finish",

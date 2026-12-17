@@ -200,7 +200,24 @@ def run(args):
                            stdout=stream, stderr=subprocess.STDOUT)
             if task == "catalog-replace" or task.startswith("catalog-restore-"):
                 command["env"]["XDG_CONFIG_HOME"] = str(out / "prefs-second")
-            if on_retry is None:
+            if task == "mip-preview" and args.mip_capture:
+                capture = args.mip_capture.resolve(strict=True)
+                with subprocess.Popen([binary], **command) as app:
+                    try:
+                        deadline = time.monotonic() + 30
+                        while app.poll() is None and time.monotonic() < deadline:
+                            if '"step":"mip-coarser"' in log.read_text(errors="replace"):
+                                subprocess.run([capture, str(app.pid), out / "mip-preview.png"],
+                                               check=True, timeout=5, stdout=subprocess.DEVNULL)
+                                break
+                            time.sleep(.08)
+                        need(app.wait(timeout=18) == 0 and (out / "mip-preview.png").is_file(),
+                             "Native mip capture did not complete")
+                    finally:
+                        if app.poll() is None:
+                            app.kill()
+                            app.wait(timeout=5)
+            elif on_retry is None:
                 subprocess.run([binary], **command, timeout=35, check=True)
             elif task == "catalog-restore":
                 from forge_restore import coordinate
@@ -357,21 +374,31 @@ def run(args):
         return
 
     if args.mip_only:
-        rows = replay("mip-preview", 11)
-        mip_rows = rows[2:]
-        need([r["mip"][0] for r in mip_rows] == [0, 0, 1, 1, 2, 2, 2, 1, 0],
+        rows = replay("mip-preview", 13)
+        views = rows[2:]
+        need([r["mip"][0] for r in views] == [0, 0, 0, 1, 1, 2, 2, 2, 1, 0, 0],
              "Mip steps, bounds or A/B state changed")
-        need([r["plane"] for r in mip_rows] == ["Color"] * 3 + ["Alpha"] * 6,
+        need([r["plane"] for r in views] == ["Color"] * 4 + ["Alpha"] * 7,
              "Mip selection changed the inspected channel")
-        w, h = mip_rows[0]["mip"][1]
-        for row in mip_rows:
+        w, h = views[0]["mip"][1]
+        for row in views:
             level, size = row["mip"]
             need(size == [max(1, w >> level), max(1, h >> level)] and not row["pending"],
                  "Incorrect texture dimensions or preview staged")
-        need(mip_rows[3]["sha"] == mip_rows[6]["sha"] == mip_rows[-1]["sha"]
-             and mip_rows[5]["sha"] != mip_rows[6]["sha"] and head() == base,
+        need(all(r["enlarged"] and r["height"] > views[0]["height"] for r in views[2:-1])
+             and not views[-1]["enlarged"]
+             and all(0 < r["stage_bottom"] <= r["window_height"] for r in views
+                     if r["take"] != "Original"),
+             "Enlarged mip view hid the Stage action or changed framing")
+        need(views[4]["sha"] == views[7]["sha"] == views[-1]["sha"]
+             and views[6]["sha"] != views[7]["sha"] and head() == base,
              "Mip preview changed asset bytes or did not switch variants")
-        print("PASS native Forge mip bounds, alpha, A/B and unchanged source files")
+        (out / "mip-result.json").write_text(json.dumps(dict(
+            observations=[{k: r[k] for k in ("step", "take", "mip", "plane", "enlarged",
+                                                 "stage_bottom", "window_height")} for r in views],
+            sourceUnchanged=True, unrelatedStagingPreserved=True, head=head(),
+        ), indent=2)+"\n")
+        print("PASS native Forge mip bounds, alpha, A/B, enlarged Stage and unchanged source files")
         return
 
     if args.tile_only:
@@ -745,6 +772,10 @@ if __name__ == "__main__":
     mode.add_argument("--texture-only", action="store_true")
     mode.add_argument("--tile-only", action="store_true")
     mode.add_argument("--mip-only", action="store_true")
+    parser.add_argument("--mip-capture", type=Path, help="Capture the enlarged mip preview")
     mode.add_argument("--blend-only", action="store_true")
     mode.add_argument("--cutout-only", action="store_true")
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.mip_capture and not args.mip_only:
+        parser.error("--mip-capture needs --mip-only")
+    run(args)

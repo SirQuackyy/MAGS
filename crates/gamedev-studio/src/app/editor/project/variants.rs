@@ -617,7 +617,8 @@ impl StudioApp {
         } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
             // Taller displays can use the full 304-point inspection area.
-            (self.nav.window_height - 494.).clamp(206., 304.)
+            let controls = if selected.mips.is_some() { 526. } else { 494. };
+            (self.nav.window_height - controls).clamp(206., 304.)
         } else if v.geometry.open || v.audit.is_some() {
             136.
         } else {
