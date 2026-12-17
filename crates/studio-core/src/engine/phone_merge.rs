@@ -1028,6 +1028,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn updated_verifier_rechecks_only_empty_inspection_and_keeps_user_choices() {
+        let (_dir,s,id)=fixture().await;
+        s.cfg.write().autopilot.enabled=true;
+        let blocked=format!("merge-blocked:{id}");
+        let repair=format!("merge-repair:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, "merge-gate violations: Required executable checks: Missing or changed EditMode log. Recheck the merge.").unwrap();
+        s.db.meta_set(&format!("unity-verifier:{id}"),"unity-verified-v4").unwrap();
+        let mut v=serde_json::json!({"id":id,"stage":"inspected","reason":"rules","role":"","files":[],
+            "binding":"previous","snapshot":"saved","backup":null,"at":123,"agent":"","qa":false,
+            "advice":[],"choices":["task"],"task":"","draft":null,"composer":true});
+        s.db.meta_set(&repair,&v.to_string()).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&repair).unwrap(),Some(v.to_string()));
+        assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        v["choices"]=serde_json::json!([]);
+        s.db.meta_set(&repair,&v.to_string()).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.db.meta_get(&repair).unwrap().is_none());
+        assert!(s.verified(&id).is_ok());
+    }
+
+    #[tokio::test]
     async fn updated_verifier_rechecks_legacy_blocks_without_replaying_tasks_or_applying() {
         let (dir,s,id)=fixture().await;
         let base=git(dir.path(),&["rev-parse","HEAD"]).unwrap();

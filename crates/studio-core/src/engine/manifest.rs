@@ -89,6 +89,20 @@ fn blob(repo: &Repository, commit: Oid, path: &str) -> Result<(String, String)> 
     };
     Ok((e.id().to_string(), hash))
 }
+// Older workflows can legitimately hand off an imported asset outside the
+// producer's staging directory. Authorize only the exact reviewed file and
+// its importer at the pinned checkpoint, never its directory or siblings.
+pub(super) fn reviewed_input(
+    repo: &Repository, pin: Oid, r: &ReviewItem, path: &str,
+) -> Result<bool> {
+    let Some(dest) = r.destination.as_deref() else { return Ok(false) };
+    if !matches!(r.status, ReviewStatus::Imported | ReviewStatus::Accepted)
+        || (path != dest && path.strip_suffix(".meta") != Some(dest)) {
+        return Ok(false);
+    }
+    asset(repo, pin, r)?;
+    Ok(true)
+}
 fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
     ensure!(
         matches!(r.status, ReviewStatus::Accepted | ReviewStatus::Imported),
@@ -901,6 +915,13 @@ mod tests {
         let (item, dest) = review::accept(&db, id)?;
         let read = || asset(&repo, repo.head()?.peel_to_commit()?.id(), &item);
         let approved = read()?;
+        let pin = repo.head()?.peel_to_commit()?.id();
+        assert!(reviewed_input(&repo, pin, &item, &dest)?);
+        assert!(reviewed_input(&repo, pin, &item, &format!("{dest}.meta"))?);
+        assert!(!reviewed_input(&repo, pin, &item, &format!("{dest}/extra"))?);
+        let mut rejected = item.clone();
+        rejected.status = ReviewStatus::Rejected;
+        assert!(!reviewed_input(&repo, pin, &rejected, &dest)?);
         assert_eq!(approved["companions"].as_object().unwrap().len(), 1);
         fs::write(
             root.join(dest.replace("crate.glb", "crate_base.png")),
@@ -915,6 +936,8 @@ mod tests {
         fs::write(root.join(&dest), b"different model")?;
         commit_all(root, "unapproved revision")?;
         assert!(read().is_err());
+        assert!(reviewed_input(&repo, repo.head()?.peel_to_commit()?.id(), &item, &dest).is_err());
+        assert!(reviewed_input(&repo, pin, &item, &dest)?);
         Ok(())
     }
     #[test]

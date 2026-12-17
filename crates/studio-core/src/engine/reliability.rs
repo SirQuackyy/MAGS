@@ -187,7 +187,7 @@ impl Studio {
                     'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,
                     'merge-recheck:'||i.id,'mags-drain:'||i.id)
                     OR (key='merge-repair:'||i.id AND CASE WHEN json_valid(value)
-                        THEN coalesce(json_extract(value,'$.stage'),'')!='passed' ELSE 1 END)
+                        THEN coalesce(json_extract(value,'$.stage'),'') NOT IN ('passed','inspected') ELSE 1 END)
                     OR (key='unity-verifier:'||i.id AND value=?1))
                 ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
                     (SELECT downstream FROM workflow_state_v2 WHERE idea=i.id) DESC, i.seq")?;
@@ -200,9 +200,35 @@ impl Studio {
                 || qa_hold::require_clear(&self.db.tasks(&id)?).is_err() || self.phone_pin(&id).is_err() {
                 continue;
             }
+            // Opening the inspector on a lost executable log creates an empty
+            // inspection. It has no decisions to apply. Preserve all real edits,
+            // proposals, backups, QA decisions, and incomplete/unknown records.
+            let key = format!("merge-repair:{id}");
+            let mut inspection = None;
+            if let Some(raw) = self.db.meta_get(&key)? {
+                let state = serde_json::from_str::<serde_json::Value>(&raw)?;
+                if state["stage"] != "passed" {
+                    let Ok(v) = serde_json::from_str::<merge_repair::RepairView>(&raw) else { continue };
+                    if v.id != id || v.stage != "inspected" || v.reason != "rules" || v.qa
+                        || !v.files.is_empty() || !v.role.is_empty() || v.backup.is_some()
+                        || !v.agent.is_empty() || !v.advice.is_empty() || !v.choices.is_empty()
+                        || !v.task.is_empty() || v.draft.is_some() || v.batch.is_some()
+                        || !v.validation.is_empty() { continue; }
+                    inspection = Some(raw);
+                }
+            }
             self.can_automate()?;
             self.log(Level::Info,"revalidation",format!("{id} · Rechecking Unity after a verifier update. Completed tasks are preserved."));
             let result=self.clone().check_finished_merge(&id).await;
+            if result.is_ok() {
+                if let Some(raw) = inspection {
+                    // A phone may have opened a new review during the checks.
+                    self.db.with(|c| {
+                        c.execute("DELETE FROM meta WHERE key=?1 AND value=?2", [&key,&raw])?;
+                        Ok(())
+                    })?;
+                }
+            }
             if let Err(e)=result {
                 if !self.draining() && !self.shutting_down.load(Ordering::Acquire)
                     && !self.db.manually_paused(&id,None)? && !e.to_string().contains("already executing") {
