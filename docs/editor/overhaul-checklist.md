@@ -24,7 +24,7 @@ Complete the editor components and check each changed workflow. Reserve sustaine
 
 ## Checks already supported by evidence
 
-The 17 December desktop checkpoint passed 2,196 locked Rust tests with 20 ignored, 280 GPUI paints and seven native input suites. See the [ledger](ledger.md) for the exact product commit and separate test results. The Timeline closed-scene case failed during fixture setup. Its replacement test and the shutdown stall remain open.
+The 17 December desktop checkpoint passed 2,196 locked Rust tests with 20 ignored, 280 GPUI paints and seven native input suites. See the [ledger](ledger.md) for the exact product commit and separate test results. A later fresh local Timeline run passed all 121 cases, including the corrected closed-scene setup. Earlier Editor shutdown stalls remain tracked.
 
 - [x] In GPUI, save, rename, restore, reset and undo a layout change. Swap conflicting Scene keys, save and reopen, and inspect skipped Unity profile rows.
 - [x] Use a multi-scene Hierarchy fixture with duplicate names. Retain the selected object when search results reorder and refuse selection when the match disappears.
@@ -128,6 +128,8 @@ Protocol 1 heartbeat, ping, graph, still, Console, tests and Play control reache
 
 **Partial** · Depends on M01 · Reference pages 02,06
 
+The separate camera and focus tests passed on 47 scene rows. One focus interruption prevented a guard run from finishing. A fresh replay passed 22 observations including acceleration, release, Escape and stale key repeats. Acknowledgements alone cannot establish travel direction or continuous frame rate.
+
 The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 39 changed frames per rolling second across eight movements. The longest gap was 88 ms. Display sleep interrupted the Inspector run during Pan. It did not pass. In an earlier full-size test series the Lighting run fell to 20 during Move and the Inspector run held at least 36. The earlier long sessions on 05b768b cleared all 15 actions, with a floor of 37. Every compact run is evaluated separately. Local GPUI paints do not prove physical display timing.
 
 - [x] On a disposable Unity project, hold the right mouse button while moving and turning. Match GPUI frame observations to Unity camera poses. The lowest rolling second contained 38 changed paints in Studio and 40 with Lighting open over two 36-second holds. Keep the broader performance gate open.
@@ -137,7 +139,7 @@ The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 
 
 **Acceptance**  Record 720p timing, memory, color and orientation. Cover Unity, resize and switch tabs. Demonstrate a labeled fallback.
 
-**Evidence**  pass97/flight99/home/verified.json · pass97/flight99/lighting/verified.json · stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log · scene30/measurements23.json
+**Evidence**  pass100/north116/fly/result.log · pass100/north116/fly-guards2/result.log · pass97/flight99/home/verified.json · pass97/flight99/lighting/verified.json · stream.log · soak.log · recheck.log · overnight/soak-01 · overnight/idle-short.log · overnight/watchdog-90 · overnight/recovery-120 · overnight/recovery-repeat-120 · overnight/isolated-120/summary.json · overnight/extended-dock/target.json · scene30/handles2/report.json · scene30/press1/report.json · scene30/final-motion/report.json · scene30/motion12/report.json · scene30/endurance/handles/report.json · scene30/endurance13/summary.json · scene30/endurance15/summary.json · scene30/docked15/report.json · scene30/load15/report.json · scene30/docked17/report.json · scene30/docked16-inactive/visibility.log · scene30/measurements23.json
 
 ### M03 · One reversible edit
 
@@ -231,6 +233,8 @@ The Scene worker and direct Project and lighting panels now share an outstanding
 
 **Partial** · Depends on M06 M07 · Reference pages 02,11
 
+On 17 December the fresh attached North Pier suite passed 348 EditMode tests, including 14 filtered Inspector cases. Component edits now validate supplied pages before Undo. A changed Editor revision retires a pending offer even when the component stamp is unchanged. Script flag sets remain in Unity. Earlier bridge versions without single-choice proof keep readable values and disable enum writes.
+
 A live Scene matched the selected lantern silhouette to its camera projection in seven observations. A 23-step handle replay covered local and global axes, center and pivot, and a non-uniform parent. Four binary frame layouts negotiated successfully. This does not cover mixed-DPI hardware or every renderer. See pass100/north101/outline.
 
 The live hierarchy, mesh picking, Frame, transform fields, increment rotation, light intensity, creation, duplicate and explicit Save are partially wired. A direct bridge stress run restored 100 of 100 edits. Filtering, sibling labels, additive scene headings, branch navigation and double-click Frame were added. Only the two-lantern path has live keyboard evidence. The hidden camera supports orbit, pan, dolly, look, fly and reset. Projected W, E and R handles and Inspector scrubbing show non-serialized mesh copies during the drag. Unsupported selections update on release.
@@ -260,7 +264,7 @@ Two same-named prefab lights can be reviewed together. A live nine-click replay 
 
 In a fresh, attached North Pier scene the Inspector checks covered broken references, managed property drawers and nested component pages. The test for the two same-named lights waits for the hierarchy notification before requesting review. An edit offer still expires on a later hierarchy change. Custom drawers remain in Unity.
 
-**Evidence**  pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -286,6 +290,8 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 
 **Partial** · Depends on M08 · Reference pages 06
 
+The 17 December North Pier rerun passed both virtual-input PlayMode tests. Physical audio, controller, window focus and complete HUD comparisons remain separate.
+
 The split views stay visible over a bounded, selectable event ruler. A pointer click and Right, Left, Right selected event IDs 1, 2, 1 and 2. The selection survived Stop. Confirmed Unity replies, unconfirmed requests and local inputs have separate markers. Inspecting an event sends no Unity control. This is an observation history. It does not rewind the simulation or store a video.
 
 - [ ] Attach recorded frames and QA failures to their exact event and candidate. Verify inspection during capture loss and after a reload.
@@ -296,7 +302,7 @@ The split views stay visible over a bounded, selectable event ruler. A pointer c
 
 The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical input and audio, as well as applying a selected runtime change after Stop, are still open.
 
-**Evidence**  pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
+**Evidence**  pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
 
 ### M10 · Home, project switching and Codex
 
@@ -350,6 +356,8 @@ Review compares a submission to the exact role checkout. Use the image divider o
 
 **Partial** · Depends on M09 M12 · Reference pages 07,13
 
+A verified native comparison displayed local quaternion axes without moving anything in Unity. Before, After, Overlay, orbit, reset, raw diff and merge were checked against the same candidate and selected row. The earlier independent import used the identical scene bytes.
+
 Companion exposes blocked checks from the saved report. An offered merge includes the verified changes, QA and revision evidence. A matching live Mac must revalidate approval. A stale or uncertain response cannot be blindly replayed. Real device to Mac confirmation remains open.
 
 Desktop Apply and Merge now pin the integration SHA, branch, target HEAD and queue proof. Disposable Git tests checked stale approvals, both resulting parents and Undo. Use **Refresh** to reread the existing result. **Recheck merge** reruns integration checks when eligible and returns to the new diff. Explicit Apply or Merge is still required. Confirmation becomes invalid when the review or queue receipt changes.
@@ -380,7 +388,7 @@ The first compound rotation on the saved lantern received a late Unity hierarchy
 
 A fresh local merge then showed the exact non-collider lantern moving from (0°, 25°, 0°) to (20°, 25°, 0°). The summary presents a local axis and angle for a complete compound rotation. The raw values remain available. A second Editor imported the merged scene and verified both same-named instances. Additional media and ambiguous cases remain open.
 
-**Evidence**  pass100/compound2-imported/verified.json · pass100/compound2-review.log · pass100/compound-source/recovered.json · combined64/studio69c/four.log · combined64/studio69c/scene.log · impact54/core62c.log · scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
+**Evidence**  pass100/rotation-q/preview.png · pass100/rotation-q.log · pass100/rotation-q/input.log · pass100/compound2-imported/verified.json · pass100/compound2-review.log · pass100/compound-source/recovered.json · combined64/studio69c/four.log · combined64/studio69c/scene.log · impact54/core62c.log · scene58/review1.log · scene58/verify-merged.log · scene58/planned-scene.log · impact54/planned-merge.log · impact54/planned-image.log · impact54/planned-apply.log · impact54/planned-discard.log · impact54/combined-image-lens.log · impact54/combined-image-merge.log · impact54/combined-image-image.log · impact54/combined-image-apply.log · impact54/combined-image-discard.log · impact54/final-recheck.log · impact54/verify57.log · impact54/merge57-parents.txt · impact54/merge-parents.txt · checked3-workspace.log · ledger.md · review36/integrated6.log · phone48/rerun.log · phone48/adapter2.log · project49/combined-swift/test.log · project49/combined-parallel.log · project49/fix-passed.log · project51/packaged/input.log · project51/serial.log · project51/phone52/simulator.log
 
 ### M14 · Tool discovery and direct use
 
@@ -439,6 +447,8 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 **Partial** · Depends on M09 M14 M15 · Reference pages 11,12
 
+The attached Timeline rerun passed 121 EditMode cases. The new tests cover references from a closed scene, a prefab and hidden fields in loaded scenes, plus replacement rollback. The original scene rows and asset hashes matched. See the ledger for earlier failures and the one legacy Input Manager warning.
+
 The attached Timeline suite passed 102 EditMode cases after matching both fixture controllers’ blend lengths. A separate fixed-camera URP lighting comparison left the scene clean. The first Apply and Restore trial left the lab dirty after Undo. The fixed version restored the exact serialized Light and Transform and returned to clean in a new clone. An attached Timeline voice change invalidated a stale draft. Refresh, Undo, Redo and one Save aligned the voice and line at 875 ms while preserving the 300 ms marker. See pass100/animation101/test102, pass100/north102/exercise and pass100/read-cue-e/verified.json.
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
@@ -480,7 +490,7 @@ The exact linked sun was reviewed with an existing intensity override, a separat
 
 North Pier produced two matched-camera preset frames. A repeated Apply made a second profile while preserving the first. The separate unsaved probe test rejected an old review, added four light probes and a reflection probe, then used one Unity Undo to restore all 47 original rows. All 95 source assets and metadata retained their hashes.
 
-**Evidence**  pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  pass100/animation105/test100/EditMode.json · pass100/animation105/test100/console-final.json · pass100/animation105/closed.exit · pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -503,6 +513,8 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 
 **Partial** · Depends on M07 M17 · Reference pages 08
 
+The offline Workspace replay reached Sync once through the normal control and exercised five simulated outcomes. A pending second click could not start a new attempt. A checkpoint confirmation is independent of device delivery.
+
 Transfer compares incoming and outgoing committed files against a shared Git base. It distinguishes divergence, missing upstream, dirty files and unknown Unity state. No fetch, pull, push, sync or restore was executed by this preview.
 
 The native transfer view compared 12 Git blob digests across four rows. A synthetic protocol-1 peer reported active scene, selected scene and unavailable scene scope independently. These were read-only previews.
@@ -520,7 +532,7 @@ A 24-step desktop replay downloaded one LFS object, observed an independent fail
 
 With a local bare origin, the checked branch could match its cached tracking ref while the origin contained two more commits. Check again retired the old result even with unchanged local refs. The branch, working files, index and object store stayed unchanged. Remote network transfers and authenticated writes require separate verification.
 
-**Evidence**  pass100/origin-o/verified.json · pass100/origin-n/verified.json · pass100/partial-l/verified.json · pass100/sections-l/manual.jsonl · pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
+**Evidence**  pass100/workspace-q.log · pass100/workspace-q/devices.png · pass100/origin-o/verified.json · pass100/origin-n/verified.json · pass100/partial-l/verified.json · pass100/sections-l/manual.jsonl · pass100/dirty-h2.log · pass100/transfer-h2.log · combined64/hierarchy/savepoint-regression.log · combined64/studio66/reviewed_save.log · combined64/studio66/reviewed_lfs.log · pages62/fetch-final.log · pages62/workspace-final.log · integration20-workspace.log · scene30/workspace20/input.log · scene30/workspace20/transfer-small.png
 
 ### M19 · Conflict resolution
 
