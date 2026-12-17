@@ -307,7 +307,7 @@ impl Lab<'_> {
                     println!(
                         "MAGS_CAMERA_READ_INPUT {}",
                         json!({"step":step,"slot":slot,"x":f32::from(position.x),"y":f32::from(position.y),
-                        "viewport":[mask.origin.x,mask.top(),mask.origin.x+mask.size.width,mask.bottom()].map(f32::from)})
+                        "viewport":([mask.origin.x,mask.top(),mask.origin.x+mask.size.width,mask.bottom()].map(f32::from))})
                     );
                     return Ok(());
                 }
