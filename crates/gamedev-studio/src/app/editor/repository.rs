@@ -795,7 +795,7 @@ impl StudioApp {
                 if started.elapsed()>Duration::from_secs(4){cx.update(|cx|cx.quit());return}
                 cx.background_executor().timer(Duration::from_millis(80)).await;
             };
-            let mut activated=false;
+            let mut activations=0;
             let mut keys=vec!["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up",
                 "right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right"];
             if risk {
@@ -809,58 +809,81 @@ impl StudioApp {
                 }
                 keys.extend(["left","left","ctrl-1","ctrl-alt-i"]);
             }
-            for key in keys {
+            let mut owner=None;
+            for (number,key) in keys.into_iter().enumerate() {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
-                if compare {
-                    let mut allowed=false;
-                    for _ in 0..if peer.is_some(){50}else{1} {
-                        allowed=this.update(cx,|s,_|{
-                            let e=&s.editor;
-                            let Some(root)=e.lab.as_ref() else {return false};
-                            if e.windows.main!=Some(window) || s.backend.studio().is_some() || e.capture
-                                || std::env::var("MAGS_DISABLE_STREAM").as_deref()!=Ok("1")
-                                || !root.join(".mags-disposable").is_file()
-                                || !root.join(".git/mags-transfer-fixture").is_file()
-                                || (risk && !root.join(".git/mags-transfer-risk-fixture").is_file())
-                                || root.join("ProjectSettings").exists() {return false}
-                            let Some(epoch)=peer.as_ref() else {return !e.connected};
-                            // Only the per-run, disposable, read-only status peer
-                            // can opt into a connected replay. No live project.
-                            let marker=root.join(".git/mags-transfer-dirty-fixture");
-                            e.connected && e.modern && !e.busy && e.picture.is_none()
-                                && e.version=="Workspace status fixture"
-                                && e.link.as_ref().is_some_and(|v|&v.root==root)
-                                && e.state["epoch"].as_str()==Some(epoch.as_str()) && e.state["playing"]==false
-                                && marker.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==32)
-                                && std::fs::read(&marker).is_ok_and(|v|v==epoch.as_bytes())
-                                && (key!="ctrl-alt-i" || s.tab!=Tab::Workspace ||
-                                    (e.repo_browser.view==4 && e.state["revision"].as_u64()==Some(41+e.repo_browser.index as u64)))
-                        }).unwrap_or(false);
-                        if allowed {break}
-                        cx.background_executor().timer(Duration::from_millis(75)).await;
-                    }
-                    if !allowed {break}
-                }
-                if compare {
-                    for n in 0..30 {
-                        let active=cx.update_window(window,|_,w,cx|{
-                            if !w.is_window_active() && n==3 && !activated {
-                                activated=true;
-                                cx.activate(true);
-                                w.activate_window();
+                let mut delivered=false;
+                let mut requested=false;
+                let mut blocked="window unavailable";
+                // Validate the same fixture and actual keyboard focus immediately
+                // before each key. A transient loss can recur between steps.
+                // Never dispatch again after a key was sent.
+                for attempt in 0..if compare {60}else{1} {
+                    let sent=cx.update_window(window,|_,w,cx| {
+                        if compare {
+                            let ready=this.update(cx,|s,_|{
+                                let e=&s.editor;
+                                let Some(root)=e.lab.as_ref() else {return "no fixture"};
+                                if e.windows.main!=Some(window) || w.window_handle()!=window
+                                    || s.backend.studio().is_some() || e.capture
+                                    || std::env::var("MAGS_DISABLE_STREAM").as_deref()!=Ok("1")
+                                    || !root.join(".mags-disposable").is_file()
+                                    || !root.join(".git/mags-transfer-fixture").is_file()
+                                    || (risk && !root.join(".git/mags-transfer-risk-fixture").is_file())
+                                    || root.join("ProjectSettings").exists() {return "unsafe fixture"}
+                                if !Arc::ptr_eq(owner.get_or_insert_with(||e.keys.clone()), &e.keys) {
+                                    return "session changed"
+                                }
+                                if let Some(epoch)=peer.as_ref() {
+                                    let marker=root.join(".git/mags-transfer-dirty-fixture");
+                                    if !(e.connected && e.modern && !e.busy && e.picture.is_none()
+                                        && e.version=="Workspace status fixture"
+                                        && e.link.as_ref().is_some_and(|v|&v.root==root)
+                                        && e.state["epoch"].as_str()==Some(epoch.as_str()) && e.state["playing"]==false
+                                        && marker.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==32)
+                                        && std::fs::read(&marker).is_ok_and(|v|v==epoch.as_bytes())) {
+                                        return "status peer not ready"
+                                    }
+                                    if key=="ctrl-alt-i" && s.tab==Tab::Workspace
+                                        && (e.repo_browser.view!=4 || e.state["revision"].as_u64()!=Some(41+e.repo_browser.index as u64)) {
+                                        return "wrong scene sample"
+                                    }
+                                } else if e.connected {return "unexpected live session"}
+                                if !w.is_window_active() {return "inactive window"}
+                                if !s.focus.is_focused(w) {return "pane unfocused"}
+                                if !s.editor_unobstructed() || e.drag.is_some() || e.camera_drag.is_some() {
+                                    return "blocked by another mode"
+                                }
+                                if s.tab==Tab::Workspace && (e.repo_pending || e.repo_checked.is_none()
+                                    || e.repo.as_ref().is_none_or(|r|r.details.is_none())) {
+                                    return "repository pending"
+                                }
+                                ""
+                            }).unwrap_or("owner unavailable");
+                            if !ready.is_empty() {
+                                blocked=ready;
+                                if ready=="inactive window" && attempt>=3 && !requested && activations<4 {
+                                    requested=true;
+                                    activations+=1;
+                                    cx.activate(true);
+                                    w.activate_window();
+                                }
+                                return false;
                             }
-                            w.is_window_active()
-                        }).unwrap_or(false);
-                        if active {break}
-                        cx.background_executor().timer(Duration::from_millis(75)).await;
+                        }
+                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                        true
+                    });
+                    match sent {
+                        Ok(true)=>{delivered=true; break}
+                        Err(_)=>break,
+                        _=>cx.background_executor().timer(Duration::from_millis(75)).await,
                     }
                 }
-                let sent=cx.update_window(window,|_,w,cx| {
-                    if compare && !w.is_window_active(){return false}
-                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
-                    true
-                });
-                if !matches!(sent,Ok(true)) {break}
+                if !delivered {
+                    eprintln!("MAGS_TRANSFER_GUARD step={number} key={key} reason={blocked} activations={activations}");
+                    break
+                }
                 for _ in 0..60 {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                     if this.update(cx,|s,_|s.editor.repo.as_ref().is_some_and(|r| r.details.is_some())).unwrap_or(false) { break; }
