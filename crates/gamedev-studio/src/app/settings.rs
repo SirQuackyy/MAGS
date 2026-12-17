@@ -76,6 +76,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_SYNCED" => info("Project checkpoint verified."),
         "MAGS_CONFLICT" => warn("Conflicting edits. Review both copies before resuming."),
         "MAGS_SYNC_LIMIT" | "MAGS_ACTIVITY_LIMIT" => warn("Cloud request limit reached. Local work continues. MAGS will retry automatically."),
+        "MAGS_FILES_ISOLATED" => warn("Some files are held on this Mac for privacy review. Other files can still sync."),
         "MAGS_SYNC_RESTRICTED" => warn("Project files need a privacy review. Only workflow status was synced."),
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
         "MAGS_ACTIVITY_DELAYED" => warn("Companion activity is delayed. Retrying automatically."),

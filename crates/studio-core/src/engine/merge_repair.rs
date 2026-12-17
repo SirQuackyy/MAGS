@@ -64,7 +64,7 @@ impl RepairView {
             "conflict" if self.role == "integration" => "The completed roles have overlapping changes. Review the combined result on the integration branch.",
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
-            "rules"=>"A project rule blocked integration. Review the required fixes on the owning desktop.",
+            "rules"=>"A required check blocked integration. Review the check results before rechecking the merge.",
             _=>"The merge queue needs attention. Check the desktop log and retry the checks."
         }
     }
