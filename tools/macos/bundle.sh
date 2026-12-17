@@ -54,6 +54,7 @@ codesign --force --deep --sign - "$APP"
 bash "$ROOT/tools/macos/sign-local.sh" "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
+python3 "$ROOT/tools/macos/check_preflight.py" "$APP/Contents/MacOS/gamedev-studio"
 # The hosted Mac can be a VM without Metal. Distinguish that condition
 # from a startup, layout or paint failure on a graphics-capable runner.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
