@@ -50,6 +50,15 @@ impl Editor {
         height_for(width, height, self.bottom)
     }
 
+    pub(in crate::app::editor) fn tool_rail_inset(&self, tab: Tab, height: f32) -> f32 {
+        if self.tool_row_visible(tab) {
+            // The row is present only after the main viewport passed the width check.
+            height_for(MIN_WIDTH, height, self.bottom).map_or(0., |h| h + 5.)
+        } else {
+            0.
+        }
+    }
+
     pub(in crate::app::editor) fn tool_row_split(
         &self,
         tab: Tab,
@@ -106,6 +115,15 @@ impl Editor {
                     | Command::PreviewPlayback
                     | Command::OpenAsset
                     | Command::SelectAllAssets
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Save
+                    | Command::SaveAs
+                    | Command::WorkspaceSection(_)
+                    | Command::ReviewLfs
+                    | Command::FetchLfs
+                    | Command::VerifyLocalLfs
+                    | Command::CompareConflict
             )
     }
 
@@ -172,7 +190,7 @@ impl Editor {
                 };
                 w.focus(&s.pane_focus(w), cx);
                 let e = &mut s.editor;
-                e.dock.asset_focus = false;
+                e.dock.leave_asset_row();
                 e.layouts = choice.preview(painted, None);
                 e.save_layout();
                 e.library.remember(painted, e.layouts);
@@ -202,12 +220,21 @@ impl StudioApp {
             Command::PreviewPlayback if project && e.project.has_transport() => e.project.play(cx),
             Command::OpenAsset if project => {
                 if e.project.has_pointer() {
-                    self.tab = Tab::Home;
                     self.open_project_pointer(cx);
                 } else if let Some(path) = e.project.selected().map(|p| p.to_owned()) {
                     e.search.to_review = true;
                     self.show_outputs(Some(path), cx);
                 }
+            }
+            Command::Undo | Command::Redo | Command::Save | Command::SaveAs => {
+                e.message = "Focus Scene or the tool to edit its history or save.".into()
+            }
+            Command::WorkspaceSection(_)
+            | Command::ReviewLfs
+            | Command::FetchLfs
+            | Command::VerifyLocalLfs
+            | Command::CompareConflict => {
+                e.message = "Focus Workspace to review this operation.".into()
             }
             _ => {}
         }
@@ -218,6 +245,42 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_row_only_owns_commands_for_the_selected_visible_group() {
+        let mut e = Editor::default();
+        e.enabled = true;
+        e.lower = Panel::Project;
+        e.bottom = 0.3;
+        e.layouts.tool_assets = true;
+        e.dock.visit(Tab::Workspace);
+        assert!(!e.focus_tool_row(Tab::Workspace));
+        e.dock.show_asset_row(Some(Tab::Workspace));
+        assert!(!e.project_move_available());
+        assert!(e.focus_tool_row(Tab::Workspace));
+        for cmd in [
+            Command::Find,
+            Command::Save,
+            Command::Undo,
+            Command::ReviewLfs,
+            Command::CompareConflict,
+        ] {
+            assert!(e.tool_row_command(Tab::Workspace, cmd));
+            assert!(!e.tool_row_command(Tab::Materials, cmd));
+        }
+        assert!(!e.tool_row_command(Tab::Workspace, Command::Console));
+        assert_eq!(e.rail_height(Tab::Workspace, 860.), 597.);
+        e.capture = true;
+        assert!(!e.tool_row_focused(Tab::Workspace));
+        e.capture = false;
+        e.dock.select_scene();
+        assert!(!e.tool_row_focused(Tab::Workspace));
+        assert!(e.focus_tool_row(Tab::Workspace));
+        e.dock.show_asset_row(None);
+        assert!(!e.tool_row_focused(Tab::Workspace));
+        assert_eq!(e.rail_height(Tab::Workspace, 860.), 860.);
+        assert!(e.project_move_available());
+    }
+
     #[test]
     fn tool_row_geometry_preserves_scene_and_tool_with_all_splitters() {
         for width in [800., 960., 1280., 1920.] {

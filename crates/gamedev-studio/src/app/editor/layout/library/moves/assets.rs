@@ -37,7 +37,9 @@ impl Editor {
     }
 
     pub(in crate::app::editor) fn rail_height(&self, tab: Tab, height: f32) -> f32 {
-        height - self.asset_row_height(tab, height).map_or(0., |h| h + 5.)
+        height
+            - self.asset_row_height(tab, height).map_or(0., |h| h + 5.)
+            - self.tool_rail_inset(tab, height)
     }
 
     pub(in crate::app::editor) fn asset_span_control(

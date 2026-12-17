@@ -761,6 +761,7 @@ impl StudioApp {
             && self.editor.windows.main == Some(w.window_handle())
         {
             self.editor.dock.scene_focus = false;
+            self.editor.dock.leave_asset_row();
         }
         cx.notify();
     }
@@ -1234,7 +1235,7 @@ impl StudioApp {
                 }
             }
             Page(t) => {
-                e.dock.asset_focus = false;
+                e.dock.leave_asset_row();
                 e.leave_build_picker();
                 e.dock.scene_focus = false;
                 e.dock.tree = false;
@@ -1259,6 +1260,7 @@ impl StudioApp {
                 e.panel = p;
                 if matches!(p, Panel::Project | Panel::Console) {
                     if p != e.lower {
+                        e.dock.asset_visit = std::sync::Arc::new(());
                         e.search.clear();
                     }
                     e.lower = p;
@@ -1291,6 +1293,7 @@ impl StudioApp {
                 e.maximized = false;
                 e.panel = Panel::Console;
                 if e.lower != Panel::Console {
+                    e.dock.asset_visit = std::sync::Arc::new(());
                     e.search.clear();
                 }
                 e.lower = Panel::Console;

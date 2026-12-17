@@ -185,6 +185,7 @@ fn dock_button(
             }
             w.focus(&s.pane_focus(w), cx);
             s.editor.release();
+            s.editor.dock.leave_asset_row();
             action(s);
             cx.notify();
         }))
@@ -328,10 +329,7 @@ impl StudioApp {
             None
         };
         if main {
-            self.editor.dock.asset_row = tool_row.map(|_| self.tab);
-            if tool_row.is_none() {
-                self.editor.dock.asset_focus = false;
-            }
+            self.editor.dock.show_asset_row(tool_row.map(|_| self.tab));
         }
         let tool_window_height = height - tool_row.map_or(0., |h| h + 5.);
         let geometry = placement.measure(width, tool_window_height, rail);
@@ -373,7 +371,7 @@ impl StudioApp {
         let both_available = main
             && !reviewing
             && rail > 0.
-            && self.editor.both_available(self.tab, tool_window_height);
+            && self.editor.both_available(self.tab, height);
         let stacked = if main {
             self.editor.rail_setup(both_available, self.tab, w, &pane_focus, cx)
         } else {
@@ -1626,7 +1624,7 @@ impl StudioApp {
                         d.child(dock_button(cx, "full-project", "Full Project", false, |s| {
                             if s.editor.tool_row_visible(s.tab) {
                                 s.tab = Tab::Home;
-                                s.editor.dock.asset_focus = false;
+                                s.editor.dock.leave_asset_row();
                                 s.editor.panel = Panel::Project;
                                 s.editor.tool_detail = None;
                             }
@@ -1809,7 +1807,7 @@ impl StudioApp {
                         MouseButton::Left,
                         cx.listener(|s, _, _, _| {
                             s.editor.dock.scene_focus = false;
-                            s.editor.dock.asset_focus = false;
+                            s.editor.dock.leave_asset_row();
                         }),
                     )
                     .child(page),
@@ -1924,8 +1922,11 @@ impl StudioApp {
                     .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
                         s.editor.focus_tool_row(s.tab);
                     }));
+                let upper = panes.on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                    s.editor.dock.leave_asset_row();
+                }));
                 col().flex_1().min_h_0().gap_0()
-                    .child(panes)
+                    .child(upper)
                     .child(divider(cx, 1))
                     .child(lower)
             } else {

@@ -133,15 +133,31 @@ pub(super) struct Dock {
     // panel keys to hidden or detached Project/Console content.
     pub asset_row: Option<Tab>,
     pub asset_focus: bool,
+    pub asset_visit: std::sync::Arc<()>,
     pub(super) snap: Option<shell::snap::Pin>,
 }
 impl Dock {
+    pub(super) fn show_asset_row(&mut self, tab: Option<Tab>) {
+        if self.asset_row != tab {
+            self.asset_row = tab;
+            self.asset_focus = false;
+            self.asset_visit = std::sync::Arc::new(());
+        }
+    }
+
+    pub(super) fn leave_asset_row(&mut self) {
+        if self.asset_focus {
+            self.asset_focus = false;
+            self.asset_visit = std::sync::Arc::new(());
+        }
+    }
+
     pub(super) fn visit(&mut self, tab: Tab) {
         if self.history.first() == Some(&tab) {
             return;
         }
         self.visit_token = std::sync::Arc::new(());
-        self.asset_focus = false;
+        self.leave_asset_row();
         self.moving = None;
         self.history.retain(|old| *old != tab);
         self.history.insert(0, tab);
@@ -151,13 +167,34 @@ impl Dock {
     }
     pub(super) fn select_scene(&mut self) {
         self.scene_focus = true;
-        self.asset_focus = false;
+        self.leave_asset_row();
         self.context = ContextTab::Inspector;
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_row_visit_expires_on_focus_change_close_and_same_tool_reopen() {
+        use std::sync::Arc;
+        let mut dock = Dock::default();
+        dock.show_asset_row(Some(Tab::Lighting));
+        dock.asset_focus = true;
+        let first = Arc::downgrade(&dock.asset_visit);
+        dock.show_asset_row(Some(Tab::Lighting));
+        assert!(dock.asset_focus && first.ptr_eq(&Arc::downgrade(&dock.asset_visit)));
+        dock.select_scene();
+        assert!(!dock.asset_focus && first.upgrade().is_none());
+        dock.asset_focus = true;
+        let second = Arc::downgrade(&dock.asset_visit);
+        dock.show_asset_row(None);
+        dock.show_asset_row(Some(Tab::Lighting));
+        assert!(!dock.asset_focus && second.upgrade().is_none());
+        let third = Arc::downgrade(&dock.asset_visit);
+        dock.show_asset_row(Some(Tab::Materials));
+        assert!(third.upgrade().is_none());
+    }
+
     #[test]
     fn dock_preserves_scene_and_tool_at_compact_and_wide_sizes() {
         for width in [820., 960., 1180., 1360., 1920., 2560.] {

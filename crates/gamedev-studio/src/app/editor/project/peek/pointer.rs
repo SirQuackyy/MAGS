@@ -140,8 +140,10 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
+        let tab = self.tab;
         let e = &mut self.editor;
-        if self.tab != Tab::Home
+        let visit = Arc::downgrade(&e.dock.asset_visit);
+        if (tab != Tab::Home && (!e.tool_row_focused(tab) || !e.project_focused()))
             || e.drag.is_some()
             || e.link.as_ref().is_none_or(|link| link.root != root)
         {
@@ -184,12 +186,15 @@ impl StudioApp {
                 if s.output_root().as_ref() != Some(&root) {
                     return;
                 }
+                let visible = s.tab == tab && (tab == Tab::Home || (s.editor_unobstructed()
+                    && s.editor.tool_row_focused(tab)
+                    && visit.ptr_eq(&Arc::downgrade(&s.editor.dock.asset_visit))));
                 let e = &mut s.editor;
                 let Some(peek) = e.project.peek.as_mut().filter(|p| p.current(&selected)) else {
                     return;
                 };
                 peek.handoff = Handoff::Idle;
-                if s.tab != Tab::Home
+                if !visible
                     || e.panel != panel
                     || e.drag.is_some()
                     || s.palette_open
