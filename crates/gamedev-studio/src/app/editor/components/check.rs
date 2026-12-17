@@ -313,7 +313,13 @@ impl Replay {
 impl Replay {
     /// Verify where focus landed naturally. Do not set focus or call the picker
     /// commands here. Dispatch both events to catch key-up activation as well.
-    async fn picker_key(&self, cx: &mut AsyncApp, from: Spot, step: &str, key: &str) -> Result<()> {
+    async fn picker_key(
+        &self,
+        cx: &mut AsyncApp,
+        from: Spot,
+        step: &str,
+        key: &'static str,
+    ) -> Result<()> {
         let held = step == "key-held";
         let ime = step == "key-ime";
         for _ in 0..20 {
