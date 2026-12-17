@@ -2,6 +2,7 @@
 //! A camera attached to a disposable lab does not grant a build workspace.
 mod chooser;
 mod diagnostics;
+mod history;
 mod order;
 pub(super) use order::Order;
 mod preflight;
@@ -480,6 +481,9 @@ impl StudioApp {
                     .child(field("Scene inclusion", included, 0xd5dce8))
                     .child(field("Build support", module.into(), 0xd5dce8))
                     .child(field("Git HEAD", revision, 0xadb8c9))
+                    .when_some(studio.as_ref().filter(|_| e.lab.is_none()), |panel, owner| {
+                        panel.child(self.build_log_review(owner, selected, picker, cx))
+                    })
             }
             Detail::Support => {
                 let note = if remote {

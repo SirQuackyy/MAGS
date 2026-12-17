@@ -133,6 +133,7 @@ pub(in crate::app::editor) struct Profile {
     pub(super) run_last: Option<super::run_last::Observer>,
     pub(super) chooser: Option<super::chooser::Chooser>,
     pub(super) settings: Option<super::diagnostics::Check>,
+    pub(super) build_log: Option<super::history::Read>,
     #[cfg(debug_assertions)]
     pub(super) settings_lab: Option<Arc<super::diagnostics::replay::Lab>>,
     pub(super) follow_issue: bool,
@@ -219,6 +220,7 @@ impl StudioApp {
         *p = Profile {
             chooser: p.chooser.take(),
             settings: p.settings.take(),
+            build_log: p.build_log.take(),
             follow_issue,
             scope: Some(expected.clone()),
             request: Some(token.clone()),

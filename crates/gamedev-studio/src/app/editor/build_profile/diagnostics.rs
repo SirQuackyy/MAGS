@@ -49,7 +49,7 @@ pub(super) struct Facts {
 
 // A stale press must not replace a newer check, even when reopening the
 // same path under a fresh Studio or viewing an unchanged saved profile.
-fn current_control<T: ?Sized>(
+pub(super) fn current_control<T: ?Sized>(
     owner: &Weak<T>,
     active: &Arc<T>,
     shown: Option<&Arc<()>>,

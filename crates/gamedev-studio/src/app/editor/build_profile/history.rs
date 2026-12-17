@@ -1,0 +1,316 @@
+//! Explicit local read of the last player attempt, independent of signing,
+//! publishing, Run Last and the currently attached Unity session.
+use super::*;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Weak,
+};
+use studio_core::engine::{
+    ship::build_log::{self, Evidence, Outcome, Receipt},
+    Studio,
+};
+
+pub(super) struct Read {
+    owner: Weak<Studio>,
+    token: Arc<()>,
+    target: BuildTarget,
+    signal: u64,
+    result: Option<Result<Option<(Receipt, Evidence)>, ()>>,
+    at: Instant,
+}
+
+impl Read {
+    fn current(&self, owner: &Arc<Studio>, target: BuildTarget) -> bool {
+        self.target == target && self.owner.ptr_eq(&Arc::downgrade(owner))
+    }
+}
+
+fn signal(app: &StudioApp) -> u64 {
+    // Ignore the text itself. A new build event must retire a prior check,
+    // including when a failed build has left the previous bytes in place.
+    let mut state = DefaultHasher::new();
+    app.model.build.hash(&mut state);
+    app.model.build_output.hash(&mut state);
+    state.finish()
+}
+
+fn explanation(e: Evidence) -> &'static str {
+    match e {
+        Evidence::Pending => "No final receipt. Check the Console before retrying.",
+        Evidence::NoOutput => "No confirmed output. Check the Console before retrying.",
+        Evidence::ReturnedOnly => "Source or report unverified. Check the original build log.",
+        Evidence::Missing => {
+            "Output unavailable, replaced or linked. Recheck the selected destination."
+        }
+        Evidence::Changed => "Output bytes or file list changed after the build.",
+        Evidence::TooLarge => "Size only. Output exceeds the 128 MiB verification limit.",
+        Evidence::UnverifiedSource => "Source revision could not be verified.",
+        Evidence::SourceChanged => "The source revision or checkout changed.",
+        Evidence::Dirty => "Local changes at build or check time. Git cannot identify all inputs.",
+        Evidence::Matched => {
+            "Git head and output contents matched at this check. Signing is separate."
+        }
+    }
+}
+
+fn status(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Pending => "Awaiting result",
+        Outcome::Refused => "Refused before dispatch",
+        Outcome::Failed => "Failed",
+        Outcome::Cancelled => "Cancelled",
+        Outcome::Unknown => "Unknown result",
+        Outcome::Reported => "Reported success",
+        Outcome::Succeeded => "Unity succeeded",
+    }
+}
+
+fn source_moved(integration: bool, recorded: Option<&str>, current: Option<&str>) -> bool {
+    !integration && matches!((recorded,current),(Some(a),Some(b)) if a != b)
+}
+
+fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) -> Div {
+    let mode = if row.development {
+        "Development"
+    } else {
+        "Release"
+    };
+    let route = match (row.runner, row.integration) {
+        (false, false) => "Local project",
+        (true, false) => "Runner",
+        (false, true) => "Local integration",
+        (true, true) => "Runner integration",
+    };
+    let proof =
+        if evidence == Evidence::Matched && source_moved(row.integration, row.head(), cached) {
+            Evidence::SourceChanged
+        } else {
+            evidence
+        };
+    let age = studio_core::db::now_ms()
+        .saturating_sub(row.started_ms)
+        .max(0)
+        / 1000;
+    let elapsed = row.elapsed_ms.map_or_else(
+        || "No duration".into(),
+        |ms| format!("{:.1}s", ms as f64 / 1000.),
+    );
+    let mut panel = panel
+        .child(field(
+            "Last attempt",
+            format!("{} · {mode} · {route}", status(row.outcome)),
+            if proof == Evidence::Matched { OK } else { WARN },
+        ))
+        .child(field(
+            "Timing",
+            format!("Started {age}s ago · {elapsed}"),
+            0xadb8c9,
+        ))
+        .child(field(
+            "Build revision",
+            row.head().unwrap_or("Unverified").into(),
+            0xd5dce8,
+        ));
+    if let (Some(errors), Some(warnings)) = (row.errors, row.warnings) {
+        panel = panel.child(field(
+            "Unity report",
+            format!("{errors} errors · {warnings} warnings"),
+            if errors > 0 { WARN } else { 0xd5dce8 },
+        ));
+    }
+    if let Some(bytes) = row.unity_bytes {
+        panel = panel.child(field(
+            "Unity size",
+            studio_core::perf::fmt_bytes(bytes as f64),
+            0xadb8c9,
+        ));
+    }
+    if let Some(output) = &row.output {
+        let scope = if matches!(row.target, BuildTarget::Windows64 | BuildTarget::Linux64) {
+            "Executable only".to_owned()
+        } else if output.files == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{} files", output.files)
+        };
+        panel = panel.child(field(
+            "Recorded size",
+            format!(
+                "{} · {scope}",
+                studio_core::perf::fmt_bytes(output.bytes as f64)
+            ),
+            0xd5dce8,
+        ));
+        if let Some(hash) = output
+            .sha256
+            .as_ref()
+            .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            panel = panel.child(field("Manifest SHA", hash.clone(), 0xadb8c9));
+        }
+    }
+    panel.child(
+        label(explanation(proof)).text_color(rgb(if proof == Evidence::Matched {
+            0xadb8c9
+        } else {
+            WARN
+        })),
+    )
+}
+
+impl StudioApp {
+    pub(super) fn build_log_review(
+        &self,
+        owner: &Arc<Studio>,
+        target: BuildTarget,
+        picker: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let check = self
+            .editor
+            .profile_check
+            .build_log
+            .as_ref()
+            .filter(|c| c.current(owner, target));
+        let mut panel = div().flex().flex_col().gap_1().mt_1();
+        if check.is_some_and(|c| c.result.is_none()) {
+            return panel.child(label("Checking the last build and local output…"));
+        }
+        let expected = Arc::downgrade(owner);
+        let prior = check.map(|c| c.token.clone());
+        let title = if prior.is_some() {
+            "Recheck build log"
+        } else {
+            "Inspect last build"
+        };
+        panel = panel.child(
+            row().child(
+                choice("check-build-receipt", title, false).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        let Some(studio) = s.backend.studio() else {
+                            return;
+                        };
+                        if !expected.ptr_eq(&Arc::downgrade(&studio))
+                            || !w.is_window_active()
+                            || !s.owns_build_card(Some(&studio.paths.root), picker, w)
+                            || s.editor.lab.is_some()
+                            || s.ship.loaded_for.as_ref() != Some(&studio.paths.root)
+                            || s.editor.profile_check.detail != Detail::Summary
+                        {
+                            return;
+                        }
+                        let active = if picker {
+                            s.editor.profile_check.chooser.as_ref().map(|c| c.target)
+                        } else {
+                            s.ship.target
+                        };
+                        if active != Some(target) {
+                            return;
+                        }
+                        let check = s
+                            .editor
+                            .profile_check
+                            .build_log
+                            .as_ref()
+                            .filter(|c| c.current(&studio, target));
+                        if !diagnostics::current_control(
+                            &expected,
+                            &studio,
+                            prior.as_ref(),
+                            check.map(|c| (&c.token, c.result.is_some())),
+                        ) {
+                            return;
+                        }
+                        let token = Arc::new(());
+                        s.editor.profile_check.build_log = Some(Read {
+                            owner: expected.clone(),
+                            token: token.clone(),
+                            target,
+                            signal: signal(s),
+                            result: None,
+                            at: Instant::now(),
+                        });
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let read = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    build_log::inspect(&studio, target).map_err(|_| ())
+                                })
+                                .await;
+                            let _ = this.update(cx, |s, cx| {
+                                let owner = s.backend.studio();
+                                let profile = &mut s.editor.profile_check;
+                                let Some(check) = profile
+                                    .build_log
+                                    .as_mut()
+                                    .filter(|c| Arc::ptr_eq(&token, &c.token))
+                                else {
+                                    return;
+                                };
+                                if owner.as_ref().is_some_and(|o| check.current(o, target)) {
+                                    check.result = Some(read);
+                                    check.at = Instant::now();
+                                } else {
+                                    profile.build_log = None;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    },
+                )),
+            ),
+        );
+        let Some(check) = check else { return panel };
+        if check.signal != signal(self) {
+            return panel
+                .child(label("Build activity changed. Check again.").text_color(rgb(WARN)));
+        }
+        let panel = panel.child(label(format!(
+            "Last checked {}s ago",
+            check.at.elapsed().as_secs()
+        )));
+        match check.result.as_ref() {
+            Some(Ok(Some((row, proof)))) => display(
+                panel,
+                row,
+                *proof,
+                self.editor.repo.as_ref().and_then(|r| r.head.as_deref()),
+            ),
+            Some(Ok(None)) => panel.child(label(
+                "No recorded profile build for this target. Earlier outputs are unverified.",
+            )),
+            _ => panel.child(
+                label("Build log unavailable or changed. Check again.").text_color(rgb(WARN)),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn integration_never_compares_to_an_unrelated_primary_head() {
+        assert!(source_moved(false, Some("abc"), Some("def")));
+        assert!(!source_moved(true, Some("abc"), Some("def")));
+        assert!(!source_moved(false, Some("abc"), Some("abc")));
+        assert!(!source_moved(false, Some("abc"), None));
+    }
+    #[test]
+    fn unverified_results_are_distinct_from_unity_success() {
+        assert_ne!(status(Outcome::Reported), status(Outcome::Succeeded));
+        for e in [
+            Evidence::Changed,
+            Evidence::Dirty,
+            Evidence::TooLarge,
+            Evidence::ReturnedOnly,
+            Evidence::Pending,
+            Evidence::Missing,
+            Evidence::SourceChanged,
+        ] {
+            assert_ne!(explanation(e), explanation(Evidence::Matched));
+        }
+    }
+}
