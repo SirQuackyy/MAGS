@@ -8,6 +8,7 @@ use crate::widgets::theme::{ACCENT, BG, BORDER, ERR, MUTED, PANEL, PANEL2, SELEC
 use gpui::{Div, FontWeight, Stateful};
 mod attached;
 pub(super) mod catalog;
+mod prefab;
 mod properties;
 
 fn stack() -> Div {
@@ -482,13 +483,13 @@ impl Cards<'_> {
                 .font_weight(FontWeight::SEMIBOLD),
             );
         }
-        if item["override"] == true {
+        if let Some(badge) = prefab::component(item) {
             head = head.child(
-                div()
+                label(badge.title)
                     .id(("component-override", index))
-                    .text_color(rgb(ACCENT))
-                    .tooltip(tip("Prefab override"))
-                    .child("◆"),
+                    .flex_none()
+                    .text_color(rgb(badge.color))
+                    .tooltip(tip(badge.help)),
             );
         }
         if let Some(enabled) = item["enabled"].as_bool().filter(|_| !passive) {
@@ -512,6 +513,8 @@ impl Cards<'_> {
                     "Return to the component to change it."
                 } else if item["toggleable"] == true {
                     "Expand this component to review its enable control."
+                } else if !text(item, "toggleReason").is_empty() {
+                    text(item, "toggleReason")
                 } else {
                     "This component cannot be toggled from MAGS."
                 };
@@ -519,7 +522,7 @@ impl Cards<'_> {
                     label(caption)
                         .id(("component-state", index))
                         .px_1()
-                        .tooltip(tip(hint)),
+                        .tooltip(tip(hint.to_owned())),
                 );
             }
         }
@@ -560,17 +563,17 @@ impl Cards<'_> {
         if !expanded {
             return card;
         }
-        card = card
-            .child(
-                type_line("expanded-component-type", text(item, "type"))
-                    .mx_1()
-                    .pt_1(),
-            )
-            .child(self.properties(detail, page, slot, cx));
-        if !reason.is_empty() && (item["removable"] != true || item["toggleable"] != true) {
-            card = card.child(label(reason.to_owned()).px_1().pb_1());
+        card = card.child(
+            type_line("expanded-component-type", text(item, "type"))
+                .mx_1()
+                .pt_1(),
+        );
+        if detail["nested"].is_null() {
+            for note in prefab::restrictions(item) {
+                card = card.child(label(note).px_1());
+            }
         }
-        card
+        card.child(self.properties(detail, page, slot, cx))
     }
 
     fn catalog(&self, data: &Value, cx: &mut Context<StudioApp>) -> Div {

@@ -208,19 +208,19 @@ impl Cards<'_> {
             };
             let editable = !nested && can_edit(key, p);
             let browse = components.browse_child(index);
-            let overridden = p["override"] == true;
-            let status = if !editable {
-                "Read only"
-            } else if overridden {
-                "Prefab override"
-            } else {
+            let badge = prefab::property(p);
+            let overridden = badge.as_ref().is_some_and(|b| b.color == ACCENT);
+            let status = if editable {
                 kind
-            };
-            let hint = if reason.is_empty() {
-                format!("{name}  ·  {path}  ·  {status}")
+            } else if reason.is_empty() {
+                "Read only"
             } else {
-                format!("{name}  ·  {path}  ·  {reason}")
+                reason
             };
+            let mut hint = format!("{name}  ·  {path}  ·  {status}");
+            if let Some(badge) = &badge {
+                hint.push_str(&format!("  ·  {}", badge.help));
+            }
             let wide = browse.is_some()
                 || matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
@@ -233,9 +233,8 @@ impl Cards<'_> {
                 .when(!wide, |d| d.w(gpui::relative(0.41)).flex_none())
                 .when(overridden, |d| d.border_l_2().border_color(rgb(ACCENT)))
                 .text_color(rgb(if overridden { ACCENT } else { MUTED }))
-                .tooltip(tip(hint))
-                .child(line(name.to_owned()))
-                .when(wide && !editable, |d| d.child(label("Read only")));
+                .tooltip(tip(hint.clone()))
+                .child(line(name.to_owned()));
             let mut field = row().min_w_0().when(!wide, |d| d.flex_1());
             if let Some(color) = swatch(p) {
                 field = field.child(
@@ -376,7 +375,24 @@ impl Cards<'_> {
                 );
             }
             let layout = if wide { stack().gap_0() } else { row() };
-            rows = rows.child(layout.child(name_tag).child(field));
+            let mut entry = stack().gap_0().child(layout.child(name_tag).child(field));
+            if badge.is_some() || !editable {
+                let mut note = row()
+                    .id(("property-info", index))
+                    .min_w_0()
+                    .pl(px(depth as f32 * 5.))
+                    .tooltip(tip(hint))
+                    .text_xs()
+                    .text_color(rgb(MUTED));
+                if let Some(badge) = badge {
+                    note = note.child(label(badge.title).flex_none().text_color(rgb(badge.color)));
+                }
+                if !editable {
+                    note = note.child(line(status.to_owned()));
+                }
+                entry = entry.child(note);
+            }
+            rows = rows.child(entry);
         }
         rows
     }
