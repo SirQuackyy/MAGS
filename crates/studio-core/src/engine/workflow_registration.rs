@@ -19,28 +19,6 @@ pub struct RegistrationPolicy {
     pub expires: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkflowRegistration {
-    pub policy: String,
-    pub birth: String,
-    pub idea: String,
-    pub seq: i64,
-    pub created_ms: i64,
-    pub source: String,
-    pub approval: String,
-    pub blueprint: String,
-    pub inputs: String,
-    pub tasks: String,
-    pub manifest: String,
-    // These are independently established by the signed-in adapter. They
-    // belong to the route and account proof, never the flat POST body.
-    #[serde(skip_serializing)]
-    pub scope: String,
-    #[serde(skip_serializing)]
-    pub binding: String,
-}
-
 /// Only a strictly validated, exact echo may return Ok. No start lease is
 /// produced. Retrying the same immutable request is also the readback path.
 pub type WorkflowRegistrar = dyn Fn(

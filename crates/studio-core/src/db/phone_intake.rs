@@ -250,6 +250,75 @@ fn planning_checksum(ticket: &str, claim: &str, expires: i64, consumed: i64) -> 
     ))?))
 }
 
+// A consumed grant authorizes the historical intake after its short deadline.
+pub(super) fn registration_evidence(
+    c: &Connection,
+    idea: &str,
+    binding: &str,
+    repository: &str,
+    policy: &str,
+    scope: &str,
+) -> Result<crate::workflow_registration::PhoneRegistrationEvidence> {
+    let (identity, raw, check, claim, expires, recorded, grant_check): (
+        PhoneWorkflowIdentity,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        String,
+    ) = c
+        .query_row(
+            "SELECT i.ticket,i.birth,i.seq,i.created_ms,i.delivery,i.checksum,
+                p.claim,p.expires,p.recorded_ms,p.checksum
+         FROM phone_workflow_intake_v1 i
+         JOIN phone_workflow_planning_v1 p ON i.ticket=p.ticket
+         WHERE i.idea=?1 AND i.binding=?2 AND i.repository=?3",
+            params![idea, binding, repository],
+            |r| {
+                Ok((
+                    PhoneWorkflowIdentity {
+                        ticket: r.get(0)?,
+                        birth: r.get(1)?,
+                        idea: idea.to_owned(),
+                        seq: r.get(2)?,
+                        created_ms: r.get(3)?,
+                    },
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .context(BAD)?;
+    let delivery: PhoneWorkflowDelivery = serde_json::from_str(&raw).context(BAD)?;
+    ensure!(
+        delivery.op == "confirmed-phone-start-v1"
+            && delivery.id == identity.ticket
+            && uuid(&identity.ticket)?.simple().to_string() == identity.birth
+            && identity.idea == format!("idea-{:04}-n{}", identity.seq, identity.birth)
+            && delivery.policy == policy
+            && delivery.scope == scope
+            && hex(&delivery.seal, 64)
+            && digest(&delivery.prompt) == delivery.prompt_digest
+            && check == checksum(&identity, binding, repository, &raw)?
+            && hex(&claim, 64)
+            && valid_number(recorded)
+            && valid_number(expires)
+            && recorded / 1000 < expires
+            && expires <= delivery.deliver_by
+            && grant_check == planning_checksum(&identity.ticket, &claim, expires, recorded)?,
+        BAD
+    );
+    Ok(crate::workflow_registration::PhoneRegistrationEvidence {
+        ticket: identity.ticket,
+        seal: delivery.seal,
+    })
+}
+
 fn consume_planning(
     tx: &Connection,
     binding: &str,
@@ -659,6 +728,38 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(gate, "drafting");
+        let evidence = registration_evidence(
+            &conn,
+            &identity.idea,
+            &fixture.binding,
+            "repo",
+            &delivery.policy,
+            &delivery.scope,
+        )?;
+        assert_eq!(evidence.ticket, delivery.id);
+        assert_eq!(evidence.seal, delivery.seal);
+        assert!(
+            registration_evidence(
+                &conn,
+                &identity.idea,
+                &fixture.binding,
+                "other",
+                &delivery.policy,
+                &delivery.scope,
+            )
+            .is_err()
+        );
+        assert!(
+            registration_evidence(
+                &conn,
+                &identity.idea,
+                &fixture.binding,
+                "repo",
+                &"f".repeat(64),
+                &delivery.scope,
+            )
+            .is_err()
+        );
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         assert_eq!(
             consume_planning(
@@ -699,6 +800,17 @@ mod tests {
                 fixture.clock
             )?,
             PhonePlanningDecision::Reconcile
+        );
+        assert!(
+            registration_evidence(
+                &tx,
+                &identity.idea,
+                &fixture.binding,
+                "repo",
+                &delivery.policy,
+                &delivery.scope,
+            )
+            .is_err()
         );
         tx.commit()?;
         Ok(())

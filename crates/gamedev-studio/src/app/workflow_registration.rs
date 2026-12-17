@@ -80,25 +80,9 @@ pub(super) fn install(
     studio.set_workflow_registrar(policy, Some(callback))
 }
 
-fn manifest(project: &RegistrationProof, r: &WorkflowRegistration, tasks: &[&str]) -> String {
-    let material = json!([
-        "workflow-registration-v1",
-        project.account,
-        project.project,
-        r.scope,
-        r.binding,
-        r.policy,
-        r.birth,
-        r.idea,
-        r.seq,
-        r.created_ms,
-        r.source,
-        r.approval,
-        r.blueprint,
-        r.inputs,
-        tasks
-    ]);
-    Sha256::digest(material.to_string().as_bytes())
+fn manifest(project: &RegistrationProof, r: &WorkflowRegistration) -> String {
+    let material = r.canonical_payload(&project.account, &project.project);
+    Sha256::digest(material.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
@@ -124,12 +108,17 @@ fn request(
         || !(1..=MAX_GENERATION as i64).contains(&r.seq)
         || !(1..=MAX_GENERATION as i64).contains(&r.created_ms)
         || r.idea != format!("idea-{:04}-n{}", r.seq, r.birth)
-        || !matches!(
-            (r.source.as_str(), r.approval.as_str()),
-            ("desktop", "reviewed")
-                | ("quick", "quick")
-                | ("backlog" | "gdd", "quick" | "reviewed")
-        )
+        || !match (r.source.as_str(), r.approval.as_str(), &r.phone) {
+            ("phone", "reviewed", Some(phone)) => {
+                uuid(&phone.ticket)
+                    && phone.ticket.replace('-', "") == r.birth
+                    && hex(&phone.seal, 64)
+            }
+            ("desktop", "reviewed", None)
+            | ("quick", "quick", None)
+            | ("backlog" | "gdd", "quick" | "reviewed", None) => true,
+            _ => false,
+        }
         || r.tasks.len() > 48 * 129 - 1
     {
         return None;
@@ -139,7 +128,7 @@ fn request(
         || (r.approval == "quick" && tasks.len() != 1)
         || !tasks.iter().all(|t| name(t))
         || !tasks.windows(2).all(|w| w[0] < w[1])
-        || manifest(project, r, &tasks) != r.manifest
+        || manifest(project, r) != r.manifest
     {
         return None;
     }
@@ -149,22 +138,31 @@ fn request(
         if policy.scope != r.scope
             || policy.binding != r.binding
             || tasks.len() as i64 > policy.max_tasks
-            || !policy.sources.contains(&r.source)
+            // Legacy heartbeat advertisements omit phone. The service
+            // independently verifies the phone opt-in and immutable receipt.
+            || (r.phone.is_none() && !policy.sources.contains(&r.source))
             || !policy.approvals.contains(&r.approval)
         {
             return None;
         }
     }
-    let body = json!({"op":"register-workflow-v2","session":owner.session,"generation":owner.generation,
+    let mut body = json!({"op":"register-workflow-v2","session":owner.session,"generation":owner.generation,
         "policy":r.policy,"birth":r.birth,"idea":r.idea,"seq":r.seq,"createdMs":r.created_ms,
         "source":r.source,"approval":r.approval,"blueprint":r.blueprint,"inputs":r.inputs,
         "tasks":r.tasks,"manifest":r.manifest});
+    let mut expected = json!({"registered":true,"policy":r.policy,"birth":r.birth,"idea":r.idea,
+        "manifest":r.manifest,"count":tasks.len(),"scope":owner.scope,"feed":owner.feed,
+        "session":owner.session,"generation":owner.generation});
+    if let Some(phone) = &r.phone {
+        body["op"] = json!("register-phone-workflow-v2");
+        body["phoneTicket"] = json!(phone.ticket);
+        body["phoneSeal"] = json!(phone.seal);
+        expected["phoneTicket"] = json!(phone.ticket);
+        expected["phoneSeal"] = json!(phone.seal);
+    }
     if body.to_string().len() > 8192 {
         return None;
     }
-    let expected = json!({"registered":true,"policy":r.policy,"birth":r.birth,"idea":r.idea,
-        "manifest":r.manifest,"count":tasks.len(),"scope":owner.scope,"feed":owner.feed,
-        "session":owner.session,"generation":owner.generation});
     Some((body, expected))
 }
 
@@ -241,6 +239,7 @@ mod tests {
             manifest: "f4c6716950e2c9c4e2846ace8daa80cad3d9a278f0413ec2c949c6687d166db2".into(),
             scope: SCOPE.into(),
             binding: REPO.into(),
+            phone: None,
         };
         (project, owner, record)
     }
@@ -371,6 +370,90 @@ mod tests {
     }
 
     #[test]
+    fn registration_phone_acknowledges_only_exact_delivered_evidence() {
+        let (project, owner, mut record) = fixture();
+        let ticket = "f312d0ed-a729-469f-a50e-a9d22fb8385c";
+        record.source = "phone".into();
+        record.birth = ticket.replace('-', "");
+        record.idea = format!("idea-{:04}-n{}", record.seq, record.birth);
+        record.phone = Some(
+            studio_core::workflow_registration::PhoneRegistrationEvidence {
+                ticket: ticket.into(),
+                seal: "e".repeat(64),
+            },
+        );
+        record.manifest = manifest(&project, &record);
+        let (body, ack) = request(&project, &owner, &record).unwrap();
+        assert_eq!(body["op"], "register-phone-workflow-v2");
+        assert_eq!(body["phoneTicket"], ticket);
+        assert_eq!(body["phoneSeal"], ack["phoneSeal"]);
+        for key in ["phoneTicket", "phoneSeal"] {
+            let mut wrong = ack.clone();
+            wrong[key] = json!("other");
+            assert_eq!(
+                register(
+                    &project,
+                    &owner,
+                    &record,
+                    || true,
+                    |_, _| { Ok(wrong.to_string()) }
+                ),
+                Err(DispatchError::Denied)
+            );
+        }
+        let mut mismatched = record.clone();
+        mismatched.source = "desktop".into();
+        mismatched.manifest = manifest(&project, &mismatched);
+        assert!(request(&project, &owner, &mismatched).is_none());
+        record.phone = None;
+        record.manifest = manifest(&project, &record);
+        assert!(request(&project, &owner, &record).is_none());
+    }
+
+    #[test]
+    fn native_phone_registration_roundtrips_the_cloud_receipt() {
+        let Some(path) = std::env::var_os("MAGS_TEST_PHONE_REGISTRATION_WIRE") else {
+            return;
+        };
+        let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let field = |key: &str| doc[key].as_str().unwrap().to_owned();
+        let mut fields = doc["request"].clone();
+        let mut take = |key: &str| fields.as_object_mut().unwrap().remove(key).unwrap();
+        assert_eq!(take("op"), "register-phone-workflow-v2");
+        let owner = Owner {
+            scope: field("scope"),
+            feed: field("feed"),
+            session: take("session").as_str().unwrap().into(),
+            generation: take("generation").as_u64().unwrap(),
+        };
+        let phone = json!({"ticket":take("phoneTicket"), "seal":take("phoneSeal")});
+        let project = RegistrationProof {
+            account: field("account"),
+            project: field("project"),
+            binding: field("binding"),
+            policy: None,
+        };
+        fields["phone"] = phone;
+        fields["scope"] = json!(owner.scope);
+        fields["binding"] = json!(project.binding);
+        let record: WorkflowRegistration = serde_json::from_value(fields).unwrap();
+        assert_eq!(
+            register(
+                &project,
+                &owner,
+                &record,
+                || true,
+                |path, body| {
+                    assert_eq!(format!("/{path}"), field("path"));
+                    assert_eq!(body, doc["request"]);
+                    Ok(field("reply"))
+                }
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn registration_quick_approval_always_binds_one_task() {
         let (mut project, owner, mut r) = fixture();
         let policy = project.policy.as_mut().unwrap();
@@ -383,11 +466,11 @@ mod tests {
             if source != "desktop" {
                 r.approval = "quick".into();
                 r.tasks = "build".into();
-                r.manifest = manifest(&project, &r, &["build"]);
+                r.manifest = manifest(&project, &r);
                 assert_eq!(request(&project, &owner, &r).unwrap().1["count"], 1);
 
                 r.tasks = "build,qa".into();
-                r.manifest = manifest(&project, &r, &["build", "qa"]);
+                r.manifest = manifest(&project, &r);
                 assert_eq!(
                     register(
                         &project,
@@ -405,7 +488,7 @@ mod tests {
             if source != "quick" {
                 r.approval = "reviewed".into();
                 r.tasks = "build,qa".into();
-                r.manifest = manifest(&project, &r, &["build", "qa"]);
+                r.manifest = manifest(&project, &r);
                 assert_eq!(request(&project, &owner, &r).unwrap().1["count"], 2);
             }
         }
@@ -442,11 +525,7 @@ mod tests {
                 _ => unreachable!(),
             }
             if change < 14 {
-                value.manifest = manifest(
-                    &project,
-                    &value,
-                    &value.tasks.split(',').collect::<Vec<_>>(),
-                );
+                value.manifest = manifest(&project, &value);
             }
             assert!(request(&project, &owner, &value).is_none(), "{change}");
         }

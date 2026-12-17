@@ -505,23 +505,7 @@ fn task_id(s: &str) -> bool {
 }
 fn payload(binding: &str, r: &WorkflowRegistration) -> Result<String> {
     let (account, project) = identity(binding)?;
-    encode((
-        "workflow-registration-v1",
-        account,
-        project,
-        &r.scope,
-        &r.binding,
-        &r.policy,
-        &r.birth,
-        &r.idea,
-        r.seq,
-        r.created_ms,
-        &r.source,
-        &r.approval,
-        &r.blueprint,
-        &r.inputs,
-        r.tasks.split(',').collect::<Vec<_>>(),
-    ))
+    Ok(r.canonical_payload(account, project))
 }
 fn receipt(binding: &str, r: &WorkflowRegistration) -> Result<String> {
     encode((
@@ -547,6 +531,23 @@ fn checksum(r: &WorkflowRegistration, body: &str, ack: Option<&str>) -> Result<S
 
 fn load_intake(c: &Connection, id: &str) -> Result<Intake> {
     Intake::get(c, Some(id), None)?.context(BAD)
+}
+
+fn phone_evidence(
+    c: &Connection,
+    intake: &Intake,
+) -> Result<Option<crate::workflow_registration::PhoneRegistrationEvidence>> {
+    if intake.source != "phone" {
+        return Ok(None);
+    }
+    Ok(Some(super::phone_intake::registration_evidence(
+        c,
+        intake.idea.as_deref().context(BAD)?,
+        &intake.binding,
+        &intake.repository,
+        &intake.policy,
+        &intake.scope,
+    )?))
 }
 
 // Rebuild from canonical rows, never from an editable title, cache or the
@@ -662,6 +663,7 @@ fn approved(c: &Connection, i: &Intake) -> Result<WorkflowRegistration> {
         scope: i.scope.clone(),
         binding: i.repository.clone(),
         manifest: String::new(),
+        phone: phone_evidence(c, i)?,
     };
     request.manifest = digest(&payload(&i.binding, &request)?);
     Ok(request)
@@ -695,7 +697,9 @@ impl Stored {
            "SELECT manifest,payload,receipt,checksum FROM workflow_registration_v2 WHERE idea=?1 AND birth=?2",
            params![id,i.birth],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).context(BAD)?;
         let fields: Vec<serde_json::Value> = serde_json::from_str(&body).context(BAD)?;
-        ensure!(fields.len() == 15 && digest(&body) == manifest, BAD);
+        let phone = phone_evidence(c, &i)?;
+        let expected_fields = if phone.is_some() { 17 } else { 15 };
+        ensure!(fields.len() == expected_fields && digest(&body) == manifest, BAD);
         let tasks: Vec<String> = serde_json::from_value(fields[14].clone()).context(BAD)?;
         let policy = i.policy()?;
         let approval = fields[11].as_str().context(BAD)?;
@@ -722,6 +726,7 @@ impl Stored {
             inputs: fields[13].as_str().context(BAD)?.into(),
             tasks: tasks.join(","),
             manifest,
+            phone,
             scope: i.scope.clone(),
             binding: i.repository.clone(),
         };

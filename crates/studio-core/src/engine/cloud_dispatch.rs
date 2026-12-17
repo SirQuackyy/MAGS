@@ -10,7 +10,8 @@ use uuid::Uuid;
 mod durable;
 #[path = "workflow_registration.rs"]
 mod registration;
-pub use registration::{RegistrationPolicy, WorkflowRegistration, WorkflowRegistrar};
+pub use crate::workflow_registration::WorkflowRegistration;
+pub use registration::{RegistrationPolicy, WorkflowRegistrar};
 pub(super) use registration::RegistrationWait;
 use durable::{DURABLE, Preparation};
 pub use durable::{DispatchSettlement, DurableDispatch};

@@ -314,7 +314,7 @@ pub(super) fn build_post(path: &str, auth: String, body: Value)
 fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
     let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
-        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "claim-phone-planning-v1")));
+        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "register-phone-workflow-v2" | "claim-phone-planning-v1")));
     let phone_poll = body.as_ref().is_some_and(|v| v["op"] == "poll-phone-start-v1");
     let inspect = body.as_ref().is_some_and(|v| v["op"] == "inspect");
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
