@@ -733,6 +733,7 @@ pub(super) struct Editor {
     dock: tool_dock::Dock,
     open_family: Option<(Tab, &'static str)>,
     tool_list: tool_list::Tools,
+    tool_form: Option<tool_inspector::form::Form>,
     tool_detail: Option<(Tab, &'static str)>,
     maximized: bool,
     bottom: f32,

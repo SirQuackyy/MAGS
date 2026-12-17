@@ -3,7 +3,11 @@ import csv, json, pathlib, re, subprocess, sys, tempfile, os, hashlib
 
 binary, reference, output = map(pathlib.Path,sys.argv[1:4])
 # Optional compact, read-only catalogue for the desktop. No tool execution.
-catalog = pathlib.Path(sys.argv[4]) if len(sys.argv) == 5 else None
+if not 4 <= len(sys.argv) <= 6:
+    raise SystemExit("expected MCP PANEL_MAP INVENTORY [INPUTS [FORMS]]")
+catalog = pathlib.Path(sys.argv[4]) if len(sys.argv) >= 5 else None
+forms = pathlib.Path(sys.argv[5]) if len(sys.argv) == 6 else None
+contracts = {}
 fields = {}
 with reference.open(encoding="utf-8-sig") as f:
     expected = [(r['Tab variant'],r['Existing ID']) for r in csv.DictReader(f)]
@@ -28,6 +32,9 @@ with tempfile.TemporaryDirectory() as d:
             digest = hashlib.sha256(json.dumps(t['inputSchema'],sort_keys=True).encode()).hexdigest()
             inventory.setdefault(t['name'],{})[role]=digest
             schema = t['inputSchema']
+            if forms:
+                if contracts.setdefault(t['name'], schema) != schema:
+                    raise ValueError(f"Role-dependent schema requires a separate form for {t['name']}")
             required = sorted(schema.get('required',[]))
             optional = sorted(set(schema.get('properties',{})) - set(required))
             fields.setdefault(t['name'],{})[role] = (required, optional)
@@ -46,3 +53,9 @@ if catalog:
         rows.append('\t'.join([tool,' '.join(sorted(grants)),
                                ' '.join(required) or '-', ' '.join(optional) or '-']))
     catalog.write_text('\n'.join(rows)+'\n')
+
+if forms:
+    # One tool per line. Keep role grants in the existing input inventory.
+    rows = [json.dumps(tool) + ":" + json.dumps(schema, sort_keys=True, separators=(",", ":"))
+            for tool, schema in sorted(contracts.items())]
+    forms.write_text("{\n" + ",\n".join(rows) + "\n}\n", encoding="utf-8")

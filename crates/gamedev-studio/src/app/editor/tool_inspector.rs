@@ -1,5 +1,7 @@
 //! Display the installed role schemas and direct output handoffs. Looking up
 //! a tool must never call it, change an account, or elevate a grant.
+mod contracts;
+pub(super) mod form;
 use super::shell::{col, label, row};
 use super::*;
 use crate::app::nav;
@@ -53,7 +55,13 @@ fn field(title: &'static str, text: &str) -> Div {
         .child(body)
 }
 
-fn reference(tab: Tab, spec: &'static Schema, pinned: bool, cx: &mut Context<StudioApp>) -> Div {
+fn reference(
+    app: &StudioApp,
+    tab: Tab,
+    spec: &'static Schema,
+    pinned: bool,
+    cx: &mut Context<StudioApp>,
+) -> Div {
     let name = spec.id;
     div()
         .flex()
@@ -115,14 +123,12 @@ fn reference(tab: Tab, spec: &'static Schema, pinned: bool, cx: &mut Context<Stu
                 })),
             cx,
         ))
+        .child(form::panel(app, spec, cx))
         .child(field("Required", spec.required))
         .when(spec.optional != "-", |d| {
             d.child(field("Optional", spec.optional))
         })
         .child(field("Advertised roles", spec.roles))
-        .child(label(
-            "Reference only · Access is checked when a tool runs.",
-        ))
 }
 
 impl StudioApp {
@@ -245,6 +251,7 @@ impl StudioApp {
                 contents = contents.child(self.audit_link(cx));
             }
             contents = contents.child(reference(
+                self,
                 tab,
                 spec,
                 self.editor.tool_list.pinned(spec.id),
