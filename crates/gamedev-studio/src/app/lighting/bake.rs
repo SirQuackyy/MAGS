@@ -223,7 +223,12 @@ impl StudioApp {
         #[cfg(debug_assertions)]
         if read_only_lab() {
             ui.bake_hits.reset();
-            selectors = selectors.child(chip("Offline fixture · Bake disabled", WARN));
+            let label = if check::relay() {
+                "Unity via test relay · Bake disabled"
+            } else {
+                "Offline fixture · Bake disabled"
+            };
+            selectors = selectors.child(chip(label, WARN));
         }
         for (slot, (m, label)) in [
             (BakeMode::Realtime, "Realtime"),
