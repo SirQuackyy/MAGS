@@ -9,12 +9,18 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 #[derive(Clone, PartialEq)]
 pub struct Plan {
     root: PathBuf,
+    // Keep the original directories alive during review. A replacement can
+    // have an identical path, branch, index, HEAD, URL and pointer bytes.
+    checkout: Arc<same_file::Handle>,
+    git: Arc<same_file::Handle>,
+    bare: Option<Arc<same_file::Handle>>,
     target: Pointer,
     branch: String,
     head: git2::Oid,
@@ -54,7 +60,9 @@ fn origin_label(origin: &str) -> Result<String> {
         let path = Path::new(path);
         if !path.is_absolute()
             || origin.starts_with("file:////")
-            || Repository::open_bare(path).is_err()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
         {
             return Err(Failure::Unsupported);
         }
@@ -78,13 +86,81 @@ fn origin_label(origin: &str) -> Result<String> {
     Ok(format!("{host} · anonymous HTTPS"))
 }
 
+fn directory(path: &Path) -> Result<Arc<same_file::Handle>> {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(Failure::Unsupported);
+    }
+    same_file::Handle::from_path(path)
+        .map(Arc::new)
+        .map_err(|_| Failure::Unsupported)
+}
+
+// A private temporary checkout deliberately omits global URL rewrites.
+// Refuse ambiguous routes instead of silently contacting an unreviewed URL.
+fn single_origin(cfg: &git2::Config) -> Result<String> {
+    let mut entries = cfg.entries(None).map_err(|_| Failure::Unsupported)?;
+    let mut count = 0;
+    let origin = cfg
+        .get_string("remote.origin.url")
+        .map_err(|_| Failure::Unsupported)?;
+    let mut seen = false;
+    while let Some(entry) = entries.next() {
+        count += 1;
+        let entry = entry.map_err(|_| Failure::Unsupported)?;
+        let key = std::str::from_utf8(entry.name_bytes()).map_err(|_| Failure::Unsupported)?;
+        if count > 4096
+            || (key.starts_with("url.")
+                && key.ends_with(".insteadof")
+                && (!entry.has_value() || origin.as_bytes().starts_with(entry.value_bytes())))
+        {
+            return Err(Failure::Unsupported);
+        }
+        if key == "remote.origin.url" {
+            if seen
+                || entry.level() != git2::ConfigLevel::Local
+                || !entry.has_value()
+                || entry.value_bytes().len() > 4096
+                || entry.value_bytes() != origin.as_bytes()
+            {
+                return Err(Failure::Unsupported);
+            }
+            seen = true;
+        }
+    }
+    seen.then_some(origin).ok_or(Failure::Unsupported)
+}
+
+fn local_source(origin: &str) -> Result<Option<Arc<same_file::Handle>>> {
+    let Some(raw) = origin.strip_prefix("file://") else {
+        return Ok(None);
+    };
+    let path = Path::new(raw);
+    let handle = directory(path)?;
+    let location = path.canonicalize().map_err(|_| Failure::Unsupported)?;
+    let bare = Repository::open_bare(path).map_err(|_| Failure::Unsupported)?;
+    if !bare.is_bare()
+        || bare.config().and_then(|cfg| cfg.get_bool("core.bare")).ok() != Some(true)
+        || bare.commondir().canonicalize().ok().as_ref() != Some(&location)
+        || bare.path().canonicalize().ok().as_ref() != Some(&location)
+        || directory(path)? != handle
+    {
+        return Err(Failure::Unsupported);
+    }
+    Ok(Some(handle))
+}
+
 pub fn prepare(root: &Path, target: &Pointer) -> Result<Plan> {
     let root = root.canonicalize().map_err(|_| Failure::Changed)?;
+    let checkout = directory(&root)?;
+    let git = directory(&root.join(".git"))?;
     if check_cached_pointer(&root, target) != CacheCheck::Missing {
         return Err(Failure::Changed);
     }
     let repo = Repository::open(&root).map_err(|_| Failure::Changed)?;
-    let cfg = repo.config().map_err(|_| Failure::Unsupported)?;
+    let cfg = repo
+        .config()
+        .and_then(|mut cfg| cfg.snapshot())
+        .map_err(|_| Failure::Unsupported)?;
     if root.join(".lfsconfig").symlink_metadata().is_ok()
         || [
             "lfs.url",
@@ -104,16 +180,21 @@ pub fn prepare(root: &Path, target: &Pointer) -> Result<Plan> {
     }
     let branch = head.name().map_err(|_| Failure::Changed)?.to_owned();
     let head = head.target().ok_or(Failure::Changed)?;
-    let origin = cfg
-        .get_string("remote.origin.url")
-        .map_err(|_| Failure::Unsupported)?;
+    let origin = single_origin(&cfg)?;
     let label = origin_label(&origin)?;
+    let bare = local_source(&origin)?;
+    if directory(&root)? != checkout || directory(&root.join(".git"))? != git {
+        return Err(Failure::Changed);
+    }
     let client = studio_proc::Tool::GitLfs
         .resolve(None)
         .filter(|p| p.is_absolute())
         .ok_or(Failure::NoClient)?;
     Ok(Plan {
         root,
+        checkout,
+        git,
+        bare,
         target: target.clone(),
         branch,
         head,
@@ -159,9 +240,16 @@ impl Drop for TransferLock {
 
 impl Plan {
     pub fn is_local_fixture(&self, root: &Path) -> bool {
-        root.parent().is_some_and(|parent| {
-            self.origin == format!("file://{}", parent.join("origin.git").display())
-        })
+        self.bare.is_some()
+            && root == self.root
+            && root.parent().is_some_and(|parent| {
+                self.origin == format!("file://{}", parent.join("origin.git").display())
+            })
+    }
+    /// Identifies the reviewed URL without displaying an endpoint or path.
+    /// The directory handles still have to match before cache installation.
+    pub fn origin_id(&self) -> String {
+        crate::golden::sha256_hex(self.origin.as_bytes())
     }
     pub fn target(&self) -> &Pointer {
         &self.target
@@ -317,6 +405,35 @@ mod tests {
         assert_eq!(
             origin_label("https://example.org/artist/game.git").unwrap(),
             "example.org · anonymous HTTPS"
+        );
+    }
+
+    #[test]
+    fn reject_a_second_fetch_url_or_url_rewrites_before_client_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config");
+        let check = |more: &str| {
+            fs::write(
+                &path,
+                format!("[remote \"origin\"]\nurl = file:///first.git\n{more}"),
+            )
+            .unwrap();
+            single_origin(&git2::Config::open(&path).unwrap())
+        };
+        assert_eq!(check(""), Ok("file:///first.git".into()));
+        assert_eq!(
+            check("pushurl = file:///publish.git"),
+            Ok("file:///first.git".into())
+        );
+        assert_eq!(check("url = file:///second.git"), Err(Failure::Unsupported));
+        assert_eq!(
+            check("[url \"file:///replacement.git\"]\ninsteadOf = file:///first.git"),
+            Err(Failure::Unsupported)
+        );
+        assert_eq!(check("url"), Err(Failure::Unsupported));
+        assert_eq!(
+            check("[url \"file:///unrelated.git\"]\ninsteadOf = git://other.example.invalid/"),
+            Ok("file:///first.git".into())
         );
     }
 

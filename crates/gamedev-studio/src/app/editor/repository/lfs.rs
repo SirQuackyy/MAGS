@@ -233,13 +233,20 @@ impl StudioApp {
                 return panel.child(label(err.to_string()).text_color(rgb(WARN)))
             }
             Download::Review(plan, _) if plan.target() == pointer => {
+                let origin = plan.origin_id();
+                let proof = format!("Origin URL SHA-256   {origin}\nReviewed commit   {}", plan.head());
                 panel = panel.child(
                     col()
                         .gap_1()
                         .bg(rgb(0x182435))
                         .p_2()
                         .rounded_md()
-                        .child(label(format!("origin · {}", plan.label)))
+                        .child(
+                            div()
+                                .id("lfs-reviewed-origin")
+                                .tooltip(crate::app::perf::tip(proof))
+                                .child(format!("origin · {} · {}", plan.label, short(&origin))),
+                        )
                         .child(label(format!(
                             "{} · {} · {} bytes",
                             plan.branch(),
