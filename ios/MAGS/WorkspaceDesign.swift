@@ -222,7 +222,7 @@ struct DesktopRunLabel: View {
         let title=studio.shortDeviceName(item.feed)
         let steps=item.row.nodes ?? []
         let done=steps.filter { ["done","completed","passed"].contains($0.status) }.count
-        let fresh=device?.online == true && studio.confirmedDesktopCount != nil
+        let fresh=studio.hasUpdate(for:item)
         let status = item.row.state.replacingOccurrences(of:"-",with:" ").capitalized
         let active = item.running && fresh && item.row.state.lowercased() == "running"
         let description = active && !steps.isEmpty ? "\(done) of \(steps.count) tasks" :

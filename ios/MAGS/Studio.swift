@@ -97,6 +97,33 @@ import SwiftUI
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
     var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
+    // The original activity API returns rows without a session or a complete
+    // running count. Bind each successful read to the Mac sessions that were
+    // online when the request started. Keep exact totals on the newer API.
+    private var polledSessions:[String:String]=[:]
+    private var onlineSessions:[String:String] {
+        var sessions=[String:String]()
+        for device in devices where device.online {
+            sessions[device.feed]=device.session
+        }
+        return sessions
+    }
+    func receivesUpdates(from feed:String)->Bool {
+        guard !deviceError,!liveDelayed,let page=liveIndex,let checked=liveChecked,
+              let deviceCheck,let device=devices.first(where:{$0.feed==feed && $0.online}),
+              let session=device.session else{return false}
+        let age=Date().timeIntervalSince(deviceCheck)
+        let elapsed=Date().timeIntervalSince(checked)
+        guard age>=0,age+Double(device.age)<75,(0..<75).contains(elapsed) else{return false}
+        if page.sources != nil {return page.active(devices:[device],elapsed:elapsed) != nil}
+        return polledSessions[feed]==session && page.runs.contains{$0.source=="mac-"+feed}
+    }
+    var hasMacUpdates:Bool {onlineFeeds.contains{receivesUpdates(from:$0)}}
+    func hasUpdate(for item:DesktopProgress)->Bool {
+        guard receivesUpdates(from:item.feed) else{return false}
+        if liveIndex?.sources != nil {return true}
+        return liveDesktop?.contains{$0.id==item.id && $0.source==item.row.source && $0.active==item.running}==true
+    }
     var confirmedDesktopCount:Int? {
         guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex,
               (0..<75).contains(Date().timeIntervalSince(deviceCheck)),
@@ -123,10 +150,12 @@ import SwiftUI
         guard let scope=space?.scope else { return }
         let probe=UUID()
         liveProbe=probe
+        let sessions=onlineSessions
         do {
             let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
             let page=try LiveIndex.parse(raw,scope:scope)
             guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
+            polledSessions=sessions
             liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
             liveIndex=page
             liveChecked=Date()
@@ -147,7 +176,8 @@ import SwiftUI
     func monitorWorkflows() async {
         while !Task.isCancelled && space != nil {
             await pollWorkflows()
-            do {try await Task.sleep(for:.seconds(liveDelayed ? 30 : (runningDesktops.isEmpty ? 20 : 10)))} catch {return}
+            let seconds=liveDelayed ? 30 : (runningDesktops.isEmpty ? 12 : 5)
+            do {try await Task.sleep(for:.seconds(seconds))} catch {return}
         }
     }
     func suspendDesktops() {
@@ -156,6 +186,7 @@ import SwiftUI
         repairCache.removeAll()
         repairRequests.removeAll()
         liveProbe=UUID()
+        polledSessions=[:]
         liveDesktop=nil
         liveIndex=nil
         liveChecked=nil
@@ -305,10 +336,14 @@ import SwiftUI
         do {
             let rows=try await client().desktops(in:base)
             guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
+            let previous=onlineSessions
             devices=rows
             reconcileRequests(rows)
             deviceCheck=Date()
             deviceError=false
+            if paired && !onlineSessions.isEmpty && previous != onlineSessions {
+                await pollWorkflows()
+            }
         } catch {
             guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
             devices=[]
@@ -857,6 +892,10 @@ extension Studio {
         result.liveDesktop=result.desktopProgress.map(\.row)
         let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
         result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:3,sources:[source],revision:nil,observed:SimulatorStudy.time,hasMore:false,reset:false,next:nil)
+        if ProcessInfo.processInfo.arguments.contains("--check-live-list") {
+            result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:nil,sources:nil,revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
+            result.polledSessions=result.onlineSessions
+        }
         return result
     }
 }

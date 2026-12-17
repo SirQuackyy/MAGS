@@ -112,6 +112,10 @@ struct RunEntry:Identifiable {
         switch source {
         case .desktop(let item,let saved):
             if let saved,item.row.stamp==saved.updated,saved.gate=="planning-failed",item.row.state=="failed" {return "Planning failed"}
+            if item.row.state=="approved",let saved,saved.gate=="approved",!saved.allDone,
+               saved.tasks.contains(where:{$0.status=="pending" || $0.status=="ready"}) {
+                return saved.stateLabel
+            }
             return Self.readable(item.row.state)
         case .cloud(let flow):return flow.value.stateLabel
         case .job(let job):return job.statusLabel
@@ -200,13 +204,13 @@ struct RunningStrip:View {
                     .foregroundStyle(Color.quiet)
             } else {
                 let confirmed=studio.confirmedDesktopCount
-                let delayed=confirmed==nil
+                let delayed=confirmed==nil && !studio.hasMacUpdates
                 let offline=runs.filter{!studio.onlineFeeds.contains($0.feed)}.count
                 HStack {
                     Label(delayed ? "Last known" : "Running",systemImage:delayed ? "clock" : "waveform")
                         .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
                     Spacer()
-                    Text((confirmed.map{"\($0) on desktop"} ?? (runs.isEmpty ? "Desktop pending" : "\(runs.count) last seen"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
+                    Text((confirmed.map{"\($0) on desktop"} ?? (delayed ? "Desktop pending" : "\(runs.filter{studio.hasUpdate(for:$0)}.count) reported on Mac"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
                 }
                 if delayed {
                     Text(studio.liveFailure ?? (studio.deviceError ? "Desktop connection unavailable" : "Waiting for current desktop status"))
@@ -227,7 +231,7 @@ struct RunningStrip:View {
                                     Text(progress.row.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                     let device=studio.devices.first{$0.id==progress.feed}
                                     let label=device?.name ?? "Desktop · "+String(progress.feed.prefix(4)).uppercased()
-                                    Text(label+(device?.online==true && !delayed ? (progress.row.state=="checking merge" ? " · Checking merge":" · Running") : " · Last seen running"))
+                                    Text(label+(studio.hasUpdate(for:progress) ? (progress.row.state=="checking merge" ? " · Checking merge":" · Running") : " · Last seen running"))
                                         .font(.caption).foregroundStyle(Color.quiet)
                                 }
                                 Spacer()

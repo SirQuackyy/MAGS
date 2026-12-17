@@ -6,6 +6,7 @@ final class WorkspaceUITests:XCTestCase {
         continueAfterFailure=false
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
+        if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -96,6 +97,14 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["FieldRadio.obj"].firstMatch.waitForExistence(timeout:10))
         button("Cancel").tap()
         XCTAssertTrue(app.buttons["List view"].firstMatch.waitForExistence(timeout:10))
+    }
+    func testLiveList(){
+        button("editor.tab.Runs").tap()
+        let row=labelled("Salvage pickups")
+        XCTAssertTrue(row.label.contains("Running"))
+        XCTAssertFalse(row.label.contains("Last seen"))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Mac connected'")).firstMatch.waitForExistence(timeout:6))
+        shot("Mac activity")
     }
     func testUnifiedRuns(){
         button("editor.tab.Runs").tap()
