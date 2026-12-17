@@ -61,9 +61,32 @@ def expected(step, before, after):
                 stale=step == "reject", disk="saved" if saved else "original", plan=keys(3 if applied or saved else 0))
 
 
-def verify(output, log, advance, disk, cue=False):
-    steps = CUE_STEPS if cue else STEPS
-    source, saved = (fixture.CUE_SOURCE, CUE_SAVED) if cue else (fixture.SOURCE, SAVED)
+CURVE_STEPS = tuple(pair for pair in STEPS if pair[0] != "next")
+CURVE_SAVED = fixture.CURVE_SOURCE.replace(b'id = "pier"', b'camera_interpolation = "hold"\nid = "pier"')
+
+
+def expected_curve(step, before, after):
+    row = expected(step, before, after)
+    reviewing = row["review"] is not None
+    proposed = ("hold" if step == "refresh" else "linear") if reviewing else None
+    active = step in ("accept", "redo", "save", "reopen", "close")
+    opened = row["keys"] is not None
+    mode = "hold" if active else "auto"
+    midpoint = [3., 3., 10.] if (proposed or mode) == "hold" else [2.5, 3.5, 10.5]
+    return dict(row, keys=keys(3) if opened else None, plan=keys(3), planMode=mode,
+                draftMode=mode if opened else None, reviewMode=proposed, review=keys(3) if reviewing else None,
+                keyChanges=0 if reviewing else None, midpoint=midpoint if opened else None,
+                proofMode=proposed or ("hold" if step in ("accept", "redo") else None))
+
+
+def documents(cue, curve):
+    need(not (cue and curve), "Conflicting check modes")
+    return fixture.document(cue, curve), CUE_SAVED if cue else CURVE_SAVED if curve else SAVED
+
+
+def verify(output, log, advance, disk, cue=False, curve=False):
+    steps = CUE_STEPS if cue else CURVE_STEPS if curve else STEPS
+    source, saved = documents(cue, curve)
     events = (s.rstrip("\r\n") for s in output if s.startswith("MAGS_"))
     def event(tag, step):
         header, _, body = next(events, "").partition(" ")
@@ -97,7 +120,7 @@ def verify(output, log, advance, disk, cue=False):
             else:
                 after = revision
                 need(before != after, "A changed playable reused the first receipt")
-        wanted = (expected_cue if cue else expected)(step, before, after)
+        wanted = (expected_cue if cue else expected_curve if curve else expected)(step, before, after)
         need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
              f"Wrong track, draft, history or receipt at {step}")
         need(disk() == (saved if wanted["disk"] == "saved" else source),
@@ -129,8 +152,8 @@ def fingerprint(root):
     return result
 
 
-def run(lab, pid, binary, out, preview_seconds, cue=False):
-    source, saved = (fixture.CUE_SOURCE, CUE_SAVED) if cue else (fixture.SOURCE, SAVED)
+def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False):
+    source, saved = documents(cue, curve)
     need(sys.platform == "darwin" and not lab.is_symlink() and not os.path.lexists(out), "Expected a new Mac lab run")
     lab, binary = lab.resolve(strict=True), binary.resolve(strict=True)
     out = out.parent.resolve(strict=True) / out.name
@@ -145,8 +168,11 @@ def run(lab, pid, binary, out, preview_seconds, cue=False):
             if cue:
                 need(data.find(b"MAGS_CAMERA_READ_CUE") >= 0 and data.find(b"cutscene_cue_read") >= 0,
                      "Missing attached cue controls")
+            if curve:
+                need(data.find(b"MAGS_CAMERA_READ_CURVE") >= 0 and data.find(b"readInterpolation") >= 0,
+                     "Missing attached position curve controls")
             binary_sha = hashlib.sha256(data).hexdigest()
-    first = fixture.verify(lab,pid,cue=cue)
+    first = fixture.verify(lab,pid,cue=cue,curve=curve)
     need(not os.path.lexists(lab / ".mags-workspace.json"), "Unexpected workspace")
     folder = fixture.checked(lab, ".gamedev-studio")
     if folder.exists():
@@ -165,6 +191,8 @@ def run(lab, pid, binary, out, preview_seconds, cue=False):
                MAGS_CAMERA_READ_PID=str(pid), MAGS_CAMERA_PREVIEW_SECONDS=str(preview_seconds))
     if cue:
         env["MAGS_CAMERA_READ_CUE"] = "1"
+    if curve:
+        env["MAGS_CAMERA_READ_CURVE"] = "1"
     def disk():
         p = fixture.checked(lab, fixture.DOCUMENT)
         need(p.is_file() and p.stat().st_nlink == 1 and p.stat().st_size <= 4096, "Wrong source file")
@@ -185,13 +213,13 @@ def run(lab, pid, binary, out, preview_seconds, cue=False):
         timer = threading.Timer(100, child.kill)
         timer.start()
         try:
-            result = verify(child.stdout, log, advance, disk, cue=cue)
+            result = verify(child.stdout, log, advance, disk, cue=cue, curve=curve)
             need(child.wait() == 0, "Desktop did not exit successfully")
         finally:
             timer.cancel()
             if child.poll() is None:
                 child.kill()
-    final = fixture.verify(lab,pid,changed=True,cue=cue)
+    final = fixture.verify(lab,pid,changed=True,cue=cue,curve=curve)
     need(fingerprint(lab) == originals and disk() == saved and
          (lab/".gamedev-studio/studio.db").is_file(), "Unrelated asset, script or Studio state changed")
     scope = "Attached Unity voice start into a linked line and voice GPUI draft" if cue else (
@@ -199,6 +227,10 @@ def run(lab, pid, binary, out, preview_seconds, cue=False):
     if cue:
         result.update(markerMillis=final["markerMillis"], originalVoiceMillis=first["voiceMillis"],
                       verifiedVoiceMillis=final["voiceMillis"], savedScriptMillis=875)
+    if curve:
+        scope = "Attached Unity position curve only into a reviewed GPUI draft"
+        result.update(firstCurve=first["curveMode"], savedCurve=final["curveMode"],
+                      unchangedPositionAxes=final["checkedAxes"])
     result.update(scope=scope, pid=pid,
                   initialPlayable=first["timelineHash"], editedPlayable=final["timelineHash"],
                   scene=final["sceneHash"], script=fixture.digest(lab/fixture.DOCUMENT), binary=binary_sha,
@@ -213,7 +245,9 @@ if __name__ == "__main__":
     for key in ("lab", "binary", "out"):
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--pid", type=int, required=True)
-    p.add_argument("--cue", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--cue", action="store_true")
+    mode.add_argument("--curve", action="store_true")
     p.add_argument("--preview-seconds", type=int, choices=range(7), default=0)
     try:
         print(json.dumps(run(**vars(p.parse_args()))))

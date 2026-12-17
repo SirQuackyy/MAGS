@@ -22,7 +22,19 @@ subject = "Lantern"
 "#;
 
 const CUE_PLAN: &str = "757ead41718e9ad9a1f1717524b142e8d99526a493787b3adca9febbbb4f4b76";
+const CURVE_PLAN: &str = "bd52fbe58966a2bd9a4493e9d8e5ce4065aec92f19393ff2a05cee6d7c2f0f49";
 const VOICE_TARGET: usize = 30;
+
+fn curve_mode() -> bool {
+    std::env::var("MAGS_CAMERA_READ_CURVE").as_deref() == Ok("1")
+}
+
+// Use the exact moving shot from the XYZ replay as the curve-only source.
+fn curve_saved() -> Result<String> {
+    let base = saved()?;
+    let keys = cutscene::parse(&base)?.shots.remove(0).camera_keys;
+    cutscene::patch_camera_motion(&base, 0, &keys, CameraInterpolation::Hold)
+}
 
 fn cue_mode() -> bool {
     std::env::var("MAGS_CAMERA_READ_CUE").as_deref() == Ok("1")
@@ -99,13 +111,25 @@ fn marked(root: &Path, changed: bool) -> bool {
         && read(root, ".mags-camera-fixture/issued").as_ref() == Some(&ticket)
         && ready["ticket"] == ticket
         && ready["pid"] == pid
-        && ready["plan"] == if cue_mode() { CUE_PLAN } else { PLAN }
+        && !(cue_mode() && curve_mode())
+        && ready["plan"]
+            == if cue_mode() {
+                CUE_PLAN
+            } else if curve_mode() {
+                CURVE_PLAN
+            } else {
+                PLAN
+            }
         && ready["clean"] == true
         && ready["artistTrack"] == true
         && if cue_mode() {
             ready["firstX"] == 0
                 && ready["markerMillis"] == 300
                 && ready["voiceMillis"] == if changed { 875 } else { 625 }
+        } else if curve_mode() {
+            ready["firstX"] == 3
+                && ready["checkedAxes"] == 3
+                && ready["curveMode"] == if changed { "hold" } else { "linear" }
         } else {
             ready["firstX"] == if changed { 3 } else { 1 }
         }
@@ -152,6 +176,22 @@ impl Transport {
             return Ok(());
         }
         ensure!(cue.is_none());
+        if curve_mode() {
+            let keys = cutscene::parse(&saved()?)?.shots.remove(0).camera_keys;
+            ensure!(
+                rel == FILE
+                    && base == saved()?
+                    && marked(root, true)
+                    && text == curve_saved()?
+                    && proof.is_some_and(|s| s.shot == "pier"
+                        && s.plan_sha256 == CURVE_PLAN
+                        && s.scene_path == "Assets/MagsCameraImport.unity"
+                        && s.position_curve == CameraCurveRead::Hold
+                        && s.keys == keys),
+                "Blocked an unexpected position curve save."
+            );
+            return Ok(());
+        }
         ensure!(
             rel == FILE
                 && base == SCRIPT
@@ -169,6 +209,8 @@ impl Transport {
 async fn open(root: PathBuf) -> Result<Arc<Studio>> {
     let (script, plan) = if cue_mode() {
         (cue_script(), CUE_PLAN)
+    } else if curve_mode() {
+        (saved()?, CURVE_PLAN)
     } else {
         (SCRIPT.to_owned(), PLAN)
     };
@@ -432,6 +474,21 @@ impl Lab<'_> {
                 let c=t.draft.as_ref().and_then(Draft::camera);
                 let r=c.and_then(|c|c.review.as_ref());
                 let disk=read(&self.studio.paths.root,FILE);
+                if curve_mode() {
+                    let proof = r.and_then(|r|r.frame.imported.as_deref()).or_else(|| c.and_then(Session::imported));
+                    let displayed = r.map(|r|&r.frame).or_else(||c.map(|c|&c.frame));
+                    return json!({
+                        "step":step, "keys":c.map(|c|&c.frame.keys), "review":r.map(|r|&r.frame.keys),
+                        "keyChanges":r.map(|r|r.changes.len()), "selected":r.map(|r|r.frame.selected),
+                        "source":proof.map(|v|&v.revision), "proofMode":proof.and_then(|v|v.position_curve.interpolation()),
+                        "draftMode":c.map(|c|c.frame.interpolation), "reviewMode":r.map(|r|r.frame.interpolation),
+                        "midpoint":displayed.map(|f|f.sample(1.)), "undo":c.map(|c|c.undo.len()),
+                        "redo":c.map(|c|c.redo.len()), "stale":t.notice.as_deref()==Some(CHANGED),
+                        "disk":if disk==saved().ok() {"original"} else if disk==curve_saved().ok() {"saved"} else {"other"},
+                        "plan":t.source.as_ref().map(|(_,_,p)|&p.shots[0].camera.keys),
+                        "planMode":t.source.as_ref().map(|(_,_,p)|p.shots[0].camera_interpolation)
+                    });
+                }
                 json!({"step":step,"keys":c.map(|c|&c.frame.keys),"review":r.map(|r|&r.frame.keys),
                     "selected":r.map(|r|r.frame.selected),"source":r.and_then(|r|r.frame.imported.as_ref()).or_else(||c.and_then(|c|c.frame.imported.as_ref())).map(|v|&v.revision),
                     "undo":c.map(|c|c.undo.len()),"redo":c.map(|c|c.redo.len()),
@@ -516,6 +573,10 @@ async fn replay(
         ]
     };
     for &(step, slot, key) in steps {
+        if curve_mode() && step == "next" {
+            // There is no changed-key navigation for a pure curve change.
+            continue;
+        }
         if step == "reject" {
             for _ in 0..75 {
                 if marked(root, true) {
@@ -528,7 +589,7 @@ async fn replay(
         }
         lab.gesture(cx, changed, step, slot, key).await?;
         lab.observe(cx, changed, step).await?;
-        if step == "next" || (cue_mode() && step == "refresh") {
+        if step == "next" || ((cue_mode() || curve_mode()) && step == "refresh") {
             let seconds = std::env::var("MAGS_CAMERA_PREVIEW_SECONDS")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -566,4 +627,30 @@ fn attached_cue_lab_plan_has_one_linked_voice_and_the_verified_digest() {
     assert_eq!(p.audio.len(), 1);
     assert_eq!(p.signals[0].name, "Line.reply");
     assert_eq!(p.signals[0].time, p.audio[0].time);
+}
+
+#[cfg(test)]
+#[test]
+fn attached_curve_lab_changes_only_the_transition_on_the_exact_moving_shot() {
+    let source = saved().unwrap();
+    let plan = cutscene::plan(&cutscene::parse(&source).unwrap(), "MagsCameraImport").unwrap();
+    assert_eq!(cutscene::plan_digest(&plan).unwrap(), CURVE_PLAN);
+    assert_eq!(
+        plan.shots[0].camera_interpolation,
+        CameraInterpolation::Auto
+    );
+    let changed = curve_saved().unwrap();
+    assert_eq!(
+        changed,
+        source.replace(
+            "id = \"pier\"",
+            "camera_interpolation = \"hold\"\nid = \"pier\""
+        )
+    );
+    let after = cutscene::plan(&cutscene::parse(&changed).unwrap(), "MagsCameraImport").unwrap();
+    assert_eq!(plan.shots[0].camera.keys, after.shots[0].camera.keys);
+    assert_eq!(
+        after.shots[0].camera_interpolation,
+        CameraInterpolation::Hold
+    );
 }

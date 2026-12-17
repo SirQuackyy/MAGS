@@ -32,16 +32,26 @@ camera = "wide"
 subject = "Lantern"
 '''
 CUE_SOURCE = SOURCE + b'dialogue = [{ line = "reply", at = 0.3, audio = "Assets/MagsPierCues/Reply.wav" }]\n'
+CURVE_SOURCE = SOURCE.replace(b'id = "pier"',
+    b'camera_keys = [{ t = 0.0, offset = [3.0, 3.0, 10.0] }, { t = 2.0, offset = [2.0, 4.0, 11.0] }]\nid = "pier"')
 PACKAGE = (BRIDGE + "Commands/CutsceneCameraRead.cs", BRIDGE + "Commands/CutsceneProvenance.cs",
            BRIDGE + "Commands/CutsceneCueRead.cs")
 
 
-def request(cue=False):
+def document(cue, curve):
+    need(not (cue and curve), "Choose only one camera fixture")
+    return CUE_SOURCE if cue else CURVE_SOURCE if curve else SOURCE
+
+
+def request(cue=False, curve=False):
+    need(not (cue and curve), "Choose only one camera fixture")
     # Same small plan as the production Rust planner. The native driver
     # independently computes the digest from SOURCE before touching the UI.
     camera = dict(preset="wide", fov=50.0, space="subject", subject="Lantern", lookAt=None,
                   lookHeight=1.0, lookForward=False, follow=False,
                   keys=[dict(t=t, offset=[0.0, 2.5, 10.0]) for t in (0.0, 2.0)])
+    if curve:
+        camera["keys"] = [dict(t=0.0, offset=[3.0, 3.0, 10.0]), dict(t=2.0, offset=[2.0, 4.0, 11.0])]
     shot = dict(id="pier", index=0, start=0.0, end=2.0, clipStart=0.0, blendIn=0.0,
                 camera=camera, description="")
     plan = dict(version=1, name=NAME, title=NAME, scene=SCENE, duration=2.0, letterbox=0.0,
@@ -64,8 +74,8 @@ def originals(root):
     return result
 
 
-def prepare(root, cue=False):
-    source = CUE_SOURCE if cue else SOURCE
+def prepare(root, cue=False, curve=False):
+    source = document(cue, curve)
     before = originals(root)
     if cue:
         # The prepared North Pier clone owns this source. Never replace it.
@@ -84,18 +94,18 @@ def prepare(root, cue=False):
          checked(root, "Assets/_Project/Cutscenes").is_dir(), "Unmarked Timeline lab")
     code = HERE / Path(INSTALL).name
     intent = dict(ticket=uuid.uuid4().hex, rootHash=encoded_hash(root.as_posix()), hashes=before,
-                  script=digest(code), cue=cue, request=encoded_hash(request(cue)), document=hashlib.sha256(source).hexdigest())
+                  script=digest(code), cue=cue, curve=curve, request=encoded_hash(request(cue, curve)), document=hashlib.sha256(source).hexdigest())
     work.mkdir(mode=0o700)
     for path, data in [(work/"prepared.json", json.dumps(intent).encode()),
-                       (work/"request.json", request(cue).encode()), (root/DOCUMENT, source),
+                       (work/"request.json", request(cue, curve).encode()), (root/DOCUMENT, source),
                        (root/INSTALL, code.read_bytes())]:
         with path.open("xb") as output:
             output.write(data)
     return intent["ticket"]
 
 
-def verify(root, pid, changed=False, cue=False):
-    source = CUE_SOURCE if cue else SOURCE
+def verify(root, pid, changed=False, cue=False, curve=False):
+    source = document(cue, curve)
     def read(rel):
         path = checked(root, rel)
         need(path.is_file() and path.stat().st_size <= 16384, "Invalid lab receipt")
@@ -103,22 +113,27 @@ def verify(root, pid, changed=False, cue=False):
     work = checked(root, RECORD)
     intent = read(RECORD + "/prepared.json")
     ticket = intent["ticket"]
-    need(intent.get("cue") is cue and type(pid) is int and pid > 0 and uuid.UUID(hex=ticket).hex == ticket
+    need(intent.get("cue") is cue and intent.get("curve") is curve and type(pid) is int and pid > 0 and uuid.UUID(hex=ticket).hex == ticket
          and intent["rootHash"] == encoded_hash(root.as_posix()) and intent["hashes"] == originals(root)
          and intent["script"] == digest(checked(root, INSTALL)) == digest(HERE / Path(INSTALL).name)
          and intent["document"] == hashlib.sha256(source).hexdigest()
-         and intent["request"] == digest(checked(work, "request.json")) == encoded_hash(request(cue))
+         and intent["request"] == digest(checked(work, "request.json")) == encoded_hash(request(cue, curve))
          and checked(work, "issued").read_text() == ticket, "Camera source or ticket changed")
     ready = read(RECORD + "/ready.json")
     receipt = read(RECORD + "/changed.json") if changed else ready
     for row in [ready, receipt]:
         need(row["ticket"] == ticket and row["pid"] == pid and row["clean"] is True
              and row["sceneHash"] == digest(checked(root, SCENE)) and row["artistTrack"] is True
-             and row["plan"] == json.loads(request(cue))["planSha256"], "Wrong camera fixture")
+             and row["plan"] == json.loads(request(cue, curve))["planSha256"], "Wrong camera fixture")
     need(receipt["timelineHash"] == digest(checked(root, TIMELINE)) and
          receipt["timelineMeta"] == digest(checked(root, TIMELINE + ".meta")) == ready["timelineMeta"]
-         and ready["firstX"] == (0 if cue else 1) and receipt["firstX"] == (0 if cue else 3 if changed else 1),
+         and ready["firstX"] == (0 if cue else 3 if curve else 1)
+         and receipt["firstX"] == (0 if cue else 3 if changed or curve else 1),
          "Unexpected playable change or metadata rewrite")
+    if curve:
+        need(ready["curveMode"] == "linear" and receipt["curveMode"] == ("hold" if changed else "linear")
+             and ready["checkedAxes"] == receipt["checkedAxes"] == 3,
+             "Expected the same position keys on all axes with a verified curve change")
     if cue:
         need(ready["voiceMillis"] == 625 and receipt["voiceMillis"] == (875 if changed else 625)
              and ready["markerMillis"] == receipt["markerMillis"] == 300,
@@ -144,7 +159,9 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["prepare", "verify"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--pid", type=int)
-    parser.add_argument("--cue", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cue", action="store_true")
+    mode.add_argument("--curve", action="store_true")
     args = parser.parse_args()
     root = args.root.absolute()
-    print(prepare(root, cue=args.cue) if args.action == "prepare" else json.dumps(verify(root, args.pid, cue=args.cue)))
+    print(prepare(root, cue=args.cue, curve=args.curve) if args.action == "prepare" else json.dumps(verify(root, args.pid, cue=args.cue, curve=args.curve)))
