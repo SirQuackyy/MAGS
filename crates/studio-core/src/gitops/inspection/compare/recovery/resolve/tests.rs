@@ -405,3 +405,208 @@ fn real_process_exit_before_and_after_index_publication_has_no_replay() {
         }
     }
 }
+
+const MERGED_TEXT: &str = "Local and incoming\nOne reviewed document.\n";
+
+fn edited_plan(root: &Path, original: &Review) -> Review {
+    fs::write(root.join(original.path()), MERGED_TEXT).unwrap();
+    assert_eq!(
+        review(
+            root,
+            original.branch(),
+            original.head(),
+            &original.copy.target
+        ),
+        Err(Different)
+    );
+    let plan = review_merge(
+        root,
+        original.branch(),
+        original.head(),
+        &original.copy.target,
+    )
+    .unwrap();
+    assert!(plan.edited());
+    assert_eq!(plan.sha256(), sha256_hex(MERGED_TEXT.as_bytes()));
+    assert_eq!(plan.text(), MERGED_TEXT);
+    plan
+}
+
+#[test]
+fn manual_result_is_inert_until_approved_and_keeps_all_four_versions() {
+    let (dir, repo, side) = ready(true);
+    let root = dir.path();
+    fs::write(root.join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+    let before = fs::read(repo.path().join("index")).unwrap();
+    let plan = edited_plan(root, &side);
+    let id = Oid::from_str(plan.blob()).unwrap();
+    assert!(repo.find_blob(id).is_err());
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
+    assert!(super::super::history::scan(root)
+        .unwrap()
+        .entries
+        .is_empty());
+    let unrelated = repo
+        .index()
+        .unwrap()
+        .get_path(Path::new("Other.txt"), 0)
+        .unwrap()
+        .id;
+    let receipt = plan.stage(root).unwrap();
+    assert_eq!(receipt.blob, plan.blob());
+    assert!(interrupted(root).is_none());
+    assert_eq!(
+        repo.find_blob(id).unwrap().content(),
+        MERGED_TEXT.as_bytes()
+    );
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    assert!(!index.has_conflicts());
+    assert_eq!(index.get_path(Path::new(plan.path()), 0).unwrap().id, id);
+    assert_eq!(
+        index.get_path(Path::new("Other.txt"), 0).unwrap().id,
+        unrelated
+    );
+    assert_eq!(fs::read(root.join("Other.txt")).unwrap(), b"other working");
+    assert_eq!(
+        fs::read_to_string(root.join(plan.path())).unwrap(),
+        MERGED_TEXT
+    );
+    assert_eq!(
+        repo.head().unwrap().target().unwrap().to_string(),
+        plan.head()
+    );
+    let backup = fs::read_dir(repo.path())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with(PREFIX))
+        .unwrap()
+        .path();
+    for (file, bytes) in [
+        ("asset-base.bin", "old"),
+        ("asset-ours.bin", "local"),
+        ("asset-theirs.bin", "other"),
+        (MERGED, MERGED_TEXT),
+    ] {
+        assert_eq!(
+            read_file(&backup.join(file), MAX_DOC, true).unwrap(),
+            bytes.as_bytes()
+        );
+    }
+    assert_eq!(plan.stage(root), Err(Stale));
+}
+
+#[test]
+fn manual_result_refuses_markers_lfs_a_side_or_an_edits_race() {
+    let (dir, repo, original) = ready(false);
+    let root = dir.path();
+    let before = fs::read(repo.path().join("index")).unwrap();
+    let file = root.join(original.path());
+    for body in [
+        "old",
+        "",
+        "  \n",
+        "<<<<<<< HEAD\nlocal\n=======\nother\n>>>>>>> main",
+        "version https://git-lfs.github.com/spec/v1\noid sha256:abc",
+        "bad\0data",
+        "unreviewable\u{202e}text",
+    ] {
+        fs::write(&file, body).unwrap();
+        assert_eq!(
+            review_merge(
+                root,
+                original.branch(),
+                original.head(),
+                &original.copy.target
+            ),
+            Err(UnsafeMerge)
+        );
+    }
+    for side in ["local", "other"] {
+        fs::write(&file, side).unwrap();
+        assert_eq!(
+            review_merge(
+                root,
+                original.branch(),
+                original.head(),
+                &original.copy.target
+            ),
+            Err(Stale)
+        );
+    }
+    let plan = edited_plan(root, &original);
+    fs::write(file, "Someone changed this").unwrap();
+    assert_eq!(plan.stage(root), Err(Stale));
+    assert!(repo.find_blob(Oid::from_str(plan.blob()).unwrap()).is_err());
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
+    assert!(super::super::history::scan(root)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn manual_result_rechecks_cached_and_live_attributes_and_never_invokes_a_filter() {
+    let (dir, repo, original) = ready(true);
+    let root = dir.path();
+    let before = fs::read(repo.path().join("index")).unwrap();
+    let plan = edited_plan(root, &original);
+    let path = root.join(".gitattributes");
+    repo.config()
+        .unwrap()
+        .set_str("filter.blocked.clean", "touch must-not-exist")
+        .unwrap();
+    for attr in [
+        "filter=blocked",
+        "filter=lfs",
+        "ident",
+        "working-tree-encoding=UTF-16",
+        "conflict-marker-size=3",
+        "merge=custom",
+    ] {
+        fs::write(&path, format!("*.txt {attr}\n")).unwrap();
+        assert_eq!(plan.stage(root), Err(UnsafeMerge));
+        assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
+    }
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new(".gitattributes")).unwrap();
+    index.write().unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        review_merge(
+            root,
+            original.branch(),
+            original.head(),
+            &original.copy.target
+        ),
+        Err(UnsafeMerge)
+    );
+    assert!(!root.join("must-not-exist").exists());
+    assert!(repo.find_blob(Oid::from_str(plan.blob()).unwrap()).is_err());
+    assert!(super::super::history::scan(root)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn manual_result_lost_acknowledgement_needs_an_intact_fourth_copy() {
+    for (phase, expected) in [
+        (Phase::Prepared, Interrupted::Prepared),
+        (Phase::Installed, Interrupted::Installed),
+    ] {
+        let (dir, repo, original) = ready(true);
+        let root = dir.path();
+        let plan = edited_plan(root, &original);
+        assert_eq!(plan.stage_until(root, |p| p == phase), Err(Pending));
+        let before = fs::read(repo.path().join("index")).unwrap();
+        let note: Journal =
+            serde_json::from_slice(&fs::read(repo.path().join(PENDING)).unwrap()).unwrap();
+        assert_eq!(note.version, 2);
+        assert_eq!(interrupted(root), Some(expected));
+        fs::write(repo.path().join(note.folder).join(MERGED), "changed").unwrap();
+        assert_eq!(interrupted(root), Some(Interrupted::Unknown));
+        assert_eq!(plan.stage(root), Err(Pending));
+        assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
+    }
+}

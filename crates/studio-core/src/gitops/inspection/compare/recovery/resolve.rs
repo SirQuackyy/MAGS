@@ -1,6 +1,7 @@
-//! Resolve one ordinary document in the Git index. Only stage an already
-//! present, verified side that matches the regular working file byte for byte.
-//! Never invoke Git, filters, external tools or modify working files.
+//! Resolve one ordinary document in the Git index. A side or manual text
+//! result must match the regular working file byte for byte. Manual results
+//! require separate approval and an effective Git attribute check. Never run
+//! a clean/smudge filter or overwrite a working file.
 use super::{
     directory, local_repo, prepare, read_file, safe_key, write_new, Conflict, Failure, Plan, PREFIX,
 };
@@ -18,6 +19,7 @@ mod tests;
 
 const MAX_DOC: usize = 64 * 1024;
 const MAX_INDEX: usize = 8 * 1024 * 1024;
+const MERGED: &str = "reviewed-merge.txt";
 const PENDING: &str = "mags-resolve.pending";
 const BEFORE: &str = "before.index";
 const AFTER: &str = "candidate.index";
@@ -26,8 +28,12 @@ const AFTER: &str = "candidate.index";
 pub enum Issue {
     #[error("Use Git to resolve this file. Only small regular text documents with three matching paths are supported.")]
     Unsupported,
-    #[error("The working file must exactly match Ours or Theirs. Your current file is untouched.")]
+    #[error("The file differs from both sides. You can review a completed text merge or finish it in Git.")]
     Different,
+    #[error(
+        "Check for remaining conflict markers, filters or non-text data. Finish this merge in Git."
+    )]
+    UnsafeMerge,
     #[error("The conflict, branch or working file changed. Check Workspace and compare again.")]
     Stale,
     #[error("Git is busy or a save is pending. No index entry was replaced.")]
@@ -54,9 +60,16 @@ impl From<Failure> for Issue {
 pub struct Review {
     copy: Plan,
     merge: Option<String>,
-    stage: usize,
+    result: Choice,
     text: String,
     digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Choice {
+    Ours,
+    Theirs,
+    Merged(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +231,22 @@ pub fn reopen(
 }
 
 pub fn review(root: &Path, branch: &str, head: &str, target: &Conflict) -> Result<Review> {
+    inspect_document(root, branch, head, target, false)
+}
+
+/// Review a manually combined result already on disk. This operation never
+/// stages it, runs a merge driver or creates an object in the repository.
+pub fn review_merge(root: &Path, branch: &str, head: &str, target: &Conflict) -> Result<Review> {
+    inspect_document(root, branch, head, target, true)
+}
+
+fn inspect_document(
+    root: &Path,
+    branch: &str,
+    head: &str,
+    target: &Conflict,
+    edited: bool,
+) -> Result<Review> {
     let path = target
         .exact_path()
         .filter(|p| supported(p))
@@ -269,10 +298,28 @@ pub fn review(root: &Path, branch: &str, head: &str, target: &Conflict) -> Resul
             matched = Some(v.stage as usize);
         }
     }
-    let stage = matched.ok_or(Different)?;
     if copy.versions[1].blob == copy.versions[2].blob {
         return Err(Unsupported);
     }
+    let result = match (edited, matched) {
+        (false, Some(2)) => Choice::Ours,
+        (false, Some(3)) => Choice::Theirs,
+        (false, _) => return Err(Different),
+        (true, Some(_)) => return Err(Stale),
+        (true, None) => {
+            if !document(&body) || body.iter().all(|b| b.is_ascii_whitespace()) {
+                return Err(UnsafeMerge);
+            }
+            let base = Oid::from_str(&copy.versions[0].blob).map_err(|_| Stale)?;
+            let merged = Oid::hash_object_ext(git2::ObjectType::Blob, &body, base.object_format())
+                .map_err(|_| Stale)?;
+            if merged == base {
+                return Err(UnsafeMerge);
+            }
+            allow_new_blob(&root, &repo, path, &merged.to_string())?;
+            Choice::Merged(merged.to_string())
+        }
+    };
     if working(&root, path)? != body || operation(&repo)? != merge {
         return Err(Stale);
     }
@@ -280,10 +327,28 @@ pub fn review(root: &Path, branch: &str, head: &str, target: &Conflict) -> Resul
     Ok(Review {
         copy,
         merge,
-        stage,
+        result,
         digest: sha256_hex(&body),
         text: String::from_utf8(body).map_err(|_| Unsupported)?,
     })
+}
+
+fn allow_new_blob(root: &Path, repo: &Repository, path: &str, blob: &str) -> Result<()> {
+    let objects = repo.path().join("objects");
+    let fanout = objects.join(&blob[..2]);
+    let loose = fanout.join(&blob[2..]);
+    if !directory(&objects)
+        || (!absent(&fanout) && !directory(&fanout))
+        || (!absent(&loose) && !loose.symlink_metadata().is_ok_and(|m| m.is_file()))
+        || !absent(&objects.join("info/alternates"))
+        || !absent(&objects.join("info/http-alternates"))
+        || std::env::var_os("GIT_OBJECT_DIRECTORY").is_some()
+        || std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").is_some()
+        || !crate::gitops::save_review::permits_raw_document(root, path)
+    {
+        return Err(UnsafeMerge);
+    }
+    Ok(())
 }
 
 fn clear(git: &Path) -> Result<()> {
@@ -331,8 +396,15 @@ fn candidate(plan: &Review, folder: &Path, original: &[u8]) -> Result<Vec<u8>> {
     {
         return Err(Unsupported);
     }
-    let mut entry = old.get_path(path, plan.stage as i32).ok_or(Stale)?;
-    if entry.path != plan.path().as_bytes() || entry.id.to_string() != plan.blob() {
+    let mut entry = old
+        .get_path(path, if plan.ours() { 2 } else { 3 })
+        .ok_or(Stale)?;
+    if entry.path != plan.path().as_bytes() || entry.mode != 0o100644 {
+        return Err(Stale);
+    }
+    if plan.edited() {
+        entry.id = Oid::from_str(plan.blob()).map_err(|_| Stale)?;
+    } else if entry.id.to_string() != plan.blob() {
         return Err(Stale);
     }
     entry.flags &= 0xfff;
@@ -390,10 +462,17 @@ impl Review {
         &self.digest
     }
     pub fn blob(&self) -> &str {
-        &self.copy.versions[self.stage - 1].blob
+        match &self.result {
+            Choice::Ours => &self.copy.versions[1].blob,
+            Choice::Theirs => &self.copy.versions[2].blob,
+            Choice::Merged(blob) => blob,
+        }
     }
     pub fn ours(&self) -> bool {
-        self.stage == 2
+        matches!(self.result, Choice::Ours)
+    }
+    pub fn edited(&self) -> bool {
+        matches!(self.result, Choice::Merged(_))
     }
     pub fn branch(&self) -> &str {
         self.copy.branch.as_deref().unwrap_or_default()
@@ -423,6 +502,9 @@ impl Review {
         let git = repo.path();
         clear(git)?;
         self.validate(&repo)?;
+        if self.edited() {
+            allow_new_blob(&root, &repo, self.path(), self.blob())?;
+        }
         let original = read_file(&git.join("index"), MAX_INDEX, false)?;
         if sha256_hex(&original) != self.copy.index {
             return Err(Stale);
@@ -430,8 +512,14 @@ impl Review {
         let backup = self.copy.export()?;
         let folder = &backup.directory;
         let next = candidate(self, folder, &original)?;
+        if self.edited() {
+            write_new(folder, MERGED, self.text().as_bytes())?;
+            if read_file(&folder.join(MERGED), MAX_DOC, true)? != self.text().as_bytes() {
+                return Err(Copy);
+            }
+        }
         let record = Journal {
-            version: 1,
+            version: if self.edited() { 2 } else { 1 },
             branch: self.branch().into(),
             head: self.head().into(),
             merge: self.merge.clone(),
@@ -472,11 +560,56 @@ impl Review {
             .and_then(|_| handle.sync_all())
             .map_err(|_| Pending)?;
         sync(git).map_err(|_| Pending)?;
+        if self.edited() {
+            allow_new_blob(&root, &repo, self.path(), self.blob()).map_err(|_| Pending)?;
+            self.validate(&repo).map_err(|_| Pending)?;
+            if read_file(&folder.join(MERGED), MAX_DOC, true).map_err(|_| Pending)?
+                != self.text().as_bytes()
+                || same_file::Handle::from_path(&lock).map_err(|_| Pending)? != owned
+            {
+                return Err(Pending);
+            }
+            // The only object write is the reviewed, bounded text. Git refs,
+            // working files, metadata and the other index entries are untouched.
+            let id = repo.blob(self.text().as_bytes()).map_err(|_| Pending)?;
+            if id.to_string() != self.blob()
+                || repo.odb().and_then(|db| db.read_header(id)).ok()
+                    != Some((self.text().len(), git2::ObjectType::Blob))
+                || repo.find_blob(id).map_err(|_| Pending)?.content() != self.text().as_bytes()
+            {
+                return Err(Pending);
+            }
+            // A newly added object must be durable before the index that
+            // names it. Already packed objects may not have a loose file.
+            let objects = git.join("objects");
+            let fanout = objects.join(&self.blob()[..2]);
+            let loose = fanout.join(&self.blob()[2..]);
+            if !absent(&loose) {
+                if !directory(&objects)
+                    || !directory(&fanout)
+                    || !loose.symlink_metadata().is_ok_and(|m| m.is_file())
+                {
+                    return Err(Pending);
+                }
+                sync(&loose)
+                    .and_then(|_| sync(&fanout))
+                    .and_then(|_| sync(&objects))
+                    .map_err(|_| Pending)?;
+            }
+        }
         if stop(Phase::Prepared) {
             return Err(Pending);
         }
         self.validate(&repo).map_err(|_| Pending)?;
         backup.verify().map_err(|_| Pending)?;
+        if self.edited() {
+            allow_new_blob(&root, &repo, self.path(), self.blob()).map_err(|_| Pending)?;
+            if read_file(&folder.join(MERGED), MAX_DOC, true).map_err(|_| Pending)?
+                != self.text().as_bytes()
+            {
+                return Err(Pending);
+            }
+        }
         if read_file(&note, 8192, true).as_ref() != Ok(&raw)
             || read_file(&folder.join("resolution.json"), 8192, true).as_ref() != Ok(&raw)
             || read_file(&folder.join(BEFORE), MAX_INDEX, true).as_ref() != Ok(&original)
@@ -532,7 +665,7 @@ fn observe(root: &Path) -> Option<Interrupted> {
     let raw = read_file(&git.join(PENDING), 8192, true).ok()?;
     let j: Journal = serde_json::from_slice(&raw).ok()?;
     let name = j.folder.strip_prefix(PREFIX)?;
-    if j.version != 1
+    if !matches!(j.version, 1 | 2)
         || name.len() != 16
         || !name.bytes().all(|b| b.is_ascii_alphanumeric())
         || !supported(&j.path)
@@ -615,8 +748,25 @@ fn observe(root: &Path) -> Option<Interrupted> {
             matched_sides += 1;
         }
     }
-    if matched_sides != 1
-        || read_file(&git.join(PENDING), 8192, true).ok()? != raw
+    if j.version == 2 {
+        let merged = read_file(&folder.join(MERGED), MAX_DOC, true).ok()?;
+        if matched_sides != 0
+            || before.get_path(path, 1)?.id == chosen.id
+            || !document(&merged)
+            || sha256_hex(&merged) != j.work
+            || Oid::hash_object_ext(git2::ObjectType::Blob, &merged, chosen.id.object_format())
+                .ok()?
+                != chosen.id
+            || repo.odb().ok()?.read_header(chosen.id).ok()?
+                != (merged.len(), git2::ObjectType::Blob)
+            || repo.find_blob(chosen.id).ok()?.content() != merged
+        {
+            return None;
+        }
+    } else if matched_sides != 1 || !absent(&folder.join(MERGED)) {
+        return None;
+    }
+    if read_file(&git.join(PENDING), 8192, true).ok()? != raw
         || sha256_hex(&working(&root, &j.path).ok()?) != j.work
         || operation(&repo).ok()? != j.merge
     {
