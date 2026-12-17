@@ -770,7 +770,7 @@ impl StudioApp {
                 .as_ref()
                 .is_some_and(|r| r.details.is_some());
         if cmd == Command::CompareConflict
-            && (!repository || self.editor.dock.scene_focus || self.editor.repo_browser.view != 2)
+            && (!repository || self.editor.dock.scene_focus || !matches!(self.editor.repo_browser.view, 2 | 4))
         {
             return;
         }

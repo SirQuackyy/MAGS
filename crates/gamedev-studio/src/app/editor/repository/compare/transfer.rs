@@ -1,0 +1,276 @@
+//! On-demand comparison of three committed trees. The existing Workspace
+//! shortcut is shared, but no index export or staging controls apply here.
+use super::*;
+use studio_core::gitops::inspection::BranchPreview;
+
+fn impact(plan: &BranchPreview, incoming: bool) -> String {
+    let total = if incoming {
+        plan.incoming
+    } else {
+        plan.outgoing
+    };
+    let operation = if incoming { "Pull" } else { "Push" };
+    let count = plan.files.iter().filter(|p| p.incoming == incoming).count();
+    let risky = plan
+        .files
+        .iter()
+        .filter(|p| p.incoming == incoming && matches!(p.change, "Deleted" | "Type changed"))
+        .count();
+    let scope = if total == count {
+        "".to_owned()
+    } else {
+        format!("   ·   {count} shown")
+    };
+    format!("{operation}   ·   {total} changed paths{scope}   ·   {risky} shown removals or type changes")
+}
+
+impl Compare {
+    pub(in crate::app::editor::repository) fn transfer_panel(
+        &self,
+        plan: &BranchPreview,
+        index: usize,
+        repo: &RepositoryStatus,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let reference = plan
+            .tracked_ref
+            .as_deref()
+            .unwrap_or("Unknown tracking branch");
+        let head = repo.head.as_deref().unwrap_or("Unknown");
+        let proof = format!(
+            "Base   {}\nLocal   {}\n{reference}   {}",
+            plan.base, head, plan.upstream
+        );
+        let mut panel = col()
+            .gap_1()
+            .flex_none()
+            .child(
+                div()
+                    .id("transfer-ref-proof")
+                    .tooltip(crate::app::perf::tip(proof))
+                    .child(format!(
+                        "Base {}   ·   Local {}   ·   {} {}",
+                        short(&plan.base),
+                        short(head),
+                        reference,
+                        short(&plan.upstream)
+                    )),
+            )
+            .child(label(
+                "Fetch   ·   The remote has not been queried. New revisions are unknown.",
+            ))
+            .child(label(impact(plan, true)))
+            .child(label(impact(plan, false)));
+        let Some(file) = plan.files.get(index) else {
+            return panel;
+        };
+        if !file.can_compare() || plan.tracked_ref.is_none() {
+            return panel.child(label(
+                "This file or tracking reference needs inspection in Git.",
+            ));
+        }
+        let cmd = Command::CompareConflict;
+        let control = if self.loading.is_some() {
+            row().child(label("Reading committed versions…"))
+        } else {
+            let shown = file.clone();
+            let revisions = (
+                repo.branch.clone(),
+                repo.head.clone(),
+                plan.tracked_ref.clone(),
+                plan.upstream.clone(),
+                plan.base.clone(),
+            );
+            row().child(
+                div()
+                    .id("transfer-compare")
+                    .cursor_pointer()
+                    .text_color(rgb(ACCENT))
+                    .child(shortcuts::label(cmd))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if !s.editor_unobstructed()
+                            || !w.is_window_active()
+                            || s.editor.windows.main != Some(w.window_handle())
+                            || s.tab != Tab::Workspace
+                            || !s.workspace_ui.browsing_repository()
+                        {
+                            return;
+                        }
+                        let e = &s.editor;
+                        let Some(repo) = &e.repo else { return };
+                        let Some(plan) = repo.details.as_ref().and_then(|d| d.transfer.as_ref())
+                        else {
+                            return;
+                        };
+                        if e.repo_browser.view != 4
+                            || e.repo_browser.index != index
+                            || plan.files.get(index) != Some(&shown)
+                            || repo.branch != revisions.0
+                            || repo.head != revisions.1
+                            || plan.tracked_ref != revisions.2
+                            || plan.upstream != revisions.3
+                            || plan.base != revisions.4
+                        {
+                            return;
+                        }
+                        w.focus(&s.pane_focus(w), cx);
+                        s.editor.dock.scene_focus = false;
+                        s.editor_command(cmd, cx);
+                    })),
+            )
+        };
+        panel = panel.child(control).child(
+            div()
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(file.path.clone()),
+        );
+        match &self.result {
+            None => panel,
+            Some(Err(error)) => panel.child(
+                label(match error {
+                    CompareError::Stale => "A branch or upstream changed. Check Workspace again.",
+                    CompareError::Unsupported => {
+                        "Unsupported file, link or reference. Inspect it in Git."
+                    }
+                    CompareError::Unavailable => {
+                        "A commit or object is unavailable in this local repository."
+                    }
+                })
+                .text_color(rgb(0xffbe75)),
+            ),
+            Some(Ok(cards)) => {
+                let Some(target) = cards
+                    .commits
+                    .as_ref()
+                    .filter(|t| t.exact_path() == Some(file.path.as_str()))
+                else {
+                    return panel;
+                };
+                let [base, ours, theirs] = target.stages();
+                if base != ours && base != theirs && ours != theirs {
+                    panel = panel.child(
+                        label("Both sides changed this file. Review both before integrating.")
+                            .text_color(rgb(0xffbe75)),
+                    );
+                }
+                panel = panel.child(self.identities(cards, target, cx));
+                self.preview_body(panel,cards,target,"Ours is the local commit. Theirs is the cached upstream. Staged and working changes are excluded.",cx)
+            }
+        }
+    }
+}
+
+impl StudioApp {
+    pub(super) fn compare_transfer(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root() else {
+            return;
+        };
+        if self.tab != Tab::Workspace
+            || !self.workspace_ui.browsing_repository()
+            || !self.editor_unobstructed()
+        {
+            return;
+        }
+        let e = &mut self.editor;
+        let b = &mut e.repo_browser;
+        if b.view != 4
+            || b.archive.is_some()
+            || b.staging.is_some()
+            || !matches!(b.save, save_point::Save::Idle)
+            || b.compare.loading.is_some()
+            || b.compare.recovery_busy()
+            || e.repo_pending
+            || e.repo_checked.is_none()
+            || e.drag.is_some()
+            || e.capture
+            || e.legacy
+            || e.link.as_ref().is_none_or(|v| v.root != root)
+        {
+            return;
+        }
+        let Some(repo) = &e.repo else { return };
+        let (Some(branch), Some(head), Some(plan)) = (
+            repo.branch.clone(),
+            repo.head.clone(),
+            repo.details.as_ref().and_then(|d| d.transfer.clone()),
+        ) else {
+            return;
+        };
+        let index = b.index;
+        if !plan.files.get(index).is_some_and(|f| f.can_compare()) || plan.tracked_ref.is_none() {
+            return;
+        }
+        let ticket = Arc::new(());
+        let session = e.keys.clone();
+        b.compare = Compare {
+            loading: Some(ticket.clone()),
+            ..Default::default()
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let here = root.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    plan.compare(&here, &branch, &head, index)
+                        .map(|(target, data)| {
+                            let mut cards = Cards::new(data);
+                            cards.commits = Some(target);
+                            cards
+                        })
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if !Arc::ptr_eq(&session, &s.editor.keys) {
+                    return;
+                }
+                let current = s.tab == Tab::Workspace
+                    && s.workspace_ui.browsing_repository()
+                    && s.output_root().as_ref() == Some(&root)
+                    && s.editor.link.as_ref().is_some_and(|v| v.root == root);
+                let b = &mut s.editor.repo_browser;
+                if !b
+                    .compare
+                    .loading
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &ticket))
+                {
+                    return;
+                }
+                b.compare.loading = None;
+                if !current || b.view != 4 || b.index != index {
+                    cx.notify();
+                    return;
+                }
+                if let Ok(cards) = &result {
+                    b.compare.offset = cards
+                        .aligned
+                        .as_ref()
+                        .and_then(|a| a.starts().next())
+                        .unwrap_or_else(|| cards.data.first_difference.saturating_sub(1));
+                    #[cfg(debug_assertions)]
+                    if s.editor.lab.is_some()
+                        && std::env::var("MAGS_TRANSFER_COMPARE").as_deref() == Ok("1")
+                    {
+                        let kinds = cards.data.stages.each_ref().map(|v| match v {
+                            StagePreview::Absent => "absent",
+                            StagePreview::Text { .. } => "text",
+                            StagePreview::Image { .. } => "image",
+                            StagePreview::Lfs { .. } => "lfs",
+                            StagePreview::Binary { .. } => "binary",
+                            StagePreview::Oversize { .. } => "large",
+                        });
+                        println!(
+                            "MAGS_TRANSFER_READ {}",
+                            json!({"index":index,"kinds":kinds,"sha256":&cards.data.blob_sha256})
+                        );
+                    }
+                }
+                b.compare.result = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

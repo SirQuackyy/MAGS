@@ -1,6 +1,7 @@
 """Exercise local Workspace navigation on a new, disconnected Git fixture."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,7 @@ def swatch(rgb):
             chunk(b'IDAT', zlib.compress(scanlines)) + chunk(b'IEND', b''))
 
 
-def run(desktop, destination):
+def run(desktop, destination, transfer=False):
     desktop = desktop.resolve(strict=True)
     destination = destination.resolve()
     destination.mkdir(mode=0o700)
@@ -44,7 +45,7 @@ def run(desktop, destination):
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                GIT_AUTHOR_NAME='Studio Lab', GIT_AUTHOR_EMAIL='lab@example.invalid',
                GIT_COMMITTER_NAME='Studio Lab', GIT_COMMITTER_EMAIL='lab@example.invalid',
-               GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0')
+               GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='')
 
     def git(*args, expected=0):
         result = subprocess.run(['git', '-c', 'core.hooksPath='+os.devnull, *args],
@@ -54,6 +55,9 @@ def run(desktop, destination):
 
     git('init', '-b', 'pier')
     (root/'.mags-disposable').touch()
+    if transfer:
+        (root/'.git/mags-transfer-fixture').touch()
+        env.update(MAGS_TRANSFER_COMPARE='1', MAGS_DISABLE_STREAM='1')
     note = root/'Lighting.txt'
     texture = root/'Wood.png'
     texture.write_bytes(swatch((196, 167, 130)))
@@ -87,7 +91,8 @@ def run(desktop, destination):
     (root/'Draft 0.txt').write_text('Updated after staging\n')
 
     def snapshot():
-        return (git('rev-parse', 'HEAD'), git('ls-files', '-s'), git('status', '--porcelain=v1'),
+        return (git('rev-parse', 'HEAD', 'refs/remotes/origin/pier'), git('ls-files', '-s'),
+                git('status', '--porcelain=v1'),
                 {p.relative_to(root): hashlib.sha256(p.read_bytes()).digest() for p in
                  [cache, texture, root/'.git/index', root/'.git/MERGE_HEAD', *root.glob('*.txt'), root/'Model.pointer']})
 
@@ -111,6 +116,22 @@ def run(desktop, destination):
                 *[('Conflicts', i, 2) for i in [0,0,1,1]],
                 ('LFS', 0, 1), ('LFS', 0, 1), ('Transfer', 0, 4), ('Transfer', 1, 4),
                 ('LFS', 0, 1), ('Conflicts', 0, 2)]
+    if transfer:
+        start = expected.index(('Transfer', 0, 4))
+        expected[start:start+2] = [('Transfer', i, 4) for i in range(4) for _ in range(2)]
+        shared = git('merge-base', 'HEAD', 'refs/remotes/origin/pier').decode().strip()
+        revisions = (shared, 'HEAD', 'refs/remotes/origin/pier')
+        proof = []
+        for i, name in enumerate(['Lighting.txt', 'Wood.png'] * 2):
+            hashes = [hashlib.sha256(git('cat-file', 'blob', f'{rev}:{name}')).hexdigest()
+                      for rev in revisions]
+            require(len(set(hashes)) == 3, 'The committed versions must all differ')
+            proof.append(dict(index=i, kinds=['text' if i % 2 == 0 else 'image'] * 3, sha256=hashes))
+        seen = [json.loads(line.removeprefix('MAGS_TRANSFER_READ ')) for line in data.splitlines()
+                if line.startswith('MAGS_TRANSFER_READ ')]
+        require(seen == proof, 'Wrong branch version, missing object, extra comparison or stale receipt')
+        require(not list((root / '.git').glob('mags-recovery-*')), 'Commit previews created private copies')
+        print('Transfer evidence matched 12 Git blob digests across four incoming and outgoing file rows.')
     require([(v,int(i),int(n)) for _,tab,v,i,n in rows if tab=='Workspace']==expected,
             'unexpected view, count, selection or double dispatch')
     require(len(rows)==len(expected)+2 and all(row[1]=='Home' for row in rows[-2:]), 'Scene return failed')
@@ -126,5 +147,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('desktop', type=Path)
     parser.add_argument('evidence', type=Path)
+    parser.add_argument('--transfer', action='store_true', help='Compare committed versions from Transfer')
     args = parser.parse_args()
-    run(args.desktop, args.evidence)
+    run(args.desktop, args.evidence, args.transfer)

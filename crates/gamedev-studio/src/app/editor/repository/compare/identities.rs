@@ -25,7 +25,7 @@ impl Compare {
                     || s.editor.windows.main!=Some(w.window_handle())
                     || !s.editor_unobstructed() || s.editor.repo_pending {return;}
                 let b=&mut s.editor.repo_browser;
-                if b.view==2 && b.archive.is_none() && !b.compare.recovery_busy()
+                if matches!(b.view,2|4) && b.archive.is_none() && !b.compare.recovery_busy()
                     && matches!(&b.compare.result,Some(Ok(live)) if Arc::ptr_eq(&owner,&live.ticket)) {
                     b.compare.expanded=toggle;
                     w.focus(&s.focus,cx);

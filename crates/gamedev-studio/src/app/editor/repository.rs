@@ -604,17 +604,14 @@ impl StudioApp {
                 "Cached Git commits only   ·   No fetch or sync requested",
             ));
             if let Some(t) = &data.transfer {
-                panel = panel.child(label(format!(
-                    "Shared base   {}      Upstream   {}",
-                    short(&t.base),
-                    short(&t.upstream)
-                )));
+                panel = panel.child(e.repo_browser.compare.transfer_panel(t, index, repo, cx));
                 let caution = match repo.upstream {
                     Some((a, b)) if a > 0 && b > 0 => {
                         "Branches diverged. Compare both sides before integrating."
                     }
                     Some((_, b)) if b > 0 => "Pull preview   ·   Includes incoming committed files",
-                    _ => "Push preview   ·   Excludes staged and working files",
+                    Some((a, _)) if a > 0 => "Push preview   ·   Excludes staged and working files",
+                    _ => "Check branch status in Git before integration.",
                 };
                 panel = panel.child(label(caution));
                 if !matches!(data.changes, Some((0, _))) || repo.conflicts != Some(0) {
@@ -811,12 +808,52 @@ impl StudioApp {
     pub(super) fn check_repository(&mut self, cx: &mut Context<Self>) {
         use gpui::{AppContext, Keystroke};
         self._tasks.push(cx.spawn(async move |this,cx| {
-            let window=cx.update(|cx|cx.windows()[0]);
-            for key in ["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up","right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right","down","left","left","ctrl-1","ctrl-alt-i"] {
+            let compare=std::env::var("MAGS_TRANSFER_COMPARE").as_deref()==Ok("1");
+            let started=Instant::now();
+            let window=loop {
+                let handle=this.update(cx,|s,_|s.editor.windows.main).ok().flatten();
+                if let Some(handle)=handle {break handle}
+                if started.elapsed()>Duration::from_secs(4){cx.update(|cx|cx.quit());return}
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+            };
+            let mut activated=false;
+            let mut keys=vec!["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up",
+                "right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right"];
+            if compare {
+                keys.extend(["ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i"]);
+            } else {
+                keys.push("down");
+            }
+            keys.extend(["left","left","ctrl-1","ctrl-alt-i"]);
+            for key in keys {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
-                cx.update_window(window,|_,w,cx| {
+                if compare && !this.update(cx,|s,_|{
+                    let e=&s.editor;
+                    e.windows.main==Some(window) && s.backend.studio().is_none() && !e.connected && !e.capture
+                        && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")
+                        && e.lab.as_ref().is_some_and(|root| root.join(".mags-disposable").is_file()
+                            && root.join(".git/mags-transfer-fixture").is_file() && !root.join("ProjectSettings").exists())
+                }).unwrap_or(false) {break}
+                if compare {
+                    for n in 0..30 {
+                        let active=cx.update_window(window,|_,w,cx|{
+                            if !w.is_window_active() && n==3 && !activated {
+                                activated=true;
+                                cx.activate(true);
+                                w.activate_window();
+                            }
+                            w.is_window_active()
+                        }).unwrap_or(false);
+                        if active {break}
+                        cx.background_executor().timer(Duration::from_millis(75)).await;
+                    }
+                }
+                let sent=cx.update_window(window,|_,w,cx| {
+                    if compare && !w.is_window_active(){return false}
                     w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
-                }).unwrap();
+                    true
+                });
+                if !matches!(sent,Ok(true)) {break}
                 for _ in 0..60 {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                     if this.update(cx,|s,_|s.editor.repo.as_ref().is_some_and(|r| r.details.is_some())).unwrap_or(false) { break; }
