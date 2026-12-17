@@ -141,6 +141,10 @@ impl StudioApp {
             self.check_preview_windows(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("group-components") {
+            self.check_component_comparison(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag") {
             self.check_tool_drag(cx);
             return;

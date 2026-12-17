@@ -628,7 +628,7 @@ fn heading(
 
 pub(super) fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
-    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete" | "hierarchy-selection" | "hierarchy-view")) {
+    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete" | "hierarchy-selection" | "hierarchy-view" | "group-components")) {
         let hits = _e.lab_targets.clone();
         return button.relative().child(
             gpui::canvas(

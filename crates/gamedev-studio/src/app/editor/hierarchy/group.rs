@@ -3,6 +3,7 @@
 use super::*;
 use gpui::InteractiveElement;
 
+mod component_comparison;
 mod light_values;
 mod lights;
 pub(super) use lights::Review;
@@ -324,6 +325,9 @@ impl StudioApp {
                 None => "Mixed",
             };
             body = body.child(row().child(label(name)).child(div().flex_1()).child(value));
+        }
+        if let Some(components) = component_comparison::panel(e, group, rows.len()) {
+            body = body.child(components);
         }
         body = body.child(label(
             "Selection  ·  Ctrl/Cmd to toggle  ·  Shift for range",
