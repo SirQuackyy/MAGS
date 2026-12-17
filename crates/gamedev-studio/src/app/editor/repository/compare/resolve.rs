@@ -163,7 +163,7 @@ impl Compare {
     }
 }
 
-fn fixture(root: &std::path::Path) -> bool {
+pub(super) fn fixture(root: &std::path::Path) -> bool {
     cfg!(debug_assertions)
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("conflict-review")
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")

@@ -31,12 +31,18 @@ pub(super) fn measure(
 impl StudioApp {
     pub(in crate::app::editor) fn check_conflict_review(&mut self, cx: &mut Context<Self>) {
         self._tasks.push(cx.spawn(async move |this,cx|{
-            let handle=cx.update(|cx|cx.windows()[0]);
+            let mut handle=None;
+            let mode=std::env::var("MAGS_CONFLICT_RESOLVE").ok();
+            let resolving=matches!(mode.as_deref(), Some("ours"|"theirs"|"stale"));
+            let mut activated=false;
             let recover=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("conflict-recovery");
             let stale=std::env::var_os("MAGS_CONFLICT_STALE").is_some();
             let history=recover && std::env::var_os("MAGS_CONFLICT_HISTORY").is_some();
             let paired=!recover && std::env::var("MAGS_CONFLICT_PAIR").as_deref()==Ok("1");
-            let steps:&[&str]=if paired {
+            let steps:&[&str]=if resolving {
+                &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-cancel",
+                  "resolve-review","hold-stage","resolve-confirm","finish"]
+            } else if paired {
                 &["ctrl-0","right","right","down","ctrl-alt-i","compare-identities","compare-identities",
                 "compare-pair","compare-identities","compare-identities","compare-pair","finish"]
             } else if history {
@@ -59,17 +65,23 @@ impl StudioApp {
                 let mut click=None;
                 let mut ready=false;
                 for _ in 0..80 {
-                    ready=this.update(cx,|app,_|{
+                    ready=this.update(cx,|app,ctx|{
                         let e=&app.editor;
                         let lab=e.lab.as_ref()?;
                         if app.backend.studio().is_some() || e.connected || !lab.join(".mags-disposable").is_file()
                             || !lab.join(".git/mags-conflict-fixture").is_file() || lab.join("ProjectSettings").exists() {
                             return None;
                         }
+                        if resolving && (!super::resolve::fixture(lab) || e.capture || e.drag.is_some()
+                            || e.camera_drag.is_some() || !app.editor_unobstructed()) {return None}
+                        if handle.is_some() && handle!=e.windows.main {return None}
+                        handle=Some(e.windows.main?);
                         let b=&e.repo_browser;
                         let c=&b.compare;
                         let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
-                        if c.loading.is_some() || c.recovery_busy() || e.repo_pending || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=5)) {
+                        let expected=if resolving && key=="finish" && mode.as_deref()!=Some("stale"){4}else{5};
+                        if c.loading.is_some() || c.recovery_busy() || b.staging.is_some() || e.repo_pending
+                            || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=expected)) {
                             return None;
                         }
                         let archive=match &b.archive {
@@ -78,7 +90,8 @@ impl StudioApp {
                         };
                         if history && key=="recovery-recheck" && !lab.join(".git/mags-copy-damaged").is_file() {return None;}
                         if stale && key=="recovery-save" && !lab.join(".git/mags-index-shifted").is_file() {return None;}
-                        if key.contains(' ') || key=="compare-identities" || key=="compare-pair" || key.starts_with("recovery-") {
+                        if key=="resolve-confirm" && !lab.join(".git/mags-stage-reviewed").is_file() {return None}
+                        if key.starts_with("resolve-") || key.contains(' ') || key=="compare-identities" || key=="compare-pair" || key.starts_with("recovery-") {
                             click=Some(e.lab_targets.borrow().get(key)?.center());
                         }
                         let target=entries.and_then(|entries|entries.get(b.index));
@@ -93,6 +106,9 @@ impl StudioApp {
                         println!("MAGS_CONFLICT {}",json!({
                             "step":key, "tab": format!("{:?}",app.tab),
                             "recovery":c.recovery.sample(), "archive":archive,
+                            "resolution":c.resolution.sample(),
+                            "staged":b.staged.as_ref().map(|p|[&p.blob,&p.index,&p.receipt]),
+                            "conflicts":entries.map(Vec::len),
                             "view":b.view, "index":b.index, "offset":c.offset,
                             "pair":pair, "stages":kinds, "receipt":receipt.is_some(),
                             "expanded":c.expanded,
@@ -104,6 +120,11 @@ impl StudioApp {
                             "counts":aligned.map(|a|a.counts), "groups":aligned.map(|a|&a.blocks),
                         }));
                         e.lab_targets.borrow_mut().clear();
+                        if resolving {
+                            use std::io::Write;
+                            std::io::stdout().flush().ok()?;
+                            ctx.notify();
+                        }
                         Some(())
                     }).ok().flatten().is_some();
                     if ready {break;}
@@ -113,8 +134,24 @@ impl StudioApp {
                 if paired && (key=="compare-identities" || key=="compare-pair") {
                     cx.background_executor().timer(Duration::from_millis(450)).await;
                 }
-                if key=="hold-review" || key=="hold-damage" {continue;}
-                let _=cx.update_window(handle,|_,w,cx| {
+                if key=="hold-review" || key=="hold-damage" || key=="hold-stage" {continue;}
+                let Some(handle)=handle else {break};
+                if resolving {
+                    for n in 0..30 {
+                        let active=cx.update_window(handle,|_,w,cx|{
+                            if !w.is_window_active() && n==3 && !activated {
+                                activated=true;
+                                cx.activate(true);
+                                w.activate_window();
+                            }
+                            w.is_window_active()
+                        }).unwrap_or(false);
+                        if active {break}
+                        cx.background_executor().timer(Duration::from_millis(75)).await;
+                    }
+                }
+                let sent=cx.update_window(handle,|_,w,cx| {
+                    if resolving && !w.is_window_active() {return false}
                     if let Some(position)=click {
                         let button=MouseButton::Left;
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
@@ -129,7 +166,9 @@ impl StudioApp {
                     } else {
                         w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
                     }
+                    true
                 });
+                if !matches!(sent,Ok(true)) {break}
             }
             cx.update(|cx|cx.quit());
         }));
