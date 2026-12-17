@@ -76,6 +76,8 @@ fn load(root: &Path) -> Result<Comparison> {
             view: "Main Camera".into(),
             selected: true,
             source_post: [false, true],
+            // The historical manifest attests the frames and camera flags only.
+            renderer_post: [review::RendererPost::Unknown; 2],
         }),
     ))
 }

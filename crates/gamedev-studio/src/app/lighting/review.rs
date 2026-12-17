@@ -91,11 +91,31 @@ impl Review {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RendererPost {
+    Assigned,
+    Missing,
+    TileOnly,
+    Unknown,
+}
+
+impl RendererPost {
+    fn read(frame: &Value) -> Self {
+        match frame["rendererPostData"].as_str() {
+            Some("assigned") => Self::Assigned,
+            Some("missing") => Self::Missing,
+            Some("tileOnly") => Self::TileOnly,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 pub(super) struct Matched {
     pub frames: (image::RgbaImage, image::RgbaImage),
     pub view: String,
     pub selected: bool,
     pub source_post: [bool; 2],
+    pub renderer_post: [RendererPost; 2],
 }
 
 pub(super) struct Output {
@@ -233,6 +253,7 @@ fn verified_matched(
         view: view.to_owned(),
         selected,
         source_post,
+        renderer_post: [RendererPost::read(a), RendererPost::read(b)],
         frames: (
             study::verified_png(
                 root,
@@ -368,6 +389,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn renderer_state_is_never_inferred_from_the_camera_flag_or_unknown_values() {
+        for (value, expected) in [
+            (json!("assigned"), RendererPost::Assigned),
+            (json!("missing"), RendererPost::Missing),
+            (json!("tileOnly"), RendererPost::TileOnly),
+            (json!(true), RendererPost::Unknown),
+            (json!("new-mode"), RendererPost::Unknown),
+            (Value::Null, RendererPost::Unknown),
+        ] {
+            for enabled in [true, false] {
+                let v = json!({"sourcePost": enabled, "rendererPostData":value});
+                assert_eq!(RendererPost::read(&v), expected);
+            }
+        }
+    }
+
+    #[test]
     fn old_peers_cannot_overwrite_a_profile_or_its_metadata() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
@@ -445,6 +483,15 @@ mod tests {
         after["matched"] = view(make(&restore, "fixed-after", 120), true);
         let verified = fixed(&before, &after).unwrap();
         assert_eq!(verified.source_post, [false, true]);
+        assert_eq!(verified.renderer_post, [RendererPost::Unknown; 2]);
+        before["matched"]["rendererPostData"] = json!("assigned");
+        after["matched"]["rendererPostData"] = json!("missing");
+        let no_post = fixed(&before, &after).unwrap();
+        assert_eq!(no_post.source_post, [false, true]);
+        assert_eq!(
+            no_post.renderer_post,
+            [RendererPost::Assigned, RendererPost::Missing]
+        );
         assert!(verified.selected);
         assert_eq!(verified.view, "Harbour/Camera");
         assert_eq!(verified.frames.0[(0, 0)][0], 15);

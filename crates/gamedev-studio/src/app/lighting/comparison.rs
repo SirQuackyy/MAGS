@@ -38,6 +38,38 @@ struct Fixed {
     pair: Pair,
     camera: String,
     source_post: [bool; 2],
+    renderer_post: [review::RendererPost; 2],
+}
+
+impl Fixed {
+    fn camera_caption(&self, fixed: bool) -> (String, bool) {
+        use review::RendererPost::*;
+        let flag = |on| if on { "on" } else { "off" };
+        let data = |state| match state {
+            Assigned => "assigned",
+            Missing => "missing",
+            TileOnly => "Tile-Only",
+            Unknown => "unverified",
+        };
+        let [a, b] = self.renderer_post;
+        let warning = [a, b].iter().any(|s| matches!(s, Missing | TileOnly));
+        let mode = if fixed {
+            "Post effects off on both sides".to_owned()
+        } else {
+            let [before, after] = self.source_post.map(flag);
+            format!("Camera post switch {before} → {after}")
+        };
+        let mut label = format!("{} · {mode}", self.camera);
+        if !fixed || warning {
+            label.push_str(" · URP post data ");
+            label.push_str(data(a));
+            if a != b {
+                label.push_str(" → ");
+                label.push_str(data(b));
+            }
+        }
+        (label, warning)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +132,7 @@ impl Comparison {
                     m.view
                 ),
                 source_post: m.source_post,
+                renderer_post: m.renderer_post,
             }),
         }
     }
@@ -188,7 +221,7 @@ impl StudioApp {
             .gap_1()
             .child(caption(format!("Captured at save · {summary}")));
         let pair = if let Some(fixed) = &shown.fixed {
-            let post = |on| if on { "on" } else { "off" };
+            let (camera, warning) = fixed.camera_caption(view.fixed);
             panel = panel
                 .child(
                     div()
@@ -210,26 +243,17 @@ impl StudioApp {
                             cx,
                         )),
                 )
-                .child(caption(format!(
-                    "{} · {}",
-                    fixed.camera,
-                    if view.fixed {
-                        "Post effects off on both sides".to_owned()
-                    } else {
-                        format!(
-                            "Camera post effects {} → {}",
-                            post(fixed.source_post[0]),
-                            post(fixed.source_post[1])
-                        )
-                    }
-                )));
+                .child(caption(camera).when(warning, |d| d.text_color(rgb(WARN))));
             if view.fixed {
                 &fixed.pair
             } else {
                 &shown.raw
             }
         } else {
-            panel = panel.child(caption("As applied · Matched exposure unavailable for these captures. Each side includes its own camera effects.".into()));
+            panel = panel.child(caption(
+                "As applied · Matched exposure unavailable. Renderer post effects unverified."
+                    .into(),
+            ));
             &shown.raw
         };
         panel = panel.child(
@@ -365,10 +389,26 @@ mod tests {
                 view: "Harbor".into(),
                 selected: true,
                 source_post: [false, true],
+                renderer_post: [review::RendererPost::Unknown; 2],
             }),
         );
         assert!(comparison.mode.fixed);
-        let fixed = comparison.fixed.unwrap();
+        let mut fixed = comparison.fixed.unwrap();
+        use review::RendererPost::*;
+        let (label, warning) = fixed.camera_caption(false);
+        assert!(label.contains("Camera post switch off → on") && label.contains("unverified"));
+        assert!(!warning);
+        fixed.renderer_post = [Assigned, Missing];
+        for selected in [true, false] {
+            let (label, warning) = fixed.camera_caption(selected);
+            assert!(warning && label.contains("assigned → missing"));
+        }
+        fixed.renderer_post = [TileOnly; 2];
+        let (label, warning) = fixed.camera_caption(false);
+        assert!(warning && label.contains("Tile-Only"));
+        fixed.renderer_post = [Assigned; 2];
+        let (label, warning) = fixed.camera_caption(false);
+        assert!(label.contains("data assigned") && !warning);
         assert_eq!(fixed.pair.percentage, 0.);
         assert_eq!(fixed.pair.exposure[1].mean, 43.);
         assert_eq!(comparison.raw.percentage, 100.);

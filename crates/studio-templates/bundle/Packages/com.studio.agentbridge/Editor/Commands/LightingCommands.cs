@@ -396,7 +396,13 @@ namespace Studio.AgentBridge
             {
                 warnings.Add("no camera in the scene: enable Post Processing on your camera to see the volume");
             }
-            return new JObject { ["object"] = name, ["profile"] = profilePath, ["overrides"] = applied, ["cameraPostProcessing"] = cameraPost };
+            string rendererPost = RendererPostData(main);
+            if (rendererPost == "missing")
+                warnings.Add("The main camera's URP renderer has no Post Process Data. Assign it in Unity to see post effects.");
+            else if (rendererPost == "tileOnly")
+                warnings.Add("The main camera uses a Tile-Only renderer. Check built-in post-processing support in Unity.");
+            return new JObject { ["object"] = name, ["profile"] = profilePath, ["overrides"] = applied,
+                ["cameraPostProcessing"] = cameraPost, ["rendererPostData"] = rendererPost };
 #else
             warnings.Add("built-in render pipeline: the post-processing volume was skipped (install URP to use the post settings)");
             return new JObject { ["skipped"] = "built-in render pipeline" };
