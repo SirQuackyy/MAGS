@@ -99,6 +99,9 @@ impl StudioApp {
         self.editor.scene_watch = Some([
             cx.observe_window_activation(w, move |app, w, cx| {
                 active.changed(w.is_window_active(), Instant::now());
+                if !w.is_window_active() {
+                    app.editor.release_movement();
+                }
                 if !w.is_window_active() && app.editor.delete_review.take().is_some() {
                     app.editor.message =
                         "Delete review cancelled when the window lost focus.".into();
@@ -106,7 +109,8 @@ impl StudioApp {
                     cx.notify();
                 }
             }),
-            cx.on_blur(&self.focus, w, move |_, w, _| {
+            cx.on_blur(&self.focus, w, move |app, w, _| {
+                app.editor.release_movement();
                 blur.changed(w.is_window_active(), Instant::now());
             }),
         ]);

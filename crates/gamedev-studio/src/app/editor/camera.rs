@@ -90,7 +90,29 @@ impl Drag {
 }
 
 impl Editor {
-    pub(super) fn fly_key(&mut self, key: &str, pressed: bool, boost: bool) -> bool {
+    // The movement timer runs independently of a window paint. Retire both
+    // the held axes and any unsent delta as soon as the input owner blurs.
+    pub(super) fn release_movement(&mut self) {
+        self.cancel_camera();
+        if self.capture {
+            self.release();
+        }
+    }
+
+    pub(super) fn fly_boost(&mut self, shift: bool) -> bool {
+        let Some(d) = self.camera_drag.as_mut().filter(|d| {
+            d.gesture == CameraGesture::Look && d.boost != shift
+        }) else {
+            return false;
+        };
+        d.boost = shift;
+        // Keep the queued pointer delta and its original expiry. The next
+        // tick will send the new speed even with a completely still mouse.
+        self.activity.motion.release_axes(d.stream, d.axes());
+        true
+    }
+
+    pub(super) fn fly_key(&mut self, key: &str, pressed: bool, boost: bool, repeat: bool) -> bool {
         let Some(d) = self
             .camera_drag
             .as_mut()
@@ -107,6 +129,11 @@ impl Editor {
             "e" => 32,
             _ => return false,
         };
+        // Flight already ticks while the key is down. A repeat after Escape,
+        // blur or another RMB press must not re-arm movement or a tool.
+        if pressed && repeat {
+            return true;
+        }
         let old = d.axes();
         d.boost = boost;
         if pressed {
@@ -341,12 +368,7 @@ pub(super) fn surface(mut view: Div, stream: u64, cx: &mut Context<StudioApp>) -
                 }),
             );
     }
-    view.on_modifiers_changed(cx.listener(|s, ev: &gpui::ModifiersChangedEvent, _, _| {
-        if let Some(d) = &mut s.editor.camera_drag {
-            d.boost = ev.modifiers.shift;
-        }
-    }))
-    .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
+    view.on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
         let active = w.is_window_active()
             && s.editor_unobstructed()
             && s.focus.is_focused(w)
