@@ -1,0 +1,284 @@
+#if UNITY_EDITOR
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEditor.Events;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Events;
+using UnityEngine.Playables;
+using UnityEngine.SceneManagement;
+using UnityEngine.Timeline;
+using Object = UnityEngine.Object;
+
+// Opt-in Editor assembly in the disposable North Pier clone. Run AddSignals
+// directly so the suite never saves, replaces or opens the user's scene or
+// calls SaveAssets. Controllers and Timeline assets have a unique owner GUID.
+public sealed class TimelineTriggerBindingTests
+{
+    const BindingFlags Static = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+    const string Ordinary = "{'name':'Light','kind':'signal','time':0.5}";
+    string folder, owner;
+    Scene scene;
+    Type arrays;
+    MethodInfo addSignals;
+    object container;
+    SignalReceiver receiver;
+    PlayableDirector director;
+    AnimatorController controller;
+    AnimatorOverrideController overrides;
+    Animator left, right;
+    int serial, wired;
+    string warnings;
+
+    GameObject Node(string name, Transform parent = null)
+    {
+        var node = new GameObject(name);
+        SceneManager.MoveGameObjectToScene(node, scene);
+        if (parent) node.transform.SetParent(parent, false);
+        return node;
+    }
+
+    Animator Actor(string side)
+    {
+        var actor = Node("Gate", Node(side).transform).AddComponent<Animator>();
+        Node("Indicator", actor.transform);
+        actor.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        actor.runtimeAnimatorController = controller;
+        return actor;
+    }
+
+    AnimatorState State(AnimatorStateMachine machine, string name, float height)
+    {
+        var clip = new AnimationClip { name = name };
+        AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Indicator", typeof(Transform), "m_LocalPosition.y"),
+            AnimationCurve.Constant(0f, 1f, height));
+        AssetDatabase.AddObjectToAsset(clip, controller);
+        var state = machine.AddState(name);
+        state.motion = clip;
+        return state;
+    }
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs") ||
+            EditorApplication.isPlayingOrWillChangePlaymode ||
+            (File.GetAttributes("Assets") & FileAttributes.ReparsePoint) != 0)
+            Assert.Ignore("Use an isolated, marked North Pier Timeline lab.");
+        var builder = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a => a.GetType("Studio.AgentBridge.CutsceneBuilder")).FirstOrDefault(t => t != null);
+        Assert.NotNull(builder, "Timeline-enabled bridge required");
+        addSignals = builder.GetMethod("AddSignals", Static);
+        Assert.NotNull(addSignals);
+        arrays = addSignals.GetParameters()[4].ParameterType;
+        var suffix = "MagsTriggerTests_" + Guid.NewGuid().ToString("N");
+        folder = "Assets/" + suffix;
+        Assert.IsFalse(Directory.Exists(folder) || File.Exists(folder) || File.Exists(folder + ".meta"));
+        owner = AssetDatabase.CreateFolder("Assets", suffix);
+        try
+        {
+            Assert.IsNotEmpty(owner);
+            Assert.AreEqual(folder, AssetDatabase.GUIDToAssetPath(owner));
+            scene = EditorSceneManager.NewPreviewScene();
+            var sceneType = builder.Assembly.GetType("Studio.AgentBridge.SceneContainer");
+            container = sceneType.GetMethod("ForScene", Static).Invoke(null, new object[] { scene });
+            var root = Node("Disposable director");
+            receiver = root.AddComponent<SignalReceiver>();
+            director = root.AddComponent<PlayableDirector>();
+            director.playOnAwake = false;
+            controller = AnimatorController.CreateAnimatorControllerAtPath(folder + "/Gate.controller");
+            controller.AddParameter("Open", AnimatorControllerParameterType.Trigger);
+            controller.AddParameter("Close", AnimatorControllerParameterType.Trigger);
+            controller.AddParameter("Enabled", AnimatorControllerParameterType.Bool);
+            var machine = controller.layers[0].stateMachine;
+            machine.defaultState = State(machine, "Idle", 0);
+            var transition = machine.AddAnyStateTransition(State(machine, "Opened", 1));
+            transition.hasExitTime = false;
+            transition.canTransitionToSelf = false;
+            transition.duration = 0;
+            transition.AddCondition(AnimatorConditionMode.If, 0, "Open");
+            left = Actor("Left");
+            right = Actor("Right");
+        }
+        catch
+        {
+            TearDown();
+            throw;
+        }
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (scene.IsValid() && scene.isLoaded) EditorSceneManager.ClosePreviewScene(scene);
+        if (overrides) Object.DestroyImmediate(overrides);
+        if (!string.IsNullOrEmpty(owner) && AssetDatabase.GUIDToAssetPath(owner) == folder &&
+            AssetDatabase.IsValidFolder(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+            Assert.IsTrue(AssetDatabase.DeleteAsset(folder), "Could not remove fixture-owned asset folder");
+        owner = null;
+    }
+
+    static string Trigger(string target = "Left/Gate", string parameter = "Open", string name = "Gate.Open") =>
+        "{'name':'" + name + "','kind':'trigger','target':'" + target + "','trigger':'" + parameter + "','time':0.25}";
+
+    SignalEmitter[] Build(params string[] cues)
+    {
+        var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
+        AssetDatabase.CreateAsset(timeline, folder + "/Take" + (++serial) + ".playable");
+        director.playableAsset = timeline;
+        var list = arrays.GetMethod("Parse", new[] { typeof(string) })
+            .Invoke(null, new object[] { "[" + string.Join(",", cues) + "]" });
+        var args = new object[] { timeline, director, receiver, container, list, folder,
+            Activator.CreateInstance(arrays), Activator.CreateInstance(arrays), 0 };
+        int count = (int)addSignals.Invoke(null, args);
+        warnings = args[7].ToString();
+        wired = (int)args[8];
+        var tracks = timeline.GetOutputTracks().OfType<SignalTrack>().ToArray();
+        Assert.AreEqual(count == 0 ? 0 : 1, tracks.Length);
+        if (count != 0) Assert.AreSame(receiver, director.GetGenericBinding(tracks.Single()));
+        var markers = tracks.SelectMany(t => t.GetMarkers()).OfType<SignalEmitter>().ToArray();
+        Assert.AreEqual(count, markers.Length);
+        Assert.IsTrue(markers.All(m => m.asset && !m.emitOnce && !m.retroactive));
+        return markers;
+    }
+
+    // In Edit Mode only, make the fixture's runtime-only listener invocable.
+    // Exercise the actual SignalReceiver notification and restore its setting.
+    void Notify(SignalEmitter marker)
+    {
+        var reaction = receiver.GetReaction(marker.asset);
+        Assert.AreEqual(1, reaction.GetPersistentEventCount());
+        var prior = reaction.GetPersistentListenerState(0);
+        try
+        {
+            reaction.SetPersistentListenerState(0, UnityEventCallState.EditorAndRuntime);
+            receiver.OnNotify(Playable.Null, marker, null);
+        }
+        finally { reaction.SetPersistentListenerState(0, prior); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TriggerNotificationTransitionsOnlyTheExactLinkedAnimator(bool useOverride)
+    {
+        if (useOverride)
+        {
+            overrides = new AnimatorOverrideController(controller);
+            left.runtimeAnimatorController = overrides;
+        }
+        var markers = Build(Trigger(), Trigger());
+        Assert.AreEqual(1, wired, warnings);
+        Assert.AreEqual(2, markers.Length);
+        Assert.AreSame(markers[0].asset, markers[1].asset);
+        Assert.AreEqual(1, receiver.Count());
+        var reaction = receiver.GetReaction(markers[0].asset);
+        Assert.AreSame(left, reaction.GetPersistentTarget(0));
+        Assert.AreEqual("SetTrigger", reaction.GetPersistentMethodName(0));
+        left.Rebind();
+        right.Rebind();
+        left.Update(0f);
+        right.Update(0f);
+        int idle = Animator.StringToHash("Idle");
+        Assert.AreEqual(idle, left.GetCurrentAnimatorStateInfo(0).shortNameHash);
+        Notify(markers[0]);
+        left.Update(.025f);
+        left.Update(.025f);
+        right.Update(.05f);
+        Assert.AreEqual(Animator.StringToHash("Opened"), left.GetCurrentAnimatorStateInfo(0).shortNameHash);
+        Assert.AreEqual(idle, right.GetCurrentAnimatorStateInfo(0).shortNameHash);
+    }
+
+    [Test]
+    public void NoLinkNeedsNeitherAnAnimatorNorAnAutomaticListener()
+    {
+        Object.DestroyImmediate(left);
+        Object.DestroyImmediate(right);
+        Assert.IsEmpty(Build());
+        Assert.AreEqual(0, wired);
+        var marker = Build(Ordinary).Single();
+        Assert.AreEqual(folder + "/Light.signal", AssetDatabase.GetAssetPath(marker.asset));
+        Assert.AreEqual(.5, marker.time, .00001);
+        Assert.AreEqual(0, wired);
+        Assert.AreEqual(0, receiver.Count());
+        Assert.IsNull(receiver.GetReaction(marker.asset));
+    }
+
+    [TestCase("Left/Missing", "Open", "not found")]
+    [TestCase("Left", "Open", "add an Animator")]
+    [TestCase("Left/Gate", "Enabled", "Bool")]
+    [TestCase("Left/Gate", "open", "case-sensitive")]
+    [TestCase("Left/Gate", "", "named Trigger")]
+    [TestCase("Left//Gate", "Open", "hierarchy path")]
+    public void AFailedLinkCannotBreakAnUnrelatedSignal(string target, string parameter, string expected)
+    {
+        var marker = Build(Trigger(target, parameter), Ordinary).Single();
+        Assert.AreEqual(folder + "/Light.signal", AssetDatabase.GetAssetPath(marker.asset));
+        Assert.AreEqual(0, wired);
+        Assert.AreEqual(0, receiver.Count());
+        StringAssert.Contains(expected, warnings);
+    }
+
+    [TestCase("root")]
+    [TestCase("leaf")]
+    [TestCase("controller")]
+    public void MissingControllerAndRepeatedNamesCannotFallThroughToAnotherActor(string problem)
+    {
+        if (problem == "root") Node("Left");
+        if (problem == "leaf") Node("Gate", left.transform.parent).AddComponent<Animator>().runtimeAnimatorController = controller;
+        if (problem == "controller") left.runtimeAnimatorController = null;
+        Assert.IsEmpty(Build(Trigger()));
+        Assert.AreEqual(0, wired);
+        Assert.AreEqual(0, receiver.Count());
+        StringAssert.Contains(problem == "controller" ? "assign an Animator Controller" : "ambiguous", warnings);
+    }
+
+    [TestCase("Gate.Open")]
+    [TestCase("GATE.OPEN")]
+    public void AmbiguousSignalKeysArePreflightedBeforeEitherTargetIsBound(string second)
+    {
+        Assert.IsEmpty(Build(Trigger(), Trigger("Right/Gate", "Open", second)));
+        Assert.AreEqual(0, wired);
+        Assert.AreEqual(0, receiver.Count());
+        StringAssert.Contains("conflicting", warnings);
+    }
+
+    [TestCase("Right/Gate", "Open")]
+    [TestCase("Left/Gate", "Close")]
+    public void RetargetNeverFiresThePreviousAnimatorOrParameter(string target, string parameter)
+    {
+        var prior = Build(Trigger()).Single();
+        var reaction = receiver.GetReaction(prior.asset);
+        Assert.AreEqual(1, wired);
+        var marker = Build(Trigger(target, parameter), Ordinary).Single();
+        Assert.AreEqual(0, wired);
+        Assert.AreNotSame(prior.asset, marker.asset);
+        Assert.AreSame(reaction, receiver.GetReaction(prior.asset));
+        Assert.AreSame(left, reaction.GetPersistentTarget(0));
+        StringAssert.Contains("SignalReceiver", warnings);
+    }
+
+    [Test]
+    public void DeveloperWiredReactionWinsWithoutCountingAnAutomaticTrigger()
+    {
+        var asset = ScriptableObject.CreateInstance<SignalAsset>();
+        AssetDatabase.CreateAsset(asset, folder + "/Gate.Open.signal");
+        var reaction = new UnityEvent();
+        UnityEventTools.AddBoolPersistentListener(reaction, right.gameObject.SetActive, false);
+        receiver.AddReaction(asset, reaction);
+        var emitted = Build(Trigger()).Single();
+        Assert.AreEqual(0, wired);
+        Assert.AreSame(asset, emitted.asset);
+        Assert.AreSame(reaction, receiver.GetReaction(asset));
+        Assert.IsTrue(right.gameObject.activeSelf);
+        Notify(emitted);
+        Assert.IsFalse(right.gameObject.activeSelf);
+        Assert.AreEqual(1, reaction.GetPersistentEventCount());
+        StringAssert.Contains("kept", warnings);
+    }
+}
+#endif
