@@ -286,8 +286,23 @@ pub(crate) struct Takeover {
 }
 impl Takeover {
     pub(super) fn acquire(path: &Path) -> Result<Self> {
-        let mutex = exclusive(&path.with_extension("switch"))?
-            .context("Another window is taking control")?;
+        Self::acquire_with_wait(path, std::thread::sleep)
+    }
+
+    fn acquire_with_wait(path: &Path, mut wait: impl FnMut(Duration)) -> Result<Self> {
+        // A renewal or a competing window reading the old claim can hold
+        // .switch briefly. Retry just this mutex for up to 63 ms. Never
+        // assume expiry grants authority, or reuse a pre-wait owner read.
+        let switch = path.with_extension("switch");
+        let mut mutex = exclusive(&switch)?;
+        for ms in [1, 2, 4, 8, 16, 32] {
+            if mutex.is_some() {
+                break;
+            }
+            wait(Duration::from_millis(ms));
+            mutex = exclusive(&switch)?;
+        }
+        let mutex = mutex.context("Another window is taking control")?;
         let token = read_small(path)?;
         ensure!(
             token.len() == 64 && token.iter().all(|b| b.is_ascii_hexdigit()),
@@ -488,6 +503,35 @@ mod tests {
         assert!(current(&path, "owner", now).is_some());
         assert!(live_pulse(&path, "owner", &lease, now).is_none());
         assert!(exclusive(&lease).unwrap().is_some());
+    }
+    #[test]
+    fn takeover_retries_short_contention_but_never_bypasses_a_live_owner() {
+        let (_dir, path, token) = host();
+        let switch = path.with_extension("switch");
+        let mut guard = exclusive(&switch).unwrap();
+        let mut waited = Duration::ZERO;
+        assert!(Takeover::acquire_with_wait(&path, |d| waited += d).is_err());
+        assert_eq!(waited, Duration::from_millis(63));
+        assert!(!path.with_extension("transfer").exists());
+
+        let first = Takeover::acquire_with_wait(&path, |_| drop(guard.take())).unwrap();
+        assert!(takeover_pending(&path, &token));
+        let mut guard = exclusive(&switch).unwrap();
+        assert!(Takeover::acquire_with_wait(&path, |_| drop(guard.take())).is_err());
+        assert!(first.renew(SystemTime::now()).unwrap());
+    }
+    #[test]
+    fn takeover_rechecks_the_current_owner_after_contention() {
+        let (_dir, path, _) = host();
+        let mut guard = exclusive(&path.with_extension("switch")).unwrap();
+        assert!(
+            Takeover::acquire_with_wait(&path, |_| {
+                replace(&path, &[b'b'; 64]).unwrap();
+                drop(guard.take());
+            })
+            .is_err()
+        );
+        assert!(!path.with_extension("transfer").exists());
     }
     #[test]
     fn suspended_ui_does_not_own_a_transfer_after_its_heartbeat_expires() {

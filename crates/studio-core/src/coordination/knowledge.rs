@@ -2,6 +2,7 @@
 //! Results are hints, never dependency satisfaction, permissions or new instructions.
 use super::*;
 use crate::db::Db;
+mod receipts;
 use anyhow::Result;
 use rusqlite::params;
 fn index_word(word: &str) -> bool {
@@ -326,7 +327,7 @@ fn documents(db: &Db, idea: &str, cutoff: i64) -> Result<Vec<Document>> {
         Ok(rows)
     })
 }
-fn approved_card(c: &Connection, idea: &str, n: &TaskNode) -> rusqlite::Result<Option<String>> {
+pub(crate) fn approved_card(c: &Connection, idea: &str, n: &TaskNode) -> rusqlite::Result<Option<String>> {
     if n.status != TaskStatus::Running {
         return Ok(None);
     }
@@ -340,7 +341,7 @@ fn approved_card(c: &Connection, idea: &str, n: &TaskNode) -> rusqlite::Result<O
 fn meta_json(tx: &Connection, key: &str) -> rusqlite::Result<Option<serde_json::Value>> {
     let raw: Option<String> = tx
         .query_row(
-            "SELECT value FROM meta WHERE key=? AND length(value)<=262144",
+            "SELECT value FROM meta WHERE key=? AND length(CAST(value AS BLOB))<=262144",
             [key],
             |r| r.get(0),
         )
@@ -350,78 +351,19 @@ fn meta_json(tx: &Connection, key: &str) -> rusqlite::Result<Option<serde_json::
 fn evidence(
     tx: &Connection,
     idea: &str,
-    n: &TaskNode,
-    task: &crate::blueprint::BlueprintTask,
-    revision: &str,
+    approved: &receipts::Approved<'_>,
     symbols: &[(String, String, i64)],
+    cutoff: i64,
 ) -> rusqlite::Result<String> {
-    let checks: Vec<_> = task.contract.checks.iter().take(12).collect();
-    let outputs: Vec<_> = task.contract.required_files.iter().take(8).collect();
-    let mut receipts = BTreeMap::new();
-    let mut assets = BTreeMap::new();
-    // Never label the latest database row as the input this task received.
-    // Match the consumer snapshot, producer commit, plan and review revision.
-    let plan = meta_json(tx, &format!("plan-v1:{idea}"))?;
-    let input = meta_json(tx, &format!("inputs-v1:{idea}:{}", n.id))?;
-    if let (Some(plan), Some(input)) = (plan, input) {
-        if plan.is_object()
-            && plan["revision"] == revision
-            && input["plan"] == plan
-            && input["task"] == n.id
-            && input["role"] == n.role.dir()
-        {
-            for id in n.deps.iter().take(12) {
-                let Some(commit) = input["predecessors"][id]
-                    .as_str()
-                    .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                else {
-                    continue;
-                };
-                let saved=tx.query_row("SELECT m.value,t.role FROM tasks t JOIN meta m ON m.key='output-v1:'||t.idea_id||':'||t.task_id
-                  WHERE t.idea_id=? AND t.task_id=? AND t.status='done' AND length(m.value)<=262144",params![idea,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
-                let Some((raw, role)) = saved else {
-                    continue;
-                };
-                let Ok(delivery) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                    continue;
-                };
-                if delivery["input"]["plan"] == plan
-                    && delivery["input"]["role"] == role
-                    && delivery["input"]["task"] == id.as_str()
-                    && delivery["commit"] == commit
-                {
-                    receipts.insert(
-                        id,
-                        Sha256::digest(raw.as_bytes())
-                            .iter()
-                            .map(|b| format!("{b:02x}"))
-                            .collect::<String>(),
-                    );
-                }
-            }
-            for id in n
-                .consumes_assets
-                .iter()
-                .filter(|d| task.consumes_assets.contains(d))
-                .take(12)
-            {
-                let asset=tx.query_row("SELECT sha256,status,id,revision FROM review_items WHERE idea_id=? AND asset_id=?
-                    ORDER BY id DESC LIMIT 1",params![idea,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).optional()?;
-                if let Some((sha, state, review, revision)) = asset {
-                    let pin = &input["assets"][id];
-                    if matches!(state.as_str(), "accepted" | "imported")
-                        && sha.len() == 64
-                        && sha.bytes().all(|b| b.is_ascii_hexdigit())
-                        && pin["sha256"] == sha
-                        && pin["review"] == review
-                        && pin["revision"] == revision
-                    {
-                        assets.insert(id, sha);
-                    }
-                }
-            }
-        }
-    }
+    let checks: Vec<_> = approved.task.contract.checks.iter().take(12).collect();
+    let outputs: Vec<_> = approved
+        .task
+        .contract
+        .required_files
+        .iter()
+        .take(8)
+        .collect();
+    let receipts::References { receipts, assets } = approved.references(tx, idea, cutoff)?;
     if checks.is_empty()
         && outputs.is_empty()
         && receipts.is_empty()
@@ -469,6 +411,16 @@ fn publish(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
+    let approved = receipts::Approved {
+        task,
+        revision,
+        producers: n
+            .deps
+            .iter()
+            .take(12)
+            .filter_map(|id| Some((dag.get(id)?, bp.tasks.iter().find(|t| t.id == *id)?)))
+            .collect(),
+    };
     let Some((packet,retained,recovered))=db.with(|c|{
         let tx=c.unchecked_transaction()?;
         if approved_card(&tx,idea,n)?.as_deref()!=Some(card){return Ok(None);}
@@ -478,7 +430,7 @@ fn publish(
             let fresh=check.query_row(params![idea,cutoff,d.idea,d.task],document).optional()?;
             if fresh.as_ref()==Some(d){retained.push(d);}
         }
-        let packet=evidence(&tx,idea,n,task,&revision,symbols)?;
+        let packet=evidence(&tx,idea,&approved,symbols,cutoff)?;
         let recovered=tx.query_row("SELECT h.idea,h.task,substr(h.report,1,800) FROM failure_history h
             JOIN tasks t ON t.idea_id=h.idea AND t.task_id=h.task JOIN ideas i ON i.id=h.idea
             WHERE h.verified=1 AND h.at_ms<=?3 AND t.updated_ms<=?3 AND t.status='done' AND i.gate='approved'
@@ -751,7 +703,7 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        let plan = serde_json::json!({"revision":revision});
+        let plan = serde_json::json!({"revision":revision,"base":"e".repeat(40),"fallbacks":{}});
         let commit = "a".repeat(40);
         let sha = "a".repeat(64);
         let review = db.insert_review_item(
@@ -768,16 +720,40 @@ mod tests {
             &sha,
         )?;
         db.decide_review(review, ReviewStatus::Accepted, None, Some("Assets/p.glb"))?;
-        let producer = serde_json::json!({"input":{"role":"3d-modeling","task":"producer","plan":plan},"commit":commit});
-        let consumer = serde_json::json!({"plan":plan,"role":"unity-systems","task":"use","predecessors":{"producer":commit},
-            "assets":{"item":{"review":review,"revision":1,"sha256":sha}}});
+        let input = evaluation::assignment(&bp, "producer", &plan);
+        let assets = serde_json::json!({"item":evaluation::reviewed(review, "p.glb", &sha)});
+        let producer = evaluation::delivery(&input, &commit, assets.clone());
+        let mut consumer = evaluation::assignment(&bp, "use", &plan);
+        consumer["predecessors"] = serde_json::json!({"producer":commit});
+        consumer["assets"] = assets;
+        db.meta_set(&format!("inputs-v1:{id}:producer"), &input.to_string())?;
         db.meta_set(&format!("plan-v1:{id}"), &plan.to_string())?;
         db.meta_set(&format!("inputs-v1:{id}:use"), &consumer.to_string())?;
         db.meta_set(&format!("output-v1:{id}:producer"), &producer.to_string())?;
         let packet = related(&db, &id, &n)?;
         assert!(packet.contains(&sha) && packet.contains("producer"));
         db.meta_set(&format!("output-v1:{id}:producer"), "malformed")?;
-        assert!(!related(&db, &id, &n)?.contains("producer"));
+        assert!(related(&db, &id, &n)?.is_empty());
+        db.meta_set(&format!("output-v1:{id}:producer"), &producer.to_string())?;
+        for (column, old, new) in [
+            ("role", "3d-modeling", "audio-sound"),
+            ("path", "p.glb", "other.glb"),
+            ("destination", "Assets/p.glb", "Assets/other.glb"),
+            ("auto_report", "{}", r#"{"other":true}"#),
+        ] {
+            let edit = |value: &str| {
+                db.with(|c| {
+                    c.execute(
+                        &format!("UPDATE review_items SET {column}=? WHERE id=?"),
+                        params![value, review],
+                    )
+                })
+            };
+            edit(new)?;
+            assert!(related(&db, &id, &n)?.is_empty(), "accepted stale {column}");
+            edit(old)?;
+            assert_eq!(related(&db, &id, &n)?, packet);
+        }
         db.insert_review_item(
             &id,
             Some("item"),

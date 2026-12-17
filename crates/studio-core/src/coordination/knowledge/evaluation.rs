@@ -350,6 +350,25 @@ fn packet_data(packet: &str) -> Result<Value> {
         .expect("missing approved task evidence");
     Ok(serde_json::from_str(&line[line.find('{').unwrap()..])?)
 }
+// Mirror the stored engine::manifest Input, Delivery and asset descriptors.
+// Keep these controls separate from the frozen relevance labels above.
+pub(super) fn assignment(bp: &FeatureBlueprint, id: &str, plan: &Value) -> Value {
+    let task = bp.tasks.iter().find(|t| t.id == id).unwrap();
+    json!({"task":id,"role":task.role,"plan":plan,"scope":task.contract,
+        "outputs":task.produces_assets,"predecessors":{},"assets":{},"snapshot":"d".repeat(40)})
+}
+
+pub(super) fn delivery(input: &Value, commit: &str, assets: Value) -> Value {
+    json!({"input":input,"commit":commit,"tree":"b".repeat(40),"result":"c".repeat(64),
+        "assets":assets,"runs":[],"changes":{}})
+}
+
+pub(super) fn reviewed(id: i64, name: &str, hash: &str) -> Value {
+    json!({"review":id,"revision":1,"source":name,"destination":format!("Assets/{name}"),
+        "sha256":hash,"object":"b".repeat(40),"importer":["c".repeat(40),"d".repeat(64)],
+        "companions":{},"recipe":sha(b"{}")})
+}
+
 #[test]
 fn compiled_task_grounding_is_bound_to_receipts_and_candidate() -> Result<()> {
     let db = Db::open_in_memory()?;
@@ -377,7 +396,7 @@ fn compiled_task_grounding_is_bound_to_receipts_and_candidate() -> Result<()> {
     let plan =
         json!({"revision":sha(&serde_json::to_vec(&bp)?),"base":"e".repeat(40),"fallbacks":{}});
     db.meta_set(&format!("plan-v1:{id}"), &plan.to_string())?;
-    let mut pins = BTreeMap::new();
+    let mut consumer = assignment(&bp, "install", &plan);
     let mut hashes = BTreeMap::new();
     for (index, producer) in ["wiring", "bell", "cage", "motor"]
         .iter()
@@ -385,24 +404,111 @@ fn compiled_task_grounding_is_bound_to_receipts_and_candidate() -> Result<()> {
         .enumerate()
     {
         let commit = format!("{:040x}", index + 1);
-        let delivery=json!({"input":{"task":producer,"role":dag.get(producer).unwrap().role.dir(),"plan":plan},"commit":commit}).to_string();
-        db.meta_set(&format!("output-v1:{id}:{producer}"), &delivery)?;
-        pins.insert(producer, commit);
+        let original = assignment(&bp, producer, &plan);
+        db.meta_set(&format!("inputs-v1:{id}:{producer}"), &original.to_string())?;
+        let mut assets = json!({});
+        for asset in bp
+            .tasks
+            .iter()
+            .find(|t| t.id == producer)
+            .unwrap()
+            .produces_assets
+            .iter()
+        {
+            let kind = bp.assets.iter().find(|a| a.id == *asset).unwrap().kind;
+            let hash = sha(asset.as_bytes());
+            let review = db.insert_review_item(
+                &id,
+                Some(asset),
+                kind,
+                dag.get(producer).unwrap().role,
+                std::path::Path::new("."),
+                asset,
+                &json!({}),
+                true,
+                "",
+                &[],
+                &hash,
+            )?;
+            db.decide_review(
+                review,
+                crate::db::ReviewStatus::Accepted,
+                None,
+                Some(&format!("Assets/{asset}")),
+            )?;
+            assets[asset] = reviewed(review, asset, &hash);
+            if install.consumes_assets.contains(asset) {
+                consumer["assets"][asset] = assets[asset].clone();
+            }
+        }
+        let raw = delivery(&original, &commit, assets).to_string();
+        db.meta_set(&format!("output-v1:{id}:{producer}"), &raw)?;
         if producer != "motor" {
-            hashes.insert(producer, sha(delivery.as_bytes()));
+            consumer["predecessors"][producer] = json!(commit);
+            hashes.insert(producer, sha(raw.as_bytes()));
         }
     }
-    let consumer = json!({"task":"install","role":"unity-systems","plan":plan,"predecessors":pins});
     db.meta_set(&format!("inputs-v1:{id}:install"), &consumer.to_string())?;
     let get = || -> Result<Value> { packet_data(&related_at(&db, &id, install, None)?) };
     assert_eq!(get()?["savedProducerReceiptSha256"], json!(hashes));
-    db.meta_set(
-        &format!("output-v1:{id}:bell"),
-        &json!({"input":{"task":"bell","role":"audio-sound","plan":plan},"commit":"f".repeat(40)})
-            .to_string(),
-    )?;
-    hashes.remove("bell");
+    let accepted = json!({"chime":sha(b"chime"),"car":sha(b"car")});
+    assert_eq!(get()?["reviewedAssetSha256"], accepted);
+    // An unrelated producer must survive every failed proof. A handoff from a
+    // parallel worker with the same role can never replace the required one.
+    let mut remaining = hashes.clone();
+    remaining.remove("bell");
+    let assert_isolated = || -> Result<()> {
+        let partial = get()?;
+        assert_eq!(partial["savedProducerReceiptSha256"], json!(remaining));
+        assert_eq!(partial["reviewedAssetSha256"], json!({"car":sha(b"car")}));
+        Ok(())
+    };
+    for key in ["mags-pause", "mags-drain"] {
+        let marker = format!("{key}:{id}/bell");
+        db.meta_set(&marker, "1")?;
+        assert_isolated()?;
+        db.meta_delete(&marker)?;
+    }
+    let input_key = format!("inputs-v1:{id}:bell");
+    let original = db.meta_get(&input_key)?.unwrap();
+    let mut changed: Value = serde_json::from_str(&original)?;
+    changed["snapshot"] = json!("9".repeat(40));
+    db.meta_set(&input_key, &changed.to_string())?;
+    assert_isolated()?;
+    db.meta_delete(&input_key)?;
+    assert_isolated()?;
+    db.meta_set(&input_key, &original)?;
+    let delivery_key = format!("output-v1:{id}:bell");
+    let receipt = db.meta_get(&delivery_key)?.unwrap();
+    for (path, replacement) in [
+        ("/commit", json!("f".repeat(40))),
+        ("/tree", json!("0".repeat(40))),
+        ("/input/outputs", json!(["rumble"])),
+        ("/assets/chime/importer/1", json!("e".repeat(64))),
+        ("/assets/chime/companions", json!({"unreviewed":["a","b"]})),
+    ] {
+        let mut updated: Value = serde_json::from_str(&receipt)?;
+        *updated.pointer_mut(path).unwrap() = replacement;
+        db.meta_set(&delivery_key, &updated.to_string())?;
+        assert_isolated()?;
+    }
+    db.meta_set(&delivery_key, &receipt)?;
     assert_eq!(get()?["savedProducerReceiptSha256"], json!(hashes));
+    let consumer_key = format!("inputs-v1:{id}:install");
+    let mut changed = consumer.clone();
+    changed["scope"]["checks"] = json!(["changed-files"]);
+    db.meta_set(&consumer_key, &changed.to_string())?;
+    assert_eq!(get()?["savedProducerReceiptSha256"], json!({}));
+    assert_eq!(get()?["reviewedAssetSha256"], json!({}));
+    db.meta_set(&consumer_key, &consumer.to_string())?;
+    assert_eq!(get()?["reviewedAssetSha256"], accepted);
+    db.with(|c| {
+        c.execute(
+            "UPDATE tasks SET detail='new scope' WHERE idea_id=? AND task_id='bell'",
+            [&id],
+        )
+    })?;
+    assert_isolated()?;
     let mut stale = install.clone();
     stale.detail.push_str(" Add an unauthorized change.");
     db.upsert_tasks(&id, &[stale.clone()])?;

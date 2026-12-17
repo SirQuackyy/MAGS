@@ -2062,7 +2062,8 @@ impl Studio {
                         Ok(Ok(()))=>Ok(()),
                         // A producer can be paused or invalidated after a slot
                         // is reserved. Keep the checkpoint, never fail the DAG.
-                        Ok(Err(e)) if e.downcast_ref::<task_inputs::InputChanged>().is_some()=>{
+                        Ok(Err(e)) if e.downcast_ref::<task_inputs::InputChanged>().is_some()
+                            || e.downcast_ref::<manifest::DispatchHold>().is_some()=>{
                             worker.park_changed_input(&current,&t,&e.to_string())
                         }
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
@@ -2171,9 +2172,12 @@ impl Studio {
         let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
         // Lazy worktree only for the activated role.
         let bound=self.execution_plan(idea)?;
+        let mut frozen = None;
         let wt: PathBuf = if let Some(plan)=bound.clone(){
             let _guard=self.checkout_lock.lock();
-            self.snapshot(idea,&node,&bp,plan)?
+            let (path, inputs) = self.prepare_dispatch(idea,&node,&bp,plan)?;
+            frozen = Some(inputs);
+            path
         }else if checked_out {
             // A pre-upgrade interrupted worker may still have uncommitted
             // files in its original role checkout. Only new siblings fork.
@@ -2210,14 +2214,16 @@ impl Studio {
 
         // DAG edges are git merges: pull finished dependency branches in.
         let mut upstream = self.attach_inputs(idea,task_id,&wt,bound.is_none(),checked_out)?;
-        for dep in &node.deps {
+        if let Some(snapshot) = &frozen {
+            snapshot.append_to(&mut upstream)?;
+        }
+        for dep in node.deps.iter().filter(|_| frozen.is_none()) {
             if let Some((dn, _, summary)) = tasks.iter().find(|(n, _, _)| &n.id == dep) {
-                if bound.is_some(){
-                    upstream.push(self.handoff(idea,dep)?);
-                }else if let Some(s) = summary {
-                    upstream.push(format!("{} ({}): {}", dn.title, dn.role, tail(s, 600)));
+                if let Some(s) = summary {
+                    upstream.push(format!("Legacy producer note (untrusted, verify against the checkpoint) {}",
+                        json!({"task":dep,"title":dn.title,"role":dn.role,"summary":tail(s,600)})));
                 }
-                if bound.is_none() && (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
+                if (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
                     let (source,_)=self.task_checkout(idea,dn)?;
                     let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
                     if source==wt {
@@ -2232,32 +2238,9 @@ impl Studio {
                 }
             }
         }
-        if !node.consumes_assets.is_empty() {
-            let accepted: Vec<String> = self
-                .db
-                .review_items(None)?
-                .into_iter()
-                .filter(|i| i.idea_id == idea && matches!(i.status, ReviewStatus::Imported | ReviewStatus::Accepted))
-                .filter(|i| i.asset_id.as_ref().is_some_and(|a| node.consumes_assets.contains(a)))
-                .filter_map(|i| {
-                    let dest = i.destination.clone()?;
-                    let preset = crate::unity_meta::import_preset(i.kind, &dest, &i.auto_report).map(|(p, _)| p).unwrap_or_else(|| "none".into());
-                    if bound.is_some(){return Some(format!("{dest} (verified bytes and importer settings must be preserved)"))}
-                    Some(format!("{dest} (import preset `{preset}` — apply with unity_import_settings if the Editor was offline at accept time)"))
-                })
-                .collect();
-            if !accepted.is_empty() {
-                upstream.push(format!("ACCEPTED ASSETS now in Assets/ (merged into your worktree): {}", accepted.join("; ")));
-            }
-        }
-        let (_, waived) = self.satisfied_assets(idea)?;
-        let waived_here: Vec<&String> = node.consumes_assets.iter().filter(|a| waived.contains(*a)).collect();
-        if !waived_here.is_empty() {
-            upstream.push(format!(
-                "Use only the pre-approved optional or placeholder inputs listed in the execution manifest: {}",
-                waived_here.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-            ));
-        }
+        let legacy_assets = if frozen.is_none() && !node.consumes_assets.is_empty() {
+            self.legacy_asset_context(idea, &node, &mut upstream)?
+        } else { Vec::new() };
         if let Some((resource,_)) = self.db.worker_resource(idea,task_id)? {
             let last=tasks.iter().find(|(n,_,_)|n.id==task_id).and_then(|(_,_,s)|s.as_deref()).unwrap_or_default();
             upstream.push(format!("RECOVERY after {resource}. Reuse this checkout, saved implementation, prior submissions and passing evidence. Inspect the last checkpoint and finish only outstanding checks. Diagnose the actual cause before changing code. Do not kill another Editor, bypass review or duplicate a provider request. If the Unity queue is still busy, end with STATUS: BLOCKED and NOTES: Unity batch queue busy. Previous report: {}",tail(last,1000)));
@@ -2293,8 +2276,6 @@ impl Studio {
         } else {
             None
         };
-        self.db.set_task_thread(idea, task_id, &s.thread_id, None)?;
-
         let base_sink = self.sink(role, Some(idea.into()), Some(task_id.into()));
         let db = self.db.clone();
         let cp_id = cp.as_ref().map(|c| c.id);
@@ -2339,9 +2320,6 @@ impl Studio {
             upstream.push("Run every available check. Report tests that require unavailable hardware, multiplayer peers, a separate runner or manual interaction as DEFERRED with their names and missing prerequisites. A deferred check alone does not require a blocked task or an integration hold. Never call it passed. Preserve real failures, broken fixtures, missing inputs and explicit QA holds. Do not disable, relabel or modify tests to obtain a passing result.".into());
         }
         self.append_context(idea,&node,&mut upstream);
-        if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{
-            upstream.push(format!("Approved input snapshot, output and effect constraints. Do not widen scope or import other branches: {raw}"));
-        }
         let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         if bound.is_some(){
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
@@ -2363,6 +2341,12 @@ impl Studio {
         }
         if !skills.is_empty() {
             self.log(Level::Info, "skills", format!("{role}/{task_id}: {}", skills.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        // Session creation and context assembly can take long enough for a
+        // pause, replan, review or another generation to supersede our claim.
+        if !self.admit_task_turn(idea, &node, &bp, &wt, frozen.as_ref(), &legacy_assets,
+            previous_thread.as_deref(), &s.thread_id)? {
+            return Ok(());
         }
         s.queue_skills(skills);
         let outcome = s.drive(&prompt, None, &ctl).await?;

@@ -1,6 +1,8 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod dispatch_context;
+pub(super) use dispatch_context::{DispatchHold, Frozen};
 mod overlap;
 mod typed;
 use super::*;
@@ -403,22 +405,18 @@ impl Studio {
         Ok(Some(lines))
     }
 
-    pub(super) fn handoff(&self, id: &str, task: &str) -> Result<String> {
-        let d = self.delivery(id, task)?.context("No verified handoff")?;
-        let paths = d.changes.iter().take(32).collect::<BTreeMap<_, _>>();
-        Ok(serde_json::to_string(
-            &json!({"task":task,"pinnedCommit":d.commit,"tree":d.tree,
-            "changedObjects":paths,"totalPaths":d.changes.len(),"assets":d.assets,"actualRuns":d.runs}),
-        )?)
+    #[cfg(test)]
+    fn snapshot(&self, id: &str, n: &TaskNode, bp: &FeatureBlueprint, plan: Plan) -> Result<PathBuf> {
+        self.prepare_dispatch(id, n, bp, plan).map(|(path, _)| path)
     }
 
-    pub(super) fn snapshot(
+    pub(super) fn prepare_dispatch(
         &self,
         id: &str,
         n: &TaskNode,
         bp: &FeatureBlueprint,
         plan: Plan,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Frozen)> {
         ensure!(
             planning::digest(bp)? == plan.revision,
             "Blueprint changed since approval. Revalidate the plan."
@@ -434,29 +432,35 @@ impl Studio {
         ensure!(
             original.deps == n.deps
                 && original.role == n.role
+                && original.title == n.title
+                && original.detail == n.detail
                 && original.consumes_assets == n.consumes_assets,
-            "Task edges or capabilities changed since approval"
+            "Task definition changed since approval. Revalidate this task before resuming."
         );
         let external=self.source_pins(id,&n.id)?;
         let mut predecessors = external.clone();
         let mut assets = BTreeMap::new();
+        let mut handoffs = Vec::with_capacity(n.deps.len());
         for dep in &n.deps {
-            ensure!(
-                self.load_dag(id)?
-                    .get(dep)
-                    .is_some_and(|d| d.status == TaskStatus::Done)
-                    && !self.db.manually_paused(id, Some(dep))?,
-                "Prerequisite {dep} is not complete"
-            );
-            let out = self
-                .delivery(id, dep)?
+            if !self.db.with(|tx| dispatch_context::ready(tx, id, dep))? {
+                return Err(DispatchHold(dep.clone()).into());
+            }
+            let out = self.delivery(id, dep)?
                 .with_context(|| format!("Missing immutable output from {dep}"))?;
-            predecessors.insert(dep.clone(), out.commit);
-            for (a, r) in out.assets {
-                if n.consumes_assets.contains(&a) {
-                    assets.insert(a, r);
+            let producer = approved.get(dep).context("Missing approved producer")?;
+            let spec = bp.tasks.iter().find(|t| t.id==*dep).context("Missing producer contract")?;
+            ensure!(out.input.role == producer.role && out.input.scope == spec.contract
+                    && out.input.outputs == spec.produces_assets && out.input.plan == plan,
+                "Producer {dep} changed its task contract. Revalidate its saved delivery.");
+            predecessors.insert(dep.clone(), out.commit.clone());
+            for (a, r) in &out.assets {
+                if n.consumes_assets.contains(a) {
+                    ensure!(spec.produces_assets.contains(a) && !assets.contains_key(a),
+                        "Input {a} needs one approved producer. Revalidate {dep}.");
+                    assets.insert(a.clone(), r.clone());
                 }
             }
+            handoffs.push((producer.clone(), out));
         }
         ensure!(
             n.consumes_assets.iter().all(|a| assets.contains_key(a)),
@@ -464,11 +468,9 @@ impl Studio {
         );
         let isolated = bp.tasks.len() > 1 || !n.role.needs_worktree();
         let key = format!("inputs-v1:{id}:{}", n.id);
-        let old: Option<Input> = self
-            .db
-            .meta_get(&key)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?;
+        let previous = self.db.meta_get(&key)?;
+        let old: Option<Input> = previous.as_deref().map(serde_json::from_str)
+            .transpose().context("The saved task input is unreadable. Preserve this checkout and restore its input receipt.")?;
         let info = if isolated {
             let info = self
                 .worktrees
@@ -489,14 +491,24 @@ impl Studio {
         );
         let start = r.head()?.peel_to_commit()?.id();
         let snapshot = if let Some(prior) = old {
+            let pin: Oid = prior.snapshot.parse()
+                .context("Invalid saved task snapshot. Restore the original input receipt before resuming.")?;
+            r.find_commit(pin)
+                .context("The saved task snapshot is unavailable. Restore the task checkout before resuming.")?;
             ensure!(
-                plan == prior.plan
+                prior.task == n.id && prior.role == n.role
+                    && prior.scope == spec.contract && prior.outputs == spec.produces_assets
+                    && plan == prior.plan
                     && predecessors == prior.predecessors
                     && assets == prior.assets
-                    && (start.to_string() == prior.snapshot
-                        || r.graph_descendant_of(start, prior.snapshot.parse()?)?),
+                    && (start == pin || r.graph_descendant_of(start, pin)?),
                 "Inputs changed. Preserve this checkout and replan the affected task."
             );
+            for source in std::iter::once(&plan.base).chain(predecessors.values()) {
+                let source = source.parse()?;
+                ensure!(source == pin || r.graph_descendant_of(pin, source)?,
+                    "The saved task snapshot no longer contains every approved input. Restore the original snapshot before resuming.");
+            }
             prior.snapshot
         } else {
             ensure!(
@@ -567,8 +579,8 @@ impl Studio {
             scope: spec.contract.clone(),
             outputs: spec.produces_assets.clone(),
         };
-        self.db.meta_set(&key, &serde_json::to_string(&input)?)?;
-        Ok(wt)
+        let frozen = Frozen::capture(self, id, n, input, previous, handoffs, &r, info.branch)?;
+        Ok((wt, frozen))
     }
 
     pub(super) async fn seal_delivery(

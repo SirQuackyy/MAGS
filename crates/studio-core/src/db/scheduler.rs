@@ -3,7 +3,7 @@
 use super::*;
 use crate::coordination::Estimate;
 use crate::dag::Dag;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +71,8 @@ struct Entry {
     version: Version,
     held: BTreeSet<String>,
     dag: Arc<Dag>,
-    order: Vec<String>,
-    position: HashMap<String, usize>,
+    // Aligned with DAG insertion indices, private to this graph generation.
+    costs: Vec<u64>,
     weights: Arc<Estimate>,
     medians: BTreeMap<String, u64>,
 }
@@ -154,13 +154,9 @@ impl Entry {
         nodes: Vec<TaskNode>,
         medians: &BTreeMap<String, u64>,
     ) -> Result<Self> {
-        let (dag, order) = Dag::from_nodes_with_order(nodes)?;
-        let position: HashMap<_, _> = order
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(i, k)| (k, i))
-            .collect();
+        let dag = Dag::from_nodes(nodes)?;
+        let order = dag.topological_indices();
+        let mut costs = vec![0; order.len()];
         let mut weights = Estimate::default();
         // Admission caps the fanout score at 30. If a child already reaches
         // 29 distinct descendants, it and its descendants saturate the parent
@@ -170,13 +166,12 @@ impl Entry {
         let mut counts = vec![0usize; order.len()];
         let mut marks = vec![usize::MAX; order.len()];
         let mut stack = Vec::new();
-        for (index, id) in order.iter().enumerate().rev() {
+        for &index in order.iter().rev() {
             stack.clear();
             stack.push(index);
             let mut count = 0;
             'walk: while let Some(current) = stack.pop() {
-                for child in dag.dependents(&order[current]) {
-                    let next = position[child];
+                for &next in dag.children_at(current) {
                     if marks[next] == index {
                         continue;
                     }
@@ -190,73 +185,72 @@ impl Entry {
                 }
             }
             counts[index] = count;
+            let id = &dag.node_at(index).id;
             weights.impacted.insert(id.clone(), count);
             // Cold starts already visit each node after its children. Avoid
             // building a second all-node dirty set and enqueueing every edge.
-            let cost = Self::cost(&dag, dag.get(id).unwrap(), medians, &weights);
-            weights.remaining.insert(id.clone(), cost);
+            costs[index] = Self::cost(&dag, index, medians, &costs);
+            weights.remaining.insert(id.clone(), costs[index]);
         }
         Ok(Self {
             version,
             held,
             dag: Arc::new(dag),
-            position,
-            order,
+            costs,
             weights: Arc::new(weights),
             medians: medians.clone(),
         })
     }
 
-    fn cost(
-        dag: &Dag,
-        node: &TaskNode,
-        medians: &BTreeMap<String, u64>,
-        weights: &Estimate,
-    ) -> u64 {
+    fn cost(dag: &Dag, index: usize, medians: &BTreeMap<String, u64>, costs: &[u64]) -> u64 {
+        let node = dag.node_at(index);
         let own = if node.status == TaskStatus::Done {
             0
         } else {
             medians.get(node.role.dir()).copied().unwrap_or(60_000)
         };
         let downstream = dag
-            .dependents(&node.id)
+            .children_at(index)
             .iter()
-            .map(|d| weights.remaining[d])
+            .map(|&child| costs[child])
             .max()
             .unwrap_or(0);
         own.saturating_add(downstream)
     }
 
-    fn update_weights(&mut self, medians: &BTreeMap<String, u64>, mut affected: HashSet<String>) {
+    fn update_weights(&mut self, medians: &BTreeMap<String, u64>, affected: HashSet<String>) {
         let samples_changed = &self.medians != medians;
         if !samples_changed && affected.is_empty() {
             return;
         }
-        if samples_changed {
-            affected.extend(
-                self.order
-                    .iter()
-                    .filter(|id| {
-                        let role = self.dag.get(id).unwrap().role.dir();
-                        self.medians.get(role) != medians.get(role)
-                    })
-                    .cloned(),
-            );
-        }
+        let dag = &self.dag;
+        let order = dag.topological_indices();
         let mut pending = affected
-            .into_iter()
-            .map(|k| self.position[&k])
+            .iter()
+            .map(|id| dag.topological_rank(id))
             .collect::<BTreeSet<_>>();
-        let weights = Arc::make_mut(&mut self.weights);
+        if samples_changed {
+            pending.extend(order.iter().enumerate().filter_map(|(rank, &index)| {
+                let role = dag.node_at(index).role.dir();
+                (self.medians.get(role) != medians.get(role)).then_some(rank)
+            }));
+        }
         // Reverse topological priority ensures that a shared ancestor is
         // recomputed once, after every dirty descendant has settled.
-        while let Some(index) = pending.pop_last() {
-            let id = &self.order[index];
-            let node = self.dag.get(id).unwrap();
-            let cost = Self::cost(&self.dag, node, medians, weights);
-            if weights.remaining.insert(id.clone(), cost) != Some(cost) {
-                pending.extend(node.deps.iter().map(|k| self.position[k]));
+        while let Some(rank) = pending.pop_last() {
+            let index = order[rank];
+            let cost = Self::cost(dag, index, medians, &self.costs);
+            if self.costs[index] == cost {
+                continue;
             }
+            self.costs[index] = cost;
+            let node = dag.node_at(index);
+            let weights = Arc::make_mut(&mut self.weights);
+            *weights
+                .remaining
+                .get_mut(&node.id)
+                .expect("validated task estimate") = cost;
+            pending.extend(node.deps.iter().map(|dep| dag.topological_rank(dep)));
         }
         self.medians.clone_from(medians);
     }
@@ -1085,6 +1079,67 @@ mod tests {
             )?,
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn late_completion_with_retained_view_propagates_and_retracts_once() -> Result<()> {
+        // The root-only stress case has no estimates upstream. Here a late
+        // critical change propagates through 900 ancestors while a reader
+        // still owns the preceding snapshot. No timing assertion on a busy CI host.
+        let db = Db::open_in_memory()?;
+        let id = db.create_idea("retained", "synthetic", "Full-Feature", None)?;
+        let mut nodes: Vec<_> = (0..1000usize)
+            .map(|i| {
+                let mut n = task(&format!("t{i}"), &[]);
+                n.deps = (i.saturating_sub(5)..i).map(|j| format!("t{j}")).collect();
+                if i < 900 {
+                    n.status = TaskStatus::Done;
+                }
+                n
+            })
+            .collect();
+        nodes.reverse();
+        db.upsert_tasks(&id, &nodes)?;
+        let mut before = db.snapshot(&id, false)?;
+        let mut completion_times = Vec::new();
+        for step in 0..60 {
+            let complete = step % 2 == 0;
+            let status = if complete {
+                TaskStatus::Done
+            } else {
+                TaskStatus::Pending
+            };
+            let (prior, next) = if complete {
+                ("t900", "t901")
+            } else {
+                ("t901", "t900")
+            };
+            db.set_task_status(&id, "t900", status)?;
+            let start = Instant::now();
+            let after = db.snapshot(&id, false)?;
+            let ready = after.dag.ready_workers(&BTreeSet::new(), &HashSet::new());
+            if complete {
+                completion_times.push(start.elapsed());
+            }
+            assert_eq!(ready, [next]);
+            assert_eq!(before.dag.ready(&BTreeSet::new()), [prior]);
+            assert_eq!(
+                after.weights.remaining["t0"],
+                (if complete { 99 } else { 100 }) * 60_000
+            );
+            assert_eq!(
+                before.weights.remaining["t0"],
+                (if complete { 100 } else { 99 }) * 60_000
+            );
+            assert_ne!(before.version.cursor, after.version.cursor);
+            assert_eq!(before.version.shape, after.version.shape);
+            assert_eq!(after.dag.get("t900").unwrap().attempts, 0);
+            before = after;
+        }
+        completion_times.sort_unstable();
+        eprintln!("scheduler retained nodes=1000 edges=4985 observed={} late_change_median={:?} late_change_p95={:?} late_change_max={:?}",
+            completion_times.len(), completion_times[14], completion_times[28], completion_times[29]);
         Ok(())
     }
 
