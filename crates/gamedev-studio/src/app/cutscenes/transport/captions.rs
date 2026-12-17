@@ -5,6 +5,8 @@ use crate::app::perf::tip;
 use catalog::{Caption, Catalog};
 
 mod catalog;
+#[cfg(debug_assertions)]
+pub(super) mod check;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +21,8 @@ pub(super) struct State {
     open: bool,
     catalog: Option<Result<Catalog, &'static str>>,
     locale: Option<String>,
+    #[cfg(debug_assertions)]
+    drawn: std::rc::Rc<std::cell::RefCell<Option<Caption>>>,
 }
 
 impl State {
@@ -26,6 +30,10 @@ impl State {
         self.open = true;
         self.request = Arc::new(());
         self.catalog = None;
+        #[cfg(debug_assertions)]
+        {
+            self.drawn = Default::default();
+        }
         self.request.clone()
     }
 
@@ -303,6 +311,23 @@ impl Transport {
         match readout {
             Ok(c) => {
                 let color = if c.warning { WARN } else { MUTED };
+                #[cfg(debug_assertions)]
+                if std::env::var_os("MAGS_STORY_SUBTITLES").is_some() {
+                    let drawn = state.drawn.clone();
+                    let captured = c.clone();
+                    panel = panel.relative().child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                if bounds.size.width > px(100.) && bounds.size.height >= px(100.) {
+                                    *drawn.borrow_mut() = Some(captured.clone());
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    );
+                }
                 panel = panel
                     .child(line("story-speaker", c.heading.clone(), ACCENT))
                     .child(

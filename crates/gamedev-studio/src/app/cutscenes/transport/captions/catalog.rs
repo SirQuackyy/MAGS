@@ -223,7 +223,7 @@ pub(super) struct Catalog {
     exports: Checked<Exports>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Caption {
     pub(super) heading: String,
     pub(super) text: String,

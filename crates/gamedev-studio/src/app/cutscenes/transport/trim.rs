@@ -2,7 +2,7 @@
 //! cutscene planner. Saving changes only the local script, never Unity.
 mod camera;
 #[cfg(debug_assertions)]
-mod check;
+pub(super) mod check;
 mod cue_read;
 pub(in crate::app::cutscenes) mod source;
 pub(super) fn script_bytes(root: &Path, rel: &str) -> Option<Arc<str>> {
