@@ -159,7 +159,21 @@ impl Owner {
                 gesture.start = Some(at);
                 Some(at)
             }
-            "activate" => Some(scene.center()),
+            "grip" => {
+                // GPUI anchors the drag badge using the first move above its
+                // threshold. Keep that position inside the pressed handle.
+                let mut at = gesture.start.unwrap();
+                at.x += px(8.);
+                ensure!(
+                    shown == 0 && title.is_some_and(|b| b.contains(&at)),
+                    "grip moved after press"
+                );
+                Some(at)
+            }
+            "activate" => {
+                ensure!(shown == 4, "grip did not activate overlay");
+                Some(scene.center())
+            }
             "hover" => {
                 ensure!(shown == 4, "no measured drop overlay");
                 let at = if gesture.edge == "cancel" {
@@ -256,7 +270,7 @@ fn deliver(step: &str, at: Point<Pixels>, w: &mut Window, cx: &mut gpui::App) {
                 cx,
             );
         }
-        "activate" | "hover" => {
+        "grip" | "activate" | "hover" => {
             w.dispatch_event(moved(Some(button)), cx);
         }
         "release" => {
@@ -334,14 +348,23 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             ("right", &["start"]),
             (
                 "cancel",
-                &["down", "activate", "hover", "release", "placed"],
+                &["down", "grip", "activate", "hover", "release", "placed"],
             ),
-            ("left", &["down", "activate", "hover", "release", "placed"]),
-            ("top", &["down", "activate", "hover", "release", "placed"]),
-            ("right", &["down", "activate", "hover", "release", "placed"]),
+            (
+                "left",
+                &["down", "grip", "activate", "hover", "release", "placed"],
+            ),
+            (
+                "top",
+                &["down", "grip", "activate", "hover", "release", "placed"],
+            ),
+            (
+                "right",
+                &["down", "grip", "activate", "hover", "release", "placed"],
+            ),
             (
                 "bottom",
-                &["down", "activate", "hover", "release", "placed"],
+                &["down", "grip", "activate", "hover", "release", "placed"],
             ),
         ]
     } else {
