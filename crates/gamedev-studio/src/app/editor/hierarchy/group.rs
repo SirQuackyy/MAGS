@@ -3,6 +3,8 @@
 use super::*;
 use gpui::InteractiveElement;
 
+mod lights;
+pub(super) use lights::Review;
 #[cfg(debug_assertions)]
 mod replay;
 
@@ -261,7 +263,7 @@ impl StudioApp {
             return body.child(label(STALE));
         }
         body = body
-            .child(label("Read only  ·  Select a member below to edit."))
+            .child(label("Transform comparison  ·  Select one for details."))
             .child(
                 row()
                     .id("comparison-title")
@@ -292,11 +294,13 @@ impl StudioApp {
             body = body.child(line);
         }
         if rows.iter().any(|r| r["light"].is_number()) {
-            body = body.child(
-                row()
-                    .child(label("Light intensity"))
-                    .child(number(rows, "light", None)),
-            );
+            body = body
+                .child(
+                    row()
+                        .child(label("Light intensity"))
+                        .child(number(rows, "light", None)),
+                )
+                .child(lights::panel(e, cx));
         }
         for (field, name, yes, no) in [
             ("activeSelf", "Active", "Yes", "No"),

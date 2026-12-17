@@ -70,6 +70,7 @@ pub(super) struct Hierarchy {
     pending_select: Option<String>,
     limited: bool,
     snapshot: u64,
+    light_review: Option<Arc<group::Review>>,
 }
 
 fn key(v: &Value) -> &str {
@@ -79,6 +80,7 @@ fn key(v: &Value) -> &str {
 impl Hierarchy {
     pub(super) fn rebuild(&mut self, rows: &[Value], limited: bool) {
         self.snapshot = self.snapshot.wrapping_add(1);
+        self.light_review = None;
         // Capture the highlighted ID from the previous snapshot. A reordered
         // result list must never turn Enter into selecting a different object.
         let highlighted = self
