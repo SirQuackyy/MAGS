@@ -77,6 +77,52 @@ pub(in crate::app::editor::components) fn picker(
         .flex_col()
         .max_h(px(200.))
         .overflow_y_scroll();
+    if flags && command["flagEdit"]["version"] == 2 {
+        let table = flags::mapping(&command["flagEdit"])?;
+        for index in 0..table.groups.len() {
+            let (name, combined) = table.group(index)?;
+            let count = combined.count_ones();
+            let selected = staged.map(|mask| (mask & combined).count_ones());
+            let members = names
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| combined & (1u32 << bit) != 0)
+                .filter_map(|(_, member)| member.as_str())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let field = draft.input.clone();
+            let entry = shell::row()
+                .id(("component-flag-group", index))
+                .flex_none()
+                .h(px(25.))
+                .px_2()
+                .rounded_sm()
+                .when(selected == Some(count), |d| d.bg(rgb(0x304d79)))
+                .tooltip(crate::app::perf::tip(format!("{name} · {members}")))
+                .child(div().w(px(18.)).child(match selected {
+                    Some(n) if n == count => "✓",
+                    Some(0) => "–",
+                    Some(_) => "◩",
+                    None => "?",
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .child(shell::label(match selected {
+                    Some(n) if n == count => format!("{n}/{count} · Clear"),
+                    Some(n) => format!("{n}/{count} · Set all"),
+                    None => "Check flags".into(),
+                }));
+            list = list.child(if selected.is_some() {
+                entry
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x385789)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.stage_component_layer(&field, Pick::Group(index, combined), cx)
+                    }))
+            } else {
+                entry.opacity(0.55)
+            });
+        }
+    }
     for (bit, name) in names.iter().enumerate() {
         let name = name.as_str()?;
         if named_only && name.trim().is_empty() {

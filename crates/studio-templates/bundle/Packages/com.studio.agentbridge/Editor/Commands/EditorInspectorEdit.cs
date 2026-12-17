@@ -283,8 +283,8 @@ namespace Studio.AgentBridge
         }
 
         // Only independent, named bits of a directly serialized int-backed
-        // [Flags] field are editable. Never reinterpret enum indices, combined
-        // constants, aliases, drawers or project layers as writable flags.
+        // [Flags] field are editable. A named combination only groups known
+        // bits. Never treat aliases, undeclared bits or drawers as grants.
         internal static JObject ScriptFlagTable(SerializedProperty p)
         {
             if (p.depth!=0 || p.propertyType!=SerializedPropertyType.Enum ||
@@ -296,10 +296,12 @@ namespace Studio.AgentBridge
                 Enum.GetUnderlyingType(type)!=typeof(int) || type.IsDefined(typeof(ObsoleteAttribute),false) ||
                 string.IsNullOrEmpty(type.AssemblyQualifiedName) || type.AssemblyQualifiedName.Length>512) return null;
             var members=type.GetFields(BindingFlags.Static|BindingFlags.Public);
-            if (members.Length>33) return null;
+            const int MaxGroups=12;
+            if (members.Length>33+MaxGroups) return null;
             var slots=Enumerable.Repeat("",32).ToArray();
             var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool zero=false;
+            var groups=new SortedDictionary<uint,string>();
+            string zero="";
             uint named=0;
             foreach (var item in members)
             {
@@ -310,17 +312,35 @@ namespace Studio.AgentBridge
                 uint mask=unchecked((uint)number);
                 if (mask==0)
                 {
-                    if (zero) return null;
-                    zero=true;
+                    if (zero!="") return null;
+                    zero=name;
                     continue;
                 }
-                if ((mask&(mask-1))!=0 || (mask&named)!=0) return null;
+                if ((mask&(mask-1))!=0)
+                {
+                    if (groups.Count>=MaxGroups || groups.ContainsKey(mask)) return null;
+                    groups.Add(mask,name);
+                    continue;
+                }
+                if ((mask&named)!=0) return null;
                 named|=mask;
                 for (int bit=0;bit<32;bit++) if (mask==(1u<<bit)) slots[bit]=name;
             }
-            if (named==0) return null;
-            return new JObject { ["version"]=1, ["type"]=type.AssemblyQualifiedName,
+            // A combination must decompose completely, including the sign bit.
+            // A catch-all such as -1 cannot grant access to reserved positions.
+            if (named==0 || groups.Keys.Any(mask=>(mask&~named)!=0)) return null;
+            var table=new JObject { ["version"]=1, ["type"]=type.AssemblyQualifiedName,
                 ["bits"]=p.intValue, ["slots"]=new JArray(slots) };
+            if (groups.Count!=0)
+            {
+                // Older clients intentionally reject the richer table. Review
+                // the exact sorted declarations, even if the bits are unchanged.
+                table["version"]=2;
+                table["zero"]=zero;
+                table["groups"]=new JArray(groups.Select(g=>new JObject {
+                    ["name"]=g.Value, ["bits"]=unchecked((int)g.Key) }));
+            }
+            return table;
         }
 
         static int ReviewedFlags(JObject info,JObject args)

@@ -143,7 +143,7 @@ public sealed class MagsInspectorProbeTests
         Reject(() => Apply(Request(path, "enum", 0)));
         Assert.AreEqual(group, Undo.GetCurrentGroup());
         Assert.AreEqual(initial, Actual(path));
-        foreach (string unsupported in new[] { "composite", "duplicate", "narrow", "route" })
+        foreach (string unsupported in new[] { "incomplete", "catchAll", "repeated", "duplicate", "narrow", "route" })
             Assert.IsNull(Row(unsupported)["flagEdit"], unsupported);
 
         var table = (JObject)before["flagEdit"];
@@ -181,6 +181,58 @@ public sealed class MagsInspectorProbeTests
         Reject(() => Apply(request));
         Undo.PerformUndo();
         Assert.AreEqual(initial, Actual(path));
+        Assert.AreEqual(43, Actual("untouched"));
+    }
+
+    [TestCase("composite", 3, 0, "Both")]
+    [TestCase("mixed", int.MinValue | 9, int.MinValue | 13, "HighPair")]
+    public void FlagGroupIsAReviewedCombinationOfNamedBitsAndUndoesOnce(
+        string path, int initial, int next, string lastName)
+    {
+        var group = Undo.GetCurrentGroup();
+        var before = Row(path, out int page);
+        Assert.AreEqual("summary", (string)before["kind"]);
+        Assert.IsFalse((bool)before["editable"]);
+        Assert.IsNull(before["options"]);
+        var table = (JObject)before["flagEdit"];
+        Assert.NotNull(table);
+        Assert.AreEqual(2, (int)table["version"]);
+        Assert.AreEqual(initial, (int)table["bits"]);
+        Assert.AreEqual("None", (string)table["zero"]);
+        Assert.AreEqual("First", (string)table["slots"][0]);
+        Assert.AreEqual("Second", (string)table["slots"][path == "mixed" ? 2 : 1]);
+        var combos = (JArray)table["groups"];
+        Assert.AreEqual(path == "mixed" ? 2 : 1, combos.Count);
+        Assert.AreEqual("Both", (string)combos[0]["name"]);
+        Assert.AreEqual(path == "mixed" ? 5 : 3, (int)combos[0]["bits"]);
+        Assert.AreEqual(lastName, (string)combos.Last["name"]);
+        Assert.AreEqual(path == "mixed" ? (int.MinValue | 4) : 3, (int)combos.Last["bits"]);
+        var request = Request(path, "ScriptFlags", next);
+        request["page"] = 0;
+        request["propertyPage"] = page;
+        request["flagEdit"] = table.DeepClone();
+        void Refuse(Action<JObject> change)
+        {
+            var bad = (JObject)request.DeepClone();
+            change(bad);
+            Reject(() => Apply(bad));
+            Assert.AreEqual(initial, Convert.ToInt32(Actual(path)));
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+        }
+        Refuse(q => q["flagEdit"]["groups"][0]["name"] = "Changed");
+        Refuse(q => q["flagEdit"]["groups"][0]["bits"] = 1);
+        Refuse(q => q["flagEdit"]["zero"] = "");
+        Refuse(q => q["flagEdit"]["version"] = 1);
+        Refuse(q => q["kind"] = "enum");
+        Refuse(q => q["value"] = next ^ 8);
+        Refuse(q => q["propertyPage"] = page + 1);
+        Apply(request);
+        Assert.AreEqual(next, Convert.ToInt32(Actual(path)));
+        Assert.AreEqual(next, (int)Row(path)["flagEdit"]["bits"]);
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(initial, Convert.ToInt32(Actual(path)));
+        Assert.IsTrue(JToken.DeepEquals(table, Row(path)["flagEdit"]));
         Assert.AreEqual(43, Actual("untouched"));
     }
 

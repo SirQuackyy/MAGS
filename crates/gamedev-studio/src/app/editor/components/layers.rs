@@ -180,6 +180,7 @@ pub(super) enum Pick {
     None,
     All,
     Bit(usize),
+    Group(usize, u32),
 }
 
 pub(super) fn stage(typed: &str, pick: Pick) -> Option<String> {
@@ -187,7 +188,7 @@ pub(super) fn stage(typed: &str, pick: Pick) -> Option<String> {
         Pick::None => 0,
         Pick::All => -1,
         Pick::Bit(bit) if bit < 32 => parse(typed).ok()? ^ (1u32 << bit) as i32,
-        Pick::Bit(_) => return None,
+        Pick::Bit(_) | Pick::Group(..) => return None,
     };
     Some(input(mask))
 }

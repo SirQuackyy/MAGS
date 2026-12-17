@@ -42,6 +42,7 @@ pub(super) fn mapping(offer: &Value) -> Option<flags::Mapping<'_>> {
         before,
         named,
         slots,
+        groups: &[],
     })
 }
 

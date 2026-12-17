@@ -26,7 +26,18 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     [System.Flags] public enum Combined { None = 0, First = 1, Second = 2, Both = 3 }
     [System.Flags] public enum Alias { None = 0, First = 1, AlsoFirst = 1 }
     [System.Flags] public enum Narrow : byte { None = 0, First = 1 }
+    [System.Flags] public enum Mixed {
+        None = 0, HighPair = int.MinValue | 4, First = 1, Second = 4,
+        Both = First | Second, High = int.MinValue
+    }
+    [System.Flags] public enum Incomplete { None = 0, First = 1, Other = 3 }
+    [System.Flags] public enum CatchAll { First = 1, Second = 2, All = -1 }
+    [System.Flags] public enum Repeated { First = 1, Second = 2, Both = 3, Pair = 3 }
     public Combined composite = Combined.Both;
+    public Mixed mixed = (Mixed)(int.MinValue | 8 | 1);
+    public Incomplete incomplete = Incomplete.First;
+    public CatchAll catchAll = CatchAll.First;
+    public Repeated repeated = Repeated.Both;
     public Alias duplicate = Alias.First;
     public Narrow narrow = Narrow.First;
 
