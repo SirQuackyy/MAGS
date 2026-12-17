@@ -576,7 +576,7 @@ struct Connections:View {
                 HStack(spacing:16) {
                     Image(systemName:healthy ? "checkmark.icloud":"arrow.triangle.2.circlepath.icloud").font(.largeTitle).foregroundStyle(Color.linkBlue)
                     VStack(alignment:.leading,spacing:5) {
-                        Text(healthy ? "Project synced":s.syncing ? "Syncing project":"Check sync").font(.title2.bold())
+                        Text(healthy ? "Cloud checkpoint synced":s.syncing ? "Syncing with cloud":"Check cloud sync").font(.title2.bold())
                         if let note=s.note {Text(note).foregroundStyle(Color.caution)}
                         if let base=s.space {
                             HStack {Text("Checkpoint \(base.head.revision)");if let last=s.last {Text(last,style:.relative)}}
@@ -592,7 +592,7 @@ struct Connections:View {
                             Image(systemName:"desktopcomputer").font(.title2)
                             VStack(alignment:.leading,spacing:5) {
                                 Text(s.shortDeviceName(device.feed)).font(.headline)
-                                if device.online {Text(device.ready ? "Online · Ready":"Online · Busy").foregroundStyle(Color.signal)}
+                                if device.online {Text(device.ready ? "Ready for Mac controls":"Connected · Busy").foregroundStyle(Color.signal)}
                                 else {
                                     let last=(s.deviceCheck ?? Date()).addingTimeInterval(-Double(device.age))
                                     Text("Offline · Last seen \(last.formatted(.relative(presentation:.numeric)))").foregroundStyle(Color.caution)
@@ -605,13 +605,18 @@ struct Connections:View {
                     NavigationLink {advanced} label:{
                         VStack(alignment:.leading,spacing:5) {
                             Label(runner.name,systemImage:"laptopcomputer").font(.headline)
-                            Text("Online · "+runner.status(for:s.profile?.projectID ?? "")).foregroundStyle(Color.quiet)
+                            let status=runner.status(for:s.profile?.projectID ?? "")
+                            Text(status=="Connecting to project" ? "Mac online · Project link pending":"Mac online · "+status)
+                                .foregroundStyle(status=="Connecting to project" ? Color.caution : Color.quiet)
                         }
                     }
                 }
                 if s.devices.isEmpty && account.onlineRunners.isEmpty {DesktopStatusLine()}
                 NavigationLink("Manage computers & automation"){advanced}
-            } header:{heading("Computers")}
+            } header:{heading("Mac connections")} footer:{
+                Text("Cloud files can be up to date while Mac controls are unavailable.")
+                    .foregroundStyle(Color.quiet)
+            }
             if let issue=s.requestError {Text(issue).foregroundStyle(Color.caution)}
             if !s.openRequests.isEmpty {
                 Section {
