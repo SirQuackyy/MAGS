@@ -32,8 +32,22 @@ impl Default for Placement {
     }
 }
 impl Placement {
+    const SIDE: std::ops::RangeInclusive<f32> = 0.30..=0.72;
+    const LOWER: std::ops::RangeInclusive<f32> = 0.28..=0.68;
+
     pub(super) fn valid(self) -> bool {
-        (0.30..=0.72).contains(&self.side_fraction) && (0.28..=0.68).contains(&self.lower_fraction)
+        Self::SIDE.contains(&self.side_fraction) && Self::LOWER.contains(&self.lower_fraction)
+    }
+    // Old presets allowed splitter sizes outside today's range. A bad
+    // fraction does not invalidate tab order, direction or the other axis.
+    pub(super) fn recover_legacy_splitters(&mut self) {
+        let defaults = Self::default();
+        if !Self::SIDE.contains(&self.side_fraction) {
+            self.side_fraction = defaults.side_fraction;
+        }
+        if !Self::LOWER.contains(&self.lower_fraction) {
+            self.lower_fraction = defaults.lower_fraction;
+        }
     }
     pub(super) fn resize(&mut self, vertical: bool, pos: f32, total: f32, start: f32) {
         if !pos.is_finite() || !total.is_finite() || total < 1. || !start.is_finite() {

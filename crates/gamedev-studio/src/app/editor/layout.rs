@@ -167,9 +167,7 @@ impl storage::Preference for Layouts {
             return;
         }
         for p in &mut self.tools {
-            if !p.valid() {
-                *p = Default::default();
-            }
+            p.recover_legacy_splitters();
         }
         let slot = Mode::Playtest as usize;
         if self.ratios[slot]

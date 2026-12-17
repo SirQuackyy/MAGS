@@ -84,6 +84,37 @@ fn hash(b: &[u8]) -> Hash {
 // Keep the v1 wire format readable by earlier desktops. A recognized old
 // document can omit fields, but a new field must not silently disappear when
 // an earlier desktop saves. This includes nested tool and window preferences.
+fn wire_shape<T: Preference>(prefs: &T) -> Result<Value> {
+    // Serialization omits optional defaults to keep older desktops compatible.
+    // A desktop that did emit them still wrote a valid v1 document. Expand
+    // only those keys on the typed shape, never on the bytes we back up.
+    fn tool(value: &mut Value) {
+        if let Some(v) = value.as_object_mut() {
+            v.entry("tabs").or_insert_with(|| json!([]));
+            v.entry("leading").or_insert(Value::Bool(false));
+        }
+    }
+    let mut shape = serde_json::to_value(prefs)?;
+    if let Some(rows) = shape.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            tool(&mut row["tool"]);
+            let Some(v) = row.as_object_mut() else {
+                bail!("Invalid saved layout")
+            };
+            v.entry("wideAssets").or_insert(Value::Bool(false));
+            v.entry("previews").or_insert_with(|| json!([null, null]));
+        }
+    } else if let Some(v) = shape.as_object_mut() {
+        if let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) {
+            tools.iter_mut().for_each(tool);
+        }
+        v.entry("wideAssets").or_insert(Value::Bool(false));
+        v.entry("previews")
+            .or_insert_with(|| json!([[null, null], [null, null], [null, null]]));
+    }
+    Ok(shape)
+}
+
 fn known_keys(value: &Value, shape: &Value) -> bool {
     match (value, shape) {
         (Value::Object(a), Value::Object(b)) => a
@@ -92,6 +123,9 @@ fn known_keys(value: &Value, shape: &Value) -> bool {
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| known_keys(x, y))
         }
+        // Serde also accepts positional structs. Never infer a tab order
+        // or field ownership from such an undocumented legacy encoding.
+        (_, Value::Object(_)) => false,
         _ => true,
     }
 }
@@ -113,7 +147,7 @@ fn decode<T: Preference>(b: &[u8]) -> Result<Option<T>> {
     // A well-formed but unrecognized shape may belong to a newer client.
     let mut value: T = serde_json::from_slice(b)?;
     ensure!(
-        known_keys(&doc, &serde_json::to_value(&value)?),
+        known_keys(&doc, &wire_shape(&value)?),
         "Unknown preference fields"
     );
     value.migrate();

@@ -1,0 +1,155 @@
+//! Exercise existing v1 files through the real disk reader, conditional
+//! writer, backup, repair and named-preset application paths.
+use super::*;
+use std::fs;
+
+fn legacy(tabs: Value) -> Value {
+    json!({"version":1,"rows":[
+        {"name":"Art","mode":"Studio","ratios":{"left":0.21,"right":0.23,"bottom":0.30},
+         "tool":{"tabs":tabs,"leading":false,"below":true,"side_fraction":0.5,"lower_fraction":0.48},
+         "wideAssets":false,"windows":[null,null,null],"previews":[null,null]},
+        {"name":"Test","mode":"Playtest","ratios":{"left":0.23,"right":0.22,"bottom":0.25},
+         "tool":{"tabs":[],"below":false,"side_fraction":0.5,"lower_fraction":0.48},
+         "windows":[null,null,null]}
+    ]})
+}
+
+#[test]
+fn explicit_defaults_keep_named_order_through_reopen_backup_and_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("named.json");
+    let side = path.with_extension("json.bak");
+    let old = serde_json::to_vec_pretty(&legacy(json!(["vfx", "lighting", "materials"]))).unwrap();
+    fs::write(&path, &old).unwrap();
+    let initial = Shelf::load(&path).unwrap();
+    let order = [Tab::Vfx, Tab::Lighting, Tab::Materials];
+    assert!(initial.rows[0].tool.tabs.iter().eq(order));
+    assert!(!initial.rows[0].wide_assets);
+    assert!(initial.rows[1].tool.tabs.is_empty());
+    assert!(!side.exists());
+    assert_eq!(fs::read(&path).unwrap(), old);
+    // Changing one name preserves exact original bytes in the recovery copy.
+    let mut changed = initial.clone();
+    changed.rows[1].name = "Play".into();
+    initial.commit(&path, &changed).unwrap();
+    assert_eq!(Shelf::load(&path).unwrap().rows, changed.rows);
+    let copy = fs::read(&side).unwrap();
+    let envelope: Value = serde_json::from_slice(&copy).unwrap();
+    assert_eq!(envelope["json"].as_str().unwrap().as_bytes(), old);
+    let repaired = serde_json::to_value(&changed).unwrap();
+    assert!(repaired["rows"][0].get("wideAssets").is_none());
+    assert!(repaired["rows"][1]["tool"].get("tabs").is_none());
+
+    fs::remove_file(&path).unwrap();
+    let restored = Shelf::load(&path).unwrap();
+    assert!(matches!(restored.source, Source::Backup(None, _)));
+    assert_eq!(restored.rows, initial.rows);
+    assert!(restored.commit(&path, &changed).is_err());
+    assert!(!path.exists());
+    storage::commit(&path, restored.source, &restored, true).unwrap();
+    assert_eq!(fs::read(&side).unwrap(), copy);
+    let read = Shelf::load(&path).unwrap();
+    assert_eq!(read.rows, initial.rows);
+    let mut presets = Layouts::default();
+    presets.wide_assets = true;
+    read.rows[0].apply(&mut presets);
+    assert!(presets.tools[0].tabs.iter().eq(order));
+    assert!(!presets.wide_assets);
+    assert!(presets.tools[0].below);
+}
+
+#[test]
+fn invalid_named_order_or_unknown_placement_never_uses_backup_to_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("named.json");
+    let side = path.with_extension("json.bak");
+    let valid = legacy(json!(["materials", "lighting"]));
+    let first: Shelf = serde_json::from_value(valid.clone()).unwrap();
+    Shelf::default().commit(&path, &first).unwrap();
+    let loaded = Shelf::load(&path).unwrap();
+    let copy = fs::read(&side).unwrap();
+    let mut invalid = vec![
+        legacy(json!(["materials", "not-yet-known"])),
+        legacy(json!(["materials", "lighting", "materials"])),
+        legacy(json!(["materials", null, "vfx"])),
+        legacy(json!(["Materials"])),
+        legacy(json!(["home"])),
+        legacy(json!(["lane"])),
+        legacy(json!([
+            "lighting",
+            "materials",
+            "vfx",
+            "chat",
+            "activity",
+            "tools",
+            "workflows"
+        ])),
+        legacy(json!({"0":"materials","1":"lighting"})),
+    ];
+    for key in ["tabOrder", "wideAssets", "previews"] {
+        let mut row = valid.clone();
+        row["rows"][0]["tool"][key] = json!([]);
+        invalid.push(row);
+    }
+    let mut positional = valid.clone();
+    positional["rows"][0]["tool"] = json!([["vfx"], false, false, 0.5, 0.48]);
+    invalid.push(positional);
+    for changed in invalid {
+        let bytes = serde_json::to_vec(&changed).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(
+            Shelf::load(&path).is_err(),
+            "unsupported layout was silently adapted"
+        );
+        assert!(loaded.commit(&path, &first).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&side).unwrap(), copy);
+        assert!(!path.with_extension("json.damaged").exists());
+    }
+}
+
+#[test]
+fn legacy_splitter_repair_retains_tab_order_and_explicit_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("presets.json");
+    let mut doc = serde_json::to_value(Layouts::default()).unwrap();
+    doc["presetRevision"] = json!(1);
+    doc["wideAssets"] = json!(false);
+    doc["previews"] = json!([[null, null], [null, null], [null, null]]);
+    doc["tools"][0]["tabs"] = json!(["vfx", "materials", "lighting"]);
+    doc["tools"][0]["leading"] = json!(true);
+    doc["tools"][0]["below"] = json!(true);
+    doc["tools"][0]["side_fraction"] = json!(0.19);
+    doc["tools"][0]["lower_fraction"] = json!(0.35);
+    doc["tools"][1]["tabs"] = json!([]);
+    doc["tools"][1]["leading"] = json!(false);
+    doc["tools"][1]["lower_fraction"] = json!(0.91);
+    doc["tools"][1]["side_fraction"] = json!(0.58);
+    let old = serde_json::to_vec(&doc).unwrap();
+    fs::write(&path, &old).unwrap();
+    let mut read = Layouts::load(&path);
+    assert!(matches!(read.source, Source::Current(_)));
+    assert_eq!(fs::read(&path).unwrap(), old);
+    let [studio, play, _] = read.tools;
+    assert!(studio.leading && studio.below);
+    assert!(studio
+        .tabs
+        .iter()
+        .eq([Tab::Vfx, Tab::Materials, Tab::Lighting]));
+    assert_eq!(
+        studio.side_fraction,
+        tool_dock::Placement::default().side_fraction
+    );
+    assert_eq!(studio.lower_fraction, 0.35);
+    assert_eq!(play.side_fraction, 0.58);
+    assert_eq!(
+        play.lower_fraction,
+        tool_dock::Placement::default().lower_fraction
+    );
+    read.wide_assets = true;
+    read.write(&path, false).unwrap();
+    assert_eq!(Layouts::load(&path), read);
+    let copy: Value =
+        serde_json::from_slice(&fs::read(path.with_extension("json.bak")).unwrap()).unwrap();
+    assert_eq!(copy["json"].as_str().unwrap().as_bytes(), old);
+}
