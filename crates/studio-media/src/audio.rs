@@ -466,6 +466,11 @@ pub fn apply_gain(pcm: &mut PcmBuffer, gain_db: f64) {
 // Encoding
 // ---------------------------------------------------------------------------
 
+// Reading metadata while another encoder replaces the same path can observe
+// an unlinked inode on macOS. Serialize only destination inspection and
+// publication. Writing the private siblings can still run in parallel.
+static WAV_PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn wav_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
@@ -506,7 +511,10 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
     // Each encoder owns a new sibling. Never open an existing scratch pathname,
     // even when several jobs are finishing the same clip at once.
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let existing = wav_permissions(path)?;
+    let existing = {
+        let _guard = WAV_PUBLISH.lock().map_err(|_| anyhow!("WAV publication interrupted"))?;
+        wav_permissions(path)?
+    };
     let mut builder = tempfile::Builder::new();
     builder.prefix(".mags-wav-");
     #[cfg(unix)]
@@ -526,6 +534,7 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
         }
         w.finalize()?;
     }
+    let _guard = WAV_PUBLISH.lock().map_err(|_| anyhow!("WAV publication interrupted"))?;
     if let Some(permissions) = existing {
         if wav_permissions(path)?.as_ref() != Some(&permissions) {
             bail!("WAV destination changed while encoding");
@@ -746,7 +755,9 @@ mod tests {
                 scope.spawn(move || {
                     let pcm = PcmBuffer { sample_rate: 24_000, channels: 1, samples: vec![level; 24_000] };
                     start.wait();
-                    write_wav(&pcm, target, 16).unwrap();
+                    for _ in 0..12 {
+                        write_wav(&pcm, target, 16).unwrap();
+                    }
                 });
             }
         });
