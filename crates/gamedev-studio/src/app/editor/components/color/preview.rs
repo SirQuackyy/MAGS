@@ -41,13 +41,38 @@ impl Swatch {
     }
 }
 
-fn strip(title: &'static str, sample: Swatch) -> gpui::Div {
+fn strip(title: &'static str, sample: Swatch, _draft: &field::Draft) -> gpui::Div {
+    let tile = chip(sample, 20.);
+    #[cfg(debug_assertions)]
+    let tile = if let Some(hits) = _draft.color_hits.clone() {
+        let index = usize::from(title == "Draft");
+        tile.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let mask = window.content_mask().bounds;
+                    if mask.contains(&bounds.center())
+                        && bounds.size.width >= px(39.)
+                        && bounds.size.height >= px(19.)
+                    {
+                        let mut values = hits.get();
+                        values[index] = Some((bounds, sample.packed, sample.clipped));
+                        hits.set(values);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    } else {
+        tile
+    };
     shell::row()
         .flex_none()
         .gap_2()
         .text_xs()
         .child(shell::label(title).w(px(48.)).flex_none())
-        .child(chip(sample, 20.))
+        .child(tile)
         .child(format!("#{:08X}", sample.packed))
         .child(
             shell::label(format!("α {}", sample.alpha))
@@ -76,7 +101,7 @@ pub(in crate::app::editor::components) fn comparison(
         .p_2()
         .rounded_md()
         .bg(rgb(0x151b22))
-        .child(strip("Original", before));
+        .child(strip("Original", before, draft));
     if input.composition_pending() {
         body = body.child(shell::label("Finish typing to preview the color.").text_xs());
     } else if let Some(next) = candidate(original, &input.text)
@@ -84,7 +109,7 @@ pub(in crate::app::editor::components) fn comparison(
         .as_ref()
         .and_then(display)
     {
-        body = body.child(strip("Draft", next));
+        body = body.child(strip("Draft", next, draft));
     } else {
         body = body.child(
             shell::label("Enter four numbers or a six or eight digit hex color.")

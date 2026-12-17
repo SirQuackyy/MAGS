@@ -1090,6 +1090,9 @@ impl Cards<'_> {
                 ("component-add", "Light") => Some("component-add-light"),
                 ("component-add", "Box Collider" | "BoxCollider") => Some("component-add-box"),
                 ("component-add", "Rigidbody" | "Rigid Body") => Some("component-add-rigidbody"),
+                ("property-edit", _) if _action["path"] == "m_Color" && _action["kind"] == "color" => {
+                    Some("property-edit-color")
+                }
                 ("property-edit", _) if _action["path"] == "m_Intensity" => {
                     Some("property-intensity")
                 }

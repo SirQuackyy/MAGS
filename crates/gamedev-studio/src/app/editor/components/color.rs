@@ -4,6 +4,10 @@ use super::*;
 mod preview;
 pub(super) use preview::{chip, comparison};
 
+#[cfg(debug_assertions)]
+pub(super) type Paint =
+    std::rc::Rc<std::cell::Cell<[Option<(gpui::Bounds<gpui::Pixels>, u32, bool)>; 2]>>;
+
 fn channels(value: &Value) -> Option<[f32; 4]> {
     let mut result = [0.; 4];
     let raw = value.as_array()?;
