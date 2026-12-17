@@ -2,7 +2,9 @@
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
 mod suite;
-pub(super) const POLICY: &str = "unity-verified-v4";
+// v5 seals Unity's console evidence at exit. Legacy failures can be
+// checked once on this verifier without re-running the producing tasks.
+pub(super) const POLICY: &str = "unity-verified-v5";
 use anyhow::ensure;
 use git2::Repository;
 use serde::{Deserialize, Serialize};

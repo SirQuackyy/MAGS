@@ -175,7 +175,10 @@ impl Studio {
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=i.id AND status!='done')
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,
                     'main-merge:'||i.id,'main-merge-undone:'||i.id,'discarded:'||i.id,
-                    'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-repair:'||i.id)
+                    'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,
+                    'merge-recheck:'||i.id,'mags-drain:'||i.id)
+                    OR (key='merge-repair:'||i.id AND CASE WHEN json_valid(value)
+                        THEN coalesce(json_extract(value,'$.stage'),'')!='passed' ELSE 1 END)
                     OR (key='unity-verifier:'||i.id AND value=?1))
                 ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
                     (SELECT downstream FROM workflow_state_v2 WHERE idea=i.id) DESC, i.seq")?;

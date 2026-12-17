@@ -702,7 +702,16 @@ mod tests {
         s.db.meta_set(&marker,super::super::verification::POLICY).unwrap();
         s.recheck_legacy_verification().await.unwrap();
         assert!(s.db.meta_get(&blocked).unwrap().is_some());
-        s.db.meta_delete(&marker).unwrap();
+        // A previous verifier lost its log after a successful repair. Only
+        // terminal repair history may coexist with a fresh executable check.
+        s.db.meta_set(&marker,"unity-verified-v4").unwrap();
+        let repair=format!("merge-repair:{id}");
+        for held in ["invalid", "{}", r#"{"stage":"working"}"#, r#"{"stage":"review"}"#] {
+            s.db.meta_set(&repair,held).unwrap();
+            s.recheck_legacy_verification().await.unwrap();
+            assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        }
+        s.db.meta_set(&repair,r#"{"stage":"passed"}"#).unwrap();
         s.recheck_legacy_verification().await.unwrap();
         assert!(s.db.meta_get(&blocked).unwrap().is_none());
         assert!(s.verified(&id).is_ok());
