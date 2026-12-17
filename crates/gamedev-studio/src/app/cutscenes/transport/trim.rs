@@ -1,5 +1,6 @@
 //! A single-cue or camera edit session. The preview is rebuilt through the real
 //! cutscene planner. Saving changes only the local script, never Unity.
+mod align;
 mod camera;
 #[cfg(debug_assertions)]
 pub(super) mod check;
@@ -29,6 +30,9 @@ enum Edit {
 struct TimingFrame {
     part: cue_read::Part,
     delta: [i32; 2],
+    // Each aligned boundary keeps an exact origin for subsequent ±1f edits.
+    // This is separate from the unchanged Unity receipt used at save time.
+    anchor: [Option<f64>; 2],
     imported: Option<Arc<cutscene::CueValues>>,
 }
 
@@ -36,6 +40,7 @@ struct Timing {
     source: Source,
     frame: TimingFrame,
     length: bool,
+    aligning: bool,
     undo: Vec<TimingFrame>,
     redo: Vec<TimingFrame>,
     review: Option<Arc<cutscene::CueValues>>,
@@ -73,6 +78,7 @@ enum Act {
     Camera,
     ReadUnity(bool),
     CuePart(cue_read::Part),
+    Align(Option<bool>),
     CameraChannel(Option<usize>),
     CameraKeys(camera::readback::KeyPick),
     CameraInspect(usize),
@@ -141,6 +147,7 @@ impl Transport {
             revision: Arc::new(()),
             read_watch: None,
             length: false,
+            aligning: false,
             undo: vec![],
             redo: vec![],
         }));
@@ -210,8 +217,33 @@ impl Transport {
     }
 
     fn install_timing(&mut self, frame: TimingFrame, cmd: Option<Command>) -> Result<()> {
+        self.install_at(frame, cmd, None)
+    }
+
+    fn install_at(
+        &mut self,
+        frame: TimingFrame,
+        cmd: Option<Command>,
+        target: Option<f64>,
+    ) -> Result<()> {
         let d = self.draft.as_ref().and_then(Draft::timing).context(STALE)?;
         let (_, plan) = d.render(&frame)?;
+        if let Some(target) = target {
+            let tracks = Tracks::from_plan(&plan);
+            let event = tracks.events[d.source.key.select(&plan, &tracks)?];
+            let until = if d.length {
+                plan.animations
+                    .get(event.index)
+                    .and_then(|a| a.duration)
+                    .context(STALE)?
+            } else {
+                0.
+            };
+            ensure!(
+                (event.time + until - target).abs() < 1e-9,
+                "This edit cannot align with the selected key on the Timeline."
+            );
+        }
         let key = d.source.key.clone();
         self.project(plan, &key)?;
         let Edit::Timing(d) = &mut self.draft.as_mut().unwrap().edit else {
@@ -467,7 +499,7 @@ impl Transport {
                     })),
             );
         }
-        div().flex().flex_col().gap_1().child(header).child(actions)
+        self.alignment_controls(header, actions, d, draft.stale, cx)
     }
 }
 
@@ -539,6 +571,7 @@ impl StudioApp {
             | Act::CameraKeys(_)
             | Act::CameraInspect(_) => return,
             Act::Key(action) => t.adjust_camera(action),
+            Act::Align(direction) => t.align_cue(direction),
             Act::Mode => {
                 if let Some(Draft {
                     edit: Edit::Timing(d),

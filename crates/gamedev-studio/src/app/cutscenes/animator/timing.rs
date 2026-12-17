@@ -18,7 +18,7 @@ struct Point {
 }
 
 #[derive(Debug)]
-pub(super) struct Guide {
+pub(in crate::app::cutscenes) struct Guide {
     keys: Vec<Point>,
     source: &'static str,
     space: &'static str,
@@ -35,8 +35,15 @@ fn decimal(seconds: f64) -> f64 {
 
 impl Guide {
     fn new(script: &CutsceneScript, name: &str, index: usize) -> Result<Self> {
+        Self::for_plan(script, &cutscene::plan(script, name)?, index)
+    }
+
+    pub(in crate::app::cutscenes) fn for_plan(
+        script: &CutsceneScript,
+        plan: &cutscene::CutscenePlan,
+        index: usize,
+    ) -> Result<Self> {
         let shot = script.shots.get(index).context(STALE)?;
-        let plan = cutscene::plan(script, name)?;
         let p = plan
             .shots
             .get(index)
@@ -109,6 +116,32 @@ impl Guide {
             });
         }
         Ok(guide)
+    }
+
+    // Clip ends can be fractional milliseconds. Compare them without
+    // rounding away an adjacent key, unlike an already projected signal.
+    pub(in crate::app::cutscenes) fn neighbor(
+        &self,
+        time: f64,
+        later: bool,
+    ) -> Option<(f64, f64, String)> {
+        let at = |k: &Point| k.tick as f64 / 1000.;
+        let i = if later {
+            self.keys.partition_point(|k| at(k) <= time + 1e-9)
+        } else {
+            self.keys
+                .partition_point(|k| at(k) < time - 1e-9)
+                .checked_sub(1)?
+        };
+        let k = self.keys.get(i)?;
+        Some((at(k), k.local, self.label(k.tick)))
+    }
+
+    pub(in crate::app::cutscenes) fn summary(&self, time: f64) -> String {
+        if !self.keys.is_empty() && (time - tick(time) as f64 / 1000.).abs() > 1e-9 {
+            return format!("Timeline {time:.6} s · Between keys");
+        }
+        self.label(tick(time))
     }
 
     fn position(&self, script: &CutsceneScript, index: usize, text: &str) -> Option<(f64, i64)> {

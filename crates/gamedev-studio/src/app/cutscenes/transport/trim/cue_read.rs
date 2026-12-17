@@ -56,7 +56,9 @@ impl Part {
 
 impl Timing {
     pub(super) fn modified(&self) -> bool {
-        self.frame.delta != [0; 2] || self.frame.imported.is_some()
+        self.frame.delta != [0; 2]
+            || self.frame.anchor != [None; 2]
+            || self.frame.imported.is_some()
     }
 
     pub(super) fn times(&self) -> (f64, Option<f64>) {
@@ -66,7 +68,7 @@ impl Timing {
             .as_deref()
             .map(|v| self.frame.part.project(v));
         self.source
-            .times_from(self.frame.delta, projected.as_deref())
+            .times_from(self.frame.delta, self.frame.anchor, projected.as_deref())
     }
 
     pub(super) fn display_times(&self) -> (f64, Option<f64>) {
@@ -108,7 +110,7 @@ impl Timing {
 
     pub(super) fn render(&self, frame: &TimingFrame) -> Result<(String, CutscenePlan)> {
         let Some(snapshot) = frame.imported.as_deref() else {
-            return self.source.render(frame.delta);
+            return self.source.render_from(frame.delta, frame.anchor, None);
         };
         ensure!(
             snapshot.source == self.source.unity
@@ -129,13 +131,15 @@ impl Timing {
         }
         let projected = frame.part.project(snapshot);
         let snapshot = projected.as_ref();
-        let (text, plan) = self.source.render_from(frame.delta, Some(snapshot))?;
+        let (text, plan) = self
+            .source
+            .render_from(frame.delta, frame.anchor, Some(snapshot))?;
         // Use the identity, not the old index. A retime can reorder clips.
         let tracks = Tracks::from_plan(&plan);
         let i = self.source.key.select(&plan, &tracks)?;
         let event = &tracks.events[i];
         ensure!(
-            frame.delta[0] != 0 || event.time == snapshot.time,
+            frame.anchor[0].is_some() || frame.delta[0] != 0 || event.time == snapshot.time,
             "This start cannot be represented exactly in the script."
         );
         if snapshot.clip_duration.is_some() || frame.part == Part::Start {
@@ -152,29 +156,23 @@ impl Timing {
                 );
             }
             if frame.part != Part::Both || snapshot.source_duration.is_some() {
-                let (offset, _) = self.source.times_from(frame.delta, Some(snapshot));
-                ensure!(
-                    actual >= 0.05
-                        && offset + actual <= self.source.shot_length + 1e-9
-                        && plan.shots.iter().any(
-                            |s| s.id == selected.shot && selected.time + actual <= s.end + 1e-9
-                        )
-                        && !plan
-                            .animations
-                            .iter()
-                            .enumerate()
-                            .any(|(i, a)| i != event.index
-                                && selected.target == a.target
-                                && a.time < selected.time + actual - 1e-9
-                                && a.duration.is_none_or(|n| a.time + n > selected.time + 1e-9)),
-                    "Keep the trim inside the shot and clear of other clips on this actor."
-                );
+                let (offset, _) = self
+                    .source
+                    .times_from(frame.delta, frame.anchor, Some(snapshot));
+                align::validate_motion(
+                    &plan,
+                    event.index,
+                    selected.time,
+                    actual,
+                    offset,
+                    self.source.shot_length,
+                )?;
             }
             if let Some(duration) = snapshot.clip_duration {
                 ensure!(
                     duration.is_finite()
                         && selected.duration.is_some()
-                        && (frame.delta[1] != 0 || actual == duration),
+                        && (frame.anchor[1].is_some() || frame.delta[1] != 0 || actual == duration),
                     "This length cannot be represented exactly in the script."
                 );
             }
@@ -227,6 +225,7 @@ impl Transport {
         let valid = |part| {
             d.render(&TimingFrame {
                 part,
+                anchor: [None; 2],
                 delta: [0; 2],
                 imported: Some(values.clone()),
             })
@@ -256,6 +255,7 @@ impl Transport {
         ensure!(!d.modified() && d.review.as_deref() == Some(fresh), CHANGED);
         let frame = TimingFrame {
             part: d.part(),
+            anchor: [None; 2],
             delta: [0; 2],
             imported: d.review.clone(),
         };
@@ -470,6 +470,39 @@ mod tests {
             time,
             offset: time,
         }
+    }
+
+    #[test]
+    fn aligned_voice_keeps_full_import_proof_and_refuses_changed_unity_timing() {
+        let text = BODY.replace(
+            "subject=\"Tower\"",
+            "subject=\"Tower\"\ncamera_keys=[{t=1.125,offset=[0,1,2]}]",
+        );
+        let (dir, path, mut t) = timeline(&text, Lane::Voice);
+        t.arm(None).unwrap();
+        let s = snapshot(&t, 0.923);
+        t.compare_cue(s.clone()).unwrap();
+        assert!(t.align_cue(None).is_err());
+        t.accept_cue(&s).unwrap();
+        t.align_cue(None).unwrap();
+        t.align_cue(Some(true)).unwrap();
+        assert_eq!(t.position(), 1.125);
+        t.adjust(Command::Undo).unwrap();
+        assert_eq!(t.position(), 0.923);
+        t.adjust(Command::Redo).unwrap();
+        assert_eq!(timing(&mut t).frame.imported.as_deref(), Some(&s));
+        let mut stale = s.clone();
+        stale.time = 1.125;
+        assert!(t.commit(dir.path(), None).is_err());
+        assert!(t
+            .commit_reviewed(dir.path(), None, None, Some(&stale))
+            .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        t.commit_reviewed(dir.path(), None, None, Some(&s)).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            text.replacen("Tone\",at=0.117", "Tone\",at=1.125", 1)
+        );
     }
 
     #[test]

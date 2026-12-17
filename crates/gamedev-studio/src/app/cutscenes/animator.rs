@@ -3,7 +3,7 @@
 #[cfg(debug_assertions)]
 pub(super) mod check;
 mod picker;
-mod timing;
+pub(super) mod timing;
 use super::*;
 use crate::widgets::InputEvent;
 use anyhow::{ensure, Context as _, Result};
