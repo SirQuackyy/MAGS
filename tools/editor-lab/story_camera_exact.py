@@ -56,7 +56,13 @@ FORMS = form_states()
 
 
 def verify(trace):
-    need([row["before"] for row in trace] == STEPS, "Incomplete or repeated exact camera input")
+    steps = [row["before"] for row in trace]
+    if steps != STEPS:
+        mismatch = next((i for i, (a, b) in enumerate(zip(steps, STEPS)) if a != b),
+                        min(len(steps), len(STEPS)))
+        expected_step = STEPS[mismatch] if mismatch < len(STEPS) else "end"
+        actual_step = steps[mismatch] if mismatch < len(steps) else "end"
+        raise ValueError(f"Exact input {mismatch + 1} expected {expected_step}, observed {actual_step}")
     for i, row in enumerate(trace):
         step = STEPS[i]
         active = step not in ("open", "finish")
@@ -67,12 +73,14 @@ def verify(trace):
         focus, fields = FORMS.get(step, (None, None))
         stale = step in ("close", "discard") or (step == "stale-apply" and row["stale"] is True)
         invalid = step in ("reject", "time", "field-redo")
+        marked = step in ("ime-enter", "invalid")
         expected = {
             "scene": True, "busy": False, "palette": False, "active": active,
             "stale": stale if active else None, "dirty": custom if active else None,
             "custom": custom if active else None, "selected": int(custom) if active else None,
             "undo": undo if active else None, "redo": int(step == "redo") if active else None,
-            "fields": fields, "focus": focus, "marked": step in ("ime-enter", "invalid"),
+            "fields": fields, "focus": focus, "marked": marked,
+            "applyEnabled": None if fields is None else not (marked or stale or invalid),
             "error": INVALID if invalid else STALE if stale and fields is not None else None,
             "notice": STALE if stale else None,
         }
@@ -96,7 +104,12 @@ def verify(trace):
 def rows(log, *, final=False):
     trace = []
     for line in log.read_bytes().splitlines(keepends=True):
-        if line.startswith(b"MAGS_EXACT ") and (final or line.endswith(b"\n")):
+        if not final and not line.endswith(b"\n"):
+            continue
+        if line.startswith(b"MAGS_EXACT_ABORT "):
+            failure = json.loads(line.removeprefix(b"MAGS_EXACT_ABORT "))
+            raise ValueError(f"Camera replay stopped at {failure['before']}: {failure['reason']}")
+        if line.startswith(b"MAGS_EXACT "):
             trace.append(json.loads(line.removeprefix(b"MAGS_EXACT ")))
     return trace
 
@@ -177,6 +190,7 @@ def run(args, observe=None):
     need([revision(p) for p in sources] == originals, "Original fixture input changed")
     report = dict(scope="native disconnected GPUI", observations=len(trace), observedSaves=0,
                   textInput="GPUI focused field", fieldUndo=True, imeHeld=True,
+                  inactiveWindowSteps=[r["before"] for r in trace if not r["windowActive"]],
                   rejectedCollision=True, staleApplyRefused=True, externalSizeAndMtimePreserved=True,
                   externalEditPreserved=True, exactKeyEdits=1, cameraUndoSteps=1,
                   sourcesUnchanged=True, scriptSha256=before[SCRIPT])

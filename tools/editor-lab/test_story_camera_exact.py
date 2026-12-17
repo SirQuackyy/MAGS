@@ -47,7 +47,8 @@ def fixture(early_stale=False):
                           redo=None if closed else int(i == 21), selected=None if closed else int(custom),
                           cursor=None if closed else cursor, duration=None if closed else 2.4,
                           keys=None if closed else deepcopy(keys), planKeys=keys, focus=focus, fields=fields,
-                          marked=i in (5, 6), notice=STALE if stale else None,
+                          marked=i in (5, 6), notice=STALE if stale else None, windowActive=True,
+                          applyEnabled=None if fields is None else not stale and i not in (5, 6, 7, 8, 10),
                           error=STALE if stale and fields else ERROR if i in (7, 8, 10) else None))
     return trace
 
@@ -67,6 +68,9 @@ class ExactInput(unittest.TestCase):
         for step, key, bad in (
             ("mark", "focus", False), ("ime-enter", "marked", False), ("invalid", "marked", False),
             ("reject", "error", None), ("time", "undo", 2), ("field-undo", "focus", None),
+            ("invalid", "fields", [" ", "0", "2.5", "10"]), ("time", "focus", None),
+            ("ime-enter", "applyEnabled", True), ("reject", "applyEnabled", True),
+            ("field-redo", "applyEnabled", True), ("apply", "applyEnabled", False),
             ("field-redo", "fields", ["1.375", "0", "2.5", "10"]), ("field-redo", "redo", 1),
             ("focus-x", "error", ERROR), ("x", "focus", 0), ("y", "focus", 1), ("z", "focus", 2),
             ("field-save", "focus", None), ("preview", "notice", "Saved to script"),
@@ -94,7 +98,8 @@ class ExactInput(unittest.TestCase):
             ("undo", "undo", 5), ("redo", "redo", 0), ("edit-again", "focus", 0),
             ("cancel", "undo", 3), ("edit-race", "fields", ["0.875", "-3.125", "4.25", "8.75"]),
             ("race", "palette", True), ("stale-apply", "busy", True), ("close", "stale", False),
-            ("close", "error", None), ("close", "fields", None), ("discard", "notice", None),
+            ("close", "error", None), ("close", "fields", None), ("close", "applyEnabled", True),
+            ("discard", "notice", None),
             ("discard", "active", False), ("finish", "dirty", False), ("finish", "scene", False),
         ):
             with self.subTest(step=step, field=key), self.assertRaises(ValueError):
@@ -137,6 +142,15 @@ class ExactInput(unittest.TestCase):
             self.assertEqual(exact.rows(log), [{"before": "open"}])
             with self.assertRaises(ValueError):
                 exact.rows(log, final=True)
+
+    def test_abort_identifies_the_step_and_original_focus_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "input.log"
+            log.write_text('MAGS_EXACT_ABORT {"before":"time","reason":"expected field 0, focused None"}\n')
+            with self.assertRaisesRegex(ValueError, "time.*expected field 0, focused None"):
+                exact.rows(log)
+        with self.assertRaisesRegex(ValueError, "expected field-undo, observed end"):
+            exact.verify(fixture()[:9])
 
     def simulate(self, mutate=None):
         with tempfile.TemporaryDirectory() as folder:

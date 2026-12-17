@@ -2,8 +2,15 @@
 //! competing fixture revision. Inject text through the focused GPUI input
 //! handler and send all clicks and keystrokes to the marked lab window.
 use super::*;
-use gpui::{AppContext, EntityInputHandler, Keystroke};
+use gpui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke, PlatformInput};
 use std::time::Duration;
+
+fn abort(step: &str, reason: &str) {
+    eprintln!(
+        "MAGS_EXACT_ABORT {}",
+        serde_json::json!({"before":step,"reason":reason})
+    );
+}
 
 enum Event {
     Click(usize),
@@ -77,6 +84,11 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 Ruler=>{let b=c?.ruler.get()?; point(b.center().x,b.origin.y+px(8.))},
                 _=>point(px(0.),px(0.)),
             };
+            let marked = form.is_some_and(|f| f.composing(cx));
+            let error = form.and_then(|f| f.error(t, c?, cx));
+            let can_apply = form.map(|_| exact::Form::can_apply(
+                d.is_some_and(|d| d.stale), marked, error.as_deref()
+            ));
             let state=serde_json::json!({
                 "before":step,"scene":scene,"busy":s.cutscene_ui.busy.is_some(),"active":d.is_some(),
                 "stale":d.map(|d|d.stale),"dirty":c.map(|c|c.modified(&c.frame)),
@@ -85,27 +97,62 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 "keys":c.map(|c|&c.frame.keys),"undo":c.map(|c|c.undo.len()),"redo":c.map(|c|c.redo.len()),
                 "notice":t.notice,"palette":s.palette_open,"planKeys":plan.shots[0].camera.keys,
                 "fields":form.map(|f|f.fields.each_ref().map(|v|v.read(cx).text.clone())),
-                "marked":form.is_some_and(|f|f.composing(cx)),
-                "error":form.and_then(|f|f.error(t,c?,cx)),
+                "marked":marked, "error":error, "applyEnabled":can_apply,
             });
             Some((window,form.map(|f|f.fields.clone()),state,pos))
-        }) else {break};
+        }) else {
+            abort(step, "disconnected lab, shot identity or rendered target unavailable");
+            break;
+        };
         let routed = cx.update_window(window, |_, w, cx| {
             let focus = fields.as_ref().and_then(|v| {
                 v.iter()
                     .position(|f| f.read(cx).focus_handle().is_focused(w))
             });
             receipt["focus"] = serde_json::json!(focus);
+            receipt["windowActive"] = w.is_window_active().into();
             println!("MAGS_EXACT {receipt}");
+            if receipt["marked"] != matches!(step, "ime-enter" | "invalid") {
+                abort(step, "unexpected IME composition state");
+                return false;
+            }
             match event {
                 Click(_) | Ruler => super::super::check::click(position, w, cx),
+                Key("enter") if step == "ime-enter" => {
+                    if focus != Some(0) {
+                        abort(step, "composing Time field lost focus");
+                        return false;
+                    }
+                    // The focused handler already has marked text. dispatch_keystroke
+                    // simulates a second IME and inserts a newline when Enter bubbles
+                    // back to it. Dispatch the actual key-down only, as the platform
+                    // does before deciding whether to commit the composition.
+                    w.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                }
                 Key(k) => {
                     w.dispatch_keystroke(Keystroke::parse(k).unwrap(), cx);
                 }
                 Mark | Type(_, _) => {
-                    let Some(fields) = fields else { return false };
+                    let Some(fields) = fields else {
+                        abort(step, "exact form is no longer open");
+                        return false;
+                    };
                     let i = if let Type(i, _) = event { i } else { 0 };
                     if focus != Some(i) {
+                        abort(
+                            step,
+                            &format!(
+                                "expected field {i}, focused {focus:?}, window active {}",
+                                w.is_window_active()
+                            ),
+                        );
                         return false;
                     }
                     fields[i].update(cx, |f, cx| {
@@ -122,8 +169,13 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             }
             true
         });
-        if !matches!(routed, Ok(true)) {
-            break;
+        match routed {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => {
+                abort(step, "marked window unavailable");
+                break;
+            }
         }
     }
 }

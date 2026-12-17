@@ -90,6 +90,10 @@ impl Session {
 }
 
 impl Form {
+    pub(super) fn can_apply(stale: bool, marked: bool, error: Option<&str>) -> bool {
+        !stale && !marked && error.is_none()
+    }
+
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.fields.iter().any(|f| f.read(cx).composition_pending())
     }
@@ -178,6 +182,7 @@ impl Transport {
     ) -> Div {
         let error = form.error(self, c, cx);
         let marked = form.composing(cx);
+        let can_apply = Form::can_apply(stale, marked, error.as_deref());
         let mut fields = div().flex().flex_col().gap_1();
         for pair in 0..2 {
             let mut row = div().flex().items_center().gap_2().flex_wrap();
@@ -219,11 +224,22 @@ impl Transport {
             (true, "apply-camera-values", "Apply", 1),
         ] {
             let ticket = c.revision.clone();
-            let enabled = !apply || !(stale || marked);
+            let enabled = !apply || can_apply;
             footer = footer.child(
                 button(id, label, if apply { ACCENT } else { MUTED })
                     .relative()
                     .child(self.target(slot))
+                    // GPUI otherwise moves focus to the surrounding pane on mouse-down,
+                    // before the click can reject an invalid key or detect a stale script.
+                    // A successful submission moves focus explicitly after closing.
+                    .when(apply, |b| {
+                        b.on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
+                            w.prevent_default();
+                            if !enabled {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |s, _, w, cx| {
                             s.finish_camera_values(&ticket, apply, w, cx)
@@ -394,6 +410,15 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_composing_or_stale_forms_cannot_enable_apply() {
+        assert!(Form::can_apply(false, false, None));
+        assert!(!Form::can_apply(false, false, Some(NEIGHBOR)));
+        assert!(!Form::can_apply(false, true, None));
+        assert!(!Form::can_apply(true, false, None));
+        assert!(!Form::can_apply(true, false, Some(STALE)));
+    }
 
     #[test]
     fn decimal_input_is_finite_bounded_and_round_trips_every_displayed_key() {
