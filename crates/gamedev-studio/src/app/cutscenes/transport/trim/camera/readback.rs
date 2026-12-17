@@ -49,12 +49,7 @@ impl Session {
         ensure!(
             snapshot.shot == shot.id
                 && snapshot.plan_sha256 == cutscene::plan_digest(&self.original)?
-                && snapshot.keys.len() == self.frame.keys.len()
-                && snapshot
-                    .keys
-                    .iter()
-                    .zip(&self.frame.keys)
-                    .all(|(a, b)| a.t == b.t),
+                && snapshot.keys.len() == self.frame.keys.len(),
             "The shot changed. Refresh the saved script before comparing again."
         );
         let changes: Vec<_> = self
@@ -63,11 +58,11 @@ impl Session {
             .iter()
             .zip(&snapshot.keys)
             .enumerate()
-            .filter_map(|(i, (a, b))| (a.offset != b.offset).then_some(i))
+            .filter_map(|(i, (a, b))| (a != b).then_some(i))
             .collect();
         ensure!(
             !changes.is_empty(),
-            "Saved Unity XYZ positions already match this shot."
+            "Saved Unity XYZ positions and key times already match this shot."
         );
         let mut frame = self.frame.clone();
         frame.custom = true;
@@ -75,9 +70,16 @@ impl Session {
         frame.imported = Some(Arc::new(snapshot));
         frame.select(changes[0])?;
         let (_, plan) = self.render(&frame)?;
+        let projected = &plan.shots[self.index].camera.keys;
+        ensure!(
+            projected.len() == shot.camera.keys.len()
+                && projected.first().map(|k| k.t) == shot.camera.keys.first().map(|k| k.t)
+                && projected.last().map(|k| k.t) == shot.camera.keys.last().map(|k| k.t),
+            "The edited move would change a generated boundary hold."
+        );
         self.review = Some(Review {
             frame,
-            projected: plan.shots[self.index].camera.keys.clone(),
+            projected: projected.clone(),
             changes,
             at: 0,
         });
@@ -147,7 +149,7 @@ impl Transport {
         cx: &Context<StudioApp>,
     ) -> impl IntoElement {
         let token = c.revision.clone();
-        button("camera-read-unity", "Read Unity XYZ", LILAC)
+        button("camera-read-unity", "Read Unity XYZ + time", LILAC)
             .relative()
             .child(self.target(3))
             .when(enabled, |b| {
@@ -167,11 +169,17 @@ impl Transport {
     ) -> Div {
         let at = r.frame.selected;
         let source = r.frame.imported.as_ref().unwrap();
+        let retimed = r
+            .changes
+            .iter()
+            .filter(|&&i| c.frame.keys[i].t != r.frame.keys[i].t)
+            .count();
         let xyz = |label: &str, key: &CameraKey, color| {
             let [x, y, z] = key.offset.map(exact::display);
-            div()
-                .text_color(rgb(color))
-                .child(format!("{label}    X {x}    Y {y}    Z {z}"))
+            div().text_color(rgb(color)).child(format!(
+                "{label}    {} s    X {x}    Y {y}    Z {z}",
+                exact::display(key.t)
+            ))
         };
         let mut actions = div().flex().items_center().flex_wrap().gap_1();
         for (id, label, act, enabled) in [
@@ -224,10 +232,10 @@ impl Transport {
         );
         div().flex().flex_col().gap_1()
             .child(div().text_color(rgb(LILAC)).child(format!("{}  ·  {basis}", source.scene_path)))
-            .child(format!("Change {} of {}  ·  Key {} at {:.6} s", r.at + 1, r.changes.len(), at + 1, r.frame.cursor))
+            .child(format!("Change {} of {}  ·  Key {}  ·  {retimed} retimed  ·  Seconds from shot cut", r.at + 1, r.changes.len(), at + 1))
             .child(xyz("Script", &c.frame.keys[at], MUTED))
             .child(xyz("Unity", &r.frame.keys[at], TEXT))
-            .child("Imports all changed positions in this shot. Timing, tangents, rotation and other tracks stay separate.")
+            .child("Imports all changed positions and key times for this shot. Tangents, rotation and other tracks stay separate.")
             .child("Rebuild stays blocked for the edited Timeline. Saving updates only the local script.")
             .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
             .child(actions)
@@ -345,7 +353,7 @@ impl StudioApp {
             (Request::Accept, Ok(snapshot)) => c.accept(&snapshot).map(|plan| {
                 t.source.as_mut().unwrap().2 = plan;
                 t.notice = Some(
-                    "Imported XYZ positions · Save rechecks Unity and only updates this script."
+                    "Imported camera keys · Save rechecks Unity and only updates this script."
                         .into(),
                 );
             }),
@@ -388,8 +396,7 @@ impl StudioApp {
                 } else if matches!(action, Act::Command(Command::Save))
                     && ui.transport.notice.is_none()
                 {
-                    ui.transport.notice =
-                        Some("Use the positions in a draft before saving.".into());
+                    ui.transport.notice = Some("Use the keys in a draft before saving.".into());
                 }
                 cx.notify();
                 return true;
@@ -599,6 +606,43 @@ mod tests {
         let tiny = 1.25e-300;
         let text = exact::display(tiny);
         assert!(text.len() < 24 && text.parse::<f64>().unwrap() == tiny);
+    }
+
+    #[test]
+    fn time_only_change_is_visible_and_undoable_and_another_retime_invalidates_the_review() {
+        let body = BODY.replace(
+            "subject=\"Tower\"",
+            "subject=\"Tower\"\ncamera_keys=[{t=0.0,offset=[1,2,3]},{t=1.125,offset=[4,5,6]},{t=3.0,offset=[7,8,9]}]",
+        );
+        let (dir, path, mut t) = timeline(&body, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut snapshot = receipt(c);
+        snapshot.keys[1].t = 1.625;
+        c.compare(snapshot.clone()).unwrap();
+        let review = c.review.as_ref().unwrap();
+        assert_eq!(review.changes, [1]);
+        assert_eq!(review.frame.cursor, 1.625);
+        assert_eq!(review.projected[1].t, 1.625);
+        assert_eq!(c.frame.keys[1].t, 1.125);
+        let mut changed = snapshot.clone();
+        changed.keys[1].t = 1.75;
+        assert!(c.accept(&changed).is_err());
+        assert!(c.undo.is_empty());
+        let saved = c.accept(&snapshot).unwrap();
+        assert_eq!(saved.animations, c.original.animations);
+        t.source.as_mut().unwrap().2 = saved;
+        t.adjust(Command::Undo).unwrap();
+        assert_eq!(camera(&mut t).frame.keys[1].t, 1.125);
+        t.adjust(Command::Redo).unwrap();
+        assert_eq!(camera(&mut t).frame.keys[1].t, 1.625);
+        assert!(t.commit_checked(dir.path(), None, Some(&changed)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        t.commit_checked(dir.path(), None, Some(&snapshot)).unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("Assets/Tower.fbx#Wave"));
+        let script = cutscene::parse(&after).unwrap();
+        assert_eq!(script.shots[0].camera_keys, snapshot.keys);
     }
 
     #[test]

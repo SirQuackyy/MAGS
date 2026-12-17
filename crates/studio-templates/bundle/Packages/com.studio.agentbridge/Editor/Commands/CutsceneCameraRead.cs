@@ -132,13 +132,25 @@ namespace Studio.AgentBridge
             var subject = space == "subject" ? Unique(scene, (string)camera["subject"]) : null;
             var origin = subject ? subject.position : Vector3.zero;
             var yaw = subject ? Quaternion.Euler(0f, subject.eulerAngles.y, 0f) : Quaternion.identity;
+            // Older desktops request positions only. An opt-in caller can
+            // read synchronized, exact millisecond times inside the same clip.
+            bool readTimes = args["readKeyTimes"]?.Type == JTokenType.Boolean && (bool)args["readKeyTimes"];
             var result = new JArray();
             for (int i = 0; i < keys.Count; i++)
             {
                 var key = keys[i];
                 double time = Number(key["t"]);
-                if (axes.Any(a => a[i].time != (float)time) || !(key["offset"] is JArray values) || values.Count != 3)
-                    throw new CliException("XYZ timing changed. Review the key times in Unity.");
+                float actual = axes[0][i].time;
+                if (axes.Any(a => a[i].time != actual) || !(key["offset"] is JArray values) || values.Count != 3)
+                    throw new CliException("Keep XYZ keys together at the same time in Unity.");
+                if (actual != (float)time)
+                {
+                    double ms = Math.Round((double)actual * 1000, MidpointRounding.AwayFromZero) / 1000;
+                    if (!readTimes || !changed || i == 0 || i == keys.Count - 1 ||
+                        !(ms > 0 && ms < end - start) || (float)ms != actual)
+                        throw new CliException("Keep XYZ endpoints unchanged and move interior keys together to whole milliseconds.");
+                    time = ms;
+                }
                 var original = new Vector3((float)Number(values[0]), (float)Number(values[1]), (float)Number(values[2]));
                 var world = new Vector3(axes[0][i].value, axes[1][i].value, axes[2][i].value);
                 var expected = origin + yaw * original;

@@ -1,13 +1,13 @@
-//! A saved Unity clip uses a blend-relative clock. Import position values
-//! only when every source key and boundary hold can be reconstructed without
-//! changing the shot's script clock. Never approximate or discard extra keys.
+//! A saved Unity clip uses a blend-relative clock. Reconstruct the exact
+//! source keys and holds before importing XYZ or synchronized interior times.
+//! Never approximate times, move a cut or discard extra artist keys.
 use super::*;
 use crate::cutscene::{editable_camera_keys, keyframes, round3, CameraKey, ShotPlan};
 use crate::editor_session::EditorSession;
 use serde::Deserialize;
 
 const UNSUPPORTED: &str =
-    "Unity key times or boundary holds differ. Only matching XYZ positions can be imported.";
+    "Keep the clip endpoints, boundary holds and key count unchanged. Use whole milliseconds for XYZ times.";
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,8 +17,8 @@ pub struct CameraValues {
     pub scene_path: String,
     pub plan_sha256: String,
     pub shot: String,
-    /// After validation these are the original shot-local times, not the
-    /// quantized clip times or additional pre-roll keys returned by Unity.
+    /// Shot-local values with changed times translated from the blend clock.
+    /// Untouched keys retain exact source precision. Generated holds are omitted.
     pub keys: Vec<CameraKey>,
 }
 
@@ -29,8 +29,12 @@ fn restore(script: &str, shot: &ShotPlan, clip: &[CameraKey]) -> Result<Vec<Came
     ensure!(
         source.id == shot.id
             && clip.len() == shot.camera.keys.len()
-            && clip.iter().zip(&shot.camera.keys).all(|(a, b)| a.t == b.t)
-            && !keys.is_empty(),
+            && !keys.is_empty()
+            && clip.len() >= 2
+            && clip[0].t == shot.camera.keys[0].t
+            && clip.last().unwrap().t == shot.camera.keys.last().unwrap().t
+            && clip.iter().all(|k| k.t.is_finite() && k.t == round3(k.t))
+            && clip.windows(2).all(|w| w[0].t < w[1].t),
         UNSUPPORTED
     );
     // A preset in a blend can move during pre-roll. Turning it into
@@ -41,7 +45,15 @@ fn restore(script: &str, shot: &ShotPlan, clip: &[CameraKey]) -> Result<Vec<Came
     );
     let first = usize::from(shot.start > shot.clip_start || round3(keys[0].t) > 0.);
     let samples = clip.get(first..first + keys.len()).context(UNSUPPORTED)?;
-    for (key, sample) in keys.iter_mut().zip(samples) {
+    let lead = round3(shot.start - shot.clip_start);
+    for (i, (key, sample)) in keys.iter_mut().zip(samples).enumerate() {
+        if sample.t != shot.camera.keys[first + i].t {
+            // Only a changed source time adopts Unity's millisecond clock.
+            // Negative pre-roll and collisions fail validation. Reprojection
+            // below proves the result did not insert or remove a boundary hold.
+            ensure!(sample.t >= lead, UNSUPPORTED);
+            key.t = round3(sample.t - lead);
+        }
         key.offset = sample.offset;
     }
     source.camera_keys = keys.clone();
@@ -117,7 +129,7 @@ impl ReviewedCutscene {
                 json!({
                     "scenePath": self.plan.scene, "root": self.plan.root_name,
                     "timelinePath": self.plan.timeline_path, "planSha256": plan_digest(&self.plan)?,
-                    "shot": shot
+                    "shot": shot, "readKeyTimes": true
                 }),
             )
             .await?;
@@ -214,6 +226,35 @@ camera_interpolation="linear"
             bad["keys"][i]["offset"][0] = json!(1001.);
         }
         assert!(r.verify_camera_values(1, "editor", bad).is_err());
+    }
+
+    #[test]
+    fn retimed_clip_keys_recover_local_time_without_quantizing_the_untouched_key() {
+        let (_dir, r, mut data) = fixture();
+        data["keys"][2]["t"] = json!(1.775);
+        let read = r.verify_camera_values(1, "editor", data.clone()).unwrap();
+        assert_eq!(read.keys[0].t, 0.117234);
+        assert_eq!(read.keys[1].t, 1.375);
+        let projected = r.plan.shots[1].project_camera_keys(&read.keys, 3.).unwrap();
+        assert_eq!(serde_json::to_value(projected).unwrap(), data["keys"]);
+        for (i, t) in [(0, 0.01), (1, 0.399), (2, 0.518), (2, 1.7751), (3, 3.3)] {
+            let mut bad = data.clone();
+            bad["keys"][i]["t"] = json!(t);
+            assert!(
+                r.verify_camera_values(1, "editor", bad).is_err(),
+                "{i}: {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_retime_cannot_drop_a_hold_even_when_its_neighbor_has_the_same_position() {
+        let (_dir, r, mut data) = fixture();
+        data["keys"][1]["t"] = json!(0.400);
+        let read = r.verify_camera_values(1, "editor", data.clone()).unwrap();
+        assert_eq!(read.keys[0].t, 0.);
+        data["keys"][2]["t"] = json!(3.4);
+        assert!(r.verify_camera_values(1, "editor", data).is_err());
     }
 
     #[test]
