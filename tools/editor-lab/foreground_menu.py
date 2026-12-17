@@ -137,6 +137,42 @@ class Peer(Attached):
         self.steps.append(op)
         return call(self.root, command, args, timeout=7)
 
+    def selection_idle(self, receipt):
+        # A freshly selected URP Light can stall the first Inspector repaint.
+        # Observe the existing heartbeat only. No command or selection is retried.
+        selected(receipt, 0, False)
+        need(self.steps[-1:] == ["select"] and self.steps.count("select") == 1
+             and self.epoch and receipt["epoch"] == self.epoch, "Unconfirmed selection")
+        after = time.time_ns() // 1_000_000
+        deadline = time.monotonic() + 30
+        heartbeat = self.root / "Library/AgentBridge/heartbeat.json"
+        stamps = []
+        previous = None
+        while time.monotonic() < deadline:
+            guarded(self.root)
+            beat = json.loads(read(heartbeat, 16384))
+            self.identity(beat)
+            stamp = beat["utcMs"]
+            now = time.time_ns() // 1_000_000
+            need(type(beat["protocol"]) is int and beat["protocol"] == 1
+                 and beat["isCompiling"] is False and beat["isUpdating"] is False
+                 and beat["busyJobId"] is None and type(stamp) is int
+                 and (previous is None or stamp >= previous) and stamp <= now + 500,
+                 "Selection wait lost its idle Editor")
+            previous = stamp
+            if stamp <= after or now - stamp >= 2500:
+                stamps.clear()
+            elif not stamps or stamp != stamps[-1]:
+                if stamps and stamp - stamps[-1] >= 2500:
+                    stamps.clear()
+                stamps.append(stamp)
+                if len(stamps) >= 3 and stamps[-1] - stamps[0] >= 1800:
+                    # The following normal verify() rechecks the epoch by ping
+                    # and compares the complete selection before starting GPUI.
+                    return stamps
+            time.sleep(.2)
+        raise TimeoutError("Unity did not settle after selection. No gesture was issued.")
+
     def verify(self, degrees, dirty, tree=None, chosen=True):
         self.ping()
         snap = self.obj("snapshot", dirty)
@@ -387,8 +423,14 @@ def run(args):
     else:
         store(out, "before.unity", before)
         store(out, "scene.meta", read(root / (SCENE + ".meta")))
-        peer.obj("select", False, id=TARGET, revision=initial["revision"])
+        receipt = peer.obj("select", False, id=TARGET, revision=initial["revision"])
+        stamps = peer.selection_idle(receipt)
         start, _, _ = peer.verify(0, False, tree)
+        same(receipt, start)
+        need(start["treeRevision"] == receipt["treeRevision"] and start["assetRevision"] == receipt["assetRevision"],
+             "Hierarchy or assets changed after selection")
+        store(out, "selection-idle.json", json.dumps(dict(heartbeats=stamps, revision=start["revision"],
+              treeRevision=start["treeRevision"], epochSha=sha(peer.epoch.encode())), indent=2).encode())
         need(seal(root) == original and read(root / SCENE) == before, "Selection changed project input")
         report = replay(args, peer, out, tree, start, original)
         saved = read(root / SCENE)

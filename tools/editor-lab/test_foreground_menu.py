@@ -114,6 +114,41 @@ class ForegroundTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fg.guarded(root)
 
+    def wait_fixture(self, samples, elapsed, *, changed=None, epoch="a"):
+        peer = object.__new__(fg.Peer)
+        peer.root, peer.pid, peer.steps, peer.epoch = Path("/Lab"), 3701, ["ping", "select"], "a"
+        receipt = dict(epoch=epoch, selection=dict(id=fg.TARGET, name=fg.LANTERN, scene=fg.SCENE, parent=fg.PIER,
+                       dirty=False, prefab=True, light=3, overrides=False, position=[1.4, 1.6, .9],
+                       rotation=[0, 0, 0], scale=[.7, 1, .45]))
+        beats = [dict(protocol=1, pid=peer.pid, projectPath="/Lab", unityVersion="6000.5.10f1", utcMs=s,
+                      isPlaying=False, isCompiling=False, isUpdating=False, busyJobId=None) for s in samples]
+        if changed:
+            beats[-1].update(changed)
+        with patch.object(fg, "guarded"), patch.object(fg, "read", side_effect=[json.dumps(b).encode() for b in beats]), \
+             patch.object(Path, "resolve", lambda path, **kw: path), patch.object(fg.time, "sleep"), \
+             patch.object(fg.time, "monotonic", side_effect=[0, *[v/1000 for v in elapsed], 31]), \
+             patch.object(fg.time, "time_ns", side_effect=[0, *[v*10**6 for v in elapsed]]), \
+             patch.object(fg, "call", side_effect=AssertionError("Selection wait dispatched a command")):
+            return peer.selection_idle(receipt)
+
+    def test_selection_wait_requires_fresh_post_stall_beats_without_replay(self):
+        ticks = [0, 1000, 1000, 1000, 11000, 12000, 13000]
+        self.assertEqual(self.wait_fixture(ticks, [0, 1001, 1200, 10000, 11000, 12000, 13000]),
+                         [11000, 12000, 13000])
+        self.assertEqual(self.wait_fixture([1000, 2000, 7500, 8610, 9700], [1000, 2000, 7500, 8610, 9700]),
+                         [7500, 8610, 9700])
+        with self.assertRaises(TimeoutError):
+            self.wait_fixture([0, 0, 0], [1, 12000, 29000])
+
+    def test_selection_wait_fails_on_changed_editor_or_reload(self):
+        for patch_data in (dict(pid=7), dict(projectPath="/other"), dict(isPlaying=True), dict(isCompiling=True),
+                           dict(isUpdating=True), dict(busyJobId="elsewhere"), dict(protocol=2),
+                           dict(unityVersion="6000.5.9f1"), dict(utcMs=900), dict(utcMs=9999), dict(utcMs=True)):
+            with self.subTest(patch_data=patch_data), self.assertRaises(ValueError):
+                self.wait_fixture([1000, 2000, 3000], [1000, 2000, 3000], changed=patch_data)
+        with self.assertRaises(ValueError):
+            self.wait_fixture([], [], epoch="b")
+
     def test_menu_refuses_late_identity_before_request(self):
         with tempfile.TemporaryDirectory() as where:
             peer = object.__new__(fg.Peer)
