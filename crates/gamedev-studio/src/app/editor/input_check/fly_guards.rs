@@ -61,30 +61,40 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
         }
     };
     let mut seq = 0;
-    for step in [
-        "rmb",
-        "w",
-        "shift-on",
-        "shift-off",
-        "repeat-w",
-        "escape",
-        "mouse-up",
-        "rmb",
-        "repeat-w",
-        "key-up",
-        "w",
-        "prompt",
-        "text-shift-on",
-        "text-shift-off",
-        "text-mouse-up",
-        "text-rmb",
-        "repeat-w",
-        "key-up",
-        "w",
-        "mouse-up",
-        "key-up",
-        "finish",
-    ] {
+    let combined = std::env::var("MAGS_FLY_COMBINED").as_deref() == Ok("1");
+    let steps: &[&str] = if combined {
+        &[
+            "rmb", "w", "look-ne", "d", "look-sw", "up-w", "look-ne", "s", "look-sw", "up-d",
+            "look-ne", "a", "look-sw", "up-s", "look-ne", "w", "look-sw", "up-a", "look-ne",
+            "mouse-up", "key-up", "finish",
+        ]
+    } else {
+        &[
+            "rmb",
+            "w",
+            "shift-on",
+            "shift-off",
+            "repeat-w",
+            "escape",
+            "mouse-up",
+            "rmb",
+            "repeat-w",
+            "key-up",
+            "w",
+            "prompt",
+            "text-shift-on",
+            "text-shift-off",
+            "text-mouse-up",
+            "text-rmb",
+            "repeat-w",
+            "key-up",
+            "w",
+            "mouse-up",
+            "key-up",
+            "finish",
+        ]
+    };
+    for &step in steps {
         cx.background_executor()
             .timer(Duration::from_millis(300))
             .await;
@@ -118,7 +128,10 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
             let text = step.starts_with("text-");
             ensure!(
                 w.is_window_active() && root.is_focused(w) != text && prompt.is_focused(w) == text,
-                "Unexpected window or text focus before {step}"
+                "Unexpected window or text focus before {step} (active={}, root={}, prompt={})",
+                w.is_window_active(),
+                root.is_focused(w),
+                prompt.is_focused(w)
             );
             println!(
                 "MAGS_FLY_GUARD {}",
@@ -158,6 +171,22 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                         ..Default::default()
                     })
                 }
+                "look-ne" | "look-sw" => {
+                    let sign = if step == "look-ne" { 1. } else { -1. };
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(at.x + px(12. * sign), at.y - px(6. * sign)),
+                        pressed_button: Some(MouseButton::Right),
+                        modifiers: Default::default(),
+                    })
+                }
+                "up-w" | "up-d" | "up-s" | "up-a" => PlatformInput::KeyUp(gpui::KeyUpEvent {
+                    keystroke: Keystroke::parse(&step[3..]).unwrap(),
+                }),
+                "a" | "s" | "d" => PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse(step).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
                 "w" | "repeat-w" | "escape" => PlatformInput::KeyDown(KeyDownEvent {
                     keystroke: Keystroke::parse(if step == "escape" { "escape" } else { "w" })
                         .unwrap(),
