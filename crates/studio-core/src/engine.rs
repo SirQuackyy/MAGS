@@ -48,6 +48,7 @@ mod evidence;
 mod slots;
 mod project_graph;
 mod verification;
+pub use verification::QuickCompileHistory;
 mod manifest;
 mod planning;
 mod pause;
