@@ -187,6 +187,34 @@ fn rotate<T: Preference>(path: &Path, b: &[u8]) -> Result<()> {
     )
 }
 
+struct LayoutLock(fs::File);
+
+impl LayoutLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        let lock_path = path.with_extension("lock");
+        if let Ok(m) = fs::symlink_metadata(&lock_path) {
+            ensure!(m.is_file(), "Invalid layout lock");
+        }
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.try_lock()
+            .map_err(|_| anyhow!("Another window is saving layouts"))?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for LayoutLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file description until exec.
+        // End ownership explicitly on every exit, including stale saves.
+        let _ = self.0.unlock();
+    }
+}
+
 // Return the previous confirmed settings for layout-only Undo. A failed
 // directory flush can leave the new file installed. A future stale revision
 // check will then refuse to replay the change.
@@ -210,18 +238,7 @@ pub(super) fn commit<T: Preference>(
         .parent()
         .ok_or_else(|| anyhow!("Missing preferences folder"))?;
     fs::create_dir_all(dir)?;
-    let lock_path = path.with_extension("lock");
-    if let Ok(m) = fs::symlink_metadata(&lock_path) {
-        ensure!(m.is_file(), "Invalid layout lock");
-    }
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.try_lock()
-        .map_err(|_| anyhow!("Another window is saving layouts"))?;
+    let _lock = LayoutLock::acquire(path)?;
     let old = bytes(path, T::LIMIT)?;
     let (previous, current) = inspect::<T>(path, old.as_deref())?;
     ensure!(
@@ -254,4 +271,30 @@ pub(super) fn commit<T: Preference>(
         rotate::<T>(path, &data)?;
     }
     Ok((previous, Source::Current(hash(&data))))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn inherited_descriptor_neither_delays_reopen_nor_releases_the_next_layout_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layouts.json");
+    let mut prefs = Layouts::default();
+    let inherited = {
+        let owner = LayoutLock::acquire(&path).unwrap();
+        // try_clone shares the open file description just like a fork.
+        let descriptor = owner.0.try_clone().unwrap();
+        assert!(prefs.write(&path, false).is_err());
+        assert!(!path.exists());
+        descriptor
+    };
+    prefs.write(&path, false).expect("owner already released");
+    let bytes = fs::read(&path).unwrap();
+    let next = LayoutLock::acquire(&path).unwrap();
+    drop(inherited);
+    prefs.active = Mode::Playtest;
+    assert!(prefs.write(&path, false).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    drop(next);
+    prefs.write(&path, false).unwrap();
+    assert_eq!(Layouts::load(&path), prefs);
 }

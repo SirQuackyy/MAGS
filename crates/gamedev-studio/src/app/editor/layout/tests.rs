@@ -120,6 +120,7 @@ fn stale_second_window_or_locked_preferences_cannot_overwrite() {
     assert!(one.write(&p, false).is_err());
     assert_eq!(fs::read(&p).unwrap(), bytes);
     assert_eq!(fs::read(p.with_extension("json.bak")).unwrap(), backup);
+    lock.unlock().unwrap();
     drop(lock);
     // An equivalent document with a different byte identity is still external.
     fs::write(&p, [bytes, vec![b'\n']].concat()).unwrap();
