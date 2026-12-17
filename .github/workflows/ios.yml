@@ -44,6 +44,8 @@ jobs:
         run: |
           swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/contract"
           "$RUNNER_TEMP/contract"
+          swiftc -D MAGS_TRACE_TEST MAGS/Transport.swift Tests/Contract.swift -o "$RUNNER_TEMP/trace-test"
+          "$RUNNER_TEMP/trace-test"
           swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Activity.swift -o "$RUNNER_TEMP/activity"
           "$RUNNER_TEMP/activity"
           swiftc -D ACTIVITY_REDUCER_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/LiveWorkflows.swift Tests/LiveTimeline.swift -o "$RUNNER_TEMP/timeline"

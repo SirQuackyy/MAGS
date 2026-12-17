@@ -441,7 +441,15 @@ struct Account:View {
                     if let space=s.space { LabeledContent("Checkpoint",value:String(space.head.revision)) }
                     Button("Test connection"){ Task { await s.verify() } }.disabled(s.syncing || s.busy)
                     if let status=s.connectionCheck { Text(status).font(.footnote) }
-                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Switch projects to open a different workspace.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Checks for workflow changes more often while you watch. Reconnects on return and slows checks after errors.").font(.footnote).foregroundStyle(.secondary)
+                    if let sample=s.foregroundTiming {
+                        DisclosureGroup("Board sync timing") {
+                            LabeledContent("Recent revisions",value:String(sample.count))
+                            LabeledContent("95th percentile",value:"\(sample.p95) ms")
+                            LabeledContent("99th percentile",value:"\(sample.p99) ms")
+                            Text("Time from the previous check until the board receives a new revision, including the wait between checks. Covers the last 256 revisions in All or Active, even when filters hide the changed workflow.").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
                 }

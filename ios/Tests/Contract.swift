@@ -1,4 +1,67 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Also runnable on a Foundation-only host without CryptoKit or UIKit:
+// swiftc -D MAGS_TRACE_TEST MAGS/Transport.swift Tests/Contract.swift -o trace-test
+private func traceWire() {
+    let base="https://account.invalid",id=UUID().uuidString.lowercased()
+    let first=CompanionIntents(),second=CompanionIntents()
+    func request(_ url:String,auth:Bool=true) -> URLRequest {
+        var row=URLRequest(url:URL(string:url)!)
+        if auth {row.setValue("Bearer fixture",forHTTPHeaderField:"Authorization")}
+        return row
+    }
+    func fields(_ value:CompanionTrace)->[Substring] {
+        var req=request(base+"/projects/demo/studio")
+        value.attach(to:&req,accountAPI:base)
+        let parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+        precondition(parts.count==4 && parts[0]=="00" && parts[3]=="00")
+        precondition(parts[1].count==32 && parts[2].count==16)
+        for part in [parts[1],parts[2]] {
+            precondition(part.allSatisfy{"0123456789abcdef".contains($0)} && part.contains(where:{$0 != "0"}))
+        }
+        precondition(req.value(forHTTPHeaderField:"baggage")==nil && req.value(forHTTPHeaderField:"tracestate")==nil)
+        precondition(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture")
+        return parts
+    }
+    let trace=first.trace(id,scope:"project",target:"a"),parts=fields(trace)
+    let retried=fields(first.trace(id,scope:"project",target:"a"))
+    precondition(parts[1]==retried[1] && parts[2] != retried[2])
+    precondition(parts[1] != id.replacingOccurrences(of:"-",with:""))
+    for separate in [first.trace(id,scope:"project",target:"b"),first.trace(id,scope:"other",target:"a"),
+                     second.trace(id,scope:"project",target:"a"),CompanionTrace()] {
+        precondition(parts[1] != fields(separate)[1])
+    }
+    for _ in 0..<64 {_=first.trace(UUID().uuidString,scope:"project")}
+    precondition(parts[1] != fields(first.trace(id,scope:"project",target:"a"))[1])
+    for var outside in [request(base+"/oauth2/token"),request(base+"/credentials/test"),request(base+"/me"),
+                        request(base+"/projects/demo/jobs",auth:false),request("http://account.invalid/projects/x"),
+                        request(base+".invalid/projects/x"),request(base+"@other.invalid/projects/x"),
+                        request("https://provider.invalid/v1/projects/x")] {
+        trace.attach(to:&outside,accountAPI:base)
+        precondition(outside.value(forHTTPHeaderField:"traceparent")==nil)
+    }
+    // Invoke the production delegate on an unstarted task. No connection.
+    var outbound=request(base+"/projects/demo/repository")
+    trace.attach(to:&outbound,accountAPI:base)
+    let session=URLSession(configuration:.ephemeral)
+    let task=session.dataTask(with:outbound)
+    let redirect=HTTPURLResponse(url:outbound.url!,statusCode:307,httpVersion:nil,
+                                 headerFields:["Location":"https://provider.invalid/upload"])!
+    var followed=true
+    NoRedirect().urlSession(session,task:task,willPerformHTTPRedirection:redirect,
+                            newRequest:request("https://provider.invalid/upload")) {followed=$0 != nil}
+    precondition(!followed)
+    session.invalidateAndCancel()
+    print("PASS • W3C first-hop format, retry spans, isolated sessions, bounded retention and redirect refusal")
+}
+#if MAGS_TRACE_TEST
+@main struct TraceContract {
+    static func main() {traceWire()}
+}
+#else
 
 func check(_ condition:@autoclosure () throws -> Bool,_ message:String = #function) rethrows {
     if try !condition() {fatalError(message)}
@@ -8,6 +71,8 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        traceWire()
+        try await authenticatedTraces()
         let aws = Profile.awsAccount
         try check(aws.checked() == aws)
         rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: "untrusted", commit: aws.commit).checked() }
@@ -670,3 +735,69 @@ func rejects(_ block:() throws -> Void) {
         print("PASS • profile, input limits, durable replay, feed ordering, approvals, files, conflicts and digest checks")
     }
 }
+
+extension Contract {
+    static func authenticatedTraces() async throws {
+        let project=try Profile.accountProject(UUID().uuidString.lowercased())
+        let prefix="/projects/"+project.projectID+"/",trace=CompanionTrace()
+        var parents=Set<String>(),spans=Set<String>()
+        let body:[String:Any]=["op":"inspect","target":"fixture"]
+        for path in ["studio","jobs","jobs/demo/status","jobs/demo/repair","jobs/demo/offer","repository"] {
+            let read=path.hasSuffix("/status")
+            let req=try Transport.accountRequest(prefix+path,token:"fixture",method:read ? "GET":"POST",body:read ? nil:body,trace:trace)
+            let parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+            parents.insert(String(parts[1]));spans.insert(String(parts[2]))
+            precondition(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture")
+            if read {precondition(req.httpBody==nil)}
+            else {
+                let saved=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:String]
+                precondition(saved==["op":"inspect","target":"fixture"])
+            }
+        }
+        precondition(parents.count==1 && spans.count==6)
+        let draft=try Draft.preview(commit:project.commit,width:32,height:32,seed:1,dress:false)
+        let intents=CompanionIntents()
+        var uploaded=0,submitted=0,roots=[String](),allSpans=Set<String>()
+        func client()->Transport {
+            Transport(profile:project,token:"fixture",intents:intents) {req in
+                let url=req.url!,parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+                roots.append(String(parts[1]))
+                precondition(allSpans.insert(String(parts[2])).inserted)
+                let reply:Data
+                if url.path.contains("/objects/") {
+                    uploaded+=1
+                    precondition(req.httpBody==draft.payload)
+                    reply=try JSONSerialization.data(withJSONObject:["digest":draft.payload!.digest])
+                }else if url.path.hasSuffix("/commands") {
+                    submitted+=1
+                    let saved=try JSONSerialization.jsonObject(with:req.httpBody!) as! NSDictionary
+                    let expected=try JSONSerialization.jsonObject(with:JSONEncoder().encode(draft.command)) as! NSDictionary
+                    precondition(saved==expected)
+                    if submitted==1 {throw URLError(.networkConnectionLost)}
+                    let job=Job(id:draft.command.job,state:"queued",commit:project.commit,input:draft.command.input!,
+                                revision:1,index:0,plan:draft.command.plan!,outputs:[])
+                    reply=try JSONEncoder().encode(Event(seq:1,type:"submit",job:job))
+                }else{
+                    precondition(url.path.contains("/repository/"))
+                    reply=Data("{}".utf8)
+                }
+                return (reply,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+        }
+        do {try await client().deliver(draft);preconditionFailure("Missing dropped reply")} catch is URLError {}
+        try await client().deliver(draft)
+        precondition(uploaded==2 && submitted==2 && roots.count==4 && Set(roots).count==1)
+        _=try await client().repository(scope:project.commit,query:["action":"info"])
+        _=try await client().repository(scope:project.commit,query:["action":"live","after":0])
+        precondition(Set(roots).count==3 && allSpans.count==6)
+        let external=Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",
+                             clientId:"abcde123",commit:project.commit)
+        let other=Transport(profile:external,token:"fixture") {req in
+            precondition(req.value(forHTTPHeaderField:"traceparent")==nil)
+            return (Data("{}".utf8),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        _=try await other.repository(scope:project.commit,query:["action":"info"])
+        print("PASS • authenticated account jobs, Studio and repository requests preserve command bytes and retry identity")
+    }
+}
+#endif

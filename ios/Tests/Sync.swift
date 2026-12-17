@@ -235,6 +235,7 @@ struct SignIn {
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
         try await livePresence(p)
         try await liveRefresh(p)
+        try await observationWindow(p)
         try await pushRoutes()
         let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
         let device=UUID().uuidString.lowercased(),scope=try Workspace.scope(for:"notifications")
@@ -965,5 +966,62 @@ extension Reconnect {
             } catch Issue.invalid {}
         }
         print("PASS • signed push environment, exact account project, production receipts and staging isolation")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func observationWindow(_ profile:Profile) async throws {
+        let now=ContinuousClock.now
+        var window=BoardTiming()
+        window.received(start:now,changed:true)
+        window.displayed(at:now.advanced(by:.milliseconds(14)))
+        precondition(window.summary==nil)
+        for n in 1...256 {
+            window.received(start:now,changed:false)
+            window.received(start:now.advanced(by:.milliseconds(n)),changed:true)
+            window.displayed(at:now.advanced(by:.milliseconds(n+20)))
+        }
+        precondition(window.summary == .init(count:256,p95:264,p99:274))
+        window.received(start:now,changed:true)
+        window.interrupt()
+        window.displayed(at:now.advanced(by:.seconds(20)))
+        precondition(window.summary?.p99==274)
+        window.received(start:now,changed:false)
+        window.received(start:now.advanced(by:.seconds(1)),changed:true)
+        window.displayed(at:now.advanced(by:.seconds(1)))
+        precondition(window.summary == .init(count:256,p95:265,p99:275))
+
+        // Exercise the real foreground monitor with an offline transport.
+        // A transition becomes available just after the initial poll.
+        let app=Studio(),scope=String(repeating:"a",count:40)
+        let changed=String(repeating:"b",count:32),token=String(repeating:"b",count:64)
+        app.space=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        var requests=0
+        @MainActor func board(_ req:URLRequest) async throws -> (Data,URLResponse) {
+            let payload=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            requests+=1
+            let initial=requests==1
+            let previous=String(repeating:"a",count:64)
+            if initial {precondition(payload["ifBoardToken"]==nil)}
+            else if requests==2 {precondition(payload["ifBoardToken"] as? String==previous)}
+            let body:[String:Any]=["runs":[],"sources":[],"revision":initial ? "0":changed,"total":0,"hasMore":false,
+                                   "observed":requests*1000,"boardToken":initial ? previous:token]
+            return (try JSONSerialization.data(withJSONObject:body),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:profile,token:"fixture") {try await board($0)}
+        let monitor=Task {await app.monitorWorkflows(focused:true)}
+        defer {monitor.cancel();app.suspendDesktops()}
+        for _ in 0..<600 where app.liveIndex?.revision != changed {try await Task.sleep(for:.milliseconds(10))}
+        guard app.liveIndex?.revision==changed else{fatalError("No foreground monitor update")}
+        app.boardDisplayed("0")
+        precondition(app.foregroundTiming==nil)
+        app.boardDisplayed(changed)
+        app.boardDisplayed(changed)
+        guard let result=app.foregroundTiming else {fatalError("No board timing window")}
+        precondition(result.count==1 && result.p95>=1450 && result.p99==result.p95)
+        app.suspendDesktops()
+        precondition(app.foregroundTiming==nil)
+        print("PASS • foreground monitor included the polling interval in an offline observed update window of \(result.p95) ms")
     }
 }

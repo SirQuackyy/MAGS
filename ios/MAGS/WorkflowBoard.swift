@@ -8,6 +8,7 @@ import UIKit
 struct WorkflowBoard: View {
     enum Filter:String,CaseIterable { case all="All",review="Review",failed="Failed",active="Active",history="History",backlog="Backlog" }
     @State private var filter:Filter
+    @State private var boardVisible=false
     init(initial:Filter = .all) { _filter=State(initialValue:initial) }
     @EnvironmentObject private var editor:EditorSession
     private let tabs:[Filter]=[.all,.active,.review,.failed,.history]
@@ -219,6 +220,13 @@ struct WorkflowBoard: View {
         .confirmationDialog("Remove this item from the shared backlog?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing) { item in
             Button("Remove from backlog",role:.destructive) { Task { await edit(item,retry:false) } }
         } message: { item in Text(item.prompt) }
+        .onAppear {boardVisible=true;studio.interruptBoardTiming()}
+        .onDisappear {boardVisible=false;studio.interruptBoardTiming()}
+        .onChange(of:filter) {_,_ in studio.interruptBoardTiming()}
+        .onChange(of:studio.liveIndex?.revision) {_,revision in
+            guard boardVisible,filter == .all || filter == .active else{return}
+            studio.boardDisplayed(revision)
+        }
         .refreshable { await studio.sync(); await studio.pollDesktops(); await studio.pollWorkflows(); await load() }
         .task(id:(studio.space?.scope ?? "")+(studio.space?.head.digest ?? "")) { await load() }
     }

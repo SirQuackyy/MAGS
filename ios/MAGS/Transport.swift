@@ -1,5 +1,49 @@
 import Foundation
-import CryptoKit
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Diagnostic context only. Each logical action gets an opaque random trace,
+// each HTTP attempt a new parent span. Sampling is decided by the service.
+struct CompanionTrace:Sendable {
+    private let traceID:String
+    init() {
+        traceID=Self.word()+Self.word()
+    }
+    private static func word()->String {
+        let hex=String(UInt64.random(in:1...UInt64.max),radix:16)
+        return String(repeating:"0",count:16-hex.count)+hex
+    }
+    func attach(to request:inout URLRequest,accountAPI:String) {
+        guard let url=request.url,url.scheme=="https",url.user==nil,url.password==nil,
+              url.absoluteString.hasPrefix(accountAPI+"/"),
+              request.value(forHTTPHeaderField:"Authorization")?.hasPrefix("Bearer ")==true,
+              url.path=="/projects" || url.path.hasPrefix("/projects/") || url.path.hasPrefix("/v1/projects/") else{return}
+        request.setValue("00-"+traceID+"-"+Self.word()+"-00",forHTTPHeaderField:"traceparent")
+    }
+}
+
+// A session owns this small cache. Keys are used only for local equality,
+// never as header values or log fields. Eviction never affects idempotency.
+final class CompanionIntents:@unchecked Sendable {
+    private struct Key:Hashable {
+        let scope,target:String
+        let id:UUID
+    }
+    private let lock=NSLock()
+    private var entries=[(Key,CompanionTrace)]()
+    func trace(_ id:String,scope:String,target:String="")->CompanionTrace {
+        guard let uuid=UUID(uuidString:id) else{return CompanionTrace()}
+        let key=Key(scope:scope,target:target,id:uuid)
+        lock.lock()
+        defer {lock.unlock()}
+        if let previous=entries.last(where:{$0.0==key}) {return previous.1}
+        let next=CompanionTrace()
+        if entries.count==64 {entries.removeFirst()}
+        entries.append((key,next))
+        return next
+    }
+}
 
 final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     func urlSession(_ session:URLSession, task:URLSessionTask, willPerformHTTPRedirection response:HTTPURLResponse,
@@ -8,6 +52,9 @@ final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     }
     static let session = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
 }
+
+#if !MAGS_TRACE_TEST
+import CryptoKit
 
 // Suppress repeated requests across the foreground monitors during a verified
 // account-wide outage. Keep probing occasionally so a plan upgrade recovers.
@@ -27,8 +74,23 @@ private actor DailyLimit {
 }
 struct Transport {
     private struct CommandConflict: Decodable { let error: String }
+    static func accountRequest(_ path:String,token:String,method:String,body:[String:Any]?,
+                               trace:CompanionTrace) throws -> URLRequest {
+        let origin=Profile.awsAccount.api
+        guard let url=URL(string:origin+path) else{throw Issue.invalid}
+        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        req.httpMethod=method
+        if let body {
+            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            req.httpBody=try JSONSerialization.data(withJSONObject:body)
+        }
+        trace.attach(to:&req,accountAPI:origin)
+        return req
+    }
     let profile:Profile
     let token:String
+    var intents=CompanionIntents()
     #if COMPANION_TEST
     var signedPushEnvironment:String?="development"
     #else
@@ -37,12 +99,14 @@ struct Transport {
     }
     #endif
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
-    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false) async throws -> Data {
+    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,
+                         isDecision:Bool = false,trace:CompanionTrace=CompanionTrace()) async throws -> Data {
         _ = try profile.checked()
         guard !token.isEmpty, let url=URL(string:profile.api+"/v1/projects/"+profile.projectID+"/"+path) else { throw Issue.invalid }
         var req=URLRequest(url:url, cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:30)
         req.httpMethod=method
         req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        trace.attach(to:&req,accountAPI:Profile.awsAccount.api)
         if let body {
             req.httpBody=body
             req.setValue(binary ? "application/octet-stream" : "application/json",forHTTPHeaderField:"Content-Type")
@@ -130,21 +194,22 @@ struct Transport {
         guard data.count<=4194304,data.digest==hash else { throw Issue.invalid }
         return data
     }
-    private func upload(_ data:Data,to scope:String) async throws {
+    private func upload(_ data:Data,to scope:String,trace:CompanionTrace=CompanionTrace()) async throws {
         guard scope.isRef,!data.isEmpty,data.count<=4194304 else { throw Issue.oversized }
-        let receipt=try await request("objects/"+scope+"/"+data.digest,body:data,method:"PUT",binary:true)
+        let receipt=try await request("objects/"+scope+"/"+data.digest,body:data,method:"PUT",binary:true,trace:trace)
         struct Receipt:Decodable { let digest:String }
         guard try JSONDecoder().decode(Receipt.self,from:receipt).digest==data.digest else { throw Issue.invalid }
     }
     func deliver(_ draft:Draft) async throws {
         guard profile.permits(draft) else { throw Issue.disabledPreview }
         let command=draft.command
+        let trace=intents.trace(command.id,scope:profile.projectID)
         if let bytes=draft.payload {
             guard let commit=command.commit,command.input==bytes.digest else { throw Issue.invalid }
-            try await upload(bytes,to:commit)
+            try await upload(bytes,to:commit,trace:trace)
         }
         let isDecision=command.revision != nil && (command.type=="approve" || command.type=="cancel")
-        let data=try await request("commands",body:JSONEncoder().encode(command),method:"POST",isDecision:isDecision)
+        let data=try await request("commands",body:JSONEncoder().encode(command),method:"POST",isDecision:isDecision,trace:trace)
         let event=try JSONDecoder().decode(Event.self,from:data)
         guard event.job.id==command.job,event.type==command.type,event.seq>0,event.job.valid else { throw Issue.invalid }
     }
@@ -508,7 +573,8 @@ extension Transport {
             payload["op"]="start"
             payload["prompt"]=text
         } else { throw Issue.invalid }
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST")
+        let trace=intents.trace(id.uuidString,scope:space.scope,target:device.feed)
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
         guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
             else { throw Issue.invalid }
@@ -584,9 +650,10 @@ extension Transport {
         let text=try offer.prompt(run,task)
         let draft=try ProjectTool(role:"studio",tool:"codex").draft(input:text,space:space,commit:profile.commit)
         guard let data=draft.payload,profile.permits(draft) else{throw Issue.invalid}
-        try await upload(data,to:profile.commit)
+        let trace=intents.trace(draft.id,scope:space.scope,target:feed)
+        try await upload(data,to:profile.commit,trace:trace)
         let body=["op":"pickup","id":draft.id,"attempt":offer.attempt,"commitref":profile.commit,"input":data.digest]
-        let reply=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let reply=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(Pickup.self,from:reply)
         guard receipt.attempt==offer.attempt,receipt.valid,let job=receipt.job else{throw Issue.invalid}
         return job
@@ -595,7 +662,8 @@ extension Transport {
         guard offer.valid,let id=offer.id,job.id==offer.job,job.projectScope==space.scope,
               ["failed","done","cancelled"].contains(job.state),job.recovery?.pending != true,UUID(uuidString:feed) != nil else {throw Issue.stale}
         let body=["op":"return-pickup","attempt":offer.attempt,"id":id]
-        let receipt=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let trace=intents.trace(id,scope:space.scope,target:"return/"+feed)
+        let receipt=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST",trace:trace)
         try offer.verifyReturn(receipt)
     }
 }
@@ -764,7 +832,8 @@ extension Transport {
                   !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw Issue.invalid}
             payload["prompt"]=feedback
         }
-        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST")
+        let trace=intents.trace(id,scope:space.scope,target:target.feed)
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:bytes)
         guard receipt.valid,receipt.op==op,receipt.id==id else{throw Issue.invalid}
         return receipt
@@ -824,3 +893,4 @@ extension Transport {
         return result.mapValues {Array($0.reversed())}
     }
 }
+#endif

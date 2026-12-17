@@ -245,7 +245,8 @@ import SwiftUI
     @Published private(set) var workspace:Studio?
     @Published var owner:String?
     private var renewal:Task<Credential,Error>?
-    private var sessionID=UUID()
+    private var intents=CompanionIntents()
+    private var sessionID=UUID() {didSet {intents=CompanionIntents()}}
     var hasSession:Bool {KeyStore.load(slot) != nil}
     @Published var busy=false
     @Published var notice:String?
@@ -269,7 +270,8 @@ import SwiftUI
         let scope=try studioScope(project,subject,target)
         let folder=try StudioLedger.directory()
         let after=try StudioLedger.open(scope,at:folder).cursor
-        let data=try await projectRequest(project,subject,"studio",["op":"inspect","target":target,"after":after])
+        let trace=CompanionTrace()
+        let data=try await projectRequest(project,subject,"studio",["op":"inspect","target":target,"after":after],trace:trace)
         guard data["online"] as? Bool==true,let first=data["runs"] as? [[String:Any]],
               data["complete"] as? Bool != false else {throw Issue.stale}
         let modern=data["protocol"] as? Int==2
@@ -282,7 +284,7 @@ import SwiftUI
             var items=first
             if page>0 {
                 guard let id=data["snapshot"] as? String else {throw Issue.invalid}
-                let more=try await projectRequest(project,subject,"studio",["op":"page","target":target,"snapshot":id,"page":page])
+                let more=try await projectRequest(project,subject,"studio",["op":"page","target":target,"snapshot":id,"page":page],trace:trace)
                 guard more["snapshot"] as? String==id,more["page"] as? Int==page,
                       let runs=more["runs"] as? [[String:Any]] else {throw Issue.stale}
                 items=runs
@@ -304,7 +306,7 @@ import SwiftUI
                     guard let self,self.sessionID==generation else{return}
                     do {
                         let ack=try await self.projectRequest(project,subject,"studio",
-                                ["op":"ack","target":target,"cursor":cursor])
+                                ["op":"ack","target":target,"cursor":cursor],trace:trace)
                         guard self.sessionID==generation,try self.studioScope(project,subject,target)==scope,
                               let delivered=ack["delivered"] as? Int,delivered>=cursor else{return}
                         var disk=try StudioLedger.open(scope,at:folder)
@@ -320,7 +322,8 @@ import SwiftUI
         guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
         let body:[String:Any]=item.state=="pending" ? item.body(scope.target)
             : ["op":"inspect","target":scope.target,"requestId":item.id]
-        let reply=try await projectRequest(scope.project,scope.owner,"studio",body)
+        let trace=intents.trace(item.id,scope:scope.project,target:scope.target)
+        let reply=try await projectRequest(scope.project,scope.owner,"studio",body,trace:trace)
         guard try studioScope(scope.project,scope.owner,scope.target)==scope,
               let proof=reply["request"] as? [String:Any],proof["id"] as? String==item.id,
               let state=proof["state"] as? String else {throw Issue.stale}
@@ -422,17 +425,11 @@ import SwiftUI
     @Published var revisions=[String:Int]()
     @Published var connected=Set<String>()
     private var pending:(String,String)?
-    static func request(_ path:String,token:String,method:String="GET",body:[String:Any]?=nil) async throws -> [String:Any] {
-        let url=URL(string:profile.api+path)!
-        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
-        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
-        req.httpMethod=method
-        if let body {
-            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-            req.httpBody=try JSONSerialization.data(withJSONObject:body)
-        }
+    static func request(_ path:String,token:String,method:String="GET",body:[String:Any]?=nil,
+                        trace:CompanionTrace=CompanionTrace()) async throws -> [String:Any] {
+        let req=try Transport.accountRequest(path,token:token,method:method,body:body,trace:trace)
         let (data,response)=try await NoRedirect.session.data(for:req)
-        guard let res=response as? HTTPURLResponse,res.url==url else{throw Issue.invalid}
+        guard let res=response as? HTTPURLResponse,res.url==req.url else{throw Issue.invalid}
         if res.statusCode==409 {throw Issue.conflict}
         if res.statusCode==401 {throw Issue.account}
         guard res.statusCode==200 else{throw Issue.server(res.statusCode)}
@@ -654,13 +651,14 @@ import SwiftUI
         _ = try await Self.request("/models/"+mode,token:token(),method:"POST",body:["revision":revision,"model":model])
         try await refresh()
     }
-    func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil) async throws -> [String:Any] {
+    func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil,
+                        trace:CompanionTrace=CompanionTrace()) async throws -> [String:Any] {
         let generation=sessionID
         guard owner==subject, UUID(uuidString:id)?.uuidString.lowercased()==id,
               projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
         let access=try await token()
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
-        let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body)
+        let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body,trace:trace)
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
         if endpoint=="studio" {
             guard data["projectId"] as? String==id else{throw Issue.stale}
@@ -671,7 +669,8 @@ import SwiftUI
     func create(_ name:String) async throws {
         if pending?.0 != name {pending=(name,UUID().uuidString.lowercased())}
         guard let pending else{return}
-        _ = try await Self.request("/projects",token:token(),method:"POST",body:["name":name,"requestId":pending.1])
+        _ = try await Self.request("/projects",token:token(),method:"POST",body:["name":name,"requestId":pending.1],
+                                   trace:intents.trace(pending.1,scope:"create"))
         self.pending=nil
         try await refresh()
     }

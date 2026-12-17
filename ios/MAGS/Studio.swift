@@ -1,6 +1,38 @@
 import Foundation
 import SwiftUI
 
+// A webhook timestamp or a desktop's file stamp cannot reliably time a
+// phone view. Bound each observed change by the previous verified poll's
+// start and the board's SwiftUI callback on the same monotonic clock.
+struct BoardTiming {
+    struct Summary:Equatable {
+        let count,p95,p99:Int
+    }
+    private var samples=[Int]()
+    private var baseline:ContinuousClock.Instant?
+    private var pending:ContinuousClock.Instant?
+    mutating func interrupt() {baseline=nil;pending=nil}
+    mutating func received(start:ContinuousClock.Instant,changed:Bool) {
+        if changed {pending=pending ?? baseline}
+        baseline=start
+    }
+    mutating func displayed(at time:ContinuousClock.Instant = .now) {
+        guard let start=pending else{return}
+        pending=nil
+        guard time>=start else{return}
+        let delta=start.duration(to:time).components
+        let milliseconds=Int(delta.seconds)*1000+Int((delta.attoseconds+999_999_999_999_999)/1_000_000_000_000_000)
+        if samples.count==256 {samples.removeFirst()}
+        samples.append(milliseconds)
+    }
+    var summary:Summary? {
+        guard !samples.isEmpty else{return nil}
+        let ordered=samples.sorted()
+        func percentile(_ p:Int)->Int {ordered[(ordered.count*p+99)/100-1]}
+        return Summary(count:ordered.count,p95:percentile(95),p99:percentile(99))
+    }
+}
+
 // Shared by pull-to-refresh, foreground monitors and APNs invalidations.
 // Hints arriving during a request cause one trailing read. A cancelled flight
 // can finish after a new workspace or foreground session has already loaded.
@@ -141,6 +173,13 @@ import SwiftUI
     @Published private(set) var liveIndex:LiveIndex?
     private let boardRead=ForegroundRead(),presenceRead=ForegroundRead()
     private var liveToken:String?
+    private var boardTiming=BoardTiming()
+    var foregroundTiming:BoardTiming.Summary? {boardTiming.summary}
+    func boardDisplayed(_ revision:String?) {
+        guard revision != nil,revision==liveIndex?.revision,!liveDelayed else{return}
+        boardTiming.displayed()
+    }
+    func interruptBoardTiming() {boardTiming.interrupt()}
     @Published private(set) var foregroundEpoch=UUID()
     private var needsDeviceCheck=false
     private var liveFailures=0
@@ -189,13 +228,16 @@ import SwiftUI
         }
     }
     private func fetchWorkflows(scope:String,account:UUID) async -> Duration {
-        let requested=Date(),token=liveToken
+        let requested=Date(),token=liveToken,start=ContinuousClock.now
         do {
             var query:[String:Any]=["action":"live","after":0]
             if let token {query["ifBoardToken"]=token}
             let raw=try await client().repository(scope:scope,query:query)
             guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
             let result=try LiveBoardRead.decode(raw,scope:scope,requested:requested,token:token,prior:liveIndex,checked:liveChecked)
+            if let revision=result.page.revision {
+                boardTiming.received(start:start,changed:liveIndex?.revision != revision)
+            } else {boardTiming.interrupt()}
             liveToken=result.token
             liveFailures=0
             if !result.unchanged {liveDesktop=result.page.runs.filter{$0.source.hasPrefix("mac-")}}
@@ -212,6 +254,7 @@ import SwiftUI
             return .zero
         } catch {
             guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
+            boardTiming.interrupt()
             liveDelayed=true
             liveFailures=min(4,liveFailures+1)
             let delay:Duration
@@ -262,6 +305,7 @@ import SwiftUI
         repairCache.removeAll()
         repairRequests.removeAll()
         foregroundEpoch=UUID()
+        boardTiming=BoardTiming()
         needsDeviceCheck=false
         boardRead.reset()
         presenceRead.reset()
@@ -531,6 +575,7 @@ import SwiftUI
     private var credentials:Credential?
     private var timer:Task<Void,Never>?
     private var generation=UUID()
+    private var intents=CompanionIntents()
 
 
     #if COMPANION_TEST
@@ -607,6 +652,7 @@ import SwiftUI
     func disconnect() {
         monitor(false)
         generation=UUID()
+        intents=CompanionIntents()
         accountToken=nil
         paired=false
         settingsWriter?.cancel()
@@ -691,7 +737,7 @@ import SwiftUI
         guard paired,let p=profile,let accountToken else {throw Issue.account}
         let token=try await accountToken()
         guard paired,id==generation else { throw Issue.account }
-        return Transport(profile:p,token:token)
+        return Transport(profile:p,token:token,intents:intents)
     }
     @Published private(set) var preferences=PreferenceCache()
     @Published private(set) var settingsDelayed=false

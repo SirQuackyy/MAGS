@@ -579,11 +579,12 @@ private struct JobRecoveryList:View {
         account.owner==owner && account.workspace===studio && studio.profile?.projectID==project
     }
     private var request:JobRecovery.Request {
-        let token=epoch
+        // A single read, or the preflight, write and receipt check of one action.
+        let token=epoch,trace=CompanionTrace()
         return {path,body in
             try Task.checkCancellation()
             guard current,phase == .active,epoch==token else{throw Issue.stale}
-            let value=try await account.projectRequest(project,owner,path,body)
+            let value=try await account.projectRequest(project,owner,path,body,trace:trace)
             try Task.checkCancellation()
             guard current,phase == .active,epoch==token else{throw Issue.stale}
             return value
