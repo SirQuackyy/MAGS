@@ -90,18 +90,49 @@ SLOT_EVENTS = [
 ]
 
 
-def verify(log, projects=False, events=False):
-    need(not (projects and events), "Use separate fixtures for project controls and engine events")
-    for marker in ("MAGS_SLOT", "MAGS_THREAD"):
+def switched(source, target):
+    return {"from": source, "to": target, "loaded": 2, "reused": True, "policy": "keep-running",
+            "paused": "Alpha", "service": False, "saved": True, "backgroundNotice": True}
+
+
+SWITCH_CLICKS = ["MAGS_PROJECTS click editor-home", "MAGS_PROJECTS click recent-switch"]
+SWITCH_EVENTS = [
+    *SWITCH_CLICKS, slot("alpha-switch", "Alpha", "Alpha", "A"),
+    observation("alpha-switch", draft="First unsent", sequence=2), switched("Beta", "Alpha"),
+    *SWITCH_CLICKS, slot("beta-switch", "Beta", "Beta", "B"),
+    observation("beta-switch", draft="Second unsent"), switched("Alpha", "Beta"),
+]
+
+
+def guarded_events():
+    return [dict(item, workflowGuards={
+        "retired": True, "previousInputCleared": True,
+        "repairDraft": "restored" if item["to"] == "Beta" else "absent",
+    }) if isinstance(item, dict) and "reused" in item else item for item in SWITCH_EVENTS]
+
+
+def verify(log, projects=False, events=False, switch=False, workflow_guards=False):
+    need(not workflow_guards or switch, "Confirmations require the production picker")
+    need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate fixtures for replay modes")
+    for marker in ("MAGS_SLOT", "MAGS_THREAD", "MAGS_SWITCH", "MAGS_PROJECTS"):
         need(all(line.startswith(marker) for line in log.splitlines() if marker in line), "Ambiguous replay marker")
     for denied in ("MAGS_RECEIPT", "MAGS_THREAD_BLOCKED", "MAGS_THREAD_FAILED",
                    "panicked at", "First unsent", "Second unsent", "Other thread",
-                   "query draft", "note draft", "Late result"):
+                   "query draft", "note draft", "repair draft", "Late result"):
         need(denied not in log, "Dispatch, failure or draft exposed in log")
     records = []
     for line in log.splitlines():
+        if "MAGS_SWITCH" in line:
+            need(switch and line.startswith("MAGS_SWITCH "), "Unexpected project switch")
+            item = json.loads(line.split(" ", 1)[1], object_pairs_hook=unique)
+            need(isinstance(item, dict) and "reused" in item, "Unexpected switch outcome")
+            records.append(item)
+            continue
+        if switch and "MAGS_PROJECTS" in line:
+            records.append(line)
+            continue
         if "MAGS_SLOT" in line:
-            need(events and line.startswith("MAGS_SLOT "), "Unexpected project inbox check")
+            need((events or switch) and line.startswith("MAGS_SLOT "), "Unexpected project inbox check")
             item = json.loads(line.split(" ", 1)[1], object_pairs_hook=unique)
             need(isinstance(item, dict) and "visible" in item, "Unexpected inbox observation")
             records.append(item)
@@ -114,10 +145,12 @@ def verify(log, projects=False, events=False):
             records.append(item)
         else:
             records.append(line)
-    expected = EXPECTED[:-1] + SLOT_EVENTS + EXPECTED[-1:] if events else EXPECTED
+    picks = guarded_events() if workflow_guards else SWITCH_EVENTS
+    extension = SLOT_EVENTS + picks if switch else SLOT_EVENTS if events else []
+    expected = EXPECTED[:-1] + extension + EXPECTED[-1:]
     need(exact(records, expected), "Wrong observation, missing handoff or repeated input")
     steps = [line for line in log.splitlines() if "MAGS_PROJECTS" in line]
-    need(steps == (["MAGS_PROJECTS " + step for step in PROJECT_STEPS] if projects else []),
+    need(steps == (["MAGS_PROJECTS " + step for step in PROJECT_STEPS] if projects else SWITCH_CLICKS * 2 if switch else []),
          "Wrong, missing or repeated project activity")
     if projects:
         need(log.index("beta-original") < log.index(steps[0]) < log.index(steps[-1]) < log.index("MAGS_THREAD_DONE"),
@@ -126,7 +159,9 @@ def verify(log, projects=False, events=False):
                 engineHandoffs=[r for r in records if isinstance(r, dict) and "visible" in r],
                 clicks=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_CLICK ")],
                 keys=[r.split()[1] for r in records if str(r).startswith("MAGS_THREAD_KEY ")],
-                projectSwitch=("Engines.activate + delayed app binding" if events else "app-level Studio binding"),
+                switches=[r for r in records if isinstance(r, dict) and "reused" in r],
+                projectSwitch=("Projects dock · already-open Studio" if switch else
+                               "Engines.activate + delayed app binding" if events else "app-level Studio binding"),
                 stream="synthetic local fixture",
                 dispatches=0, projectReplay=steps)
 
@@ -193,7 +228,22 @@ def expected_stream(project):
                 state="streaming", text=text, idea=None, diff=None, error=None)
 
 
-def verify_disk(roots, baseline):
+def switch_preferences(roots):
+    import tomllib
+
+    hub, alpha, beta = roots
+    path = file(hub.parent / "prefs/gamedev-studio/config.toml")
+    need(path.stat().st_size <= 1024 * 1024, "Unexpected test configuration size")
+    cfg = tomllib.loads(path.read_text())
+    expected = [dict(name="Pier", path=str(root)) for root in (alpha, beta)]
+    workspace = cfg.get("workspace", {})
+    need(exact(cfg.get("projects"), expected) and cfg.get("last_project") == str(beta)
+         and workspace.get("background") == "keep-running" and exact(workspace.get("max_background"), 1)
+         and "daily_cap" not in workspace, "Workspace or last project changed")
+    return dict(lastProject="Beta", background="keep-running", maxBackground=1, paused="Alpha")
+
+
+def verify_disk(roots, baseline, switch=False):
     need(fingerprint(roots) == baseline, "Fixture root, Assets or marker changed")
     hub, *studios = roots
     need(not os.path.lexists(hub / "Library/AgentBridge/chat"), "Chat written in inactive project")
@@ -222,6 +272,10 @@ def verify_disk(roots, baseline):
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
+            if switch:
+                rows = conn.execute("SELECT key,value FROM meta WHERE key GLOB 'mags-sync-*'").fetchall()
+                need(rows == ([("mags-sync-paused", "yes")] if label == "Alpha" else []),
+                     "Sync pause changed or leaked between projects")
             for table in TABLES:
                 need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None,
                      "Unexpected persisted Studio work")
@@ -231,8 +285,11 @@ def verify_disk(roots, baseline):
     return observed
 
 
-def run(binary, out, hold_ms, projects=False, events=False):
-    need(not (projects and events), "Use separate marked fixtures")
+def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False):
+    need(not workflow_guards or switch, "Pass --switch with --workflow-guards")
+    need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate marked fixtures")
+    if switch:
+        need(sys.version_info >= (3, 11), "Use Python 3.11+ to inspect saved project preferences")
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and hold 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing executable")
@@ -242,7 +299,13 @@ def run(binary, out, hold_ms, projects=False, events=False):
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for marker in (b"MAGS_THREAD_BLOCKED", b"MAGS_THREAD_DONE", b".mags-thread-fixture"):
                 need(data.find(marker) >= 0, "Missing opt-in driver")
-            if events:
+            if switch:
+                need(data.find(b"MAGS_THREAD_PICKER") >= 0 and data.find(b"MAGS_SWITCH") >= 0,
+                     "Missing project picker replay")
+            if workflow_guards:
+                need(data.find(b"MAGS_THREAD_WORKFLOW_GUARDS") >= 0 and data.find(b"workflowGuards") >= 0,
+                     "Missing workflow confirmation replay")
+            if events or switch:
                 need(data.find(b"MAGS_THREAD_EVENTS") >= 0 and data.find(b"MAGS_SLOT") >= 0,
                      "Missing desktop event replay")
             binary_hash = hashlib.sha256(data).hexdigest()
@@ -254,16 +317,22 @@ def run(binary, out, hold_ms, projects=False, events=False):
                GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(roots[0]), MAGS_CHECK_INPUT="thread-switch",
                MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_THREAD_HOLD_MS=str(hold_ms))
-    if projects:
+    if projects or switch:
         env["MAGS_PROJECTS_CHECK"] = "1"
-    if events:
+    if events or switch:
         env["MAGS_THREAD_EVENTS"] = "1"
+    if switch:
+        env["MAGS_THREAD_PICKER"] = "1"
+    if workflow_guards:
+        env["MAGS_THREAD_WORKFLOW_GUARDS"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=70)
-    result = verify(file(log).read_text(), projects, events)
-    result.update(projects=verify_disk(roots, baseline), binarySha256=binary_hash,
+    result = verify(file(log).read_text(), projects, events, switch, workflow_guards)
+    if switch:
+        result["preferences"] = switch_preferences(roots)
+    result.update(projects=verify_disk(roots, baseline, switch), binarySha256=binary_hash,
                   logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
     with (out / "verified.json").open("x") as stream:
         json.dump(result, stream, indent=2)
@@ -280,5 +349,9 @@ if __name__ == "__main__":
     extension.add_argument("--projects", action="store_true")
     extension.add_argument("--events", action="store_true",
                            help="Delay project publication while two real engine channels forward synthetic events")
+    extension.add_argument("--switch", action="store_true",
+                           help="Add two production Switch clicks between the already-open disposable Studios")
+    parser.add_argument("--workflow-guards", action="store_true",
+                        help="With --switch, seed inert pending actions and check feedback ownership")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.projects, args.events)
+    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards)

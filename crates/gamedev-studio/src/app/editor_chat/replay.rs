@@ -220,7 +220,7 @@ impl StudioApp {
 }
 
 fn owns(s: &StudioApp, f: &Fixture) -> bool {
-    s.backend.config().projects.is_empty()
+    (s.backend.config().projects.is_empty() || events::picker::paired_fixture(s))
         && s.workspace_ui.owns_draft(&f.owner)
         && s.backend
             .studio()

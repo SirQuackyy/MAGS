@@ -1,4 +1,6 @@
 //! Project controls, request composer and workflow views.
+mod confirmation;
+pub(in crate::app) use confirmation::Confirmation;
 pub(super) mod patch;
 pub(super) mod tasks;
 pub(super) use patch::PatchPages;
@@ -134,7 +136,7 @@ impl StudioApp {
         let remote=crate::backend::film::cloud_state(&s,id);
         let mut header=div().flex().flex_wrap().gap_2().items_center().child(
             button(SharedString::from(format!("movie-panel-{id}")),if open{"Close composer"}else{"Film devlog…"},ACCENT)
-            .on_click(cx.listener(move|this,_,_,cx|{
+            .on_click(self.workflow_click(cx,move|this,_,cx|{
                 this.nav.confirm_workflow=None;
                 this.nav.film_sources.clear();
                 this.nav.film_focus.clear();
@@ -160,20 +162,20 @@ impl StudioApp {
         let mut row=div().flex().flex_wrap().gap_2().items_center();
         for (i,(_,label,_)) in lengths.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-time-{i}")),*label,if self.nav.film_length==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_length=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_length=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row);
         let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("Generated visuals"));
         for (i,(_,label)) in styles.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-art-{i}")),*label,if self.nav.film_style==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row);
         let voices=[("auto","Auto"),("liam","Liam · energetic"),("laura","Laura · playful"),("alice","Alice · clear"),("george","George · warm")];
         let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("ElevenLabs v4"));
         for (i,(_,label)) in voices.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-narrator-{i}")),*label,if self.nav.film_narrator==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_narrator=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_narrator=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row).child(hint("Auto matches the narrator to the cut. Delivery changes with the story."))
             .child(hint("Select workflows. Open Tasks to focus on particular changes."));
@@ -192,19 +194,19 @@ impl StudioApp {
             }
             if k==id{row=row.child(hint("Included"))}else{
                 row=row.child(button(SharedString::from(format!("movie-add-{i}")),if enabled{"Remove"}else{"Add"},if enabled{ACCENT}else{MUTED})
-                    .on_click(cx.listener(move|this,_,_,cx|{
+                    .on_click(self.workflow_click(cx,move|this,_,cx|{
                         if enabled{this.nav.film_sources.remove(&key);}else{this.nav.film_sources.insert(key.clone(),Default::default());}
                         this.nav.confirm_workflow=None;cx.notify();
                     })));
             }
             let label=chosen.filter(|v|!v.is_empty()).map(|v|format!("{} selected",v.len())).unwrap_or_else(||if enabled{"All tasks".into()}else{"Tasks".into()});
             row=row.child(button(SharedString::from(format!("movie-tasks-{i}")),label,MUTED)
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_focus=if current{String::new()}else{focus.clone()};cx.notify();}))).child(hint(title));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_focus=if current{String::new()}else{focus.clone()};cx.notify();}))).child(hint(title));
             panel=panel.child(row);
             if current {
                 let mut steps=div().flex().flex_wrap().gap_2().pl_3();
                 let all=k.clone();
-                steps=steps.child(button("movie-all","Include all",ACCENT).on_click(cx.listener(move|this,_,_,cx|{
+                steps=steps.child(button("movie-all","Include all",ACCENT).on_click(self.workflow_click(cx,move|this,_,cx|{
                     this.nav.film_sources.insert(all.clone(),Default::default());this.nav.confirm_workflow=None;cx.notify();
                 })));
                 for (j,(tid,label)) in nodes.into_iter().enumerate(){
@@ -212,7 +214,7 @@ impl StudioApp {
                     let picked=chosen.is_some_and(|v|v.contains(&tid));
                     let text=format!("{} {}",if picked{"✓"}else{"+"},label);
                     steps=steps.child(button(SharedString::from(format!("movie-step-{j}")),text,if picked{ACCENT}else{MUTED})
-                        .on_click(cx.listener(move|this,_,_,cx|{
+                        .on_click(self.workflow_click(cx,move|this,_,cx|{
                             let ids=this.nav.film_sources.entry(key.clone()).or_default();
                             if !ids.insert(tid.clone()){ids.remove(&tid);}
                             this.nav.confirm_workflow=None;cx.notify();
@@ -226,7 +228,7 @@ impl StudioApp {
         let mut row=div().flex().items_center().flex_wrap().gap_2();
         for (remote,label) in [(false,"This desktop"),(true,"Cloud")]{
             row=row.child(button(SharedString::from(format!("movie-on-{remote}")),label,if cloud==remote{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_cloud=remote;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_cloud=remote;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row.child(hint(format!("{} workflows · {count} tasks",plan.len()))));
         if cloud&&!connected{return panel.child(hint("Connect the project to submit this cloud render."))}
@@ -234,21 +236,24 @@ impl StudioApp {
         let include=!self.nav.film_without_media;
         panel=panel.child(div().flex().flex_wrap().items_center().gap_2().child(
             button("movie-unity",if include{"✓ Unity & game assets"}else{"Use Unity & game assets"},if include{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
             .child(hint("Play the feature in Unity before rendering to capture the Game view. Otherwise MAGS looks for saved playtests and relevant art.")));
         let opts=serde_json::json!({"length":length,"style":styles[self.nav.film_style].0,"sources":plan,"unity":include,"narrator":voices[self.nav.film_narrator].0});
         let film=if cloud{remote}else{local};
         if matches!(film["state"].as_str(),Some("submitting"|"queued"|"rendering")){return panel}
-        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
+        let previous=film["id"].as_str().unwrap_or("").to_owned();
+        let review=Confirmation::Film { idea:id.into(), previous:previous.clone(), options:opts.clone(), count, cloud };
+        let video_confirm=self.nav.confirm_workflow.as_deref()==Some(&review);
         let mut row=div().flex().items_center().flex_wrap().gap_2();
         {
             let mode="narrate";
             let label=if video_confirm{"Confirm ElevenLabs credits"}else{"Render with ElevenLabs v4…"};
-            let target=id.to_owned();let previous=film["id"].as_str().unwrap_or("").to_owned();let options=opts.clone();
+            let target=id.to_owned();let options=opts;
             row=row.child(button(SharedString::from(format!("film-{mode}-{id}")),label,ACCENT)
-                .on_click(cx.listener(move|this,_,_,cx|{
-                    if !video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
-                    else if let Some(s)=this.backend.studio(){
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
+                    if this.nav.film_anchor!=target || this.nav.film_cloud!=cloud {return}
+                    if !video_confirm {this.nav.confirm_workflow=Some(Arc::new(review.clone()));}
+                    else {
                         this.nav.confirm_workflow=None;
                         this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone(),options.clone(),cloud);
                     }
@@ -257,7 +262,7 @@ impl StudioApp {
         }
         if cloud {panel=panel.child(hint("Selected notes and included media sync privately. Once queued, the movie can finish offline."))}
         if video_confirm {row=row.child(hint(format!("Send up to {limit} characters to ElevenLabs v4, including delivery cues. Voice credits apply.")))
-            .child(button("movie-back","Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
+            .child(button("movie-back","Back",MUTED).on_click(self.workflow_click(cx,|this,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
         panel.child(row)
     }
 
@@ -305,7 +310,8 @@ impl StudioApp {
         let remove=!active && v.gate!=Some(studio_core::blueprint::GateState::AwaitingApproval);
         let can_end=remove && (!v.nodes.is_empty() || v.gate==Some(studio_core::blueprint::GateState::Rejected) || status.label=="Failed")
             || !remove && matches!(v.gate,Some(studio_core::blueprint::GateState::Approved|studio_core::blueprint::GateState::AwaitingApproval));
-        let confirming=self.nav.confirm_workflow.as_ref()==Some(&(end_id.clone(),remove));
+        let end=Confirmation::End {idea:end_id.clone(),remove};
+        let confirming=self.nav.confirm_workflow.as_deref()==Some(&end);
         let blocked = status.label == "Merge blocked" && done == total && total > 0;
         let repair = blocked && !held && self.backend.studio().is_some_and(|s| s.repair_view(id).is_ok());
         let check_id = id.to_owned();
@@ -317,30 +323,30 @@ impl StudioApp {
             .child(self.film_controls(id,cx))
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
-                .on_click(cx.listener(move|this,_,_,cx|{
-                    if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.set_paused(pause_id.clone(),None,!held));}
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
+                    if s.db.manually_paused(&pause_id,None).ok()==Some(held) {
+                        this.backend.spawn("workflow",s.set_paused(pause_id.clone(),None,!held));
+                    }
                     cx.notify();
                 }))))
             .when(can_end,|d|d.child(button(SharedString::from(format!("end-{id}")),
                 match (confirming,remove) {(true,true)=>"Confirm delete from history",(true,false)=>"Confirm cancel",(false,true)=>"Delete",(false,false)=>"Cancel workflow"}, ERR)
-                .on_click(cx.listener(move|this,_,_,cx|{
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
                     if confirming {
-                        if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.end_workflow(end_id.clone(),remove));}
                         this.nav.confirm_workflow=None;
-                    } else {this.nav.confirm_workflow=Some((end_id.clone(),remove));}
+                        this.backend.spawn("workflow",s.end_workflow(end_id.clone(),remove));
+                    } else {this.nav.confirm_workflow=Some(Arc::new(end.clone()));}
                     cx.notify();
                 }))))
             .when(confirming,|d|d.child(hint("Project files and commits are kept."))
-                .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
+                .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(self.workflow_click(cx,|this,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
             .when(blocked && !held && !repair, |d| d.child(
                 button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(studio) = this.backend.studio() {
-                            if let Ok(plan) = studio.repair_view(&check_id) {
-                                this.backend.spawn("merge recovery",studio.repair_command(check_id.clone(),"repair-recheck".into(),plan.digest(),String::new(),None));
-                            } else {
-                                studio.rerun_merge_queue(check_id.clone());
-                            }
+                    .on_click(self.workflow_click(cx,move |this, studio, cx| {
+                        if let Ok(plan) = studio.repair_view(&check_id) {
+                            this.backend.spawn("merge recovery",studio.repair_command(check_id.clone(),"repair-recheck".into(),plan.digest(),String::new(),None));
+                        } else {
+                            studio.rerun_merge_queue(check_id.clone());
                         }
                         cx.notify();
                     }))))
@@ -374,9 +380,9 @@ impl StudioApp {
             let (workflow, hash) = (id.to_string(), digest.clone());
             let key = SharedString::from(format!("{op}-{workflow}"));
             let control = if main { primary(key,label,ACCENT) } else { button(key,label,MUTED) };
-            control.on_click(cx.listener(move |this, _, _, cx| {
+            control.on_click(self.workflow_click(cx,move |this, owner, cx| {
                 if this.nav.repair_pending.get(&workflow).is_some_and(|(_,p)| p.upgrade().is_some()) { return }
-                let Some(owner) = this.backend.studio() else { return };
+                if op=="repair-apply" && this.nav.repair_confirm.as_ref()!=Some(&(workflow.clone(),hash.clone())) {return}
                 let note=if op=="draft-feedback" {
                     let Some((_,_,input))=this.nav.repair_note.as_ref().filter(|(k,d,_)|k==&workflow&&d==&hash) else{return};
                     let note=input.read(cx).text.trim().to_owned();
@@ -491,7 +497,7 @@ impl StudioApp {
             let show=editor.is_none();
             let toggle=if !show {button(tag,"Close feedback",MUTED)}else if manual {primary(tag,"Answer agent",ACCENT)}
                 else {button(tag,if reviewing {"Ask or revise"}else{"Add context"},MUTED)};
-            buttons=buttons.child(toggle.on_click(cx.listener(move|this,_,_,cx|{
+            buttons=buttons.child(toggle.on_click(self.workflow_click(cx,move|this,_,cx|{
                 this.nav.repair_note=show.then(||(idea.clone(),revision.clone(),cx.new(|cx|TextInput::new(cx,"Ask a question, answer the agent or describe what to change",true))));
                 cx.notify();
             })));
@@ -567,11 +573,11 @@ impl StudioApp {
                     panel=panel.child(hint(format!("Confirm {scope} on the role branch? The final project merge is a separate decision.")))
                         .child(div().flex().flex_wrap().gap_2().child(action("repair-apply","Confirm and recheck",true,cx))
                         .child(button(SharedString::from(format!("cancel-draft-{id}")),"Cancel",MUTED)
-                        .on_click(cx.listener(|this,_,_,cx|{this.nav.repair_confirm=None;cx.notify();}))));
+                        .on_click(self.workflow_click(cx,|this,_,cx|{this.nav.repair_confirm=None;this.nav.workflow_controls=Arc::new(());cx.notify();}))));
                 }else{
                     let label=match plan.agent.as_str(){"patch"=>"Accept agent edits…","resolve"=>"Apply choices…",_=>"Back up edits…"};
                     panel=panel.child(div().flex().child(primary(SharedString::from(format!("confirm-draft-{id}")),label,ACCENT)
-                        .on_click(cx.listener(move |this,_,_,cx|{this.nav.repair_confirm=Some(key.clone());cx.notify();}))));
+                        .on_click(self.workflow_click(cx,move |this,_,cx|{this.nav.repair_confirm=Some(key.clone());this.nav.workflow_controls=Arc::new(());cx.notify();}))));
                 }
             }
         }

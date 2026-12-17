@@ -95,7 +95,18 @@ impl StudioApp {
             let now = studio_core::db::now_ms();
             let projects = quick_switch(&self.workspace_ui.statuses, 4);
             if !projects.is_empty() {
-                dock = dock.child(div().text_sm().mt_1().child("Recent projects"));
+                let policy = self.backend.config().workspace;
+                let note = match policy.background {
+                    BackgroundPolicy::KeepRunning => "Current tasks keep running",
+                    BackgroundPolicy::Pause => "Current turns finish, then pause",
+                    BackgroundPolicy::Close => "Switching closes the current engine",
+                };
+                dock = dock
+                    .child(div().text_sm().mt_1().child("Recent projects"))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{note} · Background limit {}",
+                        policy.max_background
+                    )));
             }
             for (index, status) in projects.into_iter().enumerate() {
                 let dest = status.root.clone();
@@ -140,6 +151,81 @@ impl StudioApp {
                                 if draft { "   ·   Draft" } else { "" }
                             )),
                     );
+                let loaded = status.loaded;
+                let ticket = self.backend.loaded_switch(&owner, &dest);
+                let tooltip = dest.display().to_string();
+                let switch = move |app: &mut StudioApp,
+                                   w: &mut gpui::Window,
+                                   cx: &mut Context<StudioApp>| {
+                    if !w.is_window_active()
+                        || cx.active_window() != Some(w.window_handle())
+                        || w.pending_input().is_some()
+                        || !app
+                            .backend
+                            .config()
+                            .projects
+                            .iter()
+                            .any(|project| project.path == dest)
+                        || app.tab != Tab::Workspace
+                        || app.workspace_ui.section != Section::Projects
+                        || !app.editor_unobstructed()
+                        || !app.backend.studio().is_some_and(|s| {
+                            borrowed.ptr_eq(&Arc::downgrade(&s)) && app.workspace_ui.owns_draft(&s)
+                        })
+                        || !app
+                            .workspace_ui
+                            .statuses
+                            .iter()
+                            .any(|s| s.root == dest && s.exists && !s.active && s.loaded == loaded)
+                    {
+                        return;
+                    }
+                    if loaded {
+                        if !ticket
+                            .as_ref()
+                            .is_some_and(|t| app.backend.switch_loaded(t))
+                        {
+                            app.backend.log(
+                                Level::Warn,
+                                "workspace",
+                                "Project state changed. Review the refreshed list.",
+                            );
+                        }
+                        app.workspace_ui.loaded_ms = 0;
+                        cx.notify();
+                    } else if ticket.is_none() && app.backend.engines.get(&dest).is_none() {
+                        #[cfg(debug_assertions)]
+                        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("thread-switch") {
+                            eprintln!("MAGS_THREAD_FAILED unexpected project open");
+                            return;
+                        }
+                        app.workspace_switch(dest.clone(), cx);
+                    }
+                };
+                let keyboard = switch.clone();
+                let control = button(("recent-switch", index as u64), "Switch", ACCENT)
+                    .tab_index(0)
+                    .focus(|style| style.border_color(rgb(TEXT)))
+                    .on_click(cx.listener(move |app, _, w, cx| switch(app, w, cx)))
+                    .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, w, cx| {
+                        if event.keystroke.key == "enter"
+                            && event.keystroke.modifiers == Default::default()
+                            && !event.prefer_character_input
+                            && w.pending_input().is_none()
+                        {
+                            cx.stop_propagation();
+                            if !event.is_held {
+                                keyboard(app, w, cx);
+                            }
+                        }
+                    }));
+                #[cfg(debug_assertions)]
+                let control =
+                    if std::env::var("MAGS_THREAD_PICKER").as_deref() == Ok("1") && index == 0 {
+                        Self::home_lab_target("recent-switch", control, cx)
+                    } else {
+                        control
+                    };
                 dock = dock.child(
                     div()
                         .flex()
@@ -147,36 +233,9 @@ impl StudioApp {
                         .gap_2()
                         .child(
                             card.id(("recent-label", index as u64))
-                                .tooltip(crate::app::perf::tip(dest.display().to_string())),
+                                .tooltip(crate::app::perf::tip(tooltip)),
                         )
-                        .child(
-                            button(("recent-switch", index as u64), "Switch", ACCENT).on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    if !app
-                                        .backend
-                                        .config()
-                                        .projects
-                                        .iter()
-                                        .any(|project| project.path == dest)
-                                        || app.tab != Tab::Workspace
-                                        || app.workspace_ui.section != Section::Projects
-                                        || !app.editor_unobstructed()
-                                        || !app.backend.studio().is_some_and(|s| {
-                                            borrowed.ptr_eq(&Arc::downgrade(&s))
-                                                && app.workspace_ui.owns_draft(&s)
-                                        })
-                                        || !app
-                                            .workspace_ui
-                                            .statuses
-                                            .iter()
-                                            .any(|s| s.root == dest && s.exists && !s.active)
-                                    {
-                                        return;
-                                    }
-                                    app.workspace_switch(dest.clone(), cx);
-                                }),
-                            ),
-                        ),
+                        .child(control),
                 );
             }
         }

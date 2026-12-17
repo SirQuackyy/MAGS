@@ -2,6 +2,7 @@
 //! desktop pump. Backend publication is deliberately held one handoff behind.
 //! Opening a new project, provider startup and the live job scheduler stay out.
 use super::*;
+pub(super) mod picker;
 use crate::backend::Backend;
 use studio_core::{
     blueprint::GateState,
@@ -218,6 +219,9 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, a: &Fixture, b: &Fixtu
             ("beta-active", "Second unsent")
         };
         lab.observe(cx, to, step, "primary", draft, false)?;
+    }
+    if picker::enabled() {
+        picker::run(lab, cx, a, b, &amber, &blue).await?;
     }
     Ok(())
 }

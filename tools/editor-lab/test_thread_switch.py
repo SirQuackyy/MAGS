@@ -59,6 +59,55 @@ class TraceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.verify(log, projects=True, events=True)
 
+    def test_real_picker_clicks_require_both_restored_owners_and_background_receipts(self):
+        def marker(row):
+            if isinstance(row, str):
+                return row
+            kind = "SLOT" if "visible" in row else "SWITCH" if "reused" in row else "THREAD"
+            return f"MAGS_{kind} " + json.dumps(row)
+        extra = "\n".join(map(marker, lab.SLOT_EVENTS + lab.SWITCH_EVENTS))
+        log = trace().replace("MAGS_THREAD_DONE", extra + "\nMAGS_THREAD_DONE")
+        result = lab.verify(log, switch=True)
+        self.assertEqual(len(result["observations"]), 17)
+        self.assertEqual(len(result["engineHandoffs"]), 7)
+        self.assertEqual([s["to"] for s in result["switches"]], ["Alpha", "Beta"])
+        self.assertEqual(result["projectReplay"], lab.SWITCH_CLICKS * 2)
+        with self.assertRaises(ValueError):
+            lab.verify(log, events=True)
+        for old, new in [('recent-switch', 'resume-scene'), ('"policy": "keep-running"', '"policy": "close"'),
+                         ('"reused": true', '"reused": 1'), ('"paused": "Alpha"', '"paused": "Beta"'),
+                         ('"from": "Beta"', '"from": "Alpha"'), ('"loaded": 2', '"loaded": 3'),
+                         ('"service": false', '"service": true'), ('"saved": true', '"saved": false'),
+                         ('"backgroundNotice": true', '"backgroundNotice": false'),
+                         ('"alpha-switch"', '"beta-switch"'), ('MAGS_SWITCH ', 'MAGS_SLOT ')]:
+            with self.subTest(old=old):
+                self.assertIn(old, log)
+                with self.assertRaises(ValueError):
+                    lab.verify(log.replace(old, new, 1), switch=True)
+
+    def test_pending_reviews_and_repair_notes_cannot_follow_the_project_switch(self):
+        def line(row):
+            if isinstance(row, str):
+                return row
+            kind = "SLOT" if "visible" in row else "SWITCH" if "reused" in row else "THREAD"
+            return f"MAGS_{kind} " + json.dumps(row)
+        extra = "\n".join(map(line, lab.SLOT_EVENTS + lab.guarded_events()))
+        log = trace().replace("MAGS_THREAD_DONE", extra + "\nMAGS_THREAD_DONE")
+        report = lab.verify(log, switch=True, workflow_guards=True)
+        self.assertEqual([r["workflowGuards"]["repairDraft"] for r in report["switches"]],
+                         ["absent", "restored"])
+        for old, new in [('"retired": true', '"retired": false'),
+                         ('"previousInputCleared": true', '"previousInputCleared": 1'),
+                         ('"absent"', '"restored"'), ('"restored"', '"absent"'),
+                         ('"workflowGuards"', '"unguarded"'), ('MAGS_THREAD_DONE', 'Beta repair draft')]:
+            self.assertIn(old, log)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                lab.verify(log.replace(old, new, 1), switch=True, workflow_guards=True)
+        with self.assertRaises(ValueError):
+            lab.verify(log, switch=True)
+        with self.assertRaises(ValueError):
+            lab.verify(trace(), workflow_guards=True)
+
     def test_identity_order_stream_and_stage(self):
         for key, replacement in (('"Alpha"', '"Beta"'), ('"second"', '"primary"'),
                                  ('"sequence": 2', '"sequence": 1'),
@@ -113,6 +162,39 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(set(self.verify()), {"Alpha", "Beta"})
         with self.assertRaises(FileExistsError):
             lab.fixture(self.out)
+
+    def test_saved_switch_settings_and_pause_have_separate_owners(self):
+        for root in self.roots[1:]:
+            conn = sqlite3.connect(root / ".gamedev-studio/studio.db")
+            try:
+                conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                if root == self.roots[1]:
+                    conn.execute("INSERT INTO meta VALUES('mags-sync-paused','yes')")
+                conn.commit()
+            finally:
+                conn.close()
+        settings = self.out / "prefs/gamedev-studio/config.toml"
+        settings.parent.mkdir(parents=True)
+        cfg = f'last_project = {json.dumps(str(self.roots[2]))}\n'
+        for root in self.roots[1:]:
+            cfg += f'[[projects]]\nname="Pier"\npath={json.dumps(str(root))}\n'
+        cfg += '[workspace]\nbackground="keep-running"\nmax_background=1\n'
+        settings.write_text(cfg)
+        self.assertEqual(lab.switch_preferences(self.roots)["lastProject"], "Beta")
+        lab.verify_disk(self.roots, self.before, switch=True)
+        for changed in [cfg.replace("Beta", "Alpha", 1), cfg.replace("keep-running", "close"),
+                        cfg.replace("max_background=1", "max_background=true"), cfg + 'daily_cap=2\n']:
+            settings.write_text(changed)
+            with self.assertRaises(ValueError):
+                lab.switch_preferences(self.roots)
+        conn = sqlite3.connect(self.roots[2] / ".gamedev-studio/studio.db")
+        try:
+            conn.execute("INSERT INTO meta VALUES('mags-sync-paused','yes')")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(ValueError):
+            lab.verify_disk(self.roots, self.before, switch=True)
 
     def test_missing_or_stale_stream(self):
         stream = self.roots[1] / "Library/AgentBridge/chat/stream/fixture-stream.json"

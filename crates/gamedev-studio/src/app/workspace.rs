@@ -119,6 +119,7 @@ impl StudioApp {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
+            self.retire_workflow_controls();
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;
