@@ -19,7 +19,7 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    fn file(meta: &fs::Metadata) -> Result<Self, &'static str> {
+    pub(super) fn file(meta: &fs::Metadata) -> Result<Self, &'static str> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         if !meta.is_file() || meta.len() > MAX_CLIP {
