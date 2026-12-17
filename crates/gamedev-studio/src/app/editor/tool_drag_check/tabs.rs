@@ -29,7 +29,6 @@ impl Visit {
                 && e.panel == Panel::Scene
                 && !e.dock.scene_focus
                 && e.game.is_none()
-                && e.link.is_none()
                 && e.layouts.active == Mode::Studio
                 && e.windows.panes.iter().all(Option::is_none)
                 && e.layouts.tools[0].below
