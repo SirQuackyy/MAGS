@@ -74,6 +74,14 @@ def validate_packet(data, expected):
     require(len(set(ids)) == 4 and all(re.fullmatch("[0-9a-f]{40}", v) for v in ids)
             and len(d["files"]) == 1 and exact([d["insertions"], d["deletions"]], [1, 1]),
             "Wrong revision or diff scope")
+    validate_diff(d)
+    return p
+
+
+def validate_diff(d):
+    """Exact single-source change shared with the live disposable replay."""
+    require(len(d["files"]) == 1 and exact([d["insertions"], d["deletions"]], [1, 1]),
+            "Expected one replacement")
     f = d["files"][0]
     h, = f["hunks"]
     require(exact(f, dict(path=seed.CODE, oldPath=None, status="modified", kind="cSharp",
@@ -91,7 +99,6 @@ def validate_packet(data, expected):
                 and line["text"].encode() + b"\n" == text
                 and (not spans or "".join(s["text"] for s in spans) == line["text"]),
                 "Changed source presentation")
-    return p
 
 
 def verify_producer(p, sha, raw, core, seal):
