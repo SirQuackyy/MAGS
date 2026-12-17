@@ -6,6 +6,7 @@ import shutil
 from tempfile import TemporaryDirectory
 import time
 import unittest
+import wave
 from unittest.mock import patch
 
 import camera_attached as driver
@@ -30,6 +31,30 @@ class CameraFixture(unittest.TestCase):
                 path.write_text(actor.PLAN)
             else:
                 path.write_bytes(b"original")
+
+    def test_cue_manifest_requires_the_correct_seeded_voice_and_pinned_bridge(self):
+        reply = self.root/"Assets/MagsPierCues/Reply.wav"
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root, cue=True)
+        self.assertFalse((self.root/fixture.RECORD).exists())
+        with wave.open(str(reply), "wb") as wav:
+            wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(72000))
+        token = fixture.prepare(self.root, cue=True)
+        record = self.root / fixture.RECORD
+        intent = json.loads((record/"prepared.json").read_text())
+        self.assertTrue(intent["cue"])
+        self.assertEqual(intent["ticket"], token)
+        self.assertEqual((self.root/fixture.DOCUMENT).read_bytes(), fixture.CUE_SOURCE)
+        self.assertEqual((record/"request.json").read_text(), fixture.request(True))
+        plan = json.loads(fixture.request(True))
+        self.assertEqual(plan["plan"]["audio"][0]["time"], 0.3)
+        self.assertEqual(plan["plan"]["signals"][0]["name"], "Line.reply")
+        code = (self.root/fixture.INSTALL).read_text()
+        for value in (plan["planSha256"], actor.encoded_hash(fixture.request(True))):
+            self.assertIn(value, code)
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root, 87, cue=False)
 
     def test_closed_independent_clone_and_exclusive_destinations(self):
         for rel in [".git", "Temp/UnityLockfile", fixture.DOCUMENT, fixture.RECORD, fixture.SCENE,

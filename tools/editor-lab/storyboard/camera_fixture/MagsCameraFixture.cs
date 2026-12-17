@@ -28,12 +28,15 @@ public static class MagsCameraFixture
     const string Document = "Design/cutscenes/MagsCameraImport.toml";
     const string DigestPlan = "f584ebbeac3ff6d55b93497a523f2ce63caf9582418c23b508317f859e9efd31";
     const string Request = "960ad1c06c344702df0e6940865a5ed536b0e6318de2f5532300ad5b4c3a8fa2";
+    const string CuePlan = "757ead41718e9ad9a1f1717524b142e8d99526a493787b3adca9febbbb4f4b76";
+    const string CueRequest = "4705969d48c3ff940c077cd23f2b5d2b5cd5c3201a131a192950a56b4df7fe3a";
     static readonly string[] Inputs = {
         ".mags-disposable", ".mags-timeline-issued", "Assets/Editor/PierLab.cs", North, North + ".meta",
         Timeline, Timeline + ".meta", "Design/cutscenes/MagsPierCues.toml", "Assets/MagsPierCues/Bell.wav",
         "Assets/MagsPierCues/Reply.wav", Bridge + "Commands/CutsceneAnimator.cs",
         Bridge + "Commands/CutsceneCommands.cs", Bridge + "Core/Bridge.cs",
-        Bridge + "Commands/CutsceneCameraRead.cs", Bridge + "Commands/CutsceneProvenance.cs"
+        Bridge + "Commands/CutsceneCameraRead.cs", Bridge + "Commands/CutsceneProvenance.cs",
+        Bridge + "Commands/CutsceneCueRead.cs"
     };
 
     [Serializable]
@@ -41,13 +44,14 @@ public static class MagsCameraFixture
     {
         public string ticket = null, rootHash = null, script = null, request = null, document = null;
         public string[] hashes = null;
+        public bool cue = false;
     }
 
     [Serializable]
     sealed class Receipt
     {
         public string ticket, sceneHash, timelineHash, timelineMeta, plan;
-        public int pid, firstX;
+        public int pid, firstX, voiceMillis, markerMillis;
         public bool clean, artistTrack;
     }
 
@@ -93,9 +97,10 @@ public static class MagsCameraFixture
 
     static void CheckInputs(Intent intent)
     {
+        string requestHash = intent.cue ? CueRequest : Request;
         Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
-            Hash(Script) == intent.script && Hash(Record + "/request.json") == Request &&
-            intent.request == Request && Hash(Document) == intent.document && File.ReadAllText(".mags-timeline-issued") == Plan,
+            Hash(Script) == intent.script && Hash(Record + "/request.json") == requestHash &&
+            intent.request == requestHash && Hash(Document) == intent.document && File.ReadAllText(".mags-timeline-issued") == Plan,
             "changed fixture inputs or bridge");
     }
 
@@ -151,7 +156,7 @@ public static class MagsCameraFixture
         var result = build.Invoke(null, new[] { args });
         string Field(string key) => result.GetType().GetProperty("Item", new[] { typeof(string) })
             .GetValue(result, new object[] { key }).ToString();
-        Need(Field("timeline") == Playable && Field("planSha256") == DigestPlan &&
+        Need(Field("timeline") == Playable && Field("planSha256") == (intent.cue ? CuePlan : DigestPlan) &&
             bool.Parse(Field("planVerified")) && bool.Parse(Field("saved")), "wrong or unverified build");
         var first = Change(intent, false);
         Create(Record + "/ready.json", JsonUtility.ToJson(first));
@@ -267,16 +272,37 @@ public static class MagsCameraFixture
             custom.duration = .8;
             EditorUtility.SetDirty(other);
         }
-        void Axis(string axis, float a, float b) => AnimationUtility.SetEditorCurve(clip,
-            EditorCurveBinding.FloatCurve("Rig", typeof(Transform), "m_LocalPosition." + axis),
-            AnimationCurve.Linear(0, a, 2, b));
-        Axis("x", second ? 7 : 5, 6);
-        if (!second)
+        int voiceMillis = 0, markerMillis = 0;
+        if (intent.cue)
         {
-            Axis("y", 4, 5);
-            Axis("z", 8, 9);
+            var audio = timeline.GetOutputTracks().OfType<AudioTrack>().Single();
+            var voice = audio.GetClips().Single();
+            var marker = timeline.GetOutputTracks().OfType<SignalTrack>().Single()
+                .GetMarkers().OfType<SignalEmitter>().Single();
+            var reply = ((AudioPlayableAsset)voice.asset).clip;
+            Need(voice.displayName == "reply" && reply && reply.frequency == 48000 && reply.samples == 36000 &&
+                AssetDatabase.GetAssetPath(reply) == "Assets/MagsPierCues/Reply.wav" &&
+                AssetDatabase.GetAssetPath(marker.asset) == Folder + "/Signals/Line.reply.signal" &&
+                Math.Abs(marker.time - .3) < 1e-9 && Math.Abs(voice.start - (second ? .625 : .3)) < 1e-9,
+                "wrong linked line or previous timing");
+            voice.start = second ? .875 : .625;
+            EditorUtility.SetDirty(audio);
+            voiceMillis = (int)Math.Round(voice.start * 1000);
+            markerMillis = (int)Math.Round(marker.time * 1000);
         }
-        EditorUtility.SetDirty(clip);
+        else
+        {
+            void Axis(string axis, float a, float b) => AnimationUtility.SetEditorCurve(clip,
+                EditorCurveBinding.FloatCurve("Rig", typeof(Transform), "m_LocalPosition." + axis),
+                AnimationCurve.Linear(0, a, 2, b));
+            Axis("x", second ? 7 : 5, 6);
+            if (!second)
+            {
+                Axis("y", 4, 5);
+                Axis("z", 8, 9);
+            }
+            EditorUtility.SetDirty(clip);
+        }
         EditorUtility.SetDirty(timeline);
         AssetDatabase.SaveAssetIfDirty(timeline);
         var lane = timeline.GetRootTracks().Single(t => t.name == "Artist lane").GetClips().Single();
@@ -285,8 +311,9 @@ public static class MagsCameraFixture
             Math.Abs(lane.duration - .8) < 1e-6, "artist track, scene, save or metadata mismatch");
         CheckInputs(intent);
         return new Receipt { ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
-            firstX = second ? 3 : 1, clean = true, artistTrack = true, sceneHash = Hash(ScenePath),
-            timelineHash = Hash(Playable), timelineMeta = meta, plan = DigestPlan };
+            firstX = intent.cue ? 0 : second ? 3 : 1, voiceMillis = voiceMillis, markerMillis = markerMillis,
+            clean = true, artistTrack = true, sceneHash = Hash(ScenePath),
+            timelineHash = Hash(Playable), timelineMeta = meta, plan = intent.cue ? CuePlan : DigestPlan };
     }
 }
 #endif
