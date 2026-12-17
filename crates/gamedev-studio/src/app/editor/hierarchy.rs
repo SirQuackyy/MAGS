@@ -264,6 +264,11 @@ impl Hierarchy {
         self.pending_select = None;
         self.frame_after_select = None;
     }
+    pub(super) fn delete_candidate(&self, id: &str) -> bool {
+        self.pending_select.is_none() && self.scene_cursor.is_none() && self.search.is_none()
+            && !self.limited && self.index(id).is_some_and(|i|
+                !self.nodes[i].branch && self.visible("").contains(&i))
+    }
     pub(super) fn selected_path(&self, id: Option<&str>) -> Option<String> {
         self.index(id?).map(|i| self.nodes[i].path.clone())
     }
@@ -697,6 +702,20 @@ fn tree_toolbar(e: &Editor, count: usize, cx: &mut Context<StudioApp>) -> Div {
                 s.editor.focus_hierarchy();
                 w.focus(&s.pane_focus(w),cx);
                 s.editor_action(&shortcuts::EditorAction(Command::Rename),w,cx);
+            })));
+    }
+    if e.state["objectDeleteReview"] == 1 && !e.detached(Group::Hierarchy) && tree.delete_candidate(active)
+        && e.state["playing"] == false && e.state["selection"]["prefab"] == false {
+        let current = active.to_owned();
+        bar = bar.child(row().id("review-delete").justify_center().w(px(22.)).h(px(23.)).rounded_sm()
+            .flex_none().cursor_pointer().hover(|d| d.bg(rgb(0x573a37)))
+            .tooltip(crate::app::perf::tip(shortcuts::label(Command::ReviewDelete)))
+            .child("−")
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if key(&s.editor.state["selection"]) != current { return; }
+                s.editor.focus_hierarchy();
+                w.focus(&s.pane_focus(w), cx);
+                s.editor_action(&shortcuts::EditorAction(Command::ReviewDelete), w, cx);
             })));
     }
     let find = row()

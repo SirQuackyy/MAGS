@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(debug_assertions)]
 mod check;
+pub(super) mod delete;
 use crate::widgets::{
     button,
     theme::{ACCENT, MUTED, WARN},
@@ -87,7 +88,7 @@ impl Editor {
 
 impl StudioApp {
     pub(in crate::app) fn rename_open(&self) -> bool {
-        self.editor.rename.is_some() || self.editor.components.field_open()
+        self.editor.rename.is_some() || self.editor.delete_review.is_some() || self.editor.components.field_open()
     }
 
     pub(super) fn open_object_rename(&mut self, cx: &mut Context<Self>) {
@@ -174,6 +175,9 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
+        if self.editor.delete_review.is_some() {
+            return self.delete_overlay(w, cx);
+        }
         let draft = self.editor.rename.as_mut()?;
         if std::mem::take(&mut draft.focus) {
             w.focus(&draft.input.read(cx).focus_handle(), cx)

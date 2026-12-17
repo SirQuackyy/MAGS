@@ -35,6 +35,7 @@ pub enum Command {
     HandleGlobal,
     AlignSelection,
     Duplicate,
+    ReviewDelete,
     Rename,
     Copy,
     Paste,
@@ -136,6 +137,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::CreateChild, "Create empty child", "ctrl-shift-n"),
     (Command::Rename, "Rename selected object or asset", "f2"),
     (Command::Duplicate, "Duplicate GameObject", "ctrl-d"),
+    (Command::ReviewDelete, "Review GameObject deletion…", if cfg!(target_os = "macos") { "ctrl-delete" } else { "delete" }),
     (Command::SelectAllAssets, "Select all filtered Project assets", "ctrl-a"),
     (Command::Find, "Find in focused panel", "ctrl-f"),
     (Command::FindBelow, "Find in Project or Console", ""),
@@ -225,6 +227,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::CreateChild
             | Command::Rename
             | Command::SelectAllAssets
+            | Command::ReviewDelete
             | Command::Duplicate => 1,
             Command::Play
             | Command::Pause
@@ -295,6 +298,8 @@ pub(super) fn format_key(command: Command, raw: &str) -> String {
                 .to_owned()
             } else if k == "alt" {
                 if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_owned()
+            } else if k == "delete" {
+                "Delete".to_owned()
             } else if k == "tab" {
                 "Tab".to_owned()
             } else if k == "shift" {
@@ -517,6 +522,10 @@ impl StudioApp {
                 return;
             }
         }
+        if action.0 == Command::ReviewDelete && (!w.is_window_active() || !self.focus.is_focused(w)
+            || self.editor.windows.main != Some(w.window_handle()) || self.editor.panel != Panel::Hierarchy) {
+            return;
+        }
         if action.0 == Command::Rename && self.editor.panel == Panel::Project {
             if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
                 self.start_asset_move(w,cx);
@@ -593,6 +602,10 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editor.delete_review.is_some() {
+            self.delete_review_key(ev, w, cx);
+            return;
+        }
         // Plain Tab bubbles from focused text fields. GPUI only traverses
         // stops painted in this window, including a detached Inspector.
         if ev.keystroke.key == "tab" && self.editor_visible() {
@@ -714,6 +727,7 @@ impl StudioApp {
             && (hierarchy || project && self.editor.can_rename_asset()) && profile::current("f2")=="f2" {
                 Command::Rename
             } else { cmd };
+        if cmd==Command::ReviewDelete && (!hierarchy || ev.prefer_character_input || ev.is_held) { return; }
         if cmd==Command::Rename && !hierarchy && !project {return;}
         if (matches!(cmd, Command::OpenAsset | Command::SelectAllAssets)
             || (self.editor.panel==Panel::Project && self.tab==Tab::Home
@@ -810,6 +824,11 @@ impl StudioApp {
                 e.message = "Reconnect the Scene preview to this project.".into();
             }
             cx.notify();
+            return;
+        }
+        if self.editor.delete_review.is_some() { return; }
+        if cmd == Command::ReviewDelete {
+            self.review_object_delete(cx);
             return;
         }
         // The palette also dispatches here. Never release captured Game input

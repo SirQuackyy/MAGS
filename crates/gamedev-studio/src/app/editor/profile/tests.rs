@@ -1,5 +1,24 @@
 use super::*;
 #[test]
+fn delete_review_respects_the_platform_key_and_the_profile() {
+    let raw = REGISTRY.iter().find(|e| e.0 == Command::ReviewDelete).unwrap().2;
+    let mut key = Keystroke::parse("backspace").unwrap();
+    assert_ne!(command_chord(&key).as_deref(), Some(raw));
+    if cfg!(target_os = "macos") {
+        key.modifiers.platform = true;
+    } else {
+        key.key = "delete".to_owned();
+    }
+    let chord = command_chord(&key).unwrap();
+    assert_eq!(chord, raw);
+    assert_eq!(owner(&Remaps::new(), &chord), Some(raw));
+    let map = Remaps::from([(raw.to_owned(), "alt-f10".to_owned())]);
+    assert!(valid(&map));
+    assert_eq!(owner(&map, &chord), None);
+    assert_eq!(owner(&map, "alt-f10"), Some(raw));
+}
+
+#[test]
 fn reject_ambiguous_or_unsafe_profile() {
     assert!(parse(br#"{"w":"e","e":"w"}"#).is_some());
     for data in [

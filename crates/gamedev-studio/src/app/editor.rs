@@ -438,6 +438,12 @@ async fn work(
                             .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
                     }
+                    Operation::Objects(args) if args["action"]=="deleteObject"=>{
+                        match scene_focus.validate(args,start) {
+                            Ok(())=>editor.request("editor_objects",args.clone()).await,
+                            Err(error)=>Err(error),
+                        }
+                    }
                     Operation::Objects(args)=>editor.request("editor_objects",args.clone()).await,
                     Operation::Play(action)=>editor.request("play_mode",json!({"action":action})).await,
                     Operation::Console=>editor.request("console",json!({"limit":lower::CONSOLE_LIMIT})).await,
@@ -580,6 +586,7 @@ pub(super) struct Editor {
     keyboard: Option<Box<profile::Panel>>,
     tree: hierarchy::Hierarchy,
     rename: Option<Box<rename::Draft>>,
+    delete_review: Option<Box<rename::delete::Review>>,
     tree_revision: Value,
     follow_motion: Option<(u64, u64)>,
     align_paint: std::rc::Rc<std::cell::Cell<Option<align::PaintedView>>>,
@@ -1019,6 +1026,9 @@ impl Editor {
                     );
                 }
                 if let Operation::Objects(args) = &op {
+                    if args["action"] == "reviewDelete" {
+                        self.delete_receipt(args, &result);
+                    }
                     if args["action"] == "inspect" {
                         self.components.receipt(args, &result);
                         if result.is_err() {
@@ -1061,6 +1071,13 @@ impl Editor {
                             self.tree_revision = v["treeRevision"].clone();
                         }
                         self.state = v;
+                        if args["action"] == "deleteObject" {
+                            self.message = if self.state["objectDeleted"] == true {
+                                "GameObject deleted · Undo in Unity or MAGS".into()
+                            } else {
+                                "Deletion unconfirmed. Check Unity before acting again.".into()
+                            };
+                        }
                         if args["action"] == "alignToView" {
                             self.align_paint.set(None);
                             self.message = "Aligned to Scene view · Undo in Unity or MAGS".into();
@@ -1094,6 +1111,7 @@ impl Editor {
                                 "save"
                                     | "saveAs"
                                     | "rename"
+                                    | "deleteObject"
                                     | "duplicate"
                                     | "paste"
                                     | "createChild"
