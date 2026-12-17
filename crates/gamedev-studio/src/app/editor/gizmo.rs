@@ -105,6 +105,7 @@ impl Editor {
     // A detached Inspector may own its own field drag. A Scene grip always
     // belongs to the main window, even when that Inspector is detached.
     pub(super) fn main_focus_lost(&mut self, inspector_detached: bool) {
+        self.dock.moving = None;
         self.vertex_held = false;
         if !inspector_detached || self.drag.as_ref().is_some_and(|d| d.handle.is_some()) {
             self.finish(false);

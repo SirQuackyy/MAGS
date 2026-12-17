@@ -180,6 +180,17 @@ impl Snapshot {
         } else if self.mode == Mode::Studio && self.stacked && self.docked(Group::Hierarchy) {
             lines.push("Hierarchy and Tools use tabs below 580 px tall.".into());
         }
+        if !self.tool.tabs.is_empty() {
+            lines.push(format!(
+                "Saved tools · {}",
+                self.tool
+                    .tabs
+                    .iter()
+                    .map(routes::title)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         let floating: Vec<_> = [
             (Group::Hierarchy, "Hierarchy"),
             (Group::Inspector, "Inspector"),

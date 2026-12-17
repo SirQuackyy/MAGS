@@ -9,6 +9,7 @@ pub(super) enum Move {
     Rails(bool),
     Tool(bool),
     LeadingTool(bool),
+    KeepTab(Tab, bool),
     Stack(bool),
     DockAll,
     Undo,
@@ -45,6 +46,9 @@ impl Move {
         } else {
             moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
         }
+        if current.tabs.has(tab) || current.tabs.can_add(tab) {
+            moves.push(Self::KeepTab(tab, !current.tabs.has(tab)));
+        }
         for group in [Group::ScenePreview, Group::GamePreview] {
             moves.push(Self::Window(
                 group,
@@ -58,6 +62,14 @@ impl Move {
     }
     fn title(self) -> (&'static str, &'static str) {
         match self {
+            Self::KeepTab(tab, keep) => (
+                routes::title(tab),
+                if keep {
+                    "Keep as tab"
+                } else {
+                    "Remove saved tab"
+                },
+            ),
             Self::Window(Group::ScenePreview, show) => (
                 "Scene preview",
                 if show {
@@ -117,6 +129,9 @@ impl Move {
         match self {
             Self::Window(g, on) => {
                 next.place(next.active, g, on.then(floating::Placement::centered))
+            }
+            Self::KeepTab(tab, keep) => {
+                next.tools[i].tabs.set(tab, keep);
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::Tool(below) | Self::LeadingTool(below) => {

@@ -2,10 +2,13 @@
 //! orientation are saved. Reopening a project never restores a tool operation.
 use super::*;
 pub(super) mod edges;
+pub(super) mod tabs;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Placement {
+    #[serde(default, skip_serializing_if = "tabs::Tabs::is_empty")]
+    pub tabs: tabs::Tabs,
     pub below: bool,
     /// Left for a side-by-side panel or above for a vertical stack. Omitting
     /// the default preserves the serialized bytes of older named layouts.
@@ -20,6 +23,7 @@ fn is_trailing(v: &bool) -> bool {
 impl Default for Placement {
     fn default() -> Self {
         Self {
+            tabs: Default::default(),
             below: false,
             leading: false,
             side_fraction: 0.50,
