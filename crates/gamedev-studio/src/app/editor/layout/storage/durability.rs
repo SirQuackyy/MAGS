@@ -1,11 +1,16 @@
 //! Exercise the real writer using only new temporary files. A child running
-//! this exact Rust test exits without unwinding or dropping its writer lock.
+//! this exact Rust test waits for the parent to terminate it while it owns the writer lock.
 //! No crash hooks or environment switches exist in a desktop build.
 use super::*;
-use std::{cell::RefCell, env, path::PathBuf, process::Command};
+use std::{
+    cell::RefCell, env, path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 const CHILD: &str = "MAGS_LAYOUT_DURABILITY_CHILD";
-const EXIT: i32 = 73;
+const READY: &str = "crash-ready";
 const PREFIX: &str = "mags-layout-durability-";
 const STAGES: [&str; 4] = ["written", "synced", "installed", "durable"];
 const PRIMARY: &str = "layouts.json";
@@ -13,7 +18,7 @@ const BACKUP: &str = "layouts.json.bak";
 const DAMAGED: &str = "layouts.json.damaged";
 
 enum Fault {
-    Exit,
+    PauseForTermination,
     Replace(PathBuf, Vec<u8>),
 }
 thread_local! {
@@ -37,16 +42,38 @@ pub(super) fn point(path: &Path, stage: &str) {
             return;
         }
         match armed.take().unwrap().2 {
-            Fault::Exit => std::process::exit(EXIT),
+            Fault::PauseForTermination => {
+                let marker = path.parent().unwrap().parent().unwrap().join(READY);
+                fs::write(marker, stage).unwrap();
+                loop {
+                    thread::park();
+                }
+            }
             Fault::Replace(target, bytes) => fs::write(target, bytes).unwrap(),
         }
     });
 }
 
+fn groups(mode: Mode) -> tool_dock::Placement {
+    let mut tool = tool_dock::Placement::default();
+    tool.tabs.set(Tab::Materials, true);
+    match mode {
+        Mode::Studio => { tool.tabs.set(Tab::Lighting, true); }
+        Mode::Playtest => { tool.context_tabs.set(Tab::Lighting, true); }
+        Mode::Review => {
+            tool.tabs.set(Tab::Lighting, true);
+            tool.context_tabs.set(Tab::Vfx, true);
+        }
+    }
+    tool
+}
+
 fn seed(path: &Path) -> Layouts {
     let mut value = Layouts::default();
+    value.tools[0] = groups(Mode::Studio);
     value.write(path, false).unwrap();
     value.active = Mode::Playtest;
+    value.tools[0] = groups(Mode::Playtest);
     value.write(path, false).unwrap();
     value
 }
@@ -92,8 +119,9 @@ fn stop_during(spec: &str) {
         assert!(value.source.repairable());
     } else {
         value.active = Mode::Review;
+        value.tools[0] = groups(Mode::Review);
     }
-    arm(file, stage, Fault::Exit);
+    arm(file, stage, Fault::PauseForTermination);
     value.write(&path, *scenario == "repair").unwrap();
     panic!("Missed expected process exit")
 }
@@ -110,22 +138,40 @@ fn layout_publication_process_exit_and_restart() {
             for stage in STAGES {
                 let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
                 let spec = format!("{scenario}/{file}/{stage}");
-                let run = Command::new(env::current_exe().unwrap())
+                let mut child = Command::new(env::current_exe().unwrap())
                     .current_dir(dir.path())
                     .args(["--exact", test.as_str(), "--test-threads=1"])
                     .env(CHILD, &spec)
-                    .output()
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
                     .unwrap();
-                assert_eq!(
-                    run.status.code(),
-                    Some(EXIT),
-                    "Expected test process exit at {spec}, got {}",
-                    String::from_utf8_lossy(&run.stdout)
-                );
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let marker = dir.path().join(READY);
+                let reached = loop {
+                    if fs::read_to_string(&marker).is_ok_and(|s| s == stage) {
+                        break true;
+                    }
+                    if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                        break false;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                };
+                let killed = child.kill();
+                let status = child.wait().unwrap();
+                assert!(reached && killed.is_ok() && !status.success(), "Did not terminate at {spec}");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    assert_eq!(status.signal(), Some(9), "{spec}");
+                }
                 let path = dir.path().join("preferences").join(PRIMARY);
                 let installed = matches!(stage, "installed" | "durable");
                 let mut value = Layouts::load(&path);
-                let copy = backup::<Layouts>(&path).unwrap().map(|(v, _)| v.active);
+                let copy = backup::<Layouts>(&path).unwrap().map(|(v, _)| {
+                    assert_eq!(v.tools[0], groups(v.active), "mixed backup tab groups at {spec}");
+                    v.active
+                });
                 let primary = fs::read(&path).ok();
                 let damage = fs::read(path.with_extension("json.damaged")).ok();
                 match scenario {
@@ -185,6 +231,12 @@ fn layout_publication_process_exit_and_restart() {
                         assert_eq!(value.source.repairable(), needs_repair, "{spec}");
                     }
                 }
+                let expected_groups = if value.source == Source::New {
+                    tool_dock::Placement::default()
+                } else {
+                    groups(value.active)
+                };
+                assert_eq!(value.tools[0], expected_groups, "mixed primary tab groups at {spec}");
                 // Restart is read-only. The fixture explicitly elects repair
                 // or save only after independently checking both generations.
                 if value.source.repairable() {
