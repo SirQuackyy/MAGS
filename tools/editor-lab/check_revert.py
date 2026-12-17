@@ -35,7 +35,7 @@ def verify_trace(log, before, capture=False):
             continue
         tag, _, data = line.partition(" ")
         if tag == "MAGS_RECEIPT":
-            match = re.fullmatch(r'"(select|inspect|undo)" ok=true ms=(\d+)', data)
+            match = re.fullmatch(r'"(select|inspect|undo|snapshot)" ok=true ms=(\d+)', data)
             need(match, "Unconfirmed or unrelated Unity request")
             events.append(match[1])
             times.append(int(match[2]))
@@ -101,8 +101,10 @@ def verify_trace(log, before, capture=False):
                  "MAGS_COMPONENT_CLICK component-confirm", "inspect", "reverted", "paint property-intensity"]
     if capture:
         expected += ["MAGS_REVERT_CAPTURE reverted"]
-    expected += ["MAGS_REVERT_INPUT ctrl-z", "undo", "undo-revert",
-                 "MAGS_REVERT_INPUT ctrl-z", "undo", "restored", "done"]
+    # Editor::received synchronously starts a hierarchy snapshot for every
+    # successful Undo. Native readback waits for both requests to finish.
+    expected += ["MAGS_REVERT_INPUT ctrl-z", "undo", "snapshot", "undo-revert",
+                 "MAGS_REVERT_INPUT ctrl-z", "undo", "snapshot", "restored", "done"]
     need(json.dumps(events, sort_keys=True) == json.dumps(expected, sort_keys=True),
          "Missing, extra or reordered clicks, paints, keys or responses")
     return states, times

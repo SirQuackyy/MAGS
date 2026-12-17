@@ -57,7 +57,8 @@ def trace(capture=False):
     if capture:
         lines.append("MAGS_REVERT_CAPTURE reverted")
     for name, rev in (("undo-revert", 16), ("restored", 19)):
-        lines.extend(["MAGS_REVERT_INPUT ctrl-z", 'MAGS_RECEIPT "undo" ok=true ms=13'])
+        lines.extend(["MAGS_REVERT_INPUT ctrl-z", 'MAGS_RECEIPT "undo" ok=true ms=13',
+                      'MAGS_RECEIPT "snapshot" ok=true ms=8'])
         state(name, rev, name == "undo-revert")
     lines.append("MAGS_REVERT_DONE")
     return before, light, "\n".join(lines)
@@ -75,7 +76,7 @@ class RevertTests(unittest.TestCase):
         for capture in (False, True):
             before, _, log = trace(capture)
             rows, times = verify_trace(log, before, capture)
-            self.assertEqual([2, 5, 5, 12, 20, 13, 13], times)
+            self.assertEqual([2, 5, 5, 12, 20, 13, 8, 13, 8], times)
             self.assertEqual(len(rows), 8)
             self.assertEqual(rows[0]["signature"], rows[-1]["signature"])
             self.assertEqual(rows[1]["signature"], rows[-2]["signature"])
@@ -92,6 +93,10 @@ class RevertTests(unittest.TestCase):
             log.replace("GlobalObjectId_3", "GlobalObjectId_2"),
             log.replace('"revision": 14', '"revision": 11'),
             log.replace('"undo" ok=true', '"undo" ok=false'),
+            log.replace('MAGS_RECEIPT "snapshot" ok=true ms=8\n', '', 1),
+            log.replace('"snapshot" ok=true', '"snapshot" ok=false', 1),
+            log.replace('"undo" ok=true', '"snapshot" ok=true', 1),
+            log + '\nMAGS_RECEIPT "snapshot" ok=true ms=8',
             log.replace('"w": 54', '"w": 2'),
             log + '\nMAGS_RECEIPT "save" ok=true ms=1',
             log + "\nMAGS_REVERT_DONE",
