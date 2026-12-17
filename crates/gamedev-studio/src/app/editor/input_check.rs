@@ -1,6 +1,7 @@
 //! Native GPUI dispatch in the marked lab only. These events stay in this
 //! window. The harness never injects a key into macOS or the user's Editor.
 use super::*;
+pub(super) mod fallback;
 mod save_as;
 mod documents;
 mod follow;
@@ -76,6 +77,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-still") {
+            self.check_scene_still(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("connection-history") {
             self.check_connection_history(cx);

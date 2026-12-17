@@ -97,7 +97,13 @@ impl StudioApp {
         let e = &mut self.editor;
         let owner = self.backend.studio();
         let lab = e.lab.clone();
-        let pinned = if let Some(path) = &lab {
+        #[cfg(debug_assertions)]
+        let simulated = input_check::fallback::simulated_pid(e).filter(|_| owner.is_none());
+        #[cfg(not(debug_assertions))]
+        let simulated: Option<u32> = None;
+        let pinned = if let Some(pid) = simulated {
+            Some(pid)
+        } else if let Some(path) = &lab {
             if !cfg!(all(debug_assertions, target_os = "macos"))
                 || owner.is_some()
                 || std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("open-unity")
@@ -203,6 +209,14 @@ impl StudioApp {
                             || e.state["epoch"].as_str()!=epoch.as_deref()
                             || root.canonicalize().ok().as_deref()!=Some(canonical.as_path()) {
                             e.message="Editor changed. Reconnect before switching.".into();
+                            return None;
+                        }
+                        #[cfg(debug_assertions)]
+                        if simulated.is_some() {
+                            // Always consume a synthetic handoff here, even if the
+                            // marker changed after verification. Never call the OS.
+                            e.message="Fixture handoff verified · activation suppressed".into();
+                            println!("MAGS_STILL_HANDOFF verified");
                             return None;
                         }
                         if let Err(err)=activate(editor.pid,&canonical) {

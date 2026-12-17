@@ -78,7 +78,7 @@ pub(super) fn control(
     cmd: Command,
     selected: bool,
 ) -> impl IntoElement {
-    div()
+    let view = div()
         .id(id)
         .h(px(24.))
         .px_2()
@@ -97,7 +97,12 @@ pub(super) fn control(
                 app.editor.panel = Panel::Scene;
             }
             app.editor_command(cmd, cx);
-        }))
+        }));
+    #[cfg(debug_assertions)]
+    let view = if id == "still" {
+        input_check::fallback::button("fallback-still",view,cx)
+    } else {view};
+    view
 }
 fn handle_control(
     e: &Editor,
@@ -997,6 +1002,9 @@ impl StudioApp {
                 false,
             ))
             .child(control(cx, "retry", "Retry", Command::Retry, false));
+        let show_open = e.lab.is_none();
+        #[cfg(debug_assertions)]
+        let show_open = show_open || input_check::fallback::simulated_pid(e).is_some();
         if playing && e.mode == Mode::Playtest {
             bar = bar.child(control(
                 cx,
@@ -1005,14 +1013,15 @@ impl StudioApp {
                 Command::FocusGame,
                 false,
             ));
-        } else if e.lab.is_none() {
-            bar = bar.child(
-                div()
-                    .id("open-unity")
-                    .cursor_pointer()
-                    .child("Open in Unity ↗")
-                    .on_click(cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::OpenUnity, cx))),
-            );
+        } else if show_open {
+            let open = div()
+                .id("open-unity")
+                .cursor_pointer()
+                .child("Open in Unity ↗")
+                .on_click(cx.listener(|s, _, _, cx| s.run_cmd(palette::Cmd::OpenUnity, cx)));
+            #[cfg(debug_assertions)]
+            let open = input_check::fallback::button("fallback-open",open,cx);
+            bar = bar.child(open);
         }
         // A tool can be wider than the Scene. Budget the toolbar against
         // the actual image column, including the narrow lower-dock layout.
@@ -1380,6 +1389,8 @@ impl StudioApp {
             );
             "Unity offline · Scene editing unavailable".into()
         };
+        #[cfg(debug_assertions)]
+        let viewport = input_check::fallback::surface(viewport, e, Some(&single));
         let mut bar = Some(bar);
         let scene = if split {
             col()
@@ -1507,6 +1518,8 @@ impl StudioApp {
                             "Enter Play to capture Game"
                         })));
                 }
+                #[cfg(debug_assertions)]
+                let game = input_check::fallback::surface(game, e, None);
                 d.child(game)
             },
         );
