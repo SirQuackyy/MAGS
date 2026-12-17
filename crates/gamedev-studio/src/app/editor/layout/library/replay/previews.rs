@@ -9,6 +9,9 @@ use std::{cell::RefCell, fs};
 const NAME: &str = "Two screens";
 const PREFS: &str = "Library/Preferences/gamedev-studio";
 const GROUPS: [Group; 2] = [ScenePreview, GamePreview];
+// Distinct logical content sizes, both smaller than the default 850 x 530.
+// Cold startup and named restore must recover them without another resize.
+const SIZES: [[f32; 2]; 2] = [[742., 454.], [644., 388.]];
 
 thread_local! {
     static PAINT: RefCell<Option<(Handle,Group,Value)>> = const {RefCell::new(None)};
@@ -35,7 +38,11 @@ impl Editor {
                 |_, _, _| {},
                 move |bounds, _, w, _| {
                     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
+                    let origin = w.bounds().origin;
+                    let viewport = w.viewport_size();
                     let receipt = json!({
+                        "origin":[f32::from(origin.x),f32::from(origin.y)],
+                        "viewport":[f32::from(viewport.width),f32::from(viewport.height)],
                         "title": title, "detail": detail, "image": image,
                         "size": size, "platform": w.window_title(), "zoom": zoom, "offset":offset
                     });
@@ -296,6 +303,66 @@ impl Lab {
         Ok(())
     }
 
+    async fn resize_once(
+        &self,
+        cx: &mut AsyncApp,
+        handles: [Option<Handle>; 2],
+        i: usize,
+    ) -> Result<()> {
+        let handle = handles[i].ok_or_else(|| anyhow::anyhow!("no monitor to resize"))?;
+        self.focus(cx, handle).await?;
+        ensure!(
+            handles == self.handles(cx)?,
+            "monitor replaced before resize"
+        );
+        let to = SIZES[i];
+        let from = cx.update_window(handle, |_, w, cx| -> Result<_> {
+            ensure!(
+                w.is_window_active()
+                    && cx.active_window() == Some(handle)
+                    && w.pending_input().is_none()
+                    && !w.modifiers().modified(),
+                "resize without exclusive monitor focus"
+            );
+            let size = w.viewport_size();
+            let from = [f32::from(size.width), f32::from(size.height)];
+            ensure!(from == [850., 530.], "unexpected initial monitor size");
+            w.resize(gpui::size(px(to[0]), px(to[1])));
+            Ok(from)
+        })??;
+        // NSWindow applies setContentSize asynchronously. Only observe it here.
+        let start = Instant::now();
+        loop {
+            delay(cx, 75).await;
+            ensure!(
+                handles == self.handles(cx)?,
+                "monitor replaced during resize"
+            );
+            let settled = cx.update_window(handle, |_, w, cx| -> Result<_> {
+                ensure!(
+                    w.is_window_active() && cx.active_window() == Some(handle),
+                    "lost foreground during resize"
+                );
+                let size = w.viewport_size();
+                Ok([f32::from(size.width), f32::from(size.height)] == to)
+            })??;
+            if settled {
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "resize not observed"
+            );
+        }
+        println!(
+            "MAGS_VIEWS_RESIZE {}",
+            json!({
+                "window":format!("{:?}", GROUPS[i]), "from":from, "to":to
+            })
+        );
+        Ok(())
+    }
+
     async fn inspect(
         &self,
         cx: &mut AsyncApp,
@@ -317,6 +384,11 @@ impl Lab {
                 "window counts at {step}"
             );
         };
+        match step {
+            "scene" => self.resize_once(cx, handles, 0).await?,
+            "pair" => self.resize_once(cx, handles, 1).await?,
+            _ => {}
+        }
         // Allow the real bounds observer and 350 ms preference write to settle.
         delay(cx, 850).await;
         ensure!(handles == self.handles(cx)?, "replaced windows");
