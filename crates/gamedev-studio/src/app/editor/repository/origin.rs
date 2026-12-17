@@ -21,6 +21,8 @@ pub(super) struct Preview {
     )>,
     #[cfg(debug_assertions)]
     painted: std::rc::Rc<std::cell::RefCell<Option<(gpui::Bounds<gpui::Pixels>, Value)>>>,
+    #[cfg(debug_assertions)]
+    refresh_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 // A matching branch and HEAD alone do not identify a displayed action.

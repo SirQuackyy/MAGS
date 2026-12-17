@@ -17,29 +17,49 @@ impl Preview {
             "tip":receipt.map(|s|&s.tip),"ahead":receipt.map(|s|s.linear_ahead),
             "recent":receipt.map(|s|&s.recent),"summary":receipt.map(summary)});
         let painted = self.painted.clone();
-        button.child(
-            gpui::canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let mask = window.content_mask().bounds;
-                    let at = bounds.center();
-                    if bounds.size.width > px(16.)
-                        && bounds.size.height > px(8.)
-                        && at.x > mask.origin.x
-                        && at.y > mask.origin.y
-                        && at.x < mask.origin.x + mask.size.width
-                        && at.y < mask.origin.y + mask.size.height
-                    {
-                        *painted.borrow_mut() = Some((bounds, observed));
-                    }
-                },
-            )
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0(),
-        )
+        measured(button, move |bounds| {
+            *painted.borrow_mut() = Some((bounds, observed))
+        })
     }
+
+    pub(in crate::app::editor::repository) fn measure_refresh(
+        &self,
+        button: gpui::Stateful<Div>,
+    ) -> gpui::Stateful<Div> {
+        if std::env::var("MAGS_ORIGIN_REFRESH").as_deref() != Ok("1") {
+            return button;
+        }
+        let painted = self.refresh_bounds.clone();
+        measured(button, move |bounds| painted.set(Some(bounds)))
+    }
+}
+
+fn measured(
+    button: gpui::Stateful<Div>,
+    remember: impl FnOnce(gpui::Bounds<gpui::Pixels>) + 'static,
+) -> gpui::Stateful<Div> {
+    button.relative().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let mask = window.content_mask().bounds;
+                let at = bounds.center();
+                if bounds.size.width > px(16.)
+                    && bounds.size.height > px(8.)
+                    && at.x > mask.origin.x
+                    && at.y > mask.origin.y
+                    && at.x < mask.origin.x + mask.size.width
+                    && at.y < mask.origin.y + mask.size.height
+                {
+                    remember(bounds);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0(),
+    )
 }
 
 pub(in crate::app::editor::repository) async fn run(
@@ -58,14 +78,17 @@ pub(in crate::app::editor::repository) async fn run(
     let mut owner = None;
     let mut previous = None;
     let mut activated = false;
-    for (n, key) in [
-        "ctrl-0", "left", "preview", "recheck", "receipt", "right", "left", "return",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let refresh = std::env::var("MAGS_ORIGIN_REFRESH").as_deref() == Ok("1");
+    let mut previously_checked = None;
+    let mut steps = vec!["ctrl-0", "left", "preview", "recheck", "receipt"];
+    if refresh {
+        steps.extend(["refresh", "refreshed", "preview", "updated"]);
+    }
+    steps.extend(["right", "left", "return"]);
+    for (n, key) in steps.into_iter().enumerate() {
         this.update(cx, |app, cx| {
             app.editor.repo_browser.origin.painted.borrow_mut().take();
+            app.editor.repo_browser.origin.refresh_bounds.take();
             cx.notify();
         })?;
         let start = Instant::now();
@@ -128,7 +151,7 @@ pub(in crate::app::editor::repository) async fn run(
                             && p.branch == "pier"
                             && p.local == p.cached)
                             && e.repo.as_ref().is_some_and(|r| r.upstream == Some((0, 0)))
-                            && b.view == if n == 1 || n == 6 { 0 } else { 4 },
+                            && b.view == if key == "left" { 0 } else { 4 },
                         "Wrong branch or view at {key}"
                     );
                     if matches!(key, "left" | "right") {
@@ -140,7 +163,28 @@ pub(in crate::app::editor::repository) async fn run(
                     let Some((bounds, data)) = b.origin.painted.borrow_mut().take() else {
                         return Ok(None);
                     };
-                    if matches!(key, "preview" | "return") {
+                    if key == "refresh" {
+                        let Some(refresh) = b.origin.refresh_bounds.take() else {
+                            return Ok(None);
+                        };
+                        ensure!(
+                            b.origin
+                                .last
+                                .as_ref()
+                                .is_some_and(|v| Some(v.2) == previous)
+                                && !data["tip"].is_null(),
+                            "Refresh did not follow the reviewed receipt"
+                        );
+                        previously_checked = e.repo_checked;
+                        return Ok(Some(Some((refresh, data))));
+                    }
+                    if key == "refreshed" {
+                        ensure!(
+                            previously_checked.is_some() && e.repo_checked > previously_checked,
+                            "No new local repository observation after Check again"
+                        );
+                    }
+                    if matches!(key, "preview" | "return" | "refreshed") {
                         ensure!(
                             b.origin.last.is_none() && data["tip"].is_null(),
                             "Inherited prior preview"
@@ -180,7 +224,7 @@ pub(in crate::app::editor::repository) async fn run(
                         "Clipped preview"
                     );
                     println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":data}));
-                    if matches!(key, "preview" | "recheck") {
+                    if matches!(key, "preview" | "recheck" | "refresh") {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
