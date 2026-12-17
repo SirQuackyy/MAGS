@@ -68,7 +68,10 @@ impl StudioApp {
         view: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("context-pins") {
+        let mode = std::env::var("MAGS_CHECK_INPUT");
+        if mode.as_deref() != Ok("context-pins")
+            && !(mode.as_deref() == Ok("thread-switch")
+                && std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1")) {
             return view;
         }
         let owner = cx.weak_entity();

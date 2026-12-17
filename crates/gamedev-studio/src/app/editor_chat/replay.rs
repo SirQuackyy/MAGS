@@ -2,6 +2,7 @@
 //! Field input and preview controls use the actual GPUI window. This lab never
 //! sends a request, starts Codex, attaches Unity or applies an edit.
 use super::*;
+mod projects;
 use crate::app::{editor::shortcuts::Command, nav::meta};
 use anyhow::{ensure, Context as _, Result};
 use gpui::{
@@ -367,6 +368,16 @@ impl Lab<'_> {
     }
 
     async fn click(&self, cx: &mut AsyncApp, f: &Fixture, name: &'static str) -> Result<()> {
+        self.click_on(cx, f, name, Tab::Chat).await
+    }
+
+    async fn click_on(
+        &self,
+        cx: &mut AsyncApp,
+        f: &Fixture,
+        name: &'static str,
+        tab: Tab,
+    ) -> Result<()> {
         let start = Instant::now();
         let at = loop {
             ensure!(
@@ -379,9 +390,7 @@ impl Lab<'_> {
             })?;
             wait(cx, 180).await;
             if let Some(hit) = self.this.update(cx, |s, _| {
-                (owns(s, f)
-                    && s.offline_lab_window(self.hub) == Some(self.window)
-                    && s.tab == Tab::Chat)
+                (owns(s, f) && s.offline_lab_window(self.hub) == Some(self.window) && s.tab == tab)
                     .then(|| s.editor.lab_targets.borrow().get(name).copied())
                     .flatten()
             })? {
@@ -401,7 +410,11 @@ impl Lab<'_> {
                     && w.pending_input().is_none(),
                 "Unexpected window for {name}"
             );
-            println!("MAGS_THREAD_CLICK {name}");
+            if name.starts_with("thread-") {
+                println!("MAGS_THREAD_CLICK {name}");
+            } else {
+                println!("MAGS_PROJECTS click {name}");
+            }
             w.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: at,
@@ -534,6 +547,9 @@ async fn run(
     lab.observe(cx, b, "beta-return", "second", "Other thread", false)?;
     lab.click(cx, b, "thread-primary").await?;
     lab.observe(cx, b, "beta-original", "primary", "Second unsent", false)?;
+    if std::env::var("MAGS_PROJECTS_CHECK").as_deref() == Ok("1") {
+        lab.project_history(cx, a, b, hold).await?;
+    }
     wait(cx, hold).await;
     Ok(())
 }
