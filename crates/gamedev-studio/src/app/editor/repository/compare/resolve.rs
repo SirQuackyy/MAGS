@@ -268,7 +268,7 @@ impl StudioApp {
             || b.view != 2
             || b.archive.is_some()
             || !matches!(b.save, save_point::Save::Idle)
-            || b.download.busy()
+            || b.transfer_busy()
             || b.staging.is_some()
             || !matches!(b.compare.recovery, recovery::Recovery::Idle)
             || e.link.as_ref().is_none_or(|v| v.root != root)

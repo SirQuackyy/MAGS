@@ -176,7 +176,7 @@ impl StudioApp {
             )
             || e.capture
             || !matches!(b.save, save_point::Save::Idle)
-            || b.download.busy()
+            || b.transfer_busy()
             || e.drag.is_some()
             || e.repo_pending
             || e.repo_checked.is_none()
