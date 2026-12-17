@@ -42,6 +42,37 @@ import Foundation
         }
         precondition(page.jobs==[row] && page.next==nil)
         let foreign=original.merging(["projectId":uuid()]){_,n in n}
+        var paths=[String]()
+        let legacy=try await JobRecovery.read(project:project,attention:true,cursor:nil,owner:account){path,body in
+            paths.append(path)
+            if path=="jobs/page" {throw Issue.server(400)}
+            precondition(body==nil)
+            return ["jobs":[original]]
+        }
+        precondition(legacy.legacy && legacy.jobs.count==1 && paths==["jobs/page","jobs"])
+        for (code,cursor) in [(403,nil as String?),(500,nil),(404,"next")] {
+            let denied=try? await JobRecovery.read(project:project,attention:true,cursor:cursor){path,_ in
+                precondition(path=="jobs/page")
+                throw Issue.server(code)
+            }
+            precondition(denied==nil)
+        }
+        for bad in [[foreign],[original,original],[original.merging(["accountId":uuid()]){_,new in new}]] {
+            let wrong=try? await JobRecovery.read(project:project,attention:false,cursor:nil,owner:account){path,_ in
+                if path=="jobs/page" {throw Issue.server(405)}
+                return ["jobs":bad]
+            }
+            precondition(wrong==nil)
+        }
+        let current=try await JobRecovery.read(project:project,attention:false,cursor:nil){_,_ in
+            ["jobs":[original],"legacy":true]
+        }
+        precondition(!current.legacy)
+        let epoch=UUID()
+        var statusPass=JobRecovery.Scan(project:project,owner:account,attention:true,epoch:epoch,depth:1)
+        let checked=try statusPass.accept(legacy,prior:[],project:project,owner:account,attention:true,epoch:epoch)
+        precondition(checked?.legacy==true)
+
         let wrong=try? await JobRecovery.read(project:project,attention:true,cursor:nil){_,_ in ["jobs":[foreign]]}
         precondition(wrong==nil)
         for takeover in [false,true] {

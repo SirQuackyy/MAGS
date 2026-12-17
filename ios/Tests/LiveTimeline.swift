@@ -57,6 +57,7 @@ import Foundation
         try recoveryWire()
         try registrationWire()
         try sourceWire()
+        taskGraphCounts()
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
         print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
@@ -363,5 +364,54 @@ extension TimelineContract {
             precondition(item.view.icon(old) != "icloud")
         }
         print("Typed desktop names, authority-neutral capabilities, replacement sessions and legacy source fallback passed")
+    }
+}
+
+extension TimelineContract {
+    static func taskGraphCounts() {
+        let source="mac-00000000-0000-4000-8000-000000000001"
+        let prefix=(0..<160).map{LiveNode(id:"t\($0)",title:"Task \($0)",role:"test",status:"done",deps:[],summary:nil)}
+        let all=prefix+[LiveNode(id:"last",title:"Final task",role:"qa",status:"running",deps:["t159"],summary:nil)]
+        let row=LiveRun(id:source+"/large",title:"Large",state:"running",source:source,stamp:23,nodes:prefix)
+        let capped=TaskGraphPreview(row,checkpoint:nil)
+        precondition(capped.progress.total==nil && capped.progress.hint != nil)
+        precondition(capped.progress.label=="160 loaded · 160 complete")
+        let short=TaskGraphProgress(nodes:Array(prefix.prefix(159)))
+        precondition(short.showsAll && short.label=="159 of 159 complete")
+        precondition(!TaskGraphProgress(nodes:Array(prefix.prefix(10)),complete:false).showsAll)
+        let exact=TaskGraphProgress(nodes:prefix,complete:true)
+        precondition(exact.showsAll && exact.label=="160 of 160 complete" && exact.hint==nil)
+        let paged=TaskGraphProgress(nodes:prefix,complete:false,total:161,done:160)
+        precondition(!paged.showsAll && paged.label=="160 of 161 complete")
+        precondition(paged.hint=="Showing 160 of 161 tasks.")
+        precondition(TaskGraphProgress(nodes:all,total:161,done:161).total==nil)
+        precondition(TaskGraphProgress(nodes:prefix,total:159,done:159).total==nil)
+        precondition(TaskGraphProgress(nodes:prefix,complete:false,total:160,done:160).total==nil)
+        precondition(TaskGraphProgress(nodes:prefix,total:163,done:159).total==nil)
+        var saved=DesktopActivity.Run(id:"large",title:"Large",gate:"approved",updated:row.stamp,
+            revision:String(repeating:"a",count:64),review:nil,tasks:all.map{
+                DesktopActivity.Step(id:$0.id,title:$0.title,role:$0.role,status:$0.status,
+                                     deps:$0.deps,summary:nil,attempts:1,retries:0)
+            })
+        var empty=row
+        empty.nodes=[]
+        precondition(TaskGraphPreview(empty,checkpoint:saved,fallback:all).nodes.isEmpty)
+        var absent=row
+        absent.nodes=nil
+        precondition(TaskGraphPreview(absent,checkpoint:nil,fallback:prefix).progress.total==nil)
+        precondition(TaskGraphPreview(absent,checkpoint:saved).progress.total==161)
+        let waiting=TaskGraphPreview(row,checkpoint:saved,fallback:all,pending:true)
+        precondition(waiting.nodes.isEmpty && waiting.progress.total==nil)
+        let restored=TaskGraphPreview(row,checkpoint:saved)
+        precondition(restored.nodes.last?.id=="last" && restored.progress.label=="160 of 161 complete")
+        let newer=LiveRun(id:row.id,title:row.title,state:row.state,source:source,stamp:24,nodes:prefix)
+        precondition(TaskGraphPreview(newer,checkpoint:saved).progress.total==nil)
+        var incomplete=saved
+        incomplete.activity=DesktopActivity.Activity(v:2,phase:"running",active:1,affected:0,releases:0,downstream:nil,
+                                                     revision:1,observed:23,completed:160,total:162)
+        precondition(TaskGraphPreview(row,checkpoint:incomplete).progress.total==nil)
+        saved.tasks.removeFirst()
+        precondition(TaskGraphPreview(row,checkpoint:saved).progress.total==nil)
+        print("Capped task previews, exact totals and matching checkpoint recovery passed")
     }
 }

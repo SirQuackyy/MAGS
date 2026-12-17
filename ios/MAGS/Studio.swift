@@ -93,6 +93,7 @@ struct BoardTiming {
             if oldValue?.scope != space?.scope {
                 activatePreferences()
                 suspendDesktops()
+                detailBindings=DesktopDetailBindings()
                 historyLoad?.cancel(); historyLoad=nil; histories=[:]; delayedHistory=[]; historyDepth=[:]; verifiedWindows=[:]
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
@@ -160,9 +161,31 @@ struct BoardTiming {
     }
     private var indexLoad:Task<ReviewIndex,Error>?
     private var loadingEntries:[Entry]=[]
+    private var detailBindings=DesktopDetailBindings()
+    func detailContext(_ row:LiveRun)->LiveDetailContext? {
+        guard paired,let scope=space?.scope,
+              var context=detailBindings.context(row,account:generation,scope:scope) else{return nil}
+        context.foreground=foregroundEpoch
+        return context
+    }
+    func detachedCheckpoint(_ row:LiveRun)->Bool {
+        guard let feed=row.origin.feed,let current=reviewIndex else{return false}
+        return detailBindings.detached(current.entries).contains(feed)
+    }
+    private func currentReviews(_ index:ReviewIndex)->ReviewIndex {
+        let blocked=detailBindings.detached(index.entries)
+        guard !blocked.isEmpty else{return index}
+        return ReviewIndex(scope:index.scope,entries:index.entries,cloud:index.cloud,
+                           desktop:index.desktop.filter{!blocked.contains($0.feed)})
+    }
+    var earlierDesktopHistory:[DesktopActivity] {
+        guard let current=space,let reviewIndex,reviewIndex.matches(current) else{return []}
+        let blocked=detailBindings.detached(reviewIndex.entries)
+        return reviewIndex.desktop.filter{blocked.contains($0.feed)}
+    }
     var verifiedReviews:ReviewIndex? {
         guard let current=space,let reviewIndex,reviewIndex.matches(current) else { return nil }
-        return reviewIndex
+        return currentReviews(reviewIndex)
     }
     var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
     var reviewCount:Int { reviewSummary.total }
@@ -171,6 +194,7 @@ struct BoardTiming {
     // replacement with an unchanged activity token.
     private(set) var liveDesktop:[LiveRun]?
     private func matchLiveDesktops() {
+        detailBindings.observe(devices,index:liveIndex,files:reviewIndex?.entries ?? [])
         liveDesktop=liveIndex?.currentDesktopRuns(devices:devices)
     }
     @Published private(set) var liveDelayed=false
@@ -343,9 +367,14 @@ struct BoardTiming {
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
-        if let prior=reviewIndex,prior.matches(base) { if !delayedHistory.isEmpty { refreshHistory(prior,base,indexGeneration) }; return prior }
+        if let prior=reviewIndex,prior.matches(base) { if !delayedHistory.isEmpty { refreshHistory(prior,base,indexGeneration) }; return currentReviews(prior) }
         let entries=ReviewIndex.sources(base)
-        if let task=indexLoad,loadingEntries==entries { return try await task.value }
+        if let task=indexLoad,loadingEntries==entries {
+            let stamp=indexGeneration
+            let result=try await task.value
+            guard stamp==indexGeneration,self.space.map(result.matches)==true else{throw Issue.stale}
+            return currentReviews(result)
+        }
         indexLoad?.cancel()
         let stamp=UUID()
         indexGeneration=stamp;loadingEntries=entries
@@ -364,8 +393,9 @@ struct BoardTiming {
             let result=try await task.value
             guard indexGeneration==stamp,let current=self.space,result.matches(current) else { throw Issue.stale }
             reviewIndex=result;reviewError=nil
+            matchLiveDesktops()
             refreshHistory(result,current,stamp)
-            return result
+            return currentReviews(result)
         } catch {
             if indexGeneration==stamp { reviewError="Some workflow decisions couldn’t be loaded. Pull down to retry." }
             throw error
@@ -732,9 +762,10 @@ struct BoardTiming {
         accountToken=nil
         paired=false
         settingsWriter?.cancel()
-        historyLoad?.cancel()
-        indexLoad?.cancel()
+        historyLoad?.cancel();historyLoad=nil;histories=[:];delayedHistory=[];historyDepth=[:];verifiedWindows=[:]
+        indexLoad?.cancel();indexLoad=nil;reviewIndex=nil;reviewError=nil;indexGeneration=UUID()
         suspendDesktops()
+        detailBindings=DesktopDetailBindings()
     }
     private func activate(_ p:Profile,_ grant:Credential) throws {
         var dir=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)

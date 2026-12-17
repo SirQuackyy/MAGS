@@ -336,6 +336,7 @@ enum JobRecovery {
         // Count the actual server pages including sparse attention pages.
         // This field comes from the local reader, never from the wire.
         var reads=1
+        var legacy=false
         private enum CodingKeys:String,CodingKey {case jobs,next}
     }
     // Refresh exactly the displayed window, one directory read at a time.
@@ -356,7 +357,8 @@ enum JobRecovery {
         }
         mutating func accept(_ page:Page,prior:[Record],project:String,owner:String,attention:Bool,epoch:UUID)throws -> Page? {
             guard self.project==project,self.owner==owner,self.attention==attention,self.epoch==epoch,
-                  reads<depth,page.reads==1,page.jobs.count<=40 else{throw Failure.stale}
+                  reads<depth,page.reads==1,
+                  (page.legacy ? reads==0 && page.next==nil : page.jobs.count<=40) else{throw Failure.stale}
             let old=Dictionary(prior.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
             for row in page.jobs {
                 try row.validate(project,owner:owner)
@@ -371,7 +373,7 @@ enum JobRecovery {
             reads+=1
             cursor=page.next
             guard reads==depth || cursor==nil else{return nil}
-            return Page(jobs:rows,next:cursor,reads:reads)
+            return Page(jobs:rows,next:cursor,reads:reads,legacy:page.legacy)
         }
     }
     enum Action:Equatable {
@@ -418,7 +420,25 @@ enum JobRecovery {
                 body["cursor"]=next
             }
             try Task.checkCancellation()
-            var page:Page=try decode(await send("jobs/page",body))
+            var page:Page
+            do {page=try decode(await send("jobs/page",body))}
+            catch Issue.server(let code) where count==1 && cursor==nil && [400,404,405].contains(code) {
+                // A pre-pagination service can interpret "page" as a job ID.
+                // Its listing does not establish support for any write API.
+                // The account transport caps replies at 2 MB. Show this one
+                // bounded list in local windows without inventing a cursor.
+                try Task.checkCancellation()
+                let list:Page=try decode(await send("jobs",nil))
+                try Task.checkCancellation()
+                guard list.next==nil,Set(list.jobs.map(\.id)).count==list.jobs.count else{throw Failure.invalid}
+                for item in list.jobs {try item.validate(project,owner:owner)}
+                let jobs=list.jobs.filter { row in
+                    !attention || row.uncertain || row.cleanupState=="NEEDS_REPAIR" ||
+                    row.outboxState=="NEEDS_REPAIR" || !row.issues.isEmpty ||
+                    !["COMPLETE","SUCCEEDED","CANCELLED","RUNNING","STARTING","LAUNCHED","QUEUED"].contains(row.status)
+                }
+                return Page(jobs:jobs,next:nil,legacy:true)
+            }
             page.reads=count
             try Task.checkCancellation()
             guard page.jobs.count<=40,Set(page.jobs.map(\.id)).count==page.jobs.count else{throw Failure.invalid}
@@ -650,6 +670,8 @@ private struct JobRecoveryList:View {
     @EnvironmentObject private var studio:Studio
     @Environment(\.scenePhase) private var phase
     @State private var items=[JobRecovery.Record]()
+    @State private var legacy=false
+    @State private var legacyWindow=40
     @State private var targets=[JobRecovery.Target]()
     @State private var next:String?
     @State private var attention=true
@@ -754,13 +776,14 @@ private struct JobRecoveryList:View {
             // write. The user must check that row or refresh explicitly.
             let unconfirmed=Set(items.map(\.id)).subtracting(confirmed)
             let ids=Set(fresh.jobs.map(\.id))
-            confirmed=ids.subtracting(unconfirmed)
+            legacy=fresh.legacy
+            confirmed=legacy ? []:ids.subtracting(unconfirmed)
             statusTimes=statusTimes.filter{ids.contains($0.key)}
             items=fresh.jobs
             next=fresh.next
             visibleDepth=fresh.reads
             checked=Date();delayed=false
-            if !items.contains(where:\.canChooseDesktop) {targets=[];targetError=false;lastTargets=nil}
+            if legacy || !items.contains(where:\.canChooseDesktop) {targets=[];targetError=false;lastTargets=nil}
             else if lastTargets.map({$0.duration(to:.now) >= .seconds(45)}) ?? true {
                 await refreshTargets(token)
             }
@@ -789,15 +812,16 @@ private struct JobRecoveryList:View {
             guard page.jobs.allSatisfy({$0.generation >= (prior[$0.id] ?? 0)}) else{throw JobRecovery.Failure.stale}
             var known=Set(page.jobs.map(\.id))
             let rows=more ? items.filter{known.insert($0.id).inserted}+page.jobs : page.jobs
-            if rows.contains(where:\.canChooseDesktop) {
+            if !page.legacy && rows.contains(where:\.canChooseDesktop) {
                 await refreshTargets(token)
                 guard current,epoch==token,attention==filter,!Task.isCancelled else{return}
             } else {targets=[];targetError=false}
+            legacy=page.legacy
             items=rows
             visibleDepth=(more ? visibleDepth:0)+page.reads
             delayed=false
-            if !more {confirmed=[];statusTimes=[:]}
-            confirmed.formUnion(page.jobs.map(\.id))
+            if !more {confirmed=[];statusTimes=[:];legacyWindow=40}
+            if !legacy {confirmed.formUnion(page.jobs.map(\.id))}
             checked=Date()
             next=page.next
         } catch {
@@ -816,10 +840,10 @@ private struct JobRecoveryList:View {
             let fresh=try await JobRecovery.status(row,project:project,owner:owner,send:request)
             guard current,token==epoch,items.contains(row) else{return}
             items=items.map{$0.id==fresh.id ? fresh:$0}
-            confirmed.insert(fresh.id)
+            if !legacy {confirmed.insert(fresh.id)}
             statusTimes[fresh.id]=Date()
             // A running job may have become available since the last list read.
-            if fresh.canChooseDesktop {await refreshTargets(token)}
+            if !legacy && fresh.canChooseDesktop {await refreshTargets(token)}
             guard current,epoch==token,!Task.isCancelled else{return}
             note=fresh.uncertain ? "Status checked. The provider result is still unconfirmed. No request was resubmitted.":"Status checked. "+fresh.title+"."
         } catch {
@@ -829,7 +853,7 @@ private struct JobRecoveryList:View {
         }
     }
     private func apply(_ choice:Decision) async {
-        guard current,phase == .active,sending==nil,!loading,confirmed.contains(choice.row.id),items.contains(choice.row) else{return}
+        guard current,phase == .active,sending==nil,!loading,!legacy,confirmed.contains(choice.row.id),items.contains(choice.row) else{return}
         cancelScan()
         let token=epoch
         sending=choice.row.jobId
@@ -891,12 +915,12 @@ private struct JobRecoveryList:View {
             if !row.guidance.isEmpty && (row.issues.isEmpty || row.uncertain || row.canOffer || row.statusOnly) {Text(row.guidance).font(.subheadline)}
             if let note=row.recoveryNote,note != row.guidance {Text(note).font(.subheadline)}
             ForEach(row.editorTimeline,id:\.self) {line in Text(line).font(.caption).foregroundStyle(.secondary)}
-            ForEach(row.issues.indices,id:\.self) {i in recoveryDetail(row.issues[i],statusOnly:row.statusOnly)}
+            ForEach(row.issues.indices,id:\.self) {i in recoveryDetail(row.issues[i],statusOnly:legacy || row.statusOnly)}
             if !row.verifiedActions {
                 Text("This version cannot verify all recovery steps. Only status checks are available.").font(.caption).foregroundStyle(.orange)
             }
             if let history=row.retryHistory {Text(history).font(.caption).foregroundStyle(.secondary)}
-            if row.canCompare {
+            if !legacy && row.canCompare {
                 Button {
                     guard current,phase == .active,items.contains(row),comparison==nil else{return}
                     cancelScan()
@@ -915,7 +939,7 @@ private struct JobRecoveryList:View {
                     Text(when,style:.relative).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if row.canChooseDesktop && confirmed.contains(row.id) {
+            if !legacy && row.canChooseDesktop && confirmed.contains(row.id) {
                 if targetError {
                     Text("Desktop availability could not be verified. Pull down to refresh.").font(.caption).foregroundStyle(.orange)
                 } else if targets.isEmpty {
@@ -932,7 +956,7 @@ private struct JobRecoveryList:View {
                     .buttonStyle(.borderless).accessibilityIdentifier("recovery.desktop."+row.id)
                 }
             }
-            if confirmed.contains(row.id) {
+            if !legacy && confirmed.contains(row.id) {
                 ForEach(row.safeRepairs,id:\.self) {scope in
                     Button(scope.label){decision=Decision(row:row,action:.repair(scope))}.buttonStyle(.borderless)
                 }
@@ -949,11 +973,19 @@ private struct JobRecoveryList:View {
                 if let note {Text(note).font(.subheadline).textSelection(.enabled)}
                 if let checked {Text("Checked "+checked.formatted(date:.omitted,time:.shortened)).font(.caption).foregroundStyle(.secondary)}
                 if delayed {Label("Showing the last check. The service hasn’t confirmed a new update yet.",systemImage:"wifi.exclamationmark").foregroundStyle(.orange)}
+                if legacy && checked != nil {
+                    Label("This service supports status checks only. Update the service to move or repair cloud jobs.",systemImage:"info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if loading {ProgressView("Checking account jobs…")}
                 if checked != nil && !delayed && !loading && items.isEmpty && next==nil {
                     ContentUnavailableView(attention ? "No jobs need attention":"No account jobs",systemImage:"checkmark.circle")
                 }
-                ForEach(items) {row in cell(row)}
+                ForEach(items.prefix(legacy ? legacyWindow : items.count)) {row in cell(row)}
+                if legacy && legacyWindow < items.count {
+                    Button("More jobs") {legacyWindow=min(items.count,legacyWindow+40)}
+                        .disabled(loading || sending != nil)
+                }
                 if next != nil {
                     Button("More jobs"){Task{await refresh(more:true)}}.disabled(loading || sending != nil)
                 }

@@ -235,13 +235,21 @@ impl Studio {
         idea: &str,
         wait: &mut RegistrationWait,
     ) {
-        // Subscribe before checking the terminal flags. The scheduler may
-        // have raced a shutdown or handoff after reading its last view.
-        // notify_waiters() cannot wake a future created after that notification.
+        // Subscribe before rechecking the durable workflow and terminal flags.
+        // Cancellation after the scheduler's last view may already have sent
+        // its only notification, even while disconnected or in backoff.
         let notified = self.wake.notified();
         if self.draining() || self.shutting_down.load(gate_atomic::Ordering::Acquire) {
             return;
         }
+        let control = match self.db.registration_generation(idea) {
+            Ok(Some(control)) => control,
+            Ok(None) => return,
+            Err(_) => {
+                tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+                return;
+            }
+        };
         let marker = format!("mags-registration-review:{idea}");
         let waiting = if matches!(self.db.meta_get(&marker), Ok(Some(_))) {
             REVIEW
@@ -278,9 +286,26 @@ impl Studio {
             tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
             return;
         };
+        // A pause or cancellation must also release an in-flight registration
+        // slot, even when the service never replies. Unrelated scheduler wakes
+        // do not cancel or duplicate the immutable outbox request.
+        let changed = async {
+            loop {
+                let next = self.wake.notified();
+                if self.draining()
+                    || self.shutting_down.load(gate_atomic::Ordering::Acquire)
+                    || !matches!(self.db.registration_generation(idea), Ok(Some(ref token)) if token == &control)
+                {
+                    return;
+                }
+                next.await;
+            }
+        };
+        tokio::pin!(changed);
         let _slot = tokio::select! {biased;
             _=generation.changed()=>return,
             _=policy.changed()=>return,
+            _=&mut changed=>return,
             permit=limit.acquire_owned()=>match permit {Ok(p)=>p,Err(_)=>return}
         };
         let request = match self.db.pending_registration(idea) {
@@ -315,7 +340,8 @@ impl Studio {
         let result = tokio::select! {biased;
             _=generation.changed()=>return,
             _=policy.changed()=>return,
-            result=tokio::time::timeout(LEASE,callback(request.clone()))=>result,
+            _=&mut changed=>return,
+            result=async {tokio::time::timeout(LEASE,callback(request.clone())).await}=>result,
         };
         drop(_slot);
         let accepted = matches!(result, Ok(Ok(())));
@@ -331,8 +357,17 @@ impl Studio {
         {
             return;
         }
-        let confirmed =
-            accepted && matches!(self.db.confirm_registration(&owner, &request), Ok(true));
+        let confirmed = if accepted {
+            match self.db.confirm_registration(&owner, &request, &control) {
+                Ok(confirmed) => confirmed,
+                // A concurrent hold is a scheduler change, not a failed
+                // service response requiring a 90-second review backoff.
+                Err(ref error) if crate::db::registration::registration_held(error) => return,
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
         drop(state);
         if confirmed {
             let _ = self.db.meta_delete(&marker);

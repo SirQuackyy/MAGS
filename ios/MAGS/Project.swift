@@ -1049,11 +1049,112 @@ enum WorkflowSourceInfo:Decodable,Equatable {
     }
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     // Only omission qualifies for legacy handling. A present null fails closed.
     func decodeIfPresent(_ type:WorkflowSourceInfo.Type,forKey key:Key)throws->WorkflowSourceInfo? {
         guard contains(key) else{return nil}
         return (try? decode(type,forKey:key)) ?? .invalid
+    }
+}
+
+// A task detail and its cursor belong to one publisher, even when a new
+// machine reproduces an identical run ID, timestamp and desktop session.
+// A label or a capability change alone does not replace that publisher.
+struct DetailPublisher:Equatable {
+    let source:String
+    let session,installation,platform:String?
+    init?(source:String,session:String?,info:WorkflowSourceInfo?) {
+        self.source=source
+        self.session=session
+        switch WorkflowSource(source) {
+        case .unknown:return nil
+        case .cloud:
+            guard session==nil,info==nil || info == .cloud else{return nil}
+            installation=nil;platform=nil
+        case .desktop(let feed):
+            guard session.map(WorkflowSource.isID) != false else{return nil}
+            if let info {
+                guard let value=info.desktop(for:feed,session:session) else{return nil}
+                installation=value.installation;platform=value.platform
+            } else {installation=nil;platform=nil}
+        }
+    }
+    func verifies(info:WorkflowSourceInfo?,session echoed:String?)->Bool {
+        guard echoed==nil || echoed==session else{return false}
+        return DetailPublisher(source:source,session:session,info:info)==self
+    }
+    func sameInstallation(as old:Self)->Bool {
+        source==old.source && installation != nil && installation==old.installation && platform==old.platform
+    }
+}
+
+struct LiveDetailContext:Equatable {
+    let account:UUID
+    let scope,run:String
+    let publisher:DetailPublisher
+    let epoch:UUID?
+    var foreground:UUID? = nil
+}
+
+// The checkpoint file carries a feed and a content hash, but no machine ID.
+// Once a feed is reassigned, keep its old bytes available as history only.
+// A new session on a verified installation may reuse the existing file.
+struct DesktopDetailBindings {
+    private var publishers=[String:DetailPublisher]()
+    private var epochs=[String:UUID]()
+    private var mismatched=Set<String>()
+    private var retired=[String:String]()
+    private var knownFiles=[String:String]()
+
+    mutating func observe(_ devices:[DesktopDevice],index:LiveIndex?,files:[Entry]) {
+        let peers=Dictionary(devices.map{($0.feed,$0)},uniquingKeysWith:{first,_ in first})
+        let rows=Dictionary((index?.sources ?? []).compactMap { row -> (String,LiveIndex.Source)? in
+            guard let feed=WorkflowSource(row.source).feed else{return nil}
+            return (feed,row)
+        },uniquingKeysWith:{first,_ in first})
+        let digests=Self.digests(files)
+        for feed in Set(peers.keys).union(rows.keys) {
+            let key=WorkflowSource.key(for:feed),peer=peers[feed],row=rows[feed]
+            let conflict=peer?.sourceValid==false || row?.origin == .unknown ||
+                peer.map{$0.online && row?.matches($0)==false}==true
+            if conflict {
+                if mismatched.insert(feed).inserted {epochs[feed]=UUID()}
+                continue
+            }
+            if mismatched.remove(feed) != nil {epochs[feed]=UUID()}
+            let current:DetailPublisher?
+            if let row {
+                current=DetailPublisher(source:key,session:row.session,info:row.sourceInfo)
+            } else if let peer,peer.connected {
+                current=DetailPublisher(source:key,session:peer.session,info:peer.sourceInfo)
+            } else {continue}
+            guard let current else{continue}
+            if let old=publishers[feed],old != current {
+                epochs[feed]=UUID()
+                if !current.sameInstallation(as:old),let hash=knownFiles[feed] ?? digests[feed] {retired[feed]=hash}
+            }
+            publishers[feed]=current
+            if let digest=digests[feed] {knownFiles[feed]=digest}
+        }
+    }
+    private static func digests(_ entries:[Entry])->[String:String] {
+        var result=[String:String]()
+        for entry in entries {
+            if let feed=DesktopActivity.feedID(from:entry.path),let hash=entry.blob?.h {result[feed]=hash}
+        }
+        return result
+    }
+    func detached(_ entries:[Entry])->Set<String> {
+        guard !retired.isEmpty else{return mismatched}
+        let hashes=Self.digests(entries)
+        return mismatched.union(retired.compactMap{feed,digest in hashes[feed]==digest ? feed:nil})
+    }
+    func context(_ row:LiveRun,account:UUID,scope:String)->LiveDetailContext? {
+        guard row.id.hasPrefix(row.source+"/") else{return nil}
+        let feed=row.origin.feed
+        if let feed,mismatched.contains(feed) {return nil}
+        guard let owner=feed.flatMap({publishers[$0]}) ?? DetailPublisher(source:row.source,session:nil,info:nil) else{return nil}
+        return LiveDetailContext(account:account,scope:scope,run:row.id,publisher:owner,epoch:feed.flatMap{epochs[$0]})
     }
 }
 
@@ -1491,6 +1592,14 @@ struct DesktopActivity: Decodable, Identifiable {
         var displayTitle: String { originalTitle ?? title }
         var allDone: Bool { !tasks.isEmpty && tasks.allSatisfy { $0.status == "done" } }
         var mergeBlocked: Bool { allDone && mergeState == "merge blocked" }
+        var reviewUnavailable:String? = nil
+        var reviewExplanation:String {
+            switch reviewUnavailable {
+            case "capacity":return "The desktop reached its sync limit. The full plan is still saved there."
+            case "private-or-invalid":return "This plan contains restricted data or could not be validated. Review it on the owning desktop."
+            default:return "Waiting for the complete plan from the owning desktop. Approval unlocks after the graph is verified."
+            }
+        }
         var plan: DesktopCard? {
             guard gate=="awaiting-approval", let review, review.utf8.count<=250000,
                   let record=try? JSONDecoder().decode(DesktopCard.self,from:Data(review.utf8)),

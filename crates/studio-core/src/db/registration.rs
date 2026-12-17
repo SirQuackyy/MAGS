@@ -673,7 +673,32 @@ impl Stored {
     }
 }
 
+// change_pause rotates mags-control in the same transaction as each workflow
+// or task hold and release. The initial generation has no token. It is local
+// only, so re-reading an existing service receipt uses the identical payload.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RegistrationGeneration(Option<String>);
+
+fn generation(c: &Connection, id: &str) -> rusqlite::Result<Option<RegistrationGeneration>> {
+    c.query_row(
+        "SELECT (SELECT value FROM meta WHERE key='mags-control:'||?1)
+         FROM ideas WHERE id=?1 AND gate='approved'
+         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN (
+           'mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1))",
+        [id],
+        |r| Ok(RegistrationGeneration(r.get(0)?)),
+    )
+    .optional()
+}
+
 impl Db {
+    pub(crate) fn registration_generation(
+        &self,
+        id: &str,
+    ) -> Result<Option<RegistrationGeneration>> {
+        self.with(|c| generation(c, id))
+    }
+
     pub(crate) fn registration_required(&self, id: &str) -> Result<bool> {
         if !reserved(id) {
             return Ok(false);
@@ -708,6 +733,7 @@ impl Db {
         &self,
         binding: &str,
         r: &WorkflowRegistration,
+        expected: &RegistrationGeneration,
     ) -> Result<bool> {
         if !reserved(&r.idea) {
             return Ok(false);
@@ -728,6 +754,12 @@ impl Db {
         if saved.ack {
             return Ok(true);
         }
+        // A complete pause and resume may leave the identical approved plan
+        // and pending node statuses. Never consume a pre-pause reply then.
+        ensure!(
+            generation(&tx, &r.idea)?.as_ref() == Some(expected),
+            RegistrationHold
+        );
         unheld(&tx, &r.idea)?;
         let ack = receipt(binding, r)?;
         let count = tx.execute(

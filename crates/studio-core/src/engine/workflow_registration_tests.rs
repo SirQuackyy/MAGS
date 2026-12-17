@@ -27,7 +27,8 @@ async fn stopped(s: &Studio, id: &str) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await
+    .context("scheduler did not release the workflow execution reservation")?;
     Ok(())
 }
 
@@ -81,30 +82,32 @@ async fn registration_in_flight_yields_capacity_and_cannot_cross_pause_or_genera
     bundle(root.path())?;
     let s = open_copy(root.path()).await?;
     let attempts = Arc::new(AtomicUsize::new(0));
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
+    let (started, mut requests) = tokio::sync::mpsc::unbounded_channel();
     activate(
         &s,
         OWNER,
         Arc::new(|_| panic!("registration is not a task start")),
     )?;
-    let (calls, enter, proceed) = (attempts.clone(), started.clone(), release.clone());
+    let calls = attempts.clone();
     s.set_workflow_registrar(
         Some(policy()),
-        Some(Arc::new(move |_| {
+        Some(Arc::new(move |request| {
             calls.fetch_add(1, Ordering::SeqCst);
-            enter.notify_one();
-            let release = proceed.clone();
-            Box::pin(async move {
-                release.notified().await;
-                Ok(())
-            })
+            // A reply can belong only to its original request. A shared
+            // Notify permit could otherwise leak from a dropped attempt.
+            let (reply, response) = tokio::sync::oneshot::channel::<()>();
+            started.send((request, reply)).unwrap();
+            Box::pin(async move { response.await.map_err(|_| DispatchError::Unavailable) })
         })),
     )?;
     let slots = s.parallel.available_permits();
     let id = s.clone().quick_edit("adjust speed".into()).await?;
-    tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
+    let (original, first) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .context("initial workflow registration never reached the adapter")?
+        .unwrap();
     let req = s.db.pending_registration(&id)?.unwrap();
+    assert_eq!(original, req);
     let node = s.db.tasks(&id)?.remove(0).0;
     let view = s.db.scheduler_view(&id)?;
     assert!(
@@ -119,21 +122,78 @@ async fn registration_in_flight_yields_capacity_and_cannot_cross_pause_or_genera
     s.clone().execute(id.clone()).await;
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     s.clone().set_paused(id.clone(), None, true).await?;
-    release.notify_one();
-    tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(s.db.registration_required(&id)?);
     assert_eq!(s.db.tasks(&id)?[0].0.attempts, 0);
     s.clone().set_paused(id.clone(), None, false).await?;
-    tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
+    // Even if the pre-pause service reply arrives after resume, read back
+    // the original receipt under the new generation before admitting work.
+    let _ = first.send(());
+    let (replay, second) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .context("resume did not re-read the original registration")?
+        .unwrap();
+    assert_eq!(replay, req);
     s.set_dispatch_authorizer(None);
     s.set_session_ready(false);
-    release.notify_one();
+    let _ = second.send(());
     assert_eq!(s.db.pending_registration(&id)?, Some(req));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert!(s.db.registration_required(&id)?);
     s.clone().end_workflow(id.clone(), false).await?;
     stopped(&s, &id).await?;
     assert!(s.db.meta_get(&format!("mags-cancelled:{id}"))?.is_some());
+    assert_eq!(s.db.tasks(&id)?[0].0.attempts, 0);
+    s.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn registration_cancel_before_wait_does_not_sleep_offline() -> Result<()> {
+    let (_tmp, s) = fixture().await?;
+    let id = workflow(&s)?;
+    s.set_session_ready(false);
+    let view = s.db.scheduler_view(&id)?;
+    assert!(view.approved && !view.cancelled && !view.held);
+    drop(view);
+    // Reproduce the interleaving between execute's view and the registration
+    // wait. end_workflow's wake has already happened. There will be no retry
+    // or later notification to rescue a missed cancellation.
+    s.clone().end_workflow(id.clone(), false).await?;
+    let mut wait = RegistrationWait::default();
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        s.await_registration(&id, &mut wait),
+    )
+    .await
+    .context("cancelled workflow waited for an offline registration retry")?;
+    s.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn registration_cancel_releases_unresponsive_adapter_without_a_retry() -> Result<()> {
+    let root = init_repo();
+    bundle(root.path())?;
+    let s = open_copy(root.path()).await?;
+    activate(&s, OWNER, Arc::new(|_| panic!("cancelled work started")))?;
+    let (started, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    s.set_workflow_registrar(
+        Some(policy()),
+        Some(Arc::new(move |request| {
+            started.send(request).unwrap();
+            Box::pin(std::future::pending())
+        })),
+    )?;
+    let id = s.clone().quick_edit("adjust speed".into()).await?;
+    let request = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await?
+        .unwrap();
+    assert_eq!(request.idea, id);
+    s.clone().end_workflow(id.clone(), false).await?;
+    stopped(&s, &id).await?;
+    assert!(requests.try_recv().is_err());
+    assert!(s.db.registration_required(&id)?);
+    assert!(!s.db.has_pending_durable_dispatch()?);
     assert_eq!(s.db.tasks(&id)?[0].0.attempts, 0);
     s.shutdown().await;
     Ok(())
@@ -277,13 +337,14 @@ async fn registration_shutdown_before_wait_releases_the_reservation_immediately(
     let root = init_repo();
     bundle(root.path())?;
     let studio = open_copy(root.path()).await?;
+    let id = workflow(&studio)?;
     // The run loop checked shutdown, read its scheduler view and dropped it.
     // Shutdown can notify all waiters before this call subscribes to wakeups.
     studio.start_drain()?;
     let mut wait = RegistrationWait::default();
     tokio::time::timeout(
         Duration::from_millis(500),
-        studio.await_registration("idea-0001", &mut wait),
+        studio.await_registration(&id, &mut wait),
     )
     .await
     .context("registration slept after handoff had already signalled")?;
@@ -292,7 +353,7 @@ async fn registration_shutdown_before_wait_releases_the_reservation_immediately(
     assert!(!studio.draining());
     tokio::time::timeout(
         Duration::from_millis(500),
-        studio.await_registration("idea-0001", &mut wait),
+        studio.await_registration(&id, &mut wait),
     )
     .await
     .context("registration slept after shutdown had already signalled")?;

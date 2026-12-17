@@ -81,6 +81,7 @@ struct WorkflowBoard: View {
     @State private var message: String?
     private var current: Bool { filter == .backlog ? checkpoint != nil && checkpoint == studio.space?.head : studio.verifiedReviews != nil }
     private var showEmptyState:Bool {
+        if filter == .history && !studio.earlierDesktopHistory.isEmpty {return false}
         guard current,filter != .all,filter != .backlog,shownFlows.isEmpty,shownJobs.isEmpty,
               matches.isEmpty,search.isEmpty,let count=studio.confirmedDesktopCount,studio.liveIndex?.next==nil else{return false}
         if filter == .active && count != 0 {return false}
@@ -237,6 +238,25 @@ struct WorkflowBoard: View {
     }
     @ViewBuilder private var desktopList:some View {
         if filter != .backlog {
+            if filter == .history && !studio.earlierDesktopHistory.isEmpty {
+                Section("Previous desktop checkpoints") {
+                    Text("These saved results are read-only while the current desktop syncs its own checkpoint.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(studio.earlierDesktopHistory) { feed in
+                        ForEach(feed.items) { run in
+                            NavigationLink {
+                                List {
+                                    Text("Earlier checkpoint · "+WorkflowSourceInfo.legacyName(nil,feed:feed.feed))
+                                    if !run.tasks.isEmpty {StoredTaskGraph(nodes:run.liveNodes)}
+                                    else {Text("No task details were saved.")}
+                                }.navigationTitle(run.displayTitle)
+                            } label: {
+                                Label(run.displayTitle,systemImage:"clock.arrow.circlepath")
+                            }
+                        }
+                    }
+                }
+            }
             if !studio.desktopProgress.isEmpty {
                 Section {
                     HStack {
@@ -272,12 +292,20 @@ struct WorkflowBoard: View {
     private func progress(_ run:DesktopActivity.Run) -> String {
         if run.gate == "planning-failed" { return "No tasks started" }
         if run.tasks.isEmpty { return "Blueprint" }
-        return "\(run.tasks.filter { $0.status == "done" }.count) of \(run.tasks.count) tasks done"
+        return TaskGraphProgress(nodes:run.liveNodes,complete:run.taskListComplete).label
     }
-    private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
-        let latest=studio.verifiedReviews?.desktop.first(where: { $0.id == feed.id })?.items.first(where: { $0.id == initial.id })
+    @ViewBuilder private func desktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
+        if let current=studio.verifiedReviews?.desktop.first(where:{$0.id==feed.id}),
+           let latest=current.items.first(where:{$0.id==initial.id}) {
+            currentDesktopDetail(latest,feed:current)
+        } else {
+            ContentUnavailableView("Checking the desktop",systemImage:"arrow.triangle.2.circlepath",
+                                   description:Text("Open the current workflow when its checkpoint finishes syncing."))
+        }
+    }
+    private func currentDesktopDetail(_ initial:DesktopActivity.Run,feed:DesktopActivity) -> some View {
         let update=studio.liveDesktop?.first{$0.id==WorkflowSource.key(for:feed.feed)+"/"+initial.id}
-        let display=(latest ?? initial).displaying(update,feed:feed.feed)
+        let display=initial.displaying(update,feed:feed.feed)
         let run=display.run
         let pause=update.flatMap { $0.stamp>=run.updated && run.gate=="approved" && run.unfinished ? $0.pauseLabel:nil }
         let key=feed.id+"/"+run.id
@@ -341,9 +369,8 @@ struct WorkflowBoard: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            if latest != nil { DesktopWorkflowControl(run:run,feed:feed.id,task:nil) }
-            else { WorkflowFilm(idea:run.id,feed:feed.id).id(key+"/"+(studio.space?.scope ?? "")) }
-            if latest == nil || !studio.onlineFeeds.contains(feed.id) {
+            DesktopWorkflowControl(run:run,feed:feed.id,task:nil)
+            if !studio.onlineFeeds.contains(feed.id) {
                 Label("Last synced status. Reconnect this desktop for live updates.",systemImage:"clock")
             }
             Text("Updated " + Date(timeIntervalSince1970:Double(run.updated)/1000).formatted()).font(.caption)
@@ -354,10 +381,10 @@ struct WorkflowBoard: View {
                 if let scope=studio.space?.scope,let plan=run.plan {
                     DesktopReview(run:run,plan:plan,feed:feed.id,scope:scope)
                 } else {
-                    Label("Open this plan on the desktop. A complete review copy isn’t available here.",systemImage:"macbook")
+                    Label(run.reviewExplanation,systemImage:"arrow.triangle.2.circlepath")
                 }
             }
-            FailureReport(nodes:run.tasks.map { LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }, retryable:run.canRetry)
+            FailureReport(nodes:run.liveNodes,retryable:run.canRetry,complete:run.taskListComplete)
             if run.plan==nil && run.tasks.contains(where: { $0.deps != nil }) {
                 let nodes=run.liveNodes
                 if run.showsMergeChecks {
@@ -374,7 +401,7 @@ struct WorkflowBoard: View {
             if let message { Text(message).font(.callout) }
             if !run.showsMergeChecks {
                 ForEach(run.tasks) { task in
-                    DesktopTaskSummary(run:run,feed:feed.id,task:task,current:latest != nil)
+                    DesktopTaskSummary(run:run,feed:feed.id,task:task,current:true)
                 }
             }
         }.navigationTitle(run.showsMergeChecks ? "Merge review":run.displayTitle)
@@ -462,25 +489,19 @@ private struct WorkflowLine:View {
     let visibility:WorkflowVisibility
     private var online:Bool {visibility == .current}
     let saved:DesktopActivity.Run?
-    private var nodes:[LiveNode] {
-        if let rows=item.row.nodes,!rows.isEmpty{return rows}
-        guard let saved else{return []}
-        return saved.liveNodes
-    }
     var body:some View {
-        let count=nodes.count
-        let done=nodes.filter{["done","completed","passed"].contains($0.status)}.count
+        let progress=TaskGraphPreview(item.row,checkpoint:saved).progress
         let state=item.row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
         let warning=state.contains("block") || state.contains("approval") || state.contains("pause") || item.row.recovery != nil
         let tint:Color=state.contains("fail") ? .red : warning ? .orange : item.running && online ? .signal : .linkBlue
         VStack(alignment:.leading,spacing:7){
             Text(item.row.title).font(.body.weight(.medium)).lineLimit(3).fixedSize(horizontal:false,vertical:true)
             ViewThatFits(in:.horizontal){
-                HStack {status(state,tint);Spacer();countLabel(done,count)}
-                VStack(alignment:.leading){status(state,tint);countLabel(done,count)}
+                HStack {status(state,tint);Spacer();countLabel(progress)}
+                VStack(alignment:.leading){status(state,tint);countLabel(progress)}
             }.font(.subheadline)
             if online,let hold=item.row.recovery { RecoveryNotice(hold:hold) }
-            if count>0 { ProgressView(value:Double(done),total:Double(count)).tint(tint).accessibilityLabel("Completed tasks") }
+            if let total=progress.total,total>0 { ProgressView(value:Double(progress.done),total:Double(total)).tint(tint).accessibilityLabel("Completed tasks") }
             HStack(spacing:5){
                 Image(systemName:"desktopcomputer")
                 Text(device).lineLimit(1).truncationMode(.middle)
@@ -495,8 +516,8 @@ private struct WorkflowLine:View {
               systemImage:!online ? "clock" : item.running ? "waveform" : text.contains("block") ? "exclamationmark.triangle":"circle.fill")
             .foregroundStyle(!online ? Color.quiet : tint)
     }
-    @ViewBuilder private func countLabel(_ done:Int,_ total:Int)->some View {
-        if total>0 {Text("\(done) of \(total) tasks").monospacedDigit().foregroundStyle(Color.quiet)}
+    @ViewBuilder private func countLabel(_ progress:TaskGraphProgress)->some View {
+        if progress.loaded>0 {Text(progress.label).monospacedDigit().foregroundStyle(Color.quiet)}
         else {Text("View activity").foregroundStyle(Color.linkBlue)}
     }
 }
@@ -1075,7 +1096,12 @@ struct ReviewCenter:View {
                                     WorkflowMergeChecks(run:run,feed:feed.feed,scope:scope)
                                 }else if let plan=run.plan{
                                     DesktopReview(run:run,plan:plan,feed:feed.feed,scope:scope)
-                                }else{Label("Open this plan on the desktop for full details.",systemImage:"desktopcomputer")}
+                                }else{VStack(alignment:.leading,spacing:10) {
+                                    Text(run.displayTitle).font(.headline)
+                                    Text(run.stateLabel).foregroundStyle(.secondary)
+                                    Label(run.reviewExplanation,systemImage:"arrow.triangle.2.circlepath")
+                                    Button("Refresh from desktop"){Task{await refresh()}}
+                                }}
                             }.scrollContentBackground(.hidden).background(Color.ink)
                                 .navigationTitle(run.showsMergeChecks ? "Merge review":"Blueprint").navigationBarTitleDisplayMode(.inline)
                         }label:{
@@ -2333,6 +2359,7 @@ struct WorkflowMergeChecks:View {
     @State private var retry=0
     var body:some View {
         let active=current ?? run
+        let previous=evidence.map{ $0.state == .stale || ($0.state == .blocked) != active.mergeBlocked } ?? false
         Section {
             VStack(alignment:.leading,spacing:9){
                 HStack {
@@ -2353,7 +2380,7 @@ struct WorkflowMergeChecks:View {
                         .font(.caption).foregroundStyle(Color.quiet)
                 }
             }.padding(.bottom,5)
-            if let record=evidence,let gate=record.firstBlock,active.mergeBlocked || record.state == .stale {
+            if !previous,let record=evidence,let gate=record.firstBlock,active.mergeBlocked {
                 VStack(alignment:.leading,spacing:5) {
                     Label(gate.gate.title+" blocked",systemImage:"exclamationmark.triangle").font(.subheadline.bold()).foregroundStyle(.orange)
                     Text(record.reviewIssue ?? gate.gate.suggestion).font(.footnote)
@@ -2373,18 +2400,17 @@ struct WorkflowMergeChecks:View {
                 Label("Last synced results. Reconnect the owning desktop to approve.",systemImage:"clock")
             } else if current?.manualPause==true {
                 Label("Resume this workflow before merging.",systemImage:"pause.circle")
-            } else if let issue=evidence?.reviewIssue {
-                if evidence?.state != .stale || evidence?.firstBlock==nil {
-                    Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
-                }
+            } else if !previous,let issue=evidence?.reviewIssue {
+                Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
             } else if loaded==version && active.mergeState=="ready to merge" {
                 Label("The desktop completed checks but hasn’t shared an approvable diff. Refresh to fetch the latest review. Private or oversized changes need desktop review.",systemImage:"lock.shield").foregroundStyle(.orange)
             } else if loaded==version {
                 Label("All tasks finished. The desktop hasn’t reported a merge result yet.",systemImage:"clock")
             }
             if let record=evidence {
+                if previous {Text("Previous checks").font(.headline)}
                 DisclosureGroup {
-                    if record.state == .stale || (record.state == .blocked) != active.mergeBlocked {
+                    if previous {
                         Label("Earlier results. Refresh to check the current revision.",systemImage:"clock.arrow.circlepath").foregroundStyle(.orange)
                     }
                     MergeCheckRows(rows:record.rows)
@@ -2394,7 +2420,7 @@ struct WorkflowMergeChecks:View {
                     if let base=record.base,let head=record.head {
                         Text("Project\n"+base+"\n\nIntegration\n"+head).font(.caption.monospaced()).textSelection(.enabled)
                     }
-                }label:{Label("Merge checks · \(record.rows.count)",systemImage:"checklist").font(.subheadline)}
+                }label:{Label((previous ? "View earlier results" : "Merge checks")+" · \(record.rows.count)",systemImage:"checklist").font(.subheadline)}
             }else if loaded != version {
                 ProgressView("Reading checks…")
             }else{
@@ -3867,6 +3893,7 @@ private struct WorkflowFilm:View {
 private struct FailureReport: View {
     let nodes:[LiveNode]
     let retryable:Bool
+    var complete:Bool?=true
     private func affected(_ id:String)->[LiveNode] {
         var seen:Set<String>=[id]
         var changed=true
@@ -3880,6 +3907,7 @@ private struct FailureReport: View {
         return nodes.filter { seen.contains($0.id) && $0.id != id && $0.status != "done" }
     }
     var body: some View {
+        let progress=TaskGraphProgress(nodes:nodes,complete:complete)
         ForEach(nodes.filter { $0.status=="failed" || $0.status=="blocked" || ($0.status=="pending" && ($0.summary ?? "").contains("Automatic retry")) }) { node in
             let waiting=node.status=="pending"
             let report=(node.summary ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
@@ -3902,7 +3930,7 @@ private struct FailureReport: View {
                         Text("Review the saved result, correct the reported cause and retry the unfinished steps.")
                     }
                 }
-                Text("\(nodes.filter{$0.status=="done"}.count) of \(nodes.count) complete · \(downstream.count) dependent tasks unfinished")
+                Text(progress.label+" · \(downstream.count) dependent tasks unfinished"+(progress.showsAll ? "" : " in this preview"))
                     .font(.footnote).foregroundStyle(.secondary)
                 if !downstream.isEmpty {
                     DisclosureGroup("Affected tasks") {

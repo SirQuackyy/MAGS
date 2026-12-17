@@ -128,21 +128,45 @@ fn registration_reopen_replays_only_original_approval_and_binds_both_claims() ->
     ))?);
     let copy = Db::open(&file)?;
     assert_eq!(copy.pending_registration(id)?.unwrap(), r);
+    let first = copy.registration_generation(id)?.unwrap();
     let mut changed = r.clone();
     changed.inputs = "f".repeat(64);
-    assert!(!copy.confirm_registration(OWNER, &changed)?);
-    assert!(!copy.confirm_registration("another/account", &r)?);
+    assert!(!copy.confirm_registration(OWNER, &changed, &first)?);
+    assert!(!copy.confirm_registration("another/account", &r, &first)?);
     copy.change_pause(id, Some("test"), true, None)?;
-    assert!(db.confirm_registration(OWNER, &r).is_err());
+    assert!(db.confirm_registration(OWNER, &r, &first).is_err());
     assert!(registration_held(&db.pending_registration(id).unwrap_err()));
     copy.change_pause(id, Some("test"), false, None)?;
+    // Neither the approved payload nor the task statuses reveal a full
+    // pause/resume cycle. The pre-hold receipt must still be fenced, across
+    // connections and even when the same millisecond timestamp is reused.
+    assert!(registration_held(
+        &db.confirm_registration(OWNER, &r, &first).unwrap_err()
+    ));
+    let resumed = db.registration_generation(id)?.unwrap();
+    assert_ne!(first, resumed);
+    db.change_pause(id, None, true, None)?;
+    db.change_pause(id, None, false, None)?;
+    assert!(registration_held(
+        &copy.confirm_registration(OWNER, &r, &resumed).unwrap_err()
+    ));
+    assert!(copy.registration_required(id)?);
+    let current = copy.registration_generation(id)?.unwrap();
+    assert_ne!(current, resumed);
     db.meta_set("service-drain-v2", "1")?;
-    assert!(copy.confirm_registration(OWNER, &r).is_err());
+    assert!(copy.confirm_registration(OWNER, &r, &current).is_err());
     db.meta_delete("service-drain-v2")?;
     copy.cache_registration_policy(OWNER, None)?;
     assert_eq!(db.pending_registration(id)?.unwrap(), r);
-    assert!(copy.confirm_registration(OWNER, &r)?);
-    assert!(db.confirm_registration(OWNER, &r)?);
+    assert!(copy.confirm_registration(OWNER, &r, &current)?);
+    // Reading a previously confirmed receipt never creates a new grant.
+    db.change_pause(id, None, true, None)?;
+    assert!(db.confirm_registration(OWNER, &r, &first)?);
+    assert!(
+        db.prepare_durable_dispatch(&mut intent(&db, id)?, OWNER)
+            .is_err()
+    );
+    db.change_pause(id, None, false, None)?;
     assert!(!db.registration_required(id)?);
     let mut start = intent(&db, id)?;
     db.prepare_durable_dispatch(&mut start, OWNER)?;
@@ -178,7 +202,8 @@ fn registration_portable_receipt_fixture() -> Result<()> {
     let db = Db::open_in_memory()?;
     activate(&db)?;
     let r = waiting(&db, false)?;
-    assert!(db.confirm_registration(OWNER, &r)?);
+    let control = db.registration_generation(&r.idea)?.unwrap();
+    assert!(db.confirm_registration(OWNER, &r, &control)?);
     let Some(target) = std::env::var_os("MAGS_TEST_REGISTRATION_DB") else {
         return Ok(());
     };
@@ -223,8 +248,9 @@ fn registration_approval_rolls_back_partial_dag_and_preserves_cancelled_intake()
     assert!(db.upsert_tasks(&id, &nodes).is_err());
     db.save_tasks(&id, &nodes, cmd)?;
     let first = db.pending_registration(&id)?.unwrap();
+    let control = db.registration_generation(&id)?.unwrap();
     assert!(db.end_workflow(&id, false, None)?.is_some());
-    assert!(db.confirm_registration(OWNER, &first).is_err());
+    assert!(db.confirm_registration(OWNER, &first, &control).is_err());
     assert!(db.pending_registration(&id).is_err());
     assert!(db.end_workflow(&id, true, None)?.is_some());
     assert!(Stored::read(&db.conn.lock(), &id)?.request == first);
@@ -246,7 +272,8 @@ fn registration_quick_intake_is_unique_and_reserved_ids_cannot_run_detached() ->
         (one.source.as_str(), one.approval.as_str()),
         ("quick", "quick")
     );
-    assert!(db.confirm_registration(OWNER, &one)?);
+    let control = db.registration_generation(&one.idea)?.unwrap();
+    assert!(db.confirm_registration(OWNER, &one, &control)?);
     db.with(|c| {
         durable::record_unlink(c, OWNER)?;
         c.execute(
