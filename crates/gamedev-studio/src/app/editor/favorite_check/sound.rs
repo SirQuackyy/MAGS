@@ -75,9 +75,15 @@ const STEPS: &[(&str, &str)] = &[
     ("restored", ""),
 ];
 
-fn clean(root: &Path) -> bool {
-    enabled()
-        && std::env::var_os("HOME").is_some_and(|home| PathBuf::from(home).join("Project") == root)
+pub(super) fn clean(root: &Path) -> bool {
+    let marker = if enabled() {
+        ".mags-sound-lab"
+    } else if super::access::enabled() {
+        ".mags-access-lab"
+    } else {
+        return false;
+    };
+    std::env::var_os("HOME").is_some_and(|home| PathBuf::from(home).join("Project") == root)
         && root.canonicalize().is_ok_and(|p| p == root)
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && std::env::var("GIT_ALLOW_PROTOCOL").as_deref() == Ok("")
@@ -93,7 +99,7 @@ fn clean(root: &Path) -> bool {
                 .symlink_metadata()
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         })
-        && [".mags-disposable", ".mags-sound-lab"].iter().all(|m| {
+        && [".mags-disposable", marker].iter().all(|m| {
             root.join(m)
                 .symlink_metadata()
                 .is_ok_and(|m| m.is_file() && m.len() == 0)
@@ -108,7 +114,7 @@ fn clean(root: &Path) -> bool {
             .is_ok_and(|mut it| it.next().is_none())
 }
 
-fn owns(app: &StudioApp, root: &Path) -> bool {
+pub(super) fn owns(app: &StudioApp, root: &Path) -> bool {
     let e = &app.editor;
     clean(root)
         && app.backend.studio().is_none()
@@ -125,13 +131,13 @@ fn owns(app: &StudioApp, root: &Path) -> bool {
         && !e.detached(Group::Inspector)
 }
 
-async fn wait(cx: &AsyncApp, ms: u64) {
+pub(super) async fn wait(cx: &AsyncApp, ms: u64) {
     cx.background_executor()
         .timer(Duration::from_millis(ms))
         .await;
 }
 
-async fn start(
+pub(super) async fn start(
     this: &WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
     root: &Path,
@@ -168,7 +174,7 @@ async fn start(
     }
 }
 
-fn click(b: Bounds<Pixels>, w: &mut gpui::Window, cx: &mut gpui::App) {
+pub(super) fn click(b: Bounds<Pixels>, w: &mut gpui::Window, cx: &mut gpui::App) {
     let position = b.center();
     let button = MouseButton::Left;
     w.dispatch_event(

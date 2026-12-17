@@ -247,6 +247,8 @@ impl Form {
                 );
                 #[cfg(debug_assertions)]
                 let choice = match (self.scope.tool, entry.name, value.as_str()) {
+                    ("ability_design", "action", "template") => favorite_check::access::target("access-template", choice, cx),
+                    ("ability_design", "action", "save") => favorite_check::access::target("access-save", choice, cx),
                     ("sfx_generate", "preset", "coin") => favorite_check::sound::target("fx-coin", choice, cx),
                     ("sfx_generate", "preset", "laser") => favorite_check::sound::target("fx-laser", choice, cx),
                     _ => choice,

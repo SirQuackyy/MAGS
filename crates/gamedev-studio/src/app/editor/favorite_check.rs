@@ -1,6 +1,7 @@
 //! Optional native replay. Restrict all persisted preferences to the fresh
 //! offline lab, including when a process is restarted between clicks.
 use super::*;
+pub(super) mod access;
 pub(super) mod sound;
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -24,6 +25,13 @@ impl StudioApp {
     }
 }
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    if access::enabled() {
+        if let Err(reason) = access::run(&this, cx).await {
+            eprintln!("MAGS_ACCESS_ABORT {reason}");
+        }
+        cx.update(|app| app.quit());
+        return;
+    }
     if sound::enabled() {
         if let Err(reason) = sound::run(&this, cx).await {
             eprintln!("MAGS_SOUND_ABORT {reason}");

@@ -58,7 +58,10 @@ impl Form {
         } else {
             format!("Access {}/8", grants.len())
         };
-        button("tool-access", caption, MUTED)
+        let toggle = button("tool-access", caption, MUTED);
+        #[cfg(debug_assertions)]
+        let toggle = favorite_check::access::target("access-toggle", toggle, cx);
+        toggle
             .tooltip(crate::app::perf::tip(
                 "Inspect all eight role grants, action limits and setup requirements",
             ))
@@ -105,26 +108,30 @@ impl Form {
                 "+"
             };
             let key = Arc::downgrade(&self.key);
+            let control = button(
+                ("tool-role", index),
+                format!("{sign} {}", role.badge()),
+                if selected == role { ACCENT } else { MUTED },
+            );
+            #[cfg(debug_assertions)]
+            let control = favorite_check::access::target(role.dir(), control, cx);
             roles = roles.child(
-                button(
-                    ("tool-role", index),
-                    format!("{sign} {}", role.badge()),
-                    if selected == role { ACCENT } else { MUTED },
-                )
-                .tooltip(crate::app::perf::tip(format!(
-                    "{} · {}",
-                    role.display_name(),
-                    check.reason
-                )))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if Self::current(app, &key).is_some_and(|f| f.access_role == Some(selected)) {
-                        if let Some(f) = app.editor.tool_form.as_mut() {
-                            f.access_role = Some(role);
+                control
+                    .tooltip(crate::app::perf::tip(format!(
+                        "{} · {}",
+                        role.display_name(),
+                        check.reason
+                    )))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if Self::current(app, &key).is_some_and(|f| f.access_role == Some(selected))
+                        {
+                            if let Some(f) = app.editor.tool_form.as_mut() {
+                                f.access_role = Some(role);
+                            }
+                            w.focus(&app.pane_focus(w), cx);
+                            cx.notify();
                         }
-                        w.focus(&app.pane_focus(w), cx);
-                        cx.notify();
-                    }
-                })),
+                    })),
             );
         }
         let check = inspect(spec.id, spec.roles, selected, &args, environment);
@@ -141,6 +148,18 @@ impl Form {
             "Manual tool approval"
         };
         let input = self.payload(cx).err();
+        let reason = check.reason;
+        #[cfg(debug_assertions)]
+        let reason = if favorite_check::access::enabled() {
+            favorite_check::access::target(
+                check.status.label(),
+                div().id("access-explanation").child(reason),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            reason.into_any_element()
+        };
         col()
             .min_w_0()
             .flex_none()
@@ -166,7 +185,7 @@ impl Form {
                         check.status.label()
                     )),
             )
-            .child(check.reason)
+            .child(reason)
             .child(label(check.need.label()))
             .when_some(input, |p, why| {
                 p.child(label(format!("Inputs incomplete · {why}")))
@@ -175,5 +194,40 @@ impl Form {
             .child(label(
                 "The router assigns roles. File rules, budgets and review gates still apply.",
             ))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn access_receipt(
+        &self,
+        owner: &mut Option<Weak<()>>,
+        app: &StudioApp,
+        cx: &Context<StudioApp>,
+    ) -> Result<Value> {
+        let id = owner.get_or_insert_with(|| Arc::downgrade(&self.key));
+        ensure!(
+            Self::current(app, id).is_some()
+                && self.scope.tool == "ability_design"
+                && self.sound.is_none(),
+            "form owner changed"
+        );
+        let args = match self.payload(cx).as_deref() {
+            Ok(r#"{"action":"template"}"#) => json!({"action":"template"}),
+            Ok(r#"{"action":"save"}"#) => json!({"action":"save"}),
+            _ => anyhow::bail!("unexpected or composing form"),
+        };
+        let spec =
+            schema(app.tab, self.scope.tool).ok_or_else(|| anyhow::anyhow!("missing schema"))?;
+        let access = self.access_role.map(|role| {
+            let report = inspect(spec.id, spec.roles, role, &args, facts(app));
+            json!({"role":role.dir(), "grant":report.grant, "status":report.status.label(),
+                   "reason":report.reason, "worktree":role.needs_worktree()})
+        });
+        let comparison = self.comparison_state(cx);
+        ensure!(
+            self.shown.is_some() == comparison.is_some()
+                && self.combat.is_some() == comparison.is_some(),
+            "stale comparison"
+        );
+        Ok(json!({"action":args["action"], "access":access, "preview":comparison}))
     }
 }

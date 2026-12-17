@@ -175,6 +175,12 @@ pub(in crate::app) fn measure_tool(
     _cx: &mut Context<StudioApp>,
 ) -> gpui::Stateful<gpui::Div> {
     #[cfg(debug_assertions)]
+    if _first && matches!(_name, "combat-example" | "combat-level" | "form-view")
+        && favorite_check::access::enabled()
+    {
+        return favorite_check::access::target(_name, row, _cx);
+    }
+    #[cfg(debug_assertions)]
     if _first && matches!(_name, "form-open" | "form-view") && favorite_check::sound::enabled() {
         return favorite_check::sound::target(_name, row, _cx);
     }
