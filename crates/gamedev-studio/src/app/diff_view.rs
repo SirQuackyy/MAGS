@@ -105,6 +105,9 @@ impl ReviewUi {
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
             "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
+            "runChecks":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.checks.iter()
+                .map(|r| serde_json::json!({"head":t.head,"stage":r.stage,"result":r.result,"log":r.log_sha256}))
+                .collect::<Vec<_>>()),
             "destination":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t|
                 serde_json::json!({"branch": t.branch,"base":t.base,"head":t.head,"checked":t.checked_ms})),
             // A bounded label only. Real merge errors may contain local paths or plugin diagnostics.
@@ -157,6 +160,7 @@ impl AssetData {
 
 mod snapshot;
 mod blocker;
+mod receipts;
 
 fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f: &FileReview) -> Result<AssetData, String> {
     let old = snapshot::load(root, base, f.old_path.as_deref().unwrap_or(&f.path), f.old_oid.as_deref(), None, f.kind)
@@ -1239,7 +1243,8 @@ impl StudioApp {
                                     .text_color(rgb(TEXT)).child(format!("{}  ·  {:.10}", t.branch, t.base)))
                                 .child(div().text_color(rgb(MUTED)).child("←"))
                                 .child(div().id("review-candidate").tooltip(crate::app::perf::tip(t.head.clone()))
-                                    .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head))),
+                                    .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head)))
+                                .child(receipts::badges(t)),
                             Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
                                 .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
                             Err(reason) => {

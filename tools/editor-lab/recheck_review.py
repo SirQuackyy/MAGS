@@ -210,6 +210,8 @@ def run(args):
         path = "Assets/_Project/Scripts/Limit.cs"
         rows = [s["review"] for s in steps[:-1]]
         need(all(row["quick"] and row["files"] == [path] for row in rows), "Wrong Quick Edit")
+        need(all(row["runChecks"] == ([] if row["available"] else None) for row in rows),
+             "Non-Unity Quick Edit displayed an executable check or reused a stale receipt")
         need(all(row["discard"] == (step in ("rv-discard-yes", "rv-discard-no"))
                  for row, step in zip(rows, sequence)), "Missing discard confirmation")
         if apply:

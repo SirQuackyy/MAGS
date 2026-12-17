@@ -2,6 +2,17 @@
 //! The target is the project HEAD, which need not equal the diff merge base.
 use super::*;
 
+/// A successful executable check on this exact integration candidate.
+/// Digests identify the checked inputs and log without exposing local paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedRun {
+    pub stage: String,
+    pub result: String,
+    pub log_sha256: String,
+    pub editor_sha256: String,
+    pub results_sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedMerge {
     idea: String,
@@ -9,6 +20,9 @@ pub struct CheckedMerge {
     pub base: String,
     pub head: String,
     pub checked_ms: i64,
+    /// Empty when policy required no executable checks. The queue alone
+    /// does not establish that the candidate was compiled.
+    pub checks: Vec<CheckedRun>,
 }
 
 impl Studio {
@@ -66,6 +80,7 @@ impl Studio {
             base,
             head,
             checked_ms: checked.parse()?,
+            checks: proof.runs.iter().map(verification::Run::receipt).collect(),
         })
     }
 }

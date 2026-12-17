@@ -795,6 +795,17 @@ mod tests {
         let (dir, s, id) = fixture().await;
         let target = s.checked_merge_target(&id).unwrap();
         assert_eq!(s.review_diff(&id).unwrap().head, target.head);
+        assert!(target.checks.is_empty());
+        let mut invented = target.clone();
+        invented.checks.push(CheckedRun {
+            stage: "Compile".into(),
+            result: "Passed".into(),
+            log_sha256: "b".repeat(64),
+            editor_sha256: "c".repeat(64),
+            results_sha256: None,
+        });
+        assert!(s.merge_reviewed_target(&id, &invented).is_err());
+        assert_eq!(s.checked_merge_target(&id).unwrap(), target);
         let wt = s.worktrees.ensure_integration(&id).unwrap();
         fs::write(wt.path.join(EXTRA), "class ChangedAfterReview {}").unwrap();
         commit_all(&wt.path, "changed after review").unwrap();

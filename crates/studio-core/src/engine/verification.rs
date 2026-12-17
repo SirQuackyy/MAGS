@@ -21,6 +21,18 @@ pub(super) struct Run {
     xml: Option<String>,
     pub(super) result: String,
 }
+impl Run {
+    pub(super) fn receipt(&self) -> CheckedRun {
+        CheckedRun {
+            stage: self.stage.clone(),
+            result: self.result.clone(),
+            log_sha256: self.log.clone(),
+            editor_sha256: self.editor.clone(),
+            results_sha256: self.xml.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Required {
     stages: BTreeSet<String>,

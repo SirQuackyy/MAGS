@@ -81,7 +81,7 @@ mod phone_merge;
 mod merge_checks;
 mod checked_merge;
 mod checked_discard;
-pub use checked_merge::CheckedMerge;
+pub use checked_merge::{CheckedMerge, CheckedRun};
 mod merge_repair;
 pub use merge_repair::RepairView;
 mod companion_reports;
