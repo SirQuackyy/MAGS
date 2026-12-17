@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace Studio.AgentBridge
 {
-    internal static class EditorInspector
+    internal static partial class EditorInspector
     {
         const int ComponentPage = 8, PropertyPage = 12;
         const int MaxRows = 768, MaxDepth = 4, MaxText = 256, MaxOptions = 64;
@@ -551,6 +551,7 @@ namespace Studio.AgentBridge
                 int index = count++;
                 if (index < start || index >= start + PropertyPage) return null;
                 var row = Property(p);
+                if (CanBrowse(p)) row["browseChildren"] = true;
                 if (label != null)
                 {
                     row["label"] = Shorten(label, 128);
@@ -590,7 +591,8 @@ namespace Studio.AgentBridge
                     if (shown < size)
                     {
                         header["value"] = shown + " of " + size + " items shown";
-                        header["reason"] = "Open Unity for the remaining " + (size - shown) + " items.";
+                        header["reason"] = (CanBrowse(p) ? "Browse to see the remaining " : "Open Unity for the remaining ")
+                            + (size - shown) + " items.";
                     }
                     return;
                 }
@@ -611,7 +613,8 @@ namespace Studio.AgentBridge
                 }
                 omitted |= limited;
                 if (header != null) header["reason"] = limited
-                    ? "Open Unity for the rest of this group." : "Inspect the fields below.";
+                    ? (CanBrowse(p) ? "Browse to see the rest of this group." : "Open Unity for the rest of this group.")
+                    : "Inspect the fields below.";
             }
 
             int canonical = Walk(so, (p, index) => {
@@ -627,7 +630,8 @@ namespace Studio.AgentBridge
                 ["key"]=key, ["page"]=page, ["pages"]=pages, ["properties"]=fields,
                 ["nextPage"]=page + 1 < pages ? new JValue(page + 1) : JValue.CreateNull(),
                 ["truncated"]=truncated,
-                ["reason"]=truncated ? "Some fields are omitted. Open the full component in Unity." : ""
+                ["reason"]=truncated ? (canonical > MaxRows ? "Field limit reached. Open the full component in Unity."
+                    : "Inline preview limited. Browse groups here or open the full component in Unity.") : ""
             };
         }
 
@@ -672,7 +676,15 @@ namespace Studio.AgentBridge
                 };
                 slots.Write(result);
                 if (focus != 0) result["focusSlot"] = focus;
-                if (selected != null) result["detail"] = Detail(selected, key, Page(args, "propertyPage"));
+                if (args?["nested"] != null)
+                {
+                    if (!target || args["focusSlot"] != null || args["expectedSlots"] != null ||
+                        Array.IndexOf(components, target) / ComponentPage != page ||
+                        !(args["nested"] is JObject nested))
+                        throw new CliException(Changed);
+                    result["detail"] = NestedDetail(selected, key, signature, nested, Page(args, "propertyPage"));
+                }
+                else if (selected != null) result["detail"] = Detail(selected, key, Page(args, "propertyPage"));
                 return result;
             }
         }

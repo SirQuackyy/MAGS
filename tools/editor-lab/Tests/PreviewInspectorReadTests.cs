@@ -296,6 +296,129 @@ public sealed class PreviewInspectorReadTests
         return rows;
     }
 
+    JObject BrowseRoute(SerializedObject so, string path, string signature = "test-revision")
+    {
+        for (int page = 0; ; page++)
+        {
+            var detail = (JObject)Call("Detail", so, "test-key", page);
+            var rows = (JArray)detail["properties"];
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if ((string)rows[i]["path"] != path) continue;
+                Assert.That((bool?)rows[i]["browseChildren"], Is.True, path);
+                return new JObject { ["signature"]=signature, ["sourcePage"]=page, ["index"]=i, ["trail"]=new JArray() };
+            }
+            if (page + 1 >= (int)detail["pages"]) throw new AssertionException("No visible row for " + path);
+        }
+    }
+
+    JObject Browse(SerializedObject so, JObject route, int page = 0) =>
+        (JObject)Call("NestedDetail", so, "test-key", "test-revision", route, page);
+
+    [Test]
+    public void CollectionBrowserReachesLastItemAfterExhaustedInlineBudgetWithoutAuthorizingWrites()
+    {
+        var sample = ScriptableObject.CreateInstance<ManyCollections>();
+        try
+        {
+            sample.overflow = Enumerable.Range(0, 4096).ToArray();
+            using var so = new SerializedObject(sample);
+            var route = BrowseRoute(so, "overflow");
+            Assert.That((int)route["sourcePage"], Is.GreaterThan(0));
+            var first = Browse(so, route);
+            Assert.That((int)first["pages"], Is.EqualTo(342));
+            Assert.That((int)first["elementCount"], Is.EqualTo(4096));
+            Assert.That(first["properties"].Count(), Is.EqualTo(12));
+            Assert.That((int)first["nextPage"], Is.EqualTo(1));
+            var last = Browse(so, route, 341);
+            Assert.That(last["properties"].Count(), Is.EqualTo(4));
+            Assert.That(last["nextPage"].Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(JToken.DeepEquals(route, last["nested"]), Is.True);
+            var item = last["properties"].Last;
+            Assert.That((int)item["value"], Is.EqualTo(4095));
+            Assert.That((string)item["path"], Is.EqualTo("overflow.Array.data[4095]"));
+            Assert.That((bool)item["editable"], Is.False);
+            Assert.That((bool)Call("Visible", so, (string)item["path"]), Is.False);
+            Refused(() => Browse(so, route, 342));
+            Refused(() => Browse(so, route, int.MaxValue));
+            Refused(() => Browse(so, route, -1));
+            Assert.That(so.hasModifiedProperties, Is.False);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void ChildPagesFollowVisibleOrdinalsOnlyAndCannotEnterManagedOrHiddenFields()
+    {
+        var sample = ScriptableObject.CreateInstance<CollectionFields>();
+        try
+        {
+            sample.cues = Enumerable.Range(0, 51).Select(_ => new Cue()).ToList();
+            sample.cues[50].settings.samples = 957;
+            using var so = new SerializedObject(sample);
+            var route = BrowseRoute(so, "cues");
+            var tail = Browse(so, route, 4);
+            Assert.That((bool)tail["properties"][2]["browseChildren"], Is.True);
+            route["trail"] = new JArray(50);
+            var group = Browse(so, route);
+            Assert.That((string)group["parentPath"], Is.EqualTo("cues.Array.data[50]"));
+            var fields = (JArray)group["properties"];
+            CollectionAssert.AreEqual(new[] { "cues.Array.data[50].settings", "cues.Array.data[50].levels" },
+                fields.Select(field => (string)field["path"]));
+            Assert.That(fields.All(field => (bool)field["browseChildren"] && !(bool)field["editable"]), Is.True);
+            route["trail"] = new JArray(50, 0);
+            var samples = Browse(so, route)["properties"].Single();
+            Assert.That((int)samples["value"], Is.EqualTo(957));
+            Assert.That((bool)samples["editable"], Is.False);
+            route["trail"] = new JArray(50, 1);
+            Assert.That((double)Browse(so, route)["properties"][1]["value"], Is.EqualTo(0.75));
+            foreach (var invalid in new[] { new JArray(51), new JArray(50, 2), new JArray(50, 0, 0),
+                new JArray(-1), new JArray(int.MaxValue), new JArray("50"), new JArray(0.0), new JArray(Enumerable.Repeat(0, 12)) })
+            {
+                route["trail"] = invalid;
+                Refused(() => Browse(so, route));
+            }
+            var rows = Pages(so, true);
+            Assert.That(rows["managed"]["browseChildren"], Is.Null);
+            Assert.That(rows["empty"]["browseChildren"], Is.Null);
+            Assert.That(rows.Keys.Any(path => path.EndsWith(".hidden", StringComparison.Ordinal)), Is.False);
+            Assert.That(so.hasModifiedProperties, Is.False);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+
+    [Test]
+    public void AttachedCollectionReadsRejectMovedSlotsStaleContentsAndCallerPaths()
+    {
+        for (int i = 0; i < 8; i++) go.AddComponent<BoxCollider>();
+        var renderer = go.AddComponent<MeshRenderer>();
+        renderer.sharedMaterials = new Material[40];
+        string key = Key(renderer);
+        using var so = new SerializedObject(renderer);
+        var route = BrowseRoute(so, "m_Materials", Signature(key));
+        var args = new JObject { ["key"]=key, ["page"]=1, ["propertyPage"]=3, ["nested"]=route };
+        JObject ReadRoute() => (JObject)Call("Read", go, args);
+        int undo = Undo.GetCurrentGroup();
+        bool before = preview.isDirty;
+        var detail = ReadRoute()["detail"];
+        Assert.That((int)detail["elementCount"], Is.EqualTo(40));
+        Assert.That((string)detail["properties"].Last["path"], Is.EqualTo("m_Materials.Array.data[39]"));
+        Assert.That(detail["properties"].All(r => !(bool)r["editable"] && r["targetId"] == null), Is.True);
+        args["page"] = 0;
+        Refused(() => ReadRoute());
+        args["page"] = 1;
+        args["nested"]["path"] = "m_GameObject";
+        Refused(() => ReadRoute());
+        ((JObject)args["nested"]).Remove("path");
+        args["nested"]["index"] = "0";
+        Refused(() => ReadRoute());
+        args["nested"] = BrowseRoute(so, "m_Materials", Signature(key));
+        Assert.That(preview.isDirty, Is.EqualTo(before));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        renderer.sharedMaterials = new Material[41];
+        Refused(() => ReadRoute());
+    }
+
     [Test]
     public void LargeCollectionsHaveBoundedReadOnlyWindowsAndRetainFollowingFields()
     {
