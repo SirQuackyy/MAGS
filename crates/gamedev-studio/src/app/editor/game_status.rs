@@ -10,6 +10,14 @@ pub(super) struct GameStatus<'a> {
 
 impl Editor {
     pub(super) fn game_status(&self, stamp: u64) -> GameStatus<'_> {
+        self.describe_game(stamp, true)
+    }
+
+    pub(super) fn game_monitor(&self, stamp: u64) -> GameStatus<'_> {
+        self.describe_game(stamp, false)
+    }
+
+    fn describe_game(&self, stamp: u64, interactive: bool) -> GameStatus<'_> {
         let empty = |title: &'static str, detail: &str| GameStatus {
             title,
             detail: detail.into(),
@@ -70,7 +78,13 @@ impl Editor {
                 format!("{:.1} s old · Focus Unity Game", age as f64 / 1000.),
             )
         } else {
-            let input = if !self.game_ready_at(stamp) {
+            let input = if !interactive {
+                if self.game_ready_at(stamp) {
+                    "Input in Playtest"
+                } else {
+                    "Input in Unity"
+                }
+            } else if !self.game_ready_at(stamp) {
                 "Input in Unity"
             } else if self.capture {
                 "WASD · Esc releases"
@@ -130,6 +144,24 @@ mod tests {
             ..Default::default()
         };
         (e, tx)
+    }
+
+    #[test]
+    fn game_preview_reuses_pixels_but_never_requests_input() {
+        let (mut e, _source) = player();
+        for captured in [false, true] {
+            e.capture = captured;
+            let live = e.game_status(1030);
+            let monitor = e.game_monitor(1030);
+            assert!(std::ptr::eq(live.frame.unwrap(), monitor.frame.unwrap()));
+            assert_eq!(monitor.detail, "Input in Playtest · 30 ms");
+            assert_eq!(e.game_monitor(2000).title, "Game · stalled");
+            assert_eq!(e.capture, captured);
+        }
+        e.state["paused"] = true.into();
+        assert!(e.game_monitor(1100).detail.starts_with("Final frame held"));
+        e.state["playing"] = false.into();
+        assert!(e.game_monitor(1100).frame.is_none());
     }
 
     #[test]

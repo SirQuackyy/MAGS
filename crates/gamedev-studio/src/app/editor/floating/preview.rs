@@ -24,17 +24,12 @@ fn pixels(frame: &Arc<RenderImage>) -> AnyElement {
 
 fn view(group: Group, e: &Editor, stamp: u64) -> (&'static str, String, Option<AnyElement>) {
     if group == GamePreview {
-        let status = e.game_status(stamp);
-        // Do not repeat the interactive pane's capture hint in a monitor.
-        let detail = match status.frame {
-            Some(f) if status.title == "Game · final frame" => format!(
-                "Frame #{} · {} ms · Input in Playtest",
-                f.seq,
-                stamp.saturating_sub(f.capture)
-            ),
-            _ => status.detail,
-        };
-        return (status.title, detail, status.frame.map(|f| pixels(&f.image)));
+        let status = e.game_monitor(stamp);
+        return (
+            status.title,
+            status.detail,
+            status.frame.map(|f| pixels(&f.image)),
+        );
     }
     if let Some(path) = &e.still {
         return (
