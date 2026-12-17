@@ -706,6 +706,36 @@ mod tests {
     }
 
     #[test]
+    fn tool_input_rechecks_the_selected_file_and_its_project() {
+        let first = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let file = Path::new("Assets/Lantern.glb");
+        for root in [first.path(), other.path()] {
+            std::fs::create_dir(root.join("Assets")).unwrap();
+            std::fs::write(root.join(file), b"one").unwrap();
+        }
+
+        let mut browser = super::super::Browser::default();
+        let mut selected = model_peek();
+        selected.stamp = stamp(first.path(), file);
+        browser.peek = Some(selected);
+        let (_, ticket) = browser.tool_selection().unwrap();
+        assert_eq!(browser.current_tool_selection(first.path(), &ticket), Some(file));
+        assert!(browser.current_tool_selection(other.path(), &ticket).is_none());
+
+        std::fs::write(first.path().join(file), b"replaced").unwrap();
+        assert!(browser.current_tool_selection(first.path(), &ticket).is_none());
+
+        let mut current = model_peek();
+        current.stamp = stamp(first.path(), file);
+        browser.peek = Some(current);
+        let (_, new_ticket) = browser.tool_selection().unwrap();
+        assert_ne!(ticket.as_ptr(), new_ticket.as_ptr());
+        assert!(browser.current_tool_selection(first.path(), &ticket).is_none());
+        assert_eq!(browser.current_tool_selection(first.path(), &new_ticket), Some(file));
+    }
+
+    #[test]
     fn missing_or_replaced_files_do_not_reuse_a_preview() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
