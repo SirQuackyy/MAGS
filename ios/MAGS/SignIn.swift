@@ -116,7 +116,7 @@ enum KeyStore {
 import SwiftUI
 
 @MainActor final class AccountCloud: ObservableObject {
-    nonisolated static let profile=Profile(api:"https://5nwp0td4pi.execute-api.us-east-1.amazonaws.com",origin:"https://mags-accounts-v2-080533181565.auth.us-east-1.amazoncognito.com",clientId:"7lsj73doam14t4elf5gtpckkci",commit:String(repeating:"0",count:40))
+    nonisolated static let profile = Profile.awsAccount
     private let slot="mags.aws.accounts.v2"
     private let signIn=SignIn()
     @Published var owner:String?

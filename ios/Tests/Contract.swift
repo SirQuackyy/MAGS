@@ -8,6 +8,11 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        let aws = Profile.awsAccount
+        try check(aws.checked() == aws)
+        rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: "untrusted", commit: aws.commit).checked() }
+        rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: aws.clientId, commit: aws.commit, project: "staging").checked() }
+        print("PASS • AWS identity and workspace binding require the exact account profile")
         var inbox=DeviceInbox.Cache()
         let stamp=Int64(Date().timeIntervalSince1970*1000)
         let firstEvent=ActivityNotice(seq:7,kind:"started",source:"cloud",job:"one",created:stamp)

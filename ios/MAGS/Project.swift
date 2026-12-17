@@ -41,6 +41,7 @@ enum Issue: LocalizedError {
 }
 
 struct Profile: Codable, Equatable {
+    static let awsAccount = Profile(api:"https://5nwp0td4pi.execute-api.us-east-1.amazonaws.com",origin:"https://mags-accounts-v2-080533181565.auth.us-east-1.amazoncognito.com",clientId:"7lsj73doam14t4elf5gtpckkci",commit:String(repeating:"0",count:40))
     let api, origin, clientId, commit: String
     var mesh: Bool?
     var extraLayouts: Bool?
@@ -70,7 +71,7 @@ struct Profile: Codable, Equatable {
         return (try JSONDecoder().decode(Profile.self,from:JSONSerialization.data(withJSONObject:fields)).checked(),name)
     }
     func checked() throws -> Self {
-        if self == AccountCloud.profile { return self }
+        if self == Profile.awsAccount { return self }
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
               origin.matches(#"https://[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"#),
               clientId.matches("[a-z0-9]{8,128}"), commit.isRef, projectID.isLabel
