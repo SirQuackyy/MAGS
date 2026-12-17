@@ -87,7 +87,57 @@ impl Diagnostics {
     }
 }
 
+// A delayed click must still target what the user saw. Snapshot only
+// in-memory identity during paint, then verify the file on click.
+pub(super) struct PaintedPin {
+    sender: Option<async_channel::WeakSender<(Operation, Instant)>>,
+    epoch: Value,
+    reference: Option<Value>,
+}
+
+impl PaintedPin {
+    pub(super) fn capture(editor: &Editor, cmd: Command) -> Self {
+        Self {
+            sender: editor.link.as_ref().map(|l| l.send.downgrade()),
+            epoch: editor.state["epoch"].clone(),
+            reference: editor.shown_reference(cmd),
+        }
+    }
+
+    pub(super) fn current(&self, editor: &Editor, cmd: Command) -> bool {
+        self.sender
+            .as_ref()
+            .and_then(|s| s.upgrade())
+            .is_some_and(|tx| {
+                !tx.is_closed()
+                    && editor
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| tx.same_channel(&l.send))
+            })
+            && self.epoch == editor.state["epoch"]
+            && self.reference == editor.shown_reference(cmd)
+    }
+}
+
 impl Editor {
+    pub(super) fn shown_reference(&self, cmd: Command) -> Option<Value> {
+        match cmd {
+            Command::PinAsset => {
+                let (path, guid) = self.project.shown_asset()?;
+                Some(
+                    json!({"asset":relative_asset(path)?,"guid":guid,"importRevision":self.state["assetRevision"].as_u64()?}),
+                )
+            }
+            Command::PinScene => scene_pin(&self.state, &self.tree_revision),
+            Command::PinDiagnostics => {
+                let current = self.console_sample.as_ref()?;
+                (self.state["epoch"] == current.epoch).then(|| current.summary.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn pin_reference(&self, cmd: Command) -> Option<Value> {
         let link = self.link.as_ref()?;
         let epoch = self.state["epoch"].as_str()?;
@@ -103,19 +153,11 @@ impl Editor {
         {
             return None;
         }
-        match cmd {
-            Command::PinScene => scene_pin(&self.state, &self.tree_revision),
-            Command::PinAsset => {
-                let rev = self.state["assetRevision"].as_u64()?;
-                let (path, guid) = self.project.draft_asset(&link.root, epoch, rev)?;
-                Some(json!({"asset":relative_asset(path)?,"guid":guid,"importRevision":rev}))
-            }
-            Command::PinDiagnostics => {
-                let current = self.console_sample.as_ref()?;
-                (current.epoch == epoch).then(|| current.summary.clone())
-            }
-            _ => None,
+        if cmd == Command::PinAsset {
+            self.project
+                .draft_asset(&link.root, epoch, self.state["assetRevision"].as_u64()?)?;
         }
+        self.shown_reference(cmd)
     }
 
     pub(super) fn observed_scene(&self) -> Option<String> {
@@ -190,6 +232,41 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_pin_rejects_a_replaced_channel_epoch_or_selected_object() {
+        let make_link = || {
+            let (send, receiver) = async_channel::bounded(1);
+            (
+                Connection {
+                    root: PathBuf::from("offline"),
+                    send,
+                    updates: async_channel::bounded(1).1,
+                    frames: async_channel::bounded(1).1,
+                    game: async_channel::bounded(1).1,
+                },
+                receiver,
+            )
+        };
+        let (first, _first_receiver) = make_link();
+        let mut e = Editor {
+            link: Some(first),
+            tree_revision: json!(4),
+            state: json!({"epoch":"initial","activeScene":"Assets/Pier.unity","treeRevision":4,
+                "revision":7,"playing":false,"selection":{"scene":"Assets/Pier.unity","id":"GlobalObjectId_V1-1-12-1-0"}}),
+            ..Default::default()
+        };
+        let ticket = PaintedPin::capture(&e, Command::PinScene);
+        assert!(ticket.current(&e, Command::PinScene));
+        e.state["selection"]["id"] = json!("GlobalObjectId_V1-1-12-2-0");
+        assert!(!ticket.current(&e, Command::PinScene));
+        e.state["selection"]["id"] = json!("GlobalObjectId_V1-1-12-1-0");
+        e.state["epoch"] = json!("other");
+        assert!(!ticket.current(&e, Command::PinScene));
+        e.state["epoch"] = json!("initial");
+        let (second, _second_receiver) = make_link();
+        e.link = Some(second);
+        assert!(!ticket.current(&e, Command::PinScene));
+    }
     #[test]
     fn only_local_project_paths_can_be_references() {
         for name in [

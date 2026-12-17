@@ -78,6 +78,17 @@ pub(super) fn control(
     cmd: Command,
     selected: bool,
 ) -> impl IntoElement {
+    guarded_control(cx, id, name, cmd, selected, None)
+}
+
+fn guarded_control(
+    cx: &mut Context<StudioApp>,
+    id: &'static str,
+    name: impl Into<SharedString>,
+    cmd: Command,
+    selected: bool,
+    pin: Option<draft_context::PaintedPin>,
+) -> impl IntoElement {
     let view = div()
         .id(id)
         .h(px(24.))
@@ -91,7 +102,22 @@ pub(super) fn control(
         .tooltip(crate::app::perf::tip(shortcuts::label(cmd)))
         .child(name.into())
         .on_click(cx.listener(move |app, _, w, cx| {
-            w.focus(&app.pane_focus(w), cx);
+            if let Some(pin) = &pin {
+                if !w.is_window_active() || cx.active_window() != Some(w.window_handle())
+                    || !app.editor_unobstructed() || app.prompt.read(cx).composition_pending()
+                {
+                    return;
+                }
+                if !pin.current(&app.editor, cmd) {
+                    app.editor.message = "Context changed · Review the selection before pinning".into();
+                    cx.notify();
+                    return;
+                }
+                // Undo after a pin belongs to the draft, never the Scene.
+                w.focus(&app.prompt.read(cx).focus_handle(), cx);
+            } else {
+                w.focus(&app.pane_focus(w), cx);
+            }
             if matches!(cmd, Command::Follow | Command::HandleCenter | Command::HandleGlobal) || app.tab != Tab::Home && matches!(cmd, Command::Frame | Command::Tool(_)) {
                 app.editor.dock.select_scene();
                 app.editor.panel = Panel::Scene;
@@ -101,6 +127,8 @@ pub(super) fn control(
     #[cfg(debug_assertions)]
     let view = if id == "still" {
         input_check::fallback::button("fallback-still",view,cx)
+    } else if matches!(id, "pin-draft-scene" | "pin-draft-asset" | "pin-draft-check" | "editor-home" | "project" | "console") {
+        StudioApp::home_lab_target(id, view, cx)
     } else {view};
     view
 }
@@ -917,9 +945,12 @@ impl StudioApp {
                 composer
                     .child(if e.lab.is_some() {"◈   Codex   ·   Offline"} else {"◈   Codex   ·   Orchestrator"})
                     .child(row().child(label("Pin"))
-                        .child(control(cx, "pin-draft-scene", "Scene", Command::PinScene, false))
-                        .child(control(cx, "pin-draft-asset", "Asset", Command::PinAsset, false))
-                        .child(control(cx, "pin-draft-check", "Log", Command::PinDiagnostics, false)));
+                        .child(guarded_control(cx, "pin-draft-scene", "Scene", Command::PinScene, false,
+                            Some(draft_context::PaintedPin::capture(e, Command::PinScene))))
+                        .child(guarded_control(cx, "pin-draft-asset", "Asset", Command::PinAsset, false,
+                            Some(draft_context::PaintedPin::capture(e, Command::PinAsset))))
+                        .child(guarded_control(cx, "pin-draft-check", "Log", Command::PinDiagnostics, false,
+                            Some(draft_context::PaintedPin::capture(e, Command::PinDiagnostics)))));
         }
         let send = div()
             .id("send")

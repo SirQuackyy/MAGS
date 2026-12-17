@@ -171,6 +171,10 @@ impl Browser {
             }
         }
     }
+    pub(super) fn shown_asset(&self) -> Option<(&Path, &str)> {
+        let shown = self.peek.as_ref()?;
+        Some((&shown.path, shown.guid.as_deref()?))
+    }
     pub(super) fn draft_asset(&self, root: &Path, epoch: &str, revision: u64) -> Option<(&Path,&str)> {
         if self.multiple() || self.moving.is_some() || self.refreshing.is_some() || self.form.is_some()
             || !self.last_revision.as_ref().is_some_and(|(e,r)| e == epoch && *r == revision) {
@@ -179,7 +183,8 @@ impl Browser {
         let shown = self.peek.as_ref()?;
         let guid = shown.guid.as_deref()?;
         if guid.len()!=32 || !guid.bytes().all(|c|c.is_ascii_hexdigit())
-            || shown.stamp.as_ref()? != &peek::stamp(root, &shown.path)? {return None}
+            || shown.stamp.as_ref()? != &peek::stamp(root, &shown.path)?
+            || settings::identity(root, &shown.path).as_deref() != Some(guid) {return None}
         Some((&shown.path,guid))
     }
     pub(super) fn selected(&self) -> Option<&Path> {
@@ -571,8 +576,7 @@ impl Browser {
             let category = outputs::category(&path);
             let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
             let tip = format!("{}   ·   Shift-click for range   ·   {modifier}-click to toggle   ·   {select_all}", path.display());
-            grid = grid.child(
-                col()
+            let tile = col()
                     .id(("open-output", i))
                     .cursor_pointer()
                     .when(!selected, |d| d.tooltip(crate::app::perf::tip(tip)))
@@ -601,8 +605,12 @@ impl Browser {
                     )
                     .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
                         s.choose_project_tile(&path, first + j, ev, w, cx);
-                    })),
-            );
+                    }));
+            #[cfg(debug_assertions)]
+            let tile = if files[i] == Path::new("Assets/PierWalk.cs") {
+                StudioApp::home_lab_target("home-asset", tile, cx)
+            } else { tile };
+            grid = grid.child(tile);
         }
         row()
             .flex_1()

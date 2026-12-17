@@ -4,6 +4,15 @@ use super::*;
 use std::sync::Arc;
 
 impl StudioApp {
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn home_lab_empty(&self) -> bool {
+        self.backend.studio().is_none()
+            && self.backend.config().projects.is_empty()
+            && self.workspace_ui.statuses.is_empty()
+            && self.workspace_ui.last_scenes.is_empty()
+            && self.workspace_ui.totals.projects == 0
+    }
+
     pub(in crate::app) fn show_project_picker(&mut self, cx: &mut Context<Self>) {
         if !self.editor_visible() || !self.editor_unobstructed() {
             return;
@@ -31,8 +40,15 @@ impl StudioApp {
             _ => "No saved scene reported in this session".into(),
         };
         let jump = |id: &'static str, title: &'static str, cmd: Command, cx: &mut Context<Self>| {
-            button(id, title, ACCENT)
-                .on_click(cx.listener(move |s, _, _, cx| s.editor_command(cmd, cx)))
+            let view = button(id, title, ACCENT)
+                .on_click(cx.listener(move |s, _, _, cx| s.editor_command(cmd, cx)));
+            #[cfg(debug_assertions)]
+            let view = if id == "resume-scene" {
+                Self::home_lab_target(id, view, cx)
+            } else {
+                view
+            };
+            view
         };
         let summary = |service: &str| {
             self.model

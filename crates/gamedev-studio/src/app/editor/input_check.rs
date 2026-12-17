@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod fallback;
 mod save_as;
+mod home;
 mod documents;
 mod follow;
 mod handles;
@@ -79,6 +80,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("context-pins") {
+            self.check_home_pins(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-still") {
             self.check_scene_still(cx);
