@@ -400,7 +400,11 @@ struct WorkflowBoard: View {
             guard studio.space?.scope==base.scope && studio.space?.head==base.head else { throw Issue.stale }
             let state=try await api.retryDesktop(run,feed:feed,in:base)
             message=state=="queued" ? "Retry queued for the paired desktop. It will run when Studio is connected." : "Desktop retry started."
-        } catch { message=error.localizedDescription }
+        } catch let conflict as ActionConflict {
+            message=studio.conflictMessage(conflict,feed:feed)
+        } catch {
+            message="Retry unconfirmed. Refresh this workflow and check desktop status before sending another request."
+        }
     }
     private func save(_ next: SharedBacklog) async {
         guard !working, current, let base=studio.space else { return }
@@ -1443,7 +1447,9 @@ private struct DesktopBrief:View {
             guard studio.space?.scope==scope,selected.session==device?.session else { throw Issue.stale }
             receipt=try await api.runOnDesktop(selected,in:base,id:ticket,prompt:prompt)
             message=nil
-        } catch { message="Couldn’t confirm delivery. Check desktop status and retry this brief if needed." }
+        } catch let conflict as ActionConflict {
+            message=studio.conflictMessage(conflict,feed:selected.feed,ticket:ticket)
+        } catch { message="Couldn’t confirm delivery. Refresh Recent requests before sending this brief again." }
         await studio.pollDesktops()
     }
 }
@@ -1505,6 +1511,8 @@ private struct DesktopToolReview:View {
             guard available,studio.space?.scope==scope else { throw Issue.stale }
             outcome=try await api.runOnDesktop(selected,in:base,id:ticket,decision:action,tool:prompt)
             message=nil
+        } catch let conflict as ActionConflict {
+            message=studio.conflictMessage(conflict,feed:feed,ticket:ticket)
         } catch { message="Couldn’t confirm the decision. Check the Mac status before trying again." }
         await studio.pollDesktops()
     }
@@ -1630,6 +1638,10 @@ struct DesktopReview: View {
             guard let device,device.ready,identity.reserve(ticket,action:action,on:device) else{throw Issue.stale}
             receipt=try await api.runOnDesktop(device,in:base,id:ticket,approve:run,decision:action,feedback:feedback)
             message=nil
+        } catch let conflict as ActionConflict {
+            guard let text=studio.conflictMessage(conflict,feed:feed,ticket:ticket),conflict.operation==action.rawValue else{return}
+            identity.releaseRejected(ticket,action:action)
+            message=text
         } catch { message="Couldn’t confirm this decision. Check the latest plan and desktop status." }
         await studio.pollDesktops()
     }
@@ -1791,6 +1803,8 @@ private struct MacAssetReview: View {
             guard current,studio.space?.scope==base.scope else {throw Issue.stale}
             receipt=try await link.runOnDesktop(selected,in:base,id:ticket,decision:action,feedback:feedback,asset:asset)
             problem=nil
+        } catch let conflict as ActionConflict {
+            problem=studio.conflictMessage(conflict,feed:feed,ticket:ticket)
         } catch { problem="Couldn’t confirm the decision. Check Recent requests on this Mac before trying again." }
         await studio.pollDesktops()
     }
@@ -2618,6 +2632,10 @@ private struct VerifiedMergeReview: View {
                   identity.reserve(ticket,action:.merge,on:latest) else {throw Issue.stale}
             receipt=try await link.runOnDesktop(latest,in:base,id:ticket,decision:.merge,merge:offer,reviewed:reviewed)
             problem=nil
+        } catch let conflict as ActionConflict {
+            guard let text=studio.conflictMessage(conflict,feed:feed,ticket:ticket),conflict.operation=="merge" else{return}
+            identity.releaseRejected(ticket,action:.merge)
+            problem=text
         } catch Issue.stale {problem="The review changed. Refresh to verify the latest commits before approving."}
           catch {problem="Couldn’t confirm the merge. Check Recent requests before trying again."}
         await studio.pollDesktops()
@@ -3587,6 +3605,13 @@ struct DesktopWorkflowControl:View {
         } catch {
             guard identity==key,!Task.isCancelled else{return}
             switch error {
+            case let conflict as ActionConflict:
+                guard conflict.rejected==intent.body["id"],conflict.operation==intent.body["op"],
+                      let text=studio.conflictMessage(conflict,feed:feed) else{return}
+                self.error=text
+                // Only this first, definitely rejected send can be discarded.
+                // An earlier timed-out attempt may still be in flight.
+                if !retry,!checkOnly,let store,(try? store.clear(intent)) != nil {saved=nil}
             case Issue.conflict:self.error="Another request may be pending. Check recent desktop requests. Nothing was retried."
             case Issue.server(400),Issue.server(404),Issue.server(422):
                 self.error="This service can’t verify the request. Check the desktop and update MAGS before retrying."

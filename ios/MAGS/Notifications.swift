@@ -1,15 +1,54 @@
-import SwiftUI
-import UserNotifications
-import UIKit
+import Foundation
 
-struct AlertDestination:Identifiable {
+// A workspace hash can be identical across accounts. Only a successful
+// registration for this installation can associate an alert with a screen.
+struct AlertDestination:Identifiable,Sendable {
     let id=UUID()
     let kind:String
     let scope:String
     let job:String?
     let source:String?
     let action:String
+    let route:String?
+    init?(payload:[AnyHashable:Any],action:String){
+        guard let scope=payload["scope"] as? String,scope.isRef,
+              let kind=payload["kind"] as? String,kind.isLabel else{return nil}
+        self.kind=kind;self.scope=scope;self.action=action
+        let marker=payload["alertRoute"] as? String
+        route=marker?.isDigest==true ? marker:nil
+        job=payload["job"] as? String
+        source=payload["source"] as? String
+        if let job,!job.isLabel{return nil}
+        if let source,UUID(uuidString:source)?.uuidString.lowercased() != source{return nil}
+    }
 }
+
+struct AlertEnrollment:Codable,Equatable {
+    // DeviceInbox already binds the service, subject, project, scope and
+    // installation. Persist only a fingerprint and a random nonce, never
+    // the APNs token, notification content or an actionable receipt.
+    let fingerprint,nonce:String
+    static func key(inbox:DeviceInbox,token:String)->String {
+        Data(("mags-alert-enrollment-v1|"+inbox.url.lastPathComponent+"|"+token).utf8).digest
+    }
+    static func select(_ key:String,previous:Self?)->Self {
+        if let previous,previous.fingerprint==key,
+           UUID(uuidString:previous.nonce)?.uuidString.lowercased()==previous.nonce{return previous}
+        return Self(fingerprint:key,nonce:UUID().uuidString.lowercased())
+    }
+}
+
+struct AlertBinding:Equatable {
+    let fingerprint,scope,route:String
+    func accepts(_ link:AlertDestination,current:String?,scope active:String?)->Bool {
+        fingerprint==current && scope==active && link.scope==scope && route.isDigest && link.route==route
+    }
+}
+
+#if !ALERT_BINDING_TEST
+import SwiftUI
+import UserNotifications
+import UIKit
 
 @MainActor final class PhoneAlerts:NSObject,UIApplicationDelegate,ObservableObject,UNUserNotificationCenterDelegate {
     @Published var destination:AlertDestination?
@@ -30,6 +69,16 @@ struct AlertDestination:Identifiable {
     private var token:String?
     private weak var enrollment:Studio?
     private var device:String {CompanionIdentity.installation}
+    private let epochKey="push.enrollment.v1"
+    @Published private(set) var binding:AlertBinding?
+    private func invalidate(){
+        binding=nil;registered=nil;foregroundHint=nil
+    }
+    func accepts(_ link:AlertDestination,in studio:Studio)->Bool {
+        guard enabled,studio.paired,enrollment===studio,let token,let scope=studio.space?.scope,
+              scope==registered,let inbox=studio.deviceInbox(scope),let binding else{return false}
+        return binding.accepts(link,current:AlertEnrollment.key(inbox:inbox,token:token),scope:scope)
+    }
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
         let center=UNUserNotificationCenter.current()
         center.delegate=self
@@ -51,28 +100,28 @@ struct AlertDestination:Identifiable {
     func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken data:Data){
         guard enabled else{return}
         let next=data.map{String(format:"%02x",$0)}.joined()
-        if token != next {token=next;revision+=1}
+        if token != next {invalidate();token=next;revision+=1}
     }
     func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error){
-        token=nil;registered=nil;progress="Apple registration failed. Check your connection and try again."
+        token=nil;invalidate();progress="Apple registration failed. Check your connection and try again."
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,
                                              withCompletionHandler completion:@escaping (UNNotificationPresentationOptions)->Void){
         let data=notification.request.content.userInfo
-        if let scope=data["scope"] as? String,scope.isRef,let kind=data["kind"] as? String {
-            // A push only invalidates cached reads. Neither the claimed status
-            // nor a command in the payload is trusted as a service response.
-            let hint=AlertDestination(kind:kind,scope:scope,job:nil,source:nil,action:"")
-            Task { @MainActor in self.foregroundHint=hint }
+        let hint=AlertDestination(payload:data,action:"")
+        Task { @MainActor in
+            guard let hint,let studio=self.enrollment,self.accepts(hint,in:studio) else{completion([]);return}
+            self.foregroundHint=hint
+            completion([.banner,.list,.sound])
         }
-        completion([.banner,.list,.sound])
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,
                                              withCompletionHandler completion:@escaping ()->Void){
         let data=response.notification.request.content.userInfo
-        if [UNNotificationDefaultActionIdentifier,"pickup","transfer","review","devices","history","workflow"].contains(response.actionIdentifier),let scope=data["scope"] as? String,scope.isRef,
-           let kind=data["kind"] as? String {
-            let link=AlertDestination(kind:kind,scope:scope,job:data["job"] as? String,source:data["source"] as? String,action:response.actionIdentifier)
+        if [UNNotificationDefaultActionIdentifier,"pickup","transfer","review","devices","history","workflow"].contains(response.actionIdentifier),
+           let link=AlertDestination(payload:data,action:response.actionIdentifier) {
+            // A cold launch may precede registration. The landing sheet is
+            // inert until a live receipt for the active Studio matches.
             Task { @MainActor in self.destination=link;completion() }
         }else{completion()}
     }
@@ -99,7 +148,8 @@ struct AlertDestination:Identifiable {
     }
     func turnOff(_ studio:Studio) async {
         let d=UserDefaults.standard
-        enabled=false;token=nil;registered=nil;progress=nil;testResult=nil
+        enabled=false;token=nil;invalidate();destination=nil;progress=nil;testResult=nil
+        d.removeObject(forKey:epochKey)
         d.set(false,forKey:"push.enabled");d.set(true,forKey:"push.removePending")
         UIApplication.shared.unregisterForRemoteNotifications()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
@@ -124,7 +174,7 @@ struct AlertDestination:Identifiable {
         if enrollment !== studio {
             // A workspace name, hence its scope hash, can be the same under
             // two different accounts. Never inherit the old registration.
-            enrollment=studio;registered=nil;progress=nil;testResult=nil
+            enrollment=studio;invalidate();progress=nil;testResult=nil
         }
         let version=revision
         await inspect()
@@ -134,22 +184,31 @@ struct AlertDestination:Identifiable {
             return
         }
         if permission == .denied {await turnOff(studio);return}
-        guard let scope=studio.space?.scope else{return}
+        guard let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope) else{return}
+        if registered != scope {invalidate()}
         UIApplication.shared.registerForRemoteNotifications()
         guard let token else {progress="Waiting for Apple registration…";return}
         do{
             let api=try await studio.client()
             try Task.checkCancellation()
-            let state=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token,
-                                                          reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
+            guard enabled,studio.paired,enrollment===studio,version==revision,self.token==token,
+                  scope==studio.space?.scope,studio.deviceInbox(scope)?.url==inbox.url else{return}
+            let defaults=UserDefaults.standard
+            let previous=defaults.data(forKey:epochKey).flatMap{try? JSONDecoder().decode(AlertEnrollment.self,from:$0)}
+            let epoch=AlertEnrollment.select(AlertEnrollment.key(inbox:inbox,token:token),previous:previous)
+            if epoch != previous {defaults.set(try JSONEncoder().encode(epoch),forKey:epochKey)}
+            let route=try await api.notificationRegistration(scope:scope,device:device,token:token,routeNonce:epoch.nonce,
+                                                             reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
             guard !Task.isCancelled,enabled,scope==studio.space?.scope,studio.paired,
-                  enrollment===studio,version==revision,self.token==token else{return}
-            guard state=="on" else{throw Issue.invalid}
+                  enrollment===studio,version==revision,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
+            binding=route.map{AlertBinding(fingerprint:epoch.fingerprint,scope:scope,route:$0)}
             UserDefaults.standard.set(false,forKey:"push.removePending")
-            registered=scope;progress=nil
+            registered=scope
+            progress=route==nil ? "Alerts are on. Update the service to open a task from an alert.":nil
         }catch{
-            guard !Task.isCancelled,enabled,studio.paired,enrollment===studio,version==revision else{return}
-            registered=nil
+            guard !Task.isCancelled,enabled,studio.paired,enrollment===studio,version==revision,
+                  scope==studio.space?.scope,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
+            invalidate()
             if case Issue.server(503)=error {progress="Alert delivery is unavailable for this build. Reconnect when the service is ready."}
             else {progress="Couldn’t save alerts for this workspace. Reconnect and try again."}
         }
@@ -251,13 +310,23 @@ struct NotificationPreferences:View {
 struct AlertLanding:View {
     let route:AlertDestination
     @EnvironmentObject var studio:Studio
+    @EnvironmentObject var alerts:PhoneAlerts
     @Environment(\.dismiss) var dismiss
+    private var allowed:Bool {alerts.accepts(route,in:studio)}
     var body:some View {
         NavigationStack {
             Group {
                 if studio.space==nil {ProgressView("Loading workspace…")}
-                else if route.scope != studio.space?.scope {
-                    ContentUnavailableView("Different workspace",systemImage:"folder",description:Text("Switch to the workspace that received this alert to review it."))
+                else if !allowed {
+                    if alerts.enabled,route.route != nil,alerts.registered==nil,route.scope==studio.space?.scope {
+                        VStack(spacing:12) {
+                            if let message=alerts.progress {Text(message).multilineTextAlignment(.center)}
+                            else {ProgressView("Verifying this alert…")}
+                            Button("Reconnect notifications"){alerts.revision+=1}
+                        }.padding()
+                    }else {
+                        ContentUnavailableView("Alert no longer linked",systemImage:"bell.slash",description:Text("Check Recent activity in the account and project that received this alert."))
+                    }
                 }else if route.action=="history" {ServiceActivity()}
                 else if route.action=="devices" || ["macOnline","macOffline","phoneOnline","phoneOffline"].contains(route.kind) {
                     List {DesktopControlSection(reviewsOnly:false);NavigationLink("Recent activity"){ServiceActivity()}}.navigationTitle("Devices")
@@ -274,12 +343,13 @@ struct AlertLanding:View {
             }
             .toolbar {ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}}
         }
-        .task(id:studio.space?.scope) {
-            guard route.scope==studio.space?.scope else{return}
+        .id(allowed)
+        .task(id:allowed) {
+            guard !Task.isCancelled,allowed else{return}
             await studio.receivedActivity(scope:route.scope,kind:route.kind)
-            guard !Task.isCancelled,route.scope==studio.space?.scope else{return}
+            guard !Task.isCancelled,allowed else{return}
             await studio.sync()
-            guard !Task.isCancelled,route.scope==studio.space?.scope else{return}
+            guard !Task.isCancelled,allowed else{return}
             await studio.refreshReviewIndex()
         }
     }
@@ -341,3 +411,4 @@ struct ServiceActivity:View {
         }catch{if !Task.isCancelled {self.error=true}}
     }
 }
+#endif

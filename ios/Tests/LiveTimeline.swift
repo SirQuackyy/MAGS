@@ -45,6 +45,15 @@ import Foundation
         }
         precondition(timeline.messages.count==2000 && timeline.messages.first?.seq==201 && timeline.after==2200)
         try conditionalBoard(scope)
+        for (message,title) in [
+            ("Checking disk space for checkpoints · automatic retry","Checking disk space"),
+            ("Low disk space · free at least 2 GiB for checkpoints","Low disk space"),
+            ("Cannot read free disk space · check the project drive and permissions · automatic retry","Check desktop storage"),
+            ("Disk check timed out · reconnect the project drive · automatic retry","Check desktop storage")
+        ] {
+            precondition(TaskRecovery(message)?.title==title)
+            precondition(TaskRecovery(message+" /private/example")==nil)
+        }
         try recoveryWire()
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}

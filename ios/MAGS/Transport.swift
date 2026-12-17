@@ -56,6 +56,103 @@ final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
 #if !MAGS_TRACE_TEST
 import CryptoKit
 
+// A conflict explains why this exact mutation lost. It never authorizes a
+// retry, identifies a person or counts as a receipt for the rejected request.
+// Construct display copy locally, never from a server error or device name.
+struct ActionConflict: LocalizedError {
+    let project,desktop,rejected,operation:String
+    let scope:String?
+    let message:String
+    var errorDescription:String? {message}
+
+    private struct Winner:Decodable {
+        let id,op,state:String
+        let created:Int64?
+        let revision:String?
+    }
+    private struct Envelope:Decodable {
+        let v:Int
+        let projectId,requestId:String
+        let scope,feed,target,error:String?
+        let revision:Int?
+        let winner:Winner?
+    }
+    private static func uuid(_ id:String)->Bool {
+        UUID(uuidString:id)?.uuidString.lowercased()==id
+    }
+    private static func envelope(_ data:Data,allowed:Set<String>) -> Envelope? {
+        guard data.count<=4096,
+              let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              Set(raw.keys).isSubset(of:allowed.union(["v","error","projectId","requestId","winner"])),
+              let reply=try? JSONDecoder().decode(Envelope.self,from:data),
+              reply.v==1,
+              uuid(reply.projectId),uuid(reply.requestId) else{return nil}
+        if let w=reply.winner {
+            guard uuid(w.id),w.id != reply.requestId,
+                  let fields=raw["winner"] as? [String:Any],
+                  Set(fields.keys).isSubset(of:["id","op","state","revision","created"]),
+                  fields["revision"]==nil || w.revision != nil,
+                  fields["created"]==nil || w.created != nil else{return nil}
+        } else if raw["winner"] != nil {return nil}
+        return reply
+    }
+
+    static func desktop(_ data:Data,profile:Profile,path:String,body:Data?) -> Self? {
+        guard let project=profile.project,(try? Profile.accountProject(project))==profile,
+              let reply=envelope(data,allowed:["scope","feed"]),reply.projectId==project,
+              let scope=reply.scope,scope.isRef,let feed=reply.feed,uuid(feed),
+              path=="desktop-requests/"+scope+"/"+feed,
+              let body,let input=try? JSONDecoder().decode([String:String].self,from:body),
+              input["id"]==reply.requestId,let op=input["op"],let w=reply.winner else{return nil}
+        let name="Desktop "+feed.prefix(4).uppercased()
+        let summary:String
+        if op=="retry" {
+            guard reply.error=="revision already requested",w.op=="retry",w.created==nil,
+                  let hash=w.revision,hash.isDigest,hash==input["revision"] else{return nil}
+            let status:String
+            switch w.state {
+            case "queued":status="already queued a retry"
+            case "started":status="already started a retry"
+            case "stale":status="marked the earlier retry as out of date"
+            default:return nil
+            }
+            summary="\(name) \(status) for revision \(hash.prefix(12)). Refresh the workflow before deciding again."
+        } else {
+            let action=DesktopDevice.Receipt(id:w.id,op:w.op,state:w.state,created:w.created)
+            guard reply.error=="a request is pending",w.state=="queued",action.valid,w.created != nil,
+                  let session=input["session"],uuid(session),
+                  DesktopDevice.Receipt(id:reply.requestId,op:op,state:"queued").valid,
+                  w.op=="start" ? w.revision==nil : w.revision?.isDigest==true else{return nil}
+            let revision=w.revision.map{" for revision \($0.prefix(12))"} ?? ""
+            summary="\(name) already has “\(action.action)” queued\(revision). Refresh Recent requests before deciding again."
+        }
+        return Self(project:project,desktop:feed,rejected:reply.requestId,operation:op,scope:scope,message:summary)
+    }
+
+    static func studio(_ data:Data,path:String,body:[String:Any]?) -> Self? {
+        let labels=["pause-auto":"Pause auto mode","resume-auto":"Resume auto mode",
+                    "pause-workflow":"Pause workflow","resume-workflow":"Resume workflow"]
+        guard let reply=envelope(data,allowed:["target","revision"]),
+              path=="/projects/"+reply.projectId+"/studio",let target=reply.target,uuid(target),
+              let body,body["target"] as? String==target,body["requestId"] as? String==reply.requestId,
+              let op=body["op"] as? String,labels[op] != nil,
+              let prior=body["revision"] as? Int,prior>=0,
+              let revision=reply.revision,revision>=prior,revision<=9_007_199_254_740_991 else{return nil}
+        let name="Desktop "+target.prefix(4).uppercased()
+        let detail:String
+        if let w=reply.winner {
+            guard let label=labels[w.op],w.op.hasSuffix("-auto")==op.hasSuffix("-auto"),
+                  w.created==nil,w.revision==nil,["waiting","started"].contains(w.state) else{return nil}
+            detail=(w.state=="waiting" ? "queued":"started")+" “\(label)”"
+        } else {
+            guard revision>prior else{return nil}
+            detail="changed"
+        }
+        return Self(project:reply.projectId,desktop:target,rejected:reply.requestId,operation:op,scope:nil,
+                    message:"\(name) \(detail). Current revision \(revision). Refresh the desktop status before deciding again.")
+    }
+}
+
 // Suppress repeated requests across the foreground monitors during a verified
 // account-wide outage. Keep probing occasionally so a plan upgrade recovers.
 private actor DailyLimit {
@@ -126,6 +223,9 @@ struct Transport {
             throw Issue.dailyLimit
         }
         if res.statusCode==409 {
+            if method=="POST",let problem=ActionConflict.desktop(data,profile:profile,path:path,body:body) {
+                throw problem
+            }
             // The Worker replays an exact command receipt before validating
             // revisions. Only its explicit stale-job rejection can be parked.
             // A generic 409 may be a command-ID or checkpoint conflict.
@@ -143,6 +243,19 @@ struct Transport {
     }
     func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
                               reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String {
+        try await notificationReceipt(scope:scope,device:device,op:op,token:token,reviews:reviews,failures:failures,
+                                      completions:completions,sound:sound,activity:activity,routeNonce:nil).state
+    }
+    func notificationRegistration(scope:String,device:String,token:String,routeNonce:String,
+                                  reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String? {
+        guard UUID(uuidString:routeNonce)?.uuidString.lowercased()==routeNonce else { throw Issue.invalid }
+        let receipt=try await notificationReceipt(scope:scope,device:device,op:"register",token:token,reviews:reviews,failures:failures,
+                                                  completions:completions,sound:sound,activity:activity,routeNonce:routeNonce)
+        guard receipt.state=="on" else{throw Issue.invalid}
+        return receipt.route
+    }
+    private func notificationReceipt(scope:String,device:String,op:String,token:String?,reviews:Bool,failures:Bool,
+                                     completions:Bool,sound:Bool,activity:Bool,routeNonce:String?) async throws -> (state:String,route:String?) {
         // The push token can only be sent to the pinned account project or
         // the original staging service, never an arbitrary pairing profile.
         let accountProject=profile.project.flatMap { try? Profile.accountProject($0) }
@@ -161,6 +274,10 @@ struct Transport {
         if accountProject==profile {fields["environment"]=environment}
         if op=="register" {
             guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }
+            if let routeNonce {
+                guard accountProject==profile else {throw Issue.invalid}
+                fields["routeNonce"]=routeNonce
+            }
             fields["token"]=token
             fields["reviews"]=reviews
             fields["failures"]=failures
@@ -172,7 +289,14 @@ struct Transport {
         guard let receipt=try JSONSerialization.jsonObject(with:reply) as? [String:String],
               let state=receipt["state"],receipt["environment"]==environment ||
               (environment=="sandbox" && receipt["environment"]==nil) else {throw Issue.invalid}
-        return state
+        if receipt["routeNonce"] != nil || receipt["alertRoute"] != nil {
+            guard let routeNonce,receipt["routeNonce"]==routeNonce,receipt["environment"]==environment,
+                  let route=receipt["alertRoute"],route.isDigest else{throw Issue.invalid}
+            return (state,route)
+        }
+        // A legacy server can still deliver generic alerts. It cannot
+        // establish authority to open a specific screen from the payload.
+        return (state,nil)
     }
     func events(after:Int64) async throws -> [Event] {
         let data=try await request("events?after=\(after)")
@@ -431,12 +555,17 @@ extension Transport {
         return try JSONDecoder().decode(SharedBacklog.self, from: await contents(entry, in: space)).checked()
     }
     func retryDesktop(_ run: DesktopActivity.Run, feed:String, in space:Workspace) async throws -> String {
-        guard run.canRetry, let revision=run.revision, UUID(uuidString:feed)?.uuidString.lowercased()==feed,
+        guard space.scope.isRef,run.canRetry, let revision=run.revision, UUID(uuidString:feed)?.uuidString.lowercased()==feed,
               run.id.isLabel || run.id.matches("[A-Za-z0-9_-]{1,128}") else { throw Issue.stale }
-        let payload=["op":"retry","id":UUID().uuidString.lowercased(),"idea":run.id,"revision":revision]
-        let bytes=try await request("desktop-requests/"+space.scope+"/"+feed,body:try JSONEncoder().encode(payload),method:"POST")
-        let response=try JSONDecoder().decode([String:String].self,from:bytes)
-        guard let state=response["state"],["queued","started","stale"].contains(state) else { throw Issue.invalid }
+        let id=UUID().uuidString.lowercased()
+        let payload=["op":"retry","id":id,"idea":run.id,"revision":revision]
+        let trace=intents.trace(id,scope:space.scope,target:feed)
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace)
+        struct Reply:Decodable {let id,state:String;let op:String?}
+        let response=try JSONDecoder().decode(Reply.self,from:bytes)
+        let state=response.state
+        guard response.id==payload["id"],response.op==nil || response.op=="retry",
+              ["queued","started","stale"].contains(state) else { throw Issue.invalid }
         if state=="stale" { throw Issue.stale }
         return state
     }

@@ -903,6 +903,11 @@ struct TaskRecovery: Equatable {
             title="Waiting for connection"
         case "Low disk space · free at least 2 GiB for checkpoints":
             title="Low disk space"
+        case "Checking disk space for checkpoints · automatic retry":
+            title="Checking disk space"
+        case "Cannot read free disk space · check the project drive and permissions · automatic retry",
+             "Disk check timed out · reconnect the project drive · automatic retry":
+            title="Check desktop storage"
         default:return nil
         }
         message=reason
@@ -2156,8 +2161,8 @@ struct WorkspaceLibraryItem:Identifiable {
     }
 }
 
-// Preserve an uncertain submission across navigation and restarts. Only an
-// explicit stale rejection releases it. Expiry alone cannot prove non-execution.
+// Preserve an uncertain submission across navigation and restarts. Only a
+// stale receipt or a bound rejection releases it. Expiry cannot prove absence.
 // Store opaque request IDs, never a plan, diff, note or account credential.
 struct DecisionIdentity {
     let scope,feed,idea,kind,digest:String
@@ -2180,6 +2185,10 @@ struct DecisionIdentity {
               !pending(on:device) else{return false}
         defaults.set(id.uuidString.lowercased()+"/"+action.rawValue,forKey:key)
         return true
+    }
+    @MainActor func releaseRejected(_ id:UUID,action:DesktopDecision) {
+        guard defaults.string(forKey:key)==id.uuidString.lowercased()+"/"+action.rawValue else{return}
+        defaults.removeObject(forKey:key)
     }
 }
 

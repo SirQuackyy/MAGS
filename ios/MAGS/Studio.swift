@@ -427,6 +427,14 @@ struct BoardTiming {
         }
     }
     @Published private(set) var repairRequests:[String:RepairRequest]=[:]
+    // A fresh Studio is created for each selection. Don't let an old
+    // workspace's delayed reply appear under a newly selected device.
+    func conflictMessage(_ conflict:ActionConflict,feed:String,ticket:UUID?=nil)->String? {
+        guard !Task.isCancelled,paired,profile?.project==conflict.project,let scope=space?.scope,
+              conflict.scope==scope,conflict.desktop==feed,
+              ticket==nil || ticket?.uuidString.lowercased()==conflict.rejected else{return nil}
+        return conflict.message
+    }
     func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace,feedback:String=""){
         let key=owner.feed+"/"+offer.id
         guard space?.scope==base.scope,let session=owner.session,repairRequests[key]?.pending != true else{return}
@@ -472,6 +480,9 @@ struct BoardTiming {
             }catch{
                 guard active() else{return}
                 switch error {
+                case let conflict as ActionConflict:
+                    repairRequests[key]?.error=conflictMessage(conflict,feed:target.feed,ticket:id)
+                        ?? "The desktop changed. Refresh the comparison."
                 case Issue.server(let code) where op=="repair-choose" && [400,404,422].contains(code):
                     repairRequests[key]?.error="File choices aren’t available on this connection. Refresh or open the owning desktop. No draft was confirmed."
                 case Issue.stale,Issue.conflict:

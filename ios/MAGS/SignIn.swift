@@ -27,6 +27,23 @@ struct StudioLedger: Codable {
             if op.hasPrefix("pause-") {data["defer"]=true}
             return data
         }
+        // A timer, reconnect or lost acknowledgement only gets a receipt
+        // lookup. Only a deliberate action can submit the saved mutation.
+        func outbound(_ target:String,explicitSubmission:Bool=false) -> [String:Any] {
+            if explicitSubmission && state=="pending" {return body(target)}
+            return ["op":"inspect","target":target,"requestId":id]
+        }
+        func confirmedState(_ reply:[String:Any],scope:Scope) throws -> String {
+            guard reply["projectId"] as? String==scope.project,reply["target"] as? String==scope.target,
+                  let proof=reply["request"] as? [String:Any],proof["id"] as? String==id,
+                  proof["op"] as? String==op,
+                  let state=proof["state"] as? String,
+                  ["waiting","started","stale","failed","expired"].contains(state) else{throw Failure.invalid}
+            if let idea {
+                guard proof["idea"] as? String==idea,proof["stamp"] as? String==stamp else{throw Failure.invalid}
+            }
+            return state
+        }
     }
     let scope:Scope
     private(set) var cursor=0
@@ -261,6 +278,7 @@ import SwiftUI
     @Published private(set) var runnerCheck:Date?
     @Published private(set) var studioDevice:String?
     private var recoveringStudio=false
+    private var submittingStudio=Set<String>()
     private func studioScope(_ project:String,_ subject:String,_ target:String) throws -> StudioLedger.Scope {
         guard owner==subject,KeyStore.load(slot)?.subject==subject,let device=studioDevice else {throw Issue.account}
         return try StudioLedger.Scope(subject,device,project,target)
@@ -318,15 +336,14 @@ import SwiftUI
         }
         return (data,rows)
     }
-    private func postIntent(_ item:StudioLedger.Intent,_ scope:StudioLedger.Scope,_ folder:URL) async throws -> String {
+    private func postIntent(_ item:StudioLedger.Intent,_ scope:StudioLedger.Scope,_ folder:URL,
+                            explicitSubmission:Bool=false) async throws -> String {
         guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
-        let body:[String:Any]=item.state=="pending" ? item.body(scope.target)
-            : ["op":"inspect","target":scope.target,"requestId":item.id]
+        let body=item.outbound(scope.target,explicitSubmission:explicitSubmission)
         let trace=intents.trace(item.id,scope:scope.project,target:scope.target)
         let reply=try await projectRequest(scope.project,scope.owner,"studio",body,trace:trace)
-        guard try studioScope(scope.project,scope.owner,scope.target)==scope,
-              let proof=reply["request"] as? [String:Any],proof["id"] as? String==item.id,
-              let state=proof["state"] as? String else {throw Issue.stale}
+        guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
+        let state=try item.confirmedState(reply,scope:scope)
         var db=try StudioLedger.open(scope,at:folder)
         try db.accept(item.id,state)
         try db.save(at:folder)
@@ -337,10 +354,15 @@ import SwiftUI
         let folder=try StudioLedger.directory()
         let view=try await projectRequest(project,subject,"studio",["op":"inspect","target":target])
         guard try studioScope(project,subject,target)==scope,
+              view["target"] as? String==target,
               let revision=view["revision"] as? Int,view["online"] as? Bool==true ||
               (op.hasPrefix("pause-") && view["snapshot"] as? String != nil) else {throw Issue.stale}
         var ledger=try StudioLedger.open(scope,at:folder)
         let intent=try ledger.enqueue(op,revision,run)
+        // Two visible views can resolve the same pending ticket while the
+        // first sender is suspended. A second tap cannot start another send.
+        guard submittingStudio.insert(intent.id).inserted else {throw Issue.busy}
+        defer {submittingStudio.remove(intent.id)}
         try ledger.save(at:folder)
         for i in 0..<30 {
             try Task.checkCancellation()
@@ -350,16 +372,17 @@ import SwiftUI
             if current.state=="started" {return}
             guard current.waiting else {throw Issue.stale}
             do {
-                let state=try await postIntent(current,scope,folder)
+                let state=try await postIntent(current,scope,folder,explicitSubmission:i==0)
                 if state=="started" {return}
                 guard state=="waiting" else {throw Issue.stale}
                 if view["online"] as? Bool != true {throw Issue.busy}
-            } catch Issue.conflict {
+            } catch let conflict as ActionConflict {
+                guard try studioScope(project,subject,target)==scope,conflict.rejected==intent.id else{throw Issue.account}
                 disk=try StudioLedger.open(scope,at:folder)
                 try disk.accept(intent.id,"stale");try disk.save(at:folder)
-                throw Issue.conflict
+                throw conflict
             } catch is URLError where i<2 {
-                // A dropped acknowledgement can only retry this saved request.
+                // Look up the original receipt even if the first reply never arrived.
             }
             try await Task.sleep(for:.seconds(2))
         }
@@ -384,10 +407,7 @@ import SwiftUI
                     else if state != "waiting" {notice="A saved workflow change was not applied. Check the latest desktop status."}
                 } catch Issue.conflict {
                     guard generation==sessionID else{return}
-                    if var current=try? StudioLedger.open(scope,at:folder) {
-                        try? current.accept(item.id,"stale");try? current.save(at:folder)
-                    }
-                    notice="A desktop workflow changed. Review it before trying again."
+                    notice="A saved desktop change is unconfirmed. Refresh desktop status before deciding again."
                 } catch {continue}
             }
         }
@@ -430,7 +450,10 @@ import SwiftUI
         let req=try Transport.accountRequest(path,token:token,method:method,body:body,trace:trace)
         let (data,response)=try await NoRedirect.session.data(for:req)
         guard let res=response as? HTTPURLResponse,res.url==req.url else{throw Issue.invalid}
-        if res.statusCode==409 {throw Issue.conflict}
+        if res.statusCode==409 {
+            if method=="POST",let conflict=ActionConflict.studio(data,path:path,body:body) {throw conflict}
+            throw Issue.conflict
+        }
         if res.statusCode==401 {throw Issue.account}
         guard res.statusCode==200 else{throw Issue.server(res.statusCode)}
         guard data.count<2_000_000,let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Issue.invalid}
@@ -442,6 +465,7 @@ import SwiftUI
         defer {busy=false}
         do {try await operation()}
         catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {}
+        catch let conflict as ActionConflict {notice=conflict.message}
         catch Issue.conflict {notice="A newer change was saved. Refresh and review it before trying again."}
         catch let error as Issue {notice=error.localizedDescription}
         catch {notice="Couldn’t sync your account. Check your connection or sign in again."}
@@ -658,7 +682,14 @@ import SwiftUI
               projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
         let access=try await token()
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
-        let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body,trace:trace)
+        let data:[String:Any]
+        do {
+            data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body,trace:trace)
+        } catch let conflict as ActionConflict {
+            guard !Task.isCancelled,generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject,
+                  projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
+            throw conflict
+        }
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
         if endpoint=="studio" {
             guard data["projectId"] as? String==id else{throw Issue.stale}

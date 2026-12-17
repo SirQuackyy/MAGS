@@ -297,6 +297,9 @@ struct AgentHome: View {
             editor.deliveryError=nil;editor.draft="";editor.attachment=nil
             editor.macTicket=UUID()
             if request.mac != nil {await studio.pollDesktops()}
+        } catch let conflict as ActionConflict {
+            guard let mac=request.mac,studio.profile==request.profile else{return}
+            editor.deliveryError=studio.conflictMessage(conflict,feed:mac.feed,ticket:request.id)
         } catch Issue.stale {editor.deliveryError="The workspace, file or Mac session changed. Check the latest version before sending."}
           catch {editor.deliveryError=request.mac == nil ? error.localizedDescription : "Delivery is unconfirmed. Check Mac requests before retrying the same brief."}
     }
@@ -336,6 +339,10 @@ private struct AgentConfirmation: View {
                 for run in row.runs {try await row.change(account,"pause-workflow",run)}
             }
             await check()
+        } catch let problem as ActionConflict {
+            if conflict.contains(where:{$0.owner==account.owner && $0.project==problem.project && $0.target==problem.desktop}) {
+                issue=account.title(problem.project)+" · "+problem.message
+            }
         } catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
           catch Issue.conflict {issue="A workflow changed on the desktop. Check again before pausing it."}
           catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
@@ -471,7 +478,9 @@ struct AutomationHold:View {
                     do{
                         try await RunnerConflict(project:project,owner:owner,target:machine,auto:false,runs:[]).change(account,"resume-auto")
                         paused=false;message=nil;try? await account.loadRunners()
-                    }catch{message="Couldn’t resume auto mode. Refresh connections."}
+                    } catch let problem as ActionConflict {
+                        if account.owner==owner,problem.project==project,problem.desktop==machine {message=problem.message}
+                    } catch {message="Couldn’t resume auto mode. Refresh connections."}
                 }}.disabled(progress)
             }
             if let message {Text(message).font(.caption)}

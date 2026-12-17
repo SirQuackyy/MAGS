@@ -597,6 +597,8 @@ struct DesktopTransfer:View {
             _=try await api.runOnDesktop(device,in:base,id:ticket,prompt:prompt,source:job)
             message="Sent to "+device.name+". Watch Workflows for its plan."
             self.prompt=nil
+        } catch let conflict as ActionConflict {
+            message=studio.conflictMessage(conflict,feed:device.feed,ticket:ticket)
         } catch {message="Couldn’t confirm delivery. Refresh and check the destination and request history."}
         await studio.pollDesktops()
     }

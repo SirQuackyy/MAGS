@@ -79,7 +79,7 @@ private struct WorkspaceTabs:View {
     private var summary:ReviewSummary {studio.reviewSummary}
     private var watchingWorkflows:Bool {
         editor.tab == .workflows || editor.tab == .review ||
-            (alerts.destination?.scope==studio.space?.scope && alerts.destination != nil)
+            (alerts.destination.map{alerts.accepts($0,in:studio)} ?? false)
     }
     var body:some View {
         VStack(spacing:0) {
@@ -140,10 +140,10 @@ private struct WorkspaceTabs:View {
             await studio.monitorWorkflows(focused:watchingWorkflows)
         }
         .onChange(of:alerts.foregroundHint?.id) { _,_ in
-            guard phase == .active,let hint=alerts.foregroundHint,hint.scope==studio.space?.scope else{return}
+            guard phase == .active,let hint=alerts.foregroundHint,alerts.accepts(hint,in:studio) else{return}
             let epoch=studio.foregroundEpoch
             Task {
-                guard phase == .active,studio.foregroundEpoch==epoch,studio.paired else{return}
+                guard phase == .active,studio.foregroundEpoch==epoch,alerts.accepts(hint,in:studio) else{return}
                 await studio.receivedActivity(scope:hint.scope,kind:hint.kind)
             }
         }

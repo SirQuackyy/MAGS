@@ -1076,6 +1076,39 @@ extension Reconnect {
         } catch is URLError {}
         let restored=try store(route).read()!
         precondition(restored==intent && sends==1 && probes==0)
+        // A later competing action on the same desktop describes who is
+        // queued. It cannot stand in for this timed-out ticket's status.
+        let winner:[String:Any]=["id":uuid(),"op":"resume-task","state":"queued","created":123,
+                                  "revision":String(repeating:"a",count:64)]
+        let competing:[String:Any]=["v":1,"projectId":project,"requestId":restored.body["id"]!,
+                                     "scope":scope,"feed":feed,"winner":winner,"error":"a request is pending"]
+        let rawConflict=try JSONSerialization.data(withJSONObject:competing)
+        var queries=0
+        let unsupportedStatus=Transport(profile:profile,token:"offline"){req in
+            queries+=1
+            let sent=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(sent["op"] as? String=="run-status")
+            return (rawConflict,HTTPURLResponse(url:req.url!,statusCode:409,httpVersion:nil,headerFields:nil)!)
+        }
+        do {
+            _=try await unsupportedStatus.workflowStatus(restored,route:route)
+            fatalError("conflict was mistaken for our saved receipt")
+        } catch Issue.conflict {}
+        let stillSaved=try store(route).read()
+        precondition(stillSaved==intent && queries==1 && sends==1)
+        let path="desktop-requests/"+scope+"/"+feed
+        let bound=ActionConflict.desktop(rawConflict,profile:profile,path:path,body:try JSONEncoder().encode(restored.body))!
+        let app=Studio()
+        app.paired=true;app.profile=profile
+        app.space=Workspace(scope:scope,head:Pointer(revision:1,digest:String(repeating:"f",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        precondition(app.conflictMessage(bound,feed:feed)?.contains("Resume task")==true)
+        precondition(app.conflictMessage(bound,feed:uuid())==nil && app.conflictMessage(bound,feed:feed,ticket:UUID())==nil)
+        app.profile=try Profile.accountProject(uuid())
+        precondition(app.conflictMessage(bound,feed:feed)==nil)
+        app.profile=profile;app.paired=false
+        precondition(app.conflictMessage(bound,feed:feed)==nil)
+        print("PASS • a competing ticket never resolves a lost receipt or crosses a project switch")
         let alt=try DesktopControlIntent.make("resume-task",route:route,run:run,task:"work",device:device)
         do {try store(route).reserve(alt);fatalError()} catch Issue.stale {}
         do {try store(route).clear(alt);fatalError()} catch Issue.stale {}
