@@ -8,6 +8,8 @@ mod cues;
 mod drag;
 #[cfg(debug_assertions)]
 pub(super) mod drag_replay;
+#[cfg(debug_assertions)]
+pub(super) mod ease_replay;
 mod easing;
 mod exact;
 #[cfg(debug_assertions)]
