@@ -522,8 +522,52 @@ public sealed class TimelineTriggerBindingTests
         var muted = source.AddTransition(sub.AddState("Unused"));
         muted.AddCondition(AnimatorConditionMode.If, 0, "Close");
         muted.mute = true;
+
+        // Trigger conditions can also live on the edges *between* machines.
+        // The inspector must describe the route without following a default
+        // state or predicting which exit the Animator will ultimately choose.
+        controller.AddParameter("Cycle", AnimatorControllerParameterType.Trigger);
+        var root = controller.layers[0].stateMachine;
+        var bolt = sub.AddStateMachine("Bolt");
+        var locked = bolt.AddState("Locked");
+        var enter = root.defaultState.AddTransition(sub);
+        enter.AddCondition(AnimatorConditionMode.If, 0, "Cycle");
+        enter.hasExitTime = false;
+        var entry = sub.AddEntryTransition(bolt);
+        entry.AddCondition(AnimatorConditionMode.If, 0, "Cycle");
+        entry.AddCondition(AnimatorConditionMode.IfNot, 0, "Enabled");
+        var leave = locked.AddExitTransition();
+        leave.AddCondition(AnimatorConditionMode.If, 0, "Cycle");
+        leave.hasExitTime = true;
+        leave.exitTime = 0.625f;
+        sub.AddStateMachineExitTransition(bolt).AddCondition(AnimatorConditionMode.If, 0, "Cycle");
+        root.AddStateMachineTransition(sub, root.defaultState).AddCondition(AnimatorConditionMode.If, 0, "Cycle");
+
         WithActiveActor((_, path) => {
+            var undo = Undo.GetCurrentGroup();
+            bool dirty = EditorUtility.IsDirty(controller);
             var reply = Inspect(path);
+            Assert.IsFalse(reply.truncated);
+            var cycle = reply.triggers.Single(t => t.name == "Cycle");
+            CollectionAssert.AreEquivalent(new[] {
+                "Idle → Latch [state machine]",
+                "Latch › Entry → Latch › Bolt [state machine]",
+                "Latch › Bolt › Locked → Latch › Bolt › [Exit]",
+                "Latch › Bolt › [Exit] → Latch › [Exit]",
+                "Latch › [Exit] → Idle",
+            }, cycle.transitions);
+            Assert.AreEqual(cycle.transitions.Length, cycle.transitionRules.Length);
+            string RuleFor(string route) => cycle.transitionRules[Array.IndexOf(cycle.transitions, route)];
+            StringAssert.Contains("Entry decides the next state", RuleFor("Idle → Latch [state machine]"));
+            StringAssert.Contains("Enabled = false", RuleFor("Latch › Entry → Latch › Bolt [state machine]"));
+            StringAssert.Contains("Exit at 0.625 cycles", RuleFor("Latch › Bolt › Locked → Latch › Bolt › [Exit]"));
+            StringAssert.Contains("Check outgoing routes", RuleFor("Latch › Bolt › [Exit] → Latch › [Exit]"));
+            StringAssert.Contains("State machine route", RuleFor("Latch › [Exit] → Idle"));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty, EditorUtility.IsDirty(controller));
+            Assert.AreSame(sub, enter.destinationStateMachine);
+            Assert.AreSame(bolt, entry.destinationStateMachine);
+            Assert.IsTrue(leave.isExit);
             CollectionAssert.AreEqual(new[] { "Latch › Idle → Latch › Closed" },
                 reply.triggers.Single(t => t.name == "Close").transitions);
             var rule = reply.triggers.Single(t => t.name == "Close").transitionRules.Single();
