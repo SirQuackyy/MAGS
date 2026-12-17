@@ -4,6 +4,8 @@
 use super::*;
 use crate::app::perf::tip;
 
+#[cfg(debug_assertions)]
+pub(super) mod check;
 #[cfg(test)]
 mod tests;
 
@@ -193,6 +195,9 @@ impl Transport {
                 } else {
                     "Show neighboring storyboard stills and loop a shot"
                 }))
+                .when(cfg!(debug_assertions), |b| {
+                    b.relative().child(self.target(23))
+                })
                 .on_click(listener(Action::Toggle)),
             );
         }
@@ -218,13 +223,16 @@ impl Transport {
                         shot.end
                     )
                 }))
+                .when(cfg!(debug_assertions), |b| {
+                    b.relative().child(self.target(24))
+                })
                 .on_click(listener(Action::Repeat {
                     shot: index,
                     playing,
                 })),
             );
             let mut stills = div().flex().flex_1().min_w_0().gap_1();
-            for i in neighbors(index, plan.shots.len()) {
+            for (column, i) in neighbors(index, plan.shots.len()).enumerate() {
                 let shot = &plan.shots[i];
                 let active = i == index;
                 let image = div()
@@ -281,6 +289,9 @@ impl Transport {
                                 "No saved still"
                             }
                         )))
+                        .when(cfg!(debug_assertions), |b| {
+                            b.relative().child(self.target(25 + column))
+                        })
                         .child(image)
                         .child(div().px_1().min_w_0().truncate().child(title))
                         .on_click(listener(Action::Jump(i))),

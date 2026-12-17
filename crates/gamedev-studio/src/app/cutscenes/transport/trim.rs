@@ -603,6 +603,7 @@ impl StudioApp {
                         && owner.join(".mags-disposable").is_file()
                         && owner.join(".mags-trim-test").is_file()
                         && std::env::var_os("MAGS_CUE_ALIGN").is_none()
+                        && std::env::var_os("MAGS_SHOT_REPLAY").is_none()
                         && !owner.join("ProjectSettings").exists());
                 if allowed {
                     let result = if let Some(cue) = cue {
