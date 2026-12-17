@@ -2,6 +2,7 @@
 //! and Steam, and GitHub Issues/Projects sync — the [`Studio`] side of the app's Ship tab.
 
 pub mod build_profile;
+pub mod build_log;
 mod run;
 
 use super::Studio;
@@ -68,6 +69,16 @@ impl Studio {
     /// Android signing passwords (when a keystore is configured) go only to a batch-mode Unity.
     pub async fn build_for_target(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>) -> Result<PathBuf> {
         let runner = self.build_runner();
+        let mut attempt = build_log::Attempt::start(&self.db, target, development, runner.is_some(), idea.is_some());
+        let result = self.clone().dispatch_profile(idea, target, development, signing, runner, &mut attempt).await;
+        let output = result.as_ref().ok().cloned();
+        // Filesystem evidence is best effort and advisory. It may never rerun or
+        // convert the actual build result, even if inspection fails or is interrupted.
+        let _ = tokio::task::spawn_blocking(move || attempt.finish(&self, output.as_deref())).await;
+        result
+    }
+
+    async fn dispatch_profile(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>, runner: Option<String>, attempt: &mut build_log::Attempt) -> Result<PathBuf> {
         let android = (target == BuildTarget::Android)
             .then(|| build_profile::android_for_build(&self.paths.root, runner.is_some()))
             .transpose()
@@ -76,6 +87,7 @@ impl Studio {
             }))?;
         if let Some(r) = runner {
             self.set_last_build_target(target);
+            attempt.dispatched(None);
             return self.remote_build(r, idea, target, development).await;
         }
         if let Some(why) = target.host_restriction(cfg!(target_os = "macos")) {
@@ -109,8 +121,10 @@ impl Studio {
         let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
         bridge.eval_cli = cfg.unity.eval_cli.clone();
         self.emit(StudioEvent::Build { ok: true, message: format!("building {target} → {}…", out.display()), output: None });
+        attempt.dispatched(Some(&project));
         match bridge.build_player_with(target.id(), &out, development, extra, &env, Duration::from_secs(3600)).await {
             Ok(v) => {
+                attempt.unity_report(&v, &out);
                 let result = v["result"].as_str().unwrap_or("Succeeded");
                 if result != "Succeeded" {
                     let errs: Vec<&str> = v["errors"].as_array().map(|a| a.iter().filter_map(Value::as_str).take(5).collect()).unwrap_or_default();

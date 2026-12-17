@@ -5,7 +5,7 @@ use crate::worktree::{integration_branch, WORKTREES_DIR};
 use anyhow::{ensure, Context, Result};
 use std::path::{Component, Path, PathBuf};
 
-fn checkout(root: &Path, relative: &Path) -> Result<PathBuf> {
+pub(super) fn checkout(root: &Path, relative: &Path) -> Result<PathBuf> {
     let Ok(tail) = relative.strip_prefix(WORKTREES_DIR) else {
         return Ok(root.to_owned());
     };
