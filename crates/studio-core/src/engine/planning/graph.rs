@@ -146,6 +146,33 @@ impl Graph {
     }
     // Durable union of project dependencies, task graphs and artifact gates.
     // Keep raw edges even if the display graph is transitively reduced.
+    // Advisory only. Recompute from verified inputs instead of treating a
+    // stored wait edge or a status label as proof for an approval.
+    pub(super) fn record_holds(&self,s:&Studio)->Result<()> {
+        let mut edges=BTreeSet::new();
+        for (key,node) in &self.nodes {
+            let Some(id)=&node.idea else {continue};
+            if !s.db.idea(id)?.is_some_and(|r|r.gate==GateState::AwaitingApproval){continue}
+            let Ok(deps)=self.inspect(s,key) else{continue};
+            for (tag,parent) in deps.owners{
+                if !deps.inputs.iter().any(|(k,_)|k==&tag) {
+                    if let Some(p)=self.nodes.get(&parent).and_then(|n|n.idea.as_ref()){
+                        edges.insert((id.clone(),p.clone()));
+                    }
+                }
+            }
+        }
+        s.db.with(|c|{
+            let old=c.prepare("SELECT consumer,producer FROM holds_v2")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            if old!=edges{
+                let tx=c.unchecked_transaction()?;
+                for (a,b) in old.difference(&edges){tx.execute("DELETE FROM holds_v2 WHERE consumer=?1 AND producer=?2",[a,b])?;}
+                for (a,b) in edges.difference(&old){tx.execute("INSERT OR IGNORE INTO holds_v2 VALUES(?1,?2)",[a,b])?;}
+                tx.commit()?;
+            }
+            Ok(())
+        })
+    }
     pub(super) fn project_links(&self,s:&Studio)->Result<BTreeSet<crate::coordination::Link>>{
         use crate::coordination::{Link,Requirement as K};
         let mut out=BTreeSet::new();

@@ -268,6 +268,17 @@ struct WorkflowBoard: View {
             if studio.delayedHistory.contains(feed.id) {
                 Label("Recent activity is available. Earlier events are still syncing.",systemImage:"clock.arrow.circlepath").font(.caption)
             }
+            if let info=run.activity,info.v==2,let stamp=info.observed,stamp>0,stamp<32503680000000 {
+                HStack {Text("Last workflow change"); Text(Date(timeIntervalSince1970:Double(stamp)/1000),style:.relative)}
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let info=run.activity,info.v==2,info.affected>0,info.affected<=10000,info.releases>=0,info.releases<=info.affected {
+                Label("\(info.affected) waiting on this workflow · \(info.releases) with no other known dependency",systemImage:"point.3.connected.trianglepath.dotted").font(.caption)
+                if let n=info.downstream,n>info.affected,n<=10000 {Text("\(n) across the full dependency chain").font(.caption)}
+            }
+            if (feed.pageHashes?.count ?? 0) > (studio.historyDepth[feed.id] ?? 2) {
+                Button("Load earlier activity") { studio.moreHistory(feed.id) }
+            }
             if let rows=studio.histories[feed.id]?[run.id] ?? run.transitions,!rows.isEmpty {
                 DisclosureGroup("Activity (\(rows.count))") {
                     ForEach(rows,id:\.seq) { entry in

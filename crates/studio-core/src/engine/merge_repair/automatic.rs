@@ -173,6 +173,7 @@ impl Studio {
                 self.phone_pin(idea)?,
                 self.reviewed_heads(idea)?,
                 &before.files,
+                self.validation_version()?,
             ))?);
             if self.db.meta_get(&key)?.as_deref() == Some(&fingerprint) {
                 before.validation.push("These versions were already checked. Review the files or give the agent new context.".into());
@@ -184,6 +185,10 @@ impl Studio {
                 !before.files.is_empty() && seen.insert(before.snapshot.clone()),
                 "No new resolvable change"
             );
+            // Also remember A→B→A, including a restart between attempts.
+            let unique=format!("merge-attempt-v2:{idea}:{fingerprint}");
+            ensure!(self.db.with(|c|c.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')",[unique]))?==1,
+                "These inputs were already attempted. Change the evidence or request a reviewed repair");
             self.db.meta_set(&key, &fingerprint)?;
             self.toast(
                 "Resolving merge conflicts",

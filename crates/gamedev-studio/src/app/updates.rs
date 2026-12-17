@@ -79,6 +79,15 @@ impl StudioApp {
             )
             .child(self.settings.update_repo.clone());
 
+        if self.backend.studio().is_some() && self.backend.engines.loaded().len()==1 && st.installing.is_none() {
+            col=col.child(button("s-worker","Continue in background",ACCENT).on_click(cx.listener(|this,_,_,cx|{
+                let backend=this.backend.clone();
+                let rx=crate::worker::handoff(backend);
+                cx.spawn(async move |_,cx|{
+                    if rx.await.unwrap_or(false){cx.update(|cx|cx.quit());}
+                }).detach();
+            }))).child(muted("Keep the project running after the window closes. Reopen MAGS to take control at a safe checkpoint.".to_owned()));
+        }
         let busy = st.checking || st.installing.is_some();
         let check_label = if st.checking { "Checking…" } else { "Check now" };
         let mut row = div().flex().items_center().gap_1().child(button("s-upd-check", check_label, if busy { MUTED } else { ACCENT }).on_click(cx.listener(|this, _, _, cx| {
@@ -141,9 +150,9 @@ impl StudioApp {
                             .items_center()
                             .gap_1()
                             .child(div().text_xs().text_color(rgb(WARN)).child(format!(
-                                "{n} agent turn(s) are running. Installing restarts the studio and interrupts them (they resume after the restart)."
+                                "{n} agent turn(s) are running. The update will wait for a safe checkpoint before restarting."
                             )))
-                            .child(button("s-upd-force", "Install anyway", WARN).on_click(cx.listener(move |this, _, _, cx| this.start_install(u2.clone(), true, cx))))
+                            .child(button("s-upd-force", "Update when safe", WARN).on_click(cx.listener(move |this, _, _, cx| this.start_install(u2.clone(), true, cx))))
                             .child(button("s-upd-cancel", "Cancel", MUTED).on_click(cx.listener(|_, _, _, cx| {
                                 bu::set_confirm(None);
                                 cx.notify();

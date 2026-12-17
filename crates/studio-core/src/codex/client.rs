@@ -30,6 +30,9 @@ pub enum ServerEvent {
 }
 
 impl ServerEvent {
+    fn disposable(&self)->bool {
+        matches!(self,Self::Stderr(_)) || matches!(self,Self::Notification{method,..} if matches!(method.as_str(),"item/commandExecution/outputDelta"|"item/fileChange/outputDelta"|"item/reasoning/textDelta"|"item/reasoning/summaryTextDelta"))
+    }
     pub fn thread_id(&self) -> Option<&str> {
         match self {
             ServerEvent::Notification { params, .. } | ServerEvent::Request { params, .. } => {
@@ -91,14 +94,17 @@ fn worker_file_limit(cmd: &mut tokio::process::Command) {
 }
 
 type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Value, JsonRpcError>>>>>;
-type ThreadSubs = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerEvent>>>>;
+type ThreadSubs = Arc<Mutex<HashMap<String, mpsc::Sender<ServerEvent>>>>;
 
 pub struct CodexAppServer {
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::Sender<(String,tokio::sync::OwnedSemaphorePermit)>,
+    urgent: mpsc::Sender<String>,
+    bytes: Arc<tokio::sync::Semaphore>,
+    receipts:std::sync::OnceLock<(crate::db::Db,String)>,
     pending: Pending,
     next_id: AtomicI64,
     thread_subs: ThreadSubs,
-    global_subs: Arc<Mutex<Vec<mpsc::UnboundedSender<ServerEvent>>>>,
+    global_subs: Arc<Mutex<Vec<mpsc::Sender<ServerEvent>>>>,
     alive: Arc<AtomicBool>,
     request_timeout: Duration,
     child: Mutex<Option<tokio::process::Child>>,
@@ -164,9 +170,11 @@ impl CodexAppServer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let (out_tx, mut out_rx) = mpsc::channel::<(String,tokio::sync::OwnedSemaphorePermit)>(128);
+        let (urgent,mut replies)=mpsc::channel::<String>(64);
         let server = Arc::new(Self {
-            out: out_tx,
+            out: out_tx, urgent, bytes:Arc::new(tokio::sync::Semaphore::new(16*1024*1024)),
+            receipts:Default::default(),
             pending: Default::default(),
             next_id: AtomicI64::new(1),
             thread_subs: Default::default(),
@@ -179,7 +187,13 @@ impl CodexAppServer {
         // writer task
         tokio::spawn(async move {
             let mut w = writer;
-            while let Some(line) = out_rx.recv().await {
+            loop {
+                let line=tokio::select!{
+                    biased;
+                    Some(line)=replies.recv()=>line,
+                    Some((line,_permit))=out_rx.recv()=>line,
+                    else=>break,
+                };
                 if w.write_all(line.as_bytes()).await.is_err()
                     || w.write_all(b"\n").await.is_err()
                     || w.flush().await.is_err()
@@ -214,8 +228,8 @@ impl CodexAppServer {
                 }));
             }
             let ev = ServerEvent::Exited(code);
-            for sub in s.thread_subs.lock().values() {
-                let _ = sub.send(ev.clone());
+            for sub in s.thread_subs.lock().drain().map(|(_,v)|v) {
+                let _ = sub.try_send(ev.clone());
             }
             s.broadcast_global(ev);
         });
@@ -250,12 +264,45 @@ impl CodexAppServer {
         }
     }
 
+    pub(crate) fn journal(&self,db:crate::db::Db) {
+        let _=self.receipts.set((db,format!("{}-{}-{:?}",std::process::id(),crate::db::now_ms(),self.child_pid())));
+    }
+    // Record only digests. No arguments, tokens, source code, prompts or
+    // provider responses may be recovered through a diagnostic export.
+    fn persist(&self,kind:&str,subject:&str,value:&Value)->Result<()>{
+        let Some((db,session))=self.receipts.get() else{return Ok(())};
+        use sha2::{Digest,Sha256};
+        let hash=|input:&[u8]|Sha256::digest(input).iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let subject=hash(subject.as_bytes());
+        let digest=hash(&serde_json::to_vec(value)?);
+        db.with(|c|c.execute("INSERT OR IGNORE INTO transport_receipts_v2(at_ms,session,kind,subject,digest) VALUES(?,?,?,?,?)",
+          rusqlite::params![crate::db::now_ms(),session,kind,subject,digest]))?;
+        Ok(())
+    }
+
     fn route(&self, ev: ServerEvent) {
+        let receipt=match &ev{
+            ServerEvent::Notification{method,params} if matches!(method.as_str(),"turn/completed"|"error")=>
+                self.persist(method,params.pointer("/turn/id").or_else(||params.get("turnId")).and_then(Value::as_str).or_else(||ev.thread_id()).unwrap_or("unknown"),params),
+            ServerEvent::Request{id,params,..}=>self.persist("request",&id.to_string(),params),
+            _=>Ok(())
+        };
+        if let Err(e)=receipt{
+            tracing::error!("Could not save critical agent event: {e}");
+            if let ServerEvent::Request{id,method,..}=&ev{
+                let _=self.urgent.try_send(encode_response(id,&decline_response(method)));
+                return
+            }
+            // Always allow the active consumer to checkpoint the terminal
+            // result, even if the secondary diagnostic store is unavailable.
+        }
         let mut delivered = false;
         if let Some(tid) = ev.thread_id() {
             let mut subs = self.thread_subs.lock();
             if let Some(tx) = subs.get(tid) {
-                if tx.send(ev.clone()).is_ok() {
+                // Only ephemeral display progress may be dropped. Closing an
+                // overloaded route forces reconciliation, never a false success.
+                if tx.capacity()<32 && ev.disposable() || tx.try_send(ev.clone()).is_ok() {
                     delivered = true;
                 } else {
                     subs.remove(tid);
@@ -274,7 +321,7 @@ impl CodexAppServer {
     }
 
     fn broadcast_global(&self, ev: ServerEvent) {
-        self.global_subs.lock().retain(|tx| tx.send(ev.clone()).is_ok());
+        self.global_subs.lock().retain(|tx| !tx.is_closed() && ((tx.capacity()<32 && ev.disposable()) || tx.try_send(ev.clone()).is_ok()));
     }
 
     pub fn is_alive(&self) -> bool {
@@ -282,15 +329,15 @@ impl CodexAppServer {
     }
 
     /// Every event (all threads) — used by the UI's JSON-RPC event stream.
-    pub fn subscribe_all(&self) -> mpsc::UnboundedReceiver<ServerEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn subscribe_all(&self) -> mpsc::Receiver<ServerEvent> {
+        let (tx, rx) = mpsc::channel(256);
         self.global_subs.lock().push(tx);
         rx
     }
 
     /// Events for one thread (notifications + server requests).
-    pub fn subscribe_thread(&self, thread_id: &str) -> mpsc::UnboundedReceiver<ServerEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn subscribe_thread(&self, thread_id: &str) -> mpsc::Receiver<ServerEvent> {
+        let (tx, rx) = mpsc::channel(256);
         self.thread_subs.lock().insert(thread_id.to_owned(), tx);
         rx
     }
@@ -298,7 +345,7 @@ impl CodexAppServer {
     /// Release the server subscription as well as the local event route.
     /// A replacement subscription closes the old receiver. Its delayed Drop
     /// must never detach the new owner. Queue synchronously before a resume.
-    pub(super) fn release_thread(&self, thread_id: &str, rx: &mpsc::UnboundedReceiver<ServerEvent>) {
+    pub(super) fn release_thread(&self, thread_id: &str, rx: &mpsc::Receiver<ServerEvent>) {
         let mut subs = self.thread_subs.lock();
         if rx.is_closed() || subs.remove(thread_id).is_none() || !self.is_alive() {
             return;
@@ -306,7 +353,7 @@ impl CodexAppServer {
         // No pending waiter for this best-effort cleanup. Unsubscribe leaves
         // the recorded thread and its history available for thread/resume.
         let id = RequestId::Integer(self.next_id.fetch_add(1, Ordering::SeqCst));
-        let _ = self.out.send(encode_request(&id, "thread/unsubscribe", &serde_json::json!({"threadId":thread_id})));
+        let _ = self.enqueue(encode_request(&id, "thread/unsubscribe", &serde_json::json!({"threadId":thread_id})));
     }
 
     pub async fn request_value(&self, method: &str, params: Value) -> Result<Value> {
@@ -315,10 +362,17 @@ impl CodexAppServer {
         }
         let id = RequestId::Integer(self.next_id.fetch_add(1, Ordering::SeqCst));
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id.clone(), tx);
-        self.out
-            .send(encode_request(&id, method, &params))
-            .map_err(|_| anyhow!("app-server stdin closed"))?;
+        {
+            let mut outstanding=self.pending.lock();
+            if outstanding.len()>=256 {bail!("Agent request capacity reached")}
+            outstanding.insert(id.clone(),tx);
+        }
+        struct PendingGuard<'a>(&'a Pending,RequestId);
+        impl Drop for PendingGuard<'_>{fn drop(&mut self){self.0.lock().remove(&self.1);}}
+        let _guard=PendingGuard(&self.pending,id.clone());
+        let line=encode_request(&id,method,&params);
+        if method=="turn/interrupt" {self.urgent.try_send(line).map_err(|_|anyhow!("Agent control queue unavailable"))?;}
+        else { self.enqueue(line)?; }
         match tokio::time::timeout(self.request_timeout, rx).await {
             Err(_) => {
                 self.pending.lock().remove(&id);
@@ -335,12 +389,26 @@ impl CodexAppServer {
         serde_json::from_value(v).with_context(|| format!("decoding {method} response"))
     }
 
+    fn enqueue(&self,line:String)->Result<()> {
+        let size=u32::try_from(line.len())?;
+        let permit=self.bytes.clone().try_acquire_many_owned(size).map_err(|_|anyhow!("Agent request byte budget exhausted"))?;
+        self.out.try_send((line,permit)).map_err(|_|anyhow!("Agent request queue unavailable"))
+    }
+    pub fn child_pid(&self)->Option<u32>{self.child.lock().as_ref().and_then(|c|c.id())}
     pub fn notify(&self, method: &str, params: Option<&Value>) {
-        let _ = self.out.send(encode_notification(method, params));
+        if let Err(e)=self.enqueue(encode_notification(method,params)){tracing::warn!("Agent notification deferred: {e}")}
     }
 
     pub fn respond(&self, id: &RequestId, result: &Value) {
-        let _ = self.out.send(encode_response(id, result));
+        if let Err(e)=self.persist("response",&id.to_string(),result) {
+            tracing::error!("Cannot durably acknowledge this request: {e}");
+            let _=self.urgent.try_send(encode_response(id,&serde_json::json!({"decision":"decline"})));
+            return
+        }
+        if self.urgent.try_send(encode_response(id,result)).is_err(){
+            tracing::error!("Agent control queue unavailable. Awaiting the existing turn watchdog.");
+            self.alive.store(false,Ordering::SeqCst);
+        }
     }
 
     pub async fn initialize(&self) -> Result<Value> {
@@ -531,6 +599,31 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::pair;
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_and_control_receipts_are_durable_and_redacted() {
+        let (client,_)=pair();
+        let db=crate::db::Db::open_in_memory().unwrap();
+        client.journal(db.clone());
+        for _ in 0..2{
+            client.route(ServerEvent::Notification{method:"turn/completed".into(),params:serde_json::json!({"turn":{"id":"private"},"threadId":"secret"})});
+        }
+        client.respond(&RequestId::Integer(91),&serde_json::json!({"decision":"secret"}));
+        let (count,leaks)=db.with(|c|c.query_row("SELECT count(*),sum(subject LIKE '%private%' OR digest LIKE '%secret%') FROM transport_receipts_v2",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))).unwrap();
+        assert_eq!((count,leaks),(2,0));
+    }
+    #[tokio::test]
+    async fn progress_flood_preserves_terminal_capacity() {
+        let (client,_server)=pair();
+        let mut slow=client.subscribe_thread("T");
+        let event=|m:&str|ServerEvent::Notification{method:m.to_owned(),params:serde_json::json!({"threadId":"T"})};
+        for _ in 0..10000{client.route(event("item/commandExecution/outputDelta"))}
+        assert!(slow.capacity()>=31);
+        client.route(event("turn/completed"));
+        let mut count=0;
+        while let Ok(ev)=slow.try_recv(){if matches!(ev,ServerEvent::Notification{method,..} if method=="turn/completed"){count+=1;}}
+        assert_eq!(count,1);
+    }
 
     #[tokio::test]
     async fn releasing_threads_does_not_evict_a_replacement_or_keep_waiters() {

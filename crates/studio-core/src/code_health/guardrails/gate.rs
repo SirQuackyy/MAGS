@@ -182,6 +182,12 @@ impl SnapshotFiles {
             let folder = path.rsplit_once('/').map(|(folder, _)| folder.to_owned()).unwrap_or_default();
             defs.push((folder, def, path.clone()));
         }
+        let owners=defs.iter().map(|(folder,def,_)|(format!("{folder}/"),def.name.clone())).collect::<Vec<_>>();
+        let mut references=BTreeMap::new();
+        for (_,def,_) in &defs {
+            let resolved=def.references.iter().map(|name|name.strip_prefix("GUID:").and_then(|key|guid_to_name.get(key)).unwrap_or(name).clone()).collect::<Vec<_>>();
+            references.insert(def.name.clone(),resolved);
+        }
         let model = Model::from_asmdefs(&scripts, cfg, defs, guid_to_name);
         let mut violations = Vec::new();
         for file in &scripts {
@@ -190,7 +196,57 @@ impl SnapshotFiles {
         for (path, raw) in &self.defs {
             violations.extend(check_asmdef(path, raw, &model, cfg));
         }
+        self.refine(&mut violations,&owners,&references);
         Ok(violations)
+    }
+
+    // The sidecar can discharge only a same-type local member at an exact
+    // source position. Every other rule and every ambiguous result survives.
+    fn refine(&self,violations:&mut Vec<Violation>,owners:&[(String,String)],references:&BTreeMap<String,Vec<String>>) {
+        use std::{io::Write,process::Stdio};
+        let candidates=violations.iter().enumerate().filter(|(_,v)| v.rule=="layer-dependency"&&self.scripts.contains_key(&v.file)).collect::<Vec<_>>();
+        if candidates.is_empty()||candidates.len()>1024{return}
+        let Ok(exe)=std::env::current_exe() else{return};
+        let Some(dir)=exe.parent() else{return};
+        let bundle=dir.ends_with("Contents/MacOS");
+        let helper=if bundle {dir.parent().unwrap().join("Resources/semantic/Mags.Symbols.dll")} else {dir.join("semantic/Mags.Symbols.dll")};
+        if !helper.symlink_metadata().is_ok_and(|s|s.is_file()){return}
+        let assembly=|path:&str|owners.iter().filter(|(prefix,_)|path.starts_with(prefix)).max_by_key(|(prefix,_)|prefix.len())
+            .map(|(_,name)|name.clone()).unwrap_or_else(||if path.contains("/Editor/"){"Assembly-CSharp-Editor".into()}else{"Assembly-CSharp".into()});
+        let mut include=candidates.iter().map(|(_,v)|assembly(&v.file)).collect::<std::collections::BTreeSet<_>>();
+        while include.len()<=256{
+            let prior=include.len();
+            let more=include.iter().filter_map(|k|references.get(k)).flatten().cloned().collect::<Vec<_>>();
+            include.extend(more);
+            if include.len()==prior{break}
+        }
+        if include.len()>256{return}
+        let assemblies=self.scripts.keys().map(|path|(path,assembly(path))).filter(|(_,a)|include.contains(a)).collect::<BTreeMap<_,_>>();
+        let files=assemblies.keys().map(|p|(*p,&self.scripts[*p])).collect::<BTreeMap<_,_>>();
+        if files.values().map(|s|s.len()).sum::<usize>()>24*1024*1024{return}
+        let cases=candidates.iter().map(|(_,v)|serde_json::json!({"File":v.file,"Line":v.line,"Symbol":v.symbol})).collect::<Vec<_>>();
+        let Ok(input)=serde_json::to_vec(&serde_json::json!({"Sources":files,"Findings":cases,"Assemblies":assemblies,"References":references})) else{return};
+        let Ok(mut child)=studio_proc::std_command("dotnet").arg(&helper).current_dir(dir)
+            .env_remove("DOTNET_STARTUP_HOOKS").env_remove("DOTNET_ADDITIONAL_DEPS")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else{return};
+        let Some(mut pipe)=child.stdin.take() else{return};
+        let writer=std::thread::spawn(move||pipe.write_all(&input));
+        let start=std::time::Instant::now();
+        loop {
+            match child.try_wait(){
+                Ok(Some(_))=>break,
+                Ok(None) if start.elapsed()<std::time::Duration::from_secs(20)=>std::thread::sleep(std::time::Duration::from_millis(20)),
+                _=>{let _=child.kill();let _=child.wait();return}
+            }
+        }
+        if !matches!(writer.join(),Ok(Ok(()))){return}
+        let Ok(out)=child.wait_with_output() else{return};
+        if !out.status.success()||out.stdout.len()>8192{return}
+        let Ok(found)=serde_json::from_slice::<Vec<usize>>(&out.stdout) else{return};
+        if found.iter().any(|i|*i>=candidates.len()){return}
+        let mut remove=found.into_iter().map(|i|candidates[i].0).collect::<Vec<_>>();
+        remove.sort_unstable();remove.dedup();
+        for i in remove.into_iter().rev(){violations.remove(i);}
     }
 }
 

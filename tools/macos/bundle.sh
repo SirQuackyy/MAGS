@@ -8,6 +8,7 @@ APP="$OUT/MAGS.app"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$(dirname "$0")/../../Cargo.toml" | head -1)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+if [[ -d "$BIN/semantic" ]]; then cp -R "$BIN/semantic" "$APP/Contents/Resources/"; fi
 cp "$BIN/gamedev-studio" "$BIN/gamedev-studio-mcp" "$APP/Contents/MacOS/"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"

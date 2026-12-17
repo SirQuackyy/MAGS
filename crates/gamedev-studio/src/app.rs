@@ -67,6 +67,7 @@ mod progression;
 mod settings;
 #[cfg(target_os = "macos")]
 pub(crate) use settings::trusted_adapter;
+pub(crate) use settings::SessionHost;
 mod soak;
 mod timeline;
 mod tutorial;
@@ -633,10 +634,19 @@ impl StudioApp {
                 if self.model.selected_idea.as_deref()==Some(id) {self.model.selected_idea=None;}
             }
         }
+        let mut states=s.db.with(|c|{
+            let mut q=c.prepare("SELECT idea,phase,affected,releases,downstream FROM workflow_state_v2")?;
+            let states=q.query_map([],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,String>(1)?,r.get::<_,u32>(2)? as usize,r.get::<_,u32>(3)? as usize,r.get::<_,u32>(4)? as usize))))?
+                .collect::<Result<std::collections::HashMap<_,_>,_>>()?;
+            Ok(states)
+        }).unwrap_or_default();
         for idea in s.db.ideas().unwrap_or_default() {
             let v = self.model.ideas.entry(idea.id.clone()).or_default();
             if v.title.is_empty() {
                 v.title = idea.title.clone();
+            }
+            if let Some((phase,affected,releases,downstream))=states.remove(&idea.id){
+                v.phase_v2=phase; v.impact_v2=(affected,releases,downstream);
             }
             v.planning_failed=s.db.meta_get(&format!("mags-plan-error:{}",idea.id)).ok().flatten().is_some();
             v.cancelled = s.db.meta_get(&format!("mags-cancelled:{}", idea.id)).ok().flatten().is_some();

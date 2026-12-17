@@ -296,8 +296,10 @@ struct ServiceActivity:View {
     private func refresh() async {
         guard let base=studio.space else{return}
         do {
-            let latest=try await studio.client().history(in:base)
-            guard !Task.isCancelled,studio.space?.scope==base.scope else{return}
+            guard let store=studio.deviceInbox(base.scope) else{return}
+            if items.isEmpty{items=store.read().items}
+            let latest=try await studio.client().inbox(store,in:base)
+            guard !Task.isCancelled,studio.space?.scope==base.scope,studio.deviceInbox(base.scope)?.url==store.url else{return}
             items=latest;loaded=true;error=false
         }catch{if !Task.isCancelled {self.error=true}}
     }

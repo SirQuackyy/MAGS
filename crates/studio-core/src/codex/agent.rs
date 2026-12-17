@@ -449,7 +449,7 @@ pub struct AgentSession {
     pub thread_id: String,
     pub spec: AgentSpec,
     guard: WriteGuard,
-    rx: mpsc::UnboundedReceiver<ServerEvent>,
+    rx: mpsc::Receiver<ServerEvent>,
     pub compactions: u32,
     pub last_usage: Option<ThreadTokenUsage>,
     pub turns: Vec<String>,

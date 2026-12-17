@@ -90,6 +90,10 @@ else
   for f in "$README" "$SETUP" "$DESKTOP_SRC"; do
     if [ -f "$f" ]; then install -m 0644 "$f" "$APP_DIR/"; fi
   done
+  if [ -d "$SRC/semantic" ] && [ "$SRC" != "$APP_DIR" ]; then
+    mkdir -p "$APP_DIR/semantic"
+    cp -R "$SRC/semantic/." "$APP_DIR/semantic/"
+  fi
   install -m 0755 "$0" "$APP_DIR/install.sh"
 fi
 

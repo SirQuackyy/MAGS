@@ -8,6 +8,15 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        var inbox=DeviceInbox.Cache()
+        let stamp=Int64(Date().timeIntervalSince1970*1000)
+        let firstEvent=ActivityNotice(seq:7,kind:"started",source:"cloud",job:"one",created:stamp)
+        try inbox.apply(.init(items:[firstEvent],more:false,reset:false,through:7))
+        rejects {try inbox.apply(.init(items:[firstEvent],more:false,reset:false,through:7))}
+        check(inbox.through==7 && inbox.items.count==1)
+        try inbox.apply(.init(items:[],more:false,reset:true,through:0))
+        check(inbox.items.isEmpty && inbox.through==0)
+        print("PASS • durable phone inbox rejects duplicate cursors and recovers a restored feed")
         let page=Data(#"{"feed":"f","page":0,"through":2,"events":[{"idea":"a","seq":1,"kind":"task","state":"running","at":1},{"idea":"a","seq":2,"kind":"task","state":"failed","at":2}]}"#.utf8)
         try check(ActivityPage.verified(page,digest:page.digest,feed:"f",page:0,through:2).events.count==2)
         rejects {_ = try ActivityPage.verified(page,digest:page.digest,feed:"another",page:0,through:2)}

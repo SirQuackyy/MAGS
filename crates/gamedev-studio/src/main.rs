@@ -6,6 +6,7 @@
 
 mod app;
 mod backend;
+mod worker;
 mod preview;
 mod state;
 mod tray;
@@ -27,6 +28,7 @@ fn main() -> anyhow::Result<()> {
         Some(f) => tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
         None => tracing_subscriber::fmt().with_env_filter(filter).init(),
     }
+    if worker::command()? { return Ok(()) }
     let check = std::env::args_os().any(|arg| arg == "--check-ui");
     let small = check && std::env::var_os("MAGS_CHECK_COMPACT").is_some();
     let backend = backend::Backend::new()?;

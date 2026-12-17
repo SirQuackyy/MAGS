@@ -108,6 +108,7 @@ impl Studio {
             if self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)
+                || self.draining()
                 || !matches!(self.gate.status(), crate::resilience::GateStatus::Open)
                 || self.db.manually_paused(id, None)?
                 || self.db.manually_paused(id, Some(task))?

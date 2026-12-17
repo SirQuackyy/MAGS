@@ -70,7 +70,7 @@ impl FeatureBlueprint {
 
     // Newly drafted cards only, before critique and approval. Never mutate a
     // persisted card or infer approval from the existence of a staged file.
-    fn resolve_staged_reviews(&mut self) -> Result<(), DagError> {
+    pub(crate) fn resolve_staged_reviews(&mut self) -> Result<(), DagError> {
         let by_id: BTreeMap<_, _> = self
             .tasks
             .iter()

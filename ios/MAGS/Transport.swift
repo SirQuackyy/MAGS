@@ -512,6 +512,23 @@ extension Transport {
 }
 
 extension Transport {
+    func inbox(_ store:DeviceInbox,in space:Workspace) async throws -> [ActivityNotice] {
+        struct Request:Encodable {var op="activity";var inbox=2;let device:String;let after:Int64}
+        var cache=store.read()
+        for _ in 0..<20 {
+            try Task.checkCancellation()
+            let start=cache.through
+            let body=try JSONEncoder().encode(Request(device:CompanionIdentity.installation,after:start))
+            let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
+            let page=try JSONDecoder().decode(DeviceInbox.Page.self,from:data)
+            try cache.apply(page)
+            try Task.checkCancellation()
+            try store.save(cache)
+            if page.more != true {break}
+            guard cache.through>start || page.reset==true else{throw Issue.invalid}
+        }
+        return cache.items
+    }
     func history(in space:Workspace) async throws -> [ActivityNotice] {
         struct Reply:Decodable {let items:[ActivityNotice]}
         let body=try JSONEncoder().encode(["op":"activity"])
@@ -726,16 +743,19 @@ extension Transport {
 }
 
 extension Transport {
-    func history(_ desktop:DesktopActivity,space:Workspace,journal:Journal) async throws -> [String:[DesktopActivity.Transition]] {
-        guard let hashes=desktop.pages,let cursor=desktop.cursor,cursor>0,cursor<=512*8192,
-              hashes.count==Int((cursor-1)/512)+1 else {throw Issue.invalid}
+    func history(_ desktop:DesktopActivity,space:Workspace,journal:Journal,tail:Int = 8192) async throws -> [String:[DesktopActivity.Transition]] {
+        let first=desktop.historyV2?.basePage ?? 0
+        guard let hashes=desktop.pageHashes,let cursor=desktop.historyV2?.cursor ?? desktop.cursor,cursor>0,cursor<=9_007_199_254_740_991,
+              first>=0,first<=Int((cursor-1)/512),tail>0,hashes.count<=8192,
+              hashes.count==Int((cursor-1)/512)+1-first else {throw Issue.invalid}
         let key=Data((journal.file.lastPathComponent+"|"+space.scope+"|"+desktop.feed).utf8).digest
         let dir=journal.file.deletingLastPathComponent().appendingPathComponent(key+".activity",isDirectory:true)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         var files=[String:Entry]()
         for entry in space.visible where entry.path.hasPrefix("Docs/Studio/Events/") { files[entry.path]=entry }
         var result=[String:[DesktopActivity.Transition]]()
-        for (i,hash) in hashes.enumerated() {
+        for offset in hashes.indices.suffix(tail) {
+            let i=first+offset,hash=hashes[offset]
             try Task.checkCancellation()
             let through=min(cursor,Int64(i+1)*512)
             let file=dir.appendingPathComponent(String(i)+".json")

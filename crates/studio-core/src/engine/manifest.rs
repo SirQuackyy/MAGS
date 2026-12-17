@@ -640,6 +640,7 @@ impl Studio {
                 paths.extend(files.keys().cloned());
             }
         }
+        let mut identities=Vec::new();
         let folder_meta = |path: &str| {
             path.strip_suffix(".meta").is_some_and(|dir| {
                 paths
@@ -668,6 +669,17 @@ impl Studio {
                 "Undeclared write {path} in {}. Review scope before continuing.",
                 n.id
             );
+            if path.starts_with("Assets/") && path.ends_with(".meta") && !file.id().is_zero(){
+                let guid=|oid:Oid|->Result<String>{
+                    let meta=r.find_blob(oid)?;
+                    crate::index::parse_meta_guid(std::str::from_utf8(meta.content())?)
+                      .map(|s|s.to_ascii_lowercase()).with_context(||format!("Missing Unity GUID for {path}"))
+                };
+                let new=guid(file.id())?;
+                let previous=delta.old_file().id();
+                ensure!(previous.is_zero() || guid(previous)?==new,"Unity identity changed at {path}. Preserve the original GUID and migrate references separately.");
+                identities.push((path.to_owned(),new));
+            }
             changes.insert(
                 path.to_owned(),
                 (!file.id().is_zero()).then(|| file.id().to_string()),
@@ -734,12 +746,13 @@ impl Studio {
             pin.target() == Some(head.id()),
             "The output reference changed during delivery"
         );
-        self.db.finish_delivery(
+        self.db.finish_with_assets(
             id,
             &n.id,
             n.status,
             summary,
             Some(&serde_json::to_string(&d)?),
+            &d.input.plan.base,&identities,
         )?;
         if let Err(e)=self.rehearse(id){
             self.log(Level::Warn,"preflight",format!("Preview unavailable for {id}. Full checks remain required. {e}"));
