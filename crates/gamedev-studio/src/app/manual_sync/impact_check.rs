@@ -131,16 +131,20 @@ impl StudioApp {
         }
         let mut facts = serde_json::json!({"reads":sample.reads,"checks":sample.checked,"attempts":lab.started,
             "pending":lab.view.manual.pending(),"visible":true,"status":"idle"});
-        let click = |op: &'static str, cx: &mut Context<Self>| {
-            let stamp = sample.stamp.clone();
-            cx.listener(move |app, _: &gpui::ClickEvent, _, cx| {
-                app.impact_lab_click(&stamp, op, cx)
-            })
-        };
+        let bind =
+            |control: gpui::Stateful<gpui::Div>, op: &'static str, cx: &mut Context<Self>| {
+                let stamp = sample.stamp.clone();
+                control.on_click(cx.listener(move |app, _: &gpui::ClickEvent, _, cx| {
+                    app.impact_lab_click(&stamp, op, cx)
+                }))
+            };
         let panel = if let Some(plan) = &sample.plan {
-            let cancel = button("sync-cancel", "Cancel", MUTED).on_click(click("cancel", cx));
-            let confirm =
-                primary("sync-confirm", "Confirm sync once", ACCENT).on_click(click("confirm", cx));
+            let cancel = bind(button("sync-cancel", "Cancel", MUTED), "cancel", cx);
+            let confirm = bind(
+                primary("sync-confirm", "Confirm sync once", ACCENT),
+                "confirm",
+                cx,
+            );
             let controls = if sample.reads == 1 {
                 div()
                     .flex()
@@ -182,9 +186,11 @@ impl StudioApp {
                     MUTED,
                 ))))
         } else {
-            div().flex().child(sample.target(
-                button("sync-once", "Review sync once…", MUTED).on_click(click("review", cx)),
-            ))
+            div().flex().child(sample.target(bind(
+                button("sync-once", "Review sync once…", MUTED),
+                "review",
+                cx,
+            )))
         };
         let stamp = sample.stamp.clone();
         let output = sample.panel.clone();
