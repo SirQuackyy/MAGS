@@ -255,6 +255,12 @@ impl StudioApp {
                     && s.editor.link.as_ref().is_some_and(|v| v.root == root);
                 #[cfg(debug_assertions)]
                 let unity = safety::UnityRisk::inspect(&s.editor);
+                #[cfg(debug_assertions)]
+                let scene_sample = if std::env::var_os("MAGS_TRANSFER_RISK_PEER").is_some() {
+                    let v = &s.editor.state;
+                    Some(json!({"revision":v["revision"],"dirty":v["dirty"],
+                        "selection":v["selection"]["dirty"],"scope":v["sceneSet"].as_str().is_some_and(|v|!v.is_empty())}))
+                } else {None};
                 let b = &mut s.editor.repo_browser;
                 if !b
                     .compare
@@ -281,6 +287,9 @@ impl StudioApp {
                     {
                         if std::env::var("MAGS_TRANSFER_RISK").as_deref() == Ok("1") {
                             if let Some((risk, _)) = cards.local_risk {
+                                if let Some(sample) = &scene_sample {
+                                    println!("MAGS_TRANSFER_SCENE {sample}");
+                                }
                                 println!(
                                     "MAGS_TRANSFER_RISK {}",
                                     json!({"index":index,
@@ -288,6 +297,7 @@ impl StudioApp {
                                     "pair":risk.companion.map(|p|format!("{p:?}")),
                                     "operation":risk.operation,"unity":format!("{unity:?}")})
                                 );
+                                let _ = std::io::Write::flush(&mut std::io::stdout());
                             }
                         }
                         let kinds = cards.data.stages.each_ref().map(|v| match v {

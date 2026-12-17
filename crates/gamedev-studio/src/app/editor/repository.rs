@@ -783,6 +783,11 @@ impl StudioApp {
         self._tasks.push(cx.spawn(async move |this,cx| {
             let compare=std::env::var("MAGS_TRANSFER_COMPARE").as_deref()==Ok("1");
             let risk=compare && std::env::var("MAGS_TRANSFER_RISK").as_deref()==Ok("1");
+            let peer=std::env::var("MAGS_TRANSFER_RISK_PEER").ok();
+            if peer.as_ref().is_some_and(|id|!risk || id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit())) {
+                cx.update(|cx|cx.quit());
+                return;
+            }
             let started=Instant::now();
             let window=loop {
                 let handle=this.update(cx,|s,_|s.editor.windows.main).ok().flatten();
@@ -806,15 +811,36 @@ impl StudioApp {
             }
             for key in keys {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
-                if compare && !this.update(cx,|s,_|{
-                    let e=&s.editor;
-                    e.windows.main==Some(window) && s.backend.studio().is_none() && !e.connected && !e.capture
-                        && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")
-                        && e.lab.as_ref().is_some_and(|root| root.join(".mags-disposable").is_file()
-                            && root.join(".git/mags-transfer-fixture").is_file()
-                            && (!risk || root.join(".git/mags-transfer-risk-fixture").is_file())
-                            && !root.join("ProjectSettings").exists())
-                }).unwrap_or(false) {break}
+                if compare {
+                    let mut allowed=false;
+                    for _ in 0..if peer.is_some(){50}else{1} {
+                        allowed=this.update(cx,|s,_|{
+                            let e=&s.editor;
+                            let Some(root)=e.lab.as_ref() else {return false};
+                            if e.windows.main!=Some(window) || s.backend.studio().is_some() || e.capture
+                                || std::env::var("MAGS_DISABLE_STREAM").as_deref()!=Ok("1")
+                                || !root.join(".mags-disposable").is_file()
+                                || !root.join(".git/mags-transfer-fixture").is_file()
+                                || (risk && !root.join(".git/mags-transfer-risk-fixture").is_file())
+                                || root.join("ProjectSettings").exists() {return false}
+                            let Some(epoch)=peer.as_ref() else {return !e.connected};
+                            // Only the per-run, disposable, read-only status peer
+                            // can opt into a connected replay. No live project.
+                            let marker=root.join(".git/mags-transfer-dirty-fixture");
+                            e.connected && e.modern && !e.busy && e.picture.is_none()
+                                && e.version=="Workspace status fixture"
+                                && e.link.as_ref().is_some_and(|v|&v.root==root)
+                                && e.state["epoch"].as_str()==Some(epoch.as_str()) && e.state["playing"]==false
+                                && marker.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==32)
+                                && std::fs::read(&marker).is_ok_and(|v|v==epoch.as_bytes())
+                                && (key!="ctrl-alt-i" || s.tab!=Tab::Workspace ||
+                                    (e.repo_browser.view==4 && e.state["revision"].as_u64()==Some(41+e.repo_browser.index as u64)))
+                        }).unwrap_or(false);
+                        if allowed {break}
+                        cx.background_executor().timer(Duration::from_millis(75)).await;
+                    }
+                    if !allowed {break}
+                }
                 if compare {
                     for n in 0..30 {
                         let active=cx.update_window(window,|_,w,cx|{
