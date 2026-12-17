@@ -82,7 +82,7 @@ fn request(e: &Editor, type_name: &str, value: bool) -> Option<Value> {
         expected.push(id);
     }
     Some(json!({
-        "action":OP,"stage":"review","expectedEpoch":s["epoch"],"revision":s["revision"],
+        "action":OP,"stage":"review","id":null,"expectedEpoch":s["epoch"],"revision":s["revision"],
         "treeRevision":e.tree_revision,"type":type_name,"field":field,"value":value,"expected":expected
     }))
 }
