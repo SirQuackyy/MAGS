@@ -1,0 +1,259 @@
+//! Unity can read the selected runtime object without changing it. The only
+//! wire action for this workflow is inspect/read. It is an explicit snapshot,
+//! with no subscription or draft to apply after Stop.
+use super::*;
+
+fn only_page_fields(request: &Value) -> bool {
+    request["op"] == "read"
+        && request["page"].is_u64()
+        && request.as_object().is_some_and(|q| {
+            q.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "op" | "page"
+                        | "key"
+                        | "propertyPage"
+                        | "browse"
+                        | "expectedSlots"
+                        | "focusSlot"
+                        | "nested"
+                )
+            })
+        })
+}
+
+impl Editor {
+    pub(super) fn runtime_inspector_browse(&self, op: &str) -> bool {
+        let c = &self.components;
+        matches!(op, "read" | "findAttached" | "jumpToChild")
+            && self.connected
+            && self.modern
+            && !self.busy
+            && !self.capture
+            && !self.save_unconfirmed
+            && self.drag.is_none()
+            && self.camera_drag.is_none()
+            && self.resizing.is_none()
+            && self.keyboard.is_none()
+            && self.rename.is_none()
+            && self.delete_review.is_none()
+            && self.state["playing"] == true
+            && self.state["epoch"].as_str().is_some_and(|s| !s.is_empty())
+            && self.state["revision"].is_u64()
+            && self.state["selectionGroup"].is_null()
+            && !c.pending
+            && c.field.is_none()
+            && c.confirm.is_none()
+            && c.catalog.is_null()
+            && !c.origin.is_null()
+            && c.origin == identity(&self.state)
+            && c.token.is_some()
+    }
+
+    pub(super) fn send_inspector_request(&mut self, ticket: &Option<Arc<()>>, request: Value) {
+        // The read-only text actions above first open a local input. Only
+        // their resolved page reads may reach the Editor, bound to its own
+        // current selection. Reject injected command or target overrides.
+        if !self.components.accepts(ticket)
+            || self.components.origin != identity(&self.state)
+            || (self.state["playing"] != false
+                && (!self.runtime_inspector_browse("read") || !only_page_fields(&request)))
+        {
+            return;
+        }
+        self.components.notice.clear();
+        self.components.renew();
+        self.release();
+        self.panel = Panel::Inspector;
+        self.object("inspect", request);
+        self.components.pending = self.busy;
+        if !self.busy {
+            self.components.notice = "Editor unavailable. Refresh before trying again.".into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (Editor, async_channel::Receiver<(Operation, Instant)>) {
+        let (send, requests) = async_channel::bounded(2);
+        let mut e = Editor {
+            connected: true,
+            modern: true,
+            mode: Mode::Playtest,
+            link: Some(Connection {
+                root: Default::default(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            state: json!({"componentInspector":1,"playing":true,"paused":false,
+                "selection":{"id":"second","scene":"Assets/Pier.unity","name":"Lantern"},
+                "epoch":"only","revision":9,"inspectorStamp":"visible",
+                "inspector":{"signature":"source","slotSummary":{"missing":1},"components":[],
+                "page":2,"detail":{"key":"script.7","page":3,"properties":[
+                    {"path":"samples","browseChildren":true,"editable":false}]}}}),
+            ..Default::default()
+        };
+        e.components.update(&e.state, true);
+        (e, requests)
+    }
+
+    #[test]
+    fn play_browse_sends_one_read_of_the_exact_selected_page_and_no_selection_command() {
+        for paused in [true, false] {
+            for view in ["attached", "child", "slot", "jump", "back"] {
+                let (mut e, requests) = fixture();
+                e.state["paused"] = json!(paused);
+                let token = e.components.token.clone();
+                let c = &mut e.components;
+                let read = match view {
+                    "attached" => c.browse_attached("missing", "", 0).unwrap(),
+                    "child" => c.browse_child(0).unwrap(),
+                    "slot" => json!({"op":"read","page":2,"key":"script.7","propertyPage":0}),
+                    "jump" | "back" => {
+                        let page = c.browse_child(0).unwrap();
+                        c.data["detail"]["nested"] = page["nested"].clone();
+                        c.data["detail"]["elementCount"] = json!(25);
+                        c.data["detail"]["pages"] = json!(3);
+                        if view == "jump" {
+                            c.jump_to_child("24").unwrap()
+                        } else {
+                            c.browse_parent().unwrap()
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                assert!(e.runtime_inspector_browse("read"));
+                e.send_inspector_request(&token, read.clone());
+                e.send_inspector_request(&token, read.clone());
+                assert!(e.busy && e.components.pending && !e.components.accepts(&token));
+                let (Operation::Objects(args), _) = requests.try_recv().unwrap() else {
+                    panic!("Expected a single Inspector read")
+                };
+                let mut expected = read;
+                expected["action"] = json!("inspect");
+                expected["id"] = json!("second");
+                expected["revision"] = json!(9);
+                assert_eq!(args, expected, "{view}");
+                assert!(requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_dispatch_refuses_authoring_commands_catalog_and_target_injection() {
+        let (mut e, requests) = fixture();
+        let token = e.components.token.clone();
+        for op in ["read", "findAttached", "jumpToChild"] {
+            assert!(e.runtime_inspector_browse(op));
+        }
+        for op in [
+            "toggle",
+            "add",
+            "remove",
+            "set",
+            "revert",
+            "edit",
+            "search",
+            "catalog",
+            "confirm",
+            "findReference",
+            "select",
+            "save",
+            "undo",
+            "reset",
+            "deleteObject",
+            "unknown",
+        ] {
+            assert!(!e.runtime_inspector_browse(op), "{op}");
+            e.send_inspector_request(&token, json!({"op":op,"page":0}));
+        }
+        for name in [
+            "id",
+            "action",
+            "editorEpoch",
+            "value",
+            "type",
+            "proof",
+            "signature",
+            "revision",
+        ] {
+            let mut read = json!({"op":"read","page":0});
+            read[name] = json!("injected");
+            e.send_inspector_request(&token, read);
+        }
+        assert!(requests.is_empty() && !e.busy && e.components.accepts(&token));
+    }
+
+    #[test]
+    fn captured_game_pending_action_and_stale_mode_never_release_input_or_enqueue_reads() {
+        for case in [
+            "captured",
+            "stopped",
+            "reconnected",
+            "unknown",
+            "another",
+            "group",
+            "pending",
+            "prior",
+            "save",
+        ] {
+            let (mut e, requests) = fixture();
+            let token = e.components.token.clone();
+            e.keys.store(73, Ordering::Release);
+            match case {
+                "captured" => e.capture = true,
+                "stopped" => e.state["playing"] = json!(false),
+                "reconnected" => e.state["epoch"] = json!("another"),
+                "unknown" => e.state["playing"] = Value::Null,
+                "another" => e.state["selection"]["id"] = json!("first"),
+                "group" => e.state["selectionGroup"] = json!({"count":2}),
+                "pending" => e.components.pending = true,
+                "prior" => e.components.renew(),
+                "save" => e.save_unconfirmed = true,
+                _ => unreachable!(),
+            }
+            e.send_inspector_request(&token, json!({"op":"read","page":2}));
+            assert!(requests.is_empty() && !e.busy, "{case}");
+            assert_eq!(e.keys.load(Ordering::Acquire), 73, "{case}");
+            assert_eq!(e.capture, case == "captured");
+        }
+    }
+
+    #[test]
+    fn runtime_read_failure_drops_the_previous_payload_and_requires_a_new_manual_read() {
+        let (mut e, requests) = fixture();
+        let token = e.components.token.clone();
+        e.send_inspector_request(&token, json!({"op":"read","page":2}));
+        let (op, start) = requests.try_recv().unwrap();
+        e.received(Reply::Result(
+            op,
+            Err(anyhow::anyhow!("stale revision")),
+            start,
+        ));
+        e.components.update(&e.state, true);
+        assert!(e.components.data.is_null() && !e.components.accepts(&token));
+        assert!(e.components.notice.contains("Pause and refresh"));
+        assert!(!e.busy && !e.components.pending);
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn stop_retires_the_runtime_card_and_its_selection_even_when_the_editor_epoch_stays_the_same() {
+        let (mut e, requests) = fixture();
+        let token = e.components.token.clone();
+        let mut stopped = e.state.clone();
+        stopped["playing"] = json!(false);
+        stopped["inspector"]["detail"] = Value::Null;
+        e.received(Reply::Poll(stopped));
+        e.components.update(&e.state, true);
+        e.send_inspector_request(&token, json!({"op":"read","page":2}));
+        assert!(e.components.data["detail"].is_null() && !e.components.accepts(&token));
+        assert!(!e.runtime_inspector_browse("read"));
+        assert!(requests.is_empty());
+    }
+}
