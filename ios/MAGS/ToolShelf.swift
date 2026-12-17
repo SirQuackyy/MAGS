@@ -342,6 +342,7 @@ struct AgentCheckpointReview: View {
     @State private var expired = false
     @State private var retry = 0
     @State private var result: Result<AgentCheckpointSource.Summary?, Error>?
+    @State private var selected: AgentCheckpointSource.Summary.Selection?
 
     private var source: AgentCheckpointSource? {
         guard let base = studio.space, base.scope == scope, studio.paired,
@@ -422,10 +423,40 @@ struct AgentCheckpointReview: View {
             }
             if summary.rows.isEmpty { Text("No matching checkpoints in this report.") }
         }
-        ForEach(summary.rows) { row in
+        if let selected {
             Section {
-                AgentCheckpointPoint(row: row)
-            } header: { Text(row.workflow) }
+                Button { self.selected = nil } label: {
+                    Label("Return to report", systemImage: "list.bullet")
+                }
+                if let history = summary.history(selected) {
+                    HStack {
+                        Button("Earlier") { self.selected = history.earlier }
+                            .disabled(history.earlier == nil)
+                        Spacer()
+                        Text("Step \(history.current.point.step)").monospacedDigit()
+                        Spacer()
+                        Button("Later") { self.selected = history.later }
+                            .disabled(history.later == nil)
+                    }.buttonStyle(.borderless).frame(minHeight: 44)
+                }
+            } footer: { Text("Only steps for this task in the saved report are shown. Some steps may be missing.") }
+            if let history = summary.history(selected) {
+                Section {
+                    AgentCheckpointPoint(row: history.current).id(history.current.id)
+                } header: { Text(history.current.workflow) }
+            } else {
+                Text("That step is unavailable in this report.").foregroundStyle(.orange)
+            }
+        } else {
+            ForEach(summary.rows) { row in
+                Section {
+                    AgentCheckpointPoint(row: row)
+                    let ticket = summary.selection(row)
+                    if let history = summary.history(ticket), history.count > 1 {
+                        Button("Browse \(history.count) steps for this task") { selected = ticket }
+                    }
+                } header: { Text(row.workflow) }
+            }
         }
         Section("Restore on Mac") {
             Text("Open Checkpoints on the owning Mac. Match the workflow, task, step and saved commit. Review the file changes and affected tasks again before restoring. Work may restart.")
