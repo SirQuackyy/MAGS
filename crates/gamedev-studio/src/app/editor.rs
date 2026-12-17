@@ -1517,6 +1517,8 @@ impl StudioApp {
                 Ok("lighting") => self.tab = Tab::Lighting,
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
+                #[cfg(debug_assertions)]
+                Ok("vfx-preview") => self.check_vfx_preview(cx),
                 Ok("storyboard") => self.tab = Tab::Cutscenes,
                 _ => {}
             }

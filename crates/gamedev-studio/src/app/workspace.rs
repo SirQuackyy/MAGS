@@ -125,6 +125,7 @@ impl StudioApp {
             self.retire_workflow_controls();
             self.retire_save_review();
             self.retire_output_browser(cx);
+            self.vfx_ui = Default::default();
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;

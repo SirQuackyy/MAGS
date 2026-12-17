@@ -1,16 +1,20 @@
 //! VFX tab: a preset gallery (offline sketch thumbnails), effects in `Design/vfx/*.toml` with
 //! sliders for the main knobs (amount, size, lifetime, speed, gravity, noise), tint / texture /
 //! blend / loop choices, a live sketch, a per-platform budget meter, "Build in Unity"
-//! (Shuriken prefab) and "Preview in Unity" (contact sheet, optional GIF).
+//! (Shuriken prefab) and "Preview Built Prefab" (selectable Unity frames, optional GIF).
 
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::Arc};
 use studio_core::events::Level;
 use studio_core::vfx::{self, Platform, Status, VfxPlan, VfxSpec};
 use studio_media::vfx_textures::{self, SketchSprite};
+
+mod preview;
+#[cfg(debug_assertions)]
+mod replay;
 
 #[derive(Default)]
 pub struct VfxUi {
@@ -20,8 +24,8 @@ pub struct VfxUi {
     spec: Option<VfxSpec>,
     dirty: bool,
     sketch: Option<PathBuf>,
-    sheet: Option<PathBuf>,
-    gif: Option<PathBuf>,
+    preview: Option<Arc<preview::Preview>>,
+    draft_revision: Arc<()>,
     thumbs_ready: bool,
     loaded_ms: i64,
     busy: Option<&'static str>,
@@ -173,7 +177,7 @@ fn status_color(s: Status) -> u32 {
 
 impl VfxUi {
     pub(super) fn preview_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.sheet.iter().chain(self.gif.iter()).cloned()
+        self.preview.iter().flat_map(|preview| preview.files())
     }
 }
 
@@ -214,24 +218,23 @@ impl StudioApp {
         self.vfx_ui.selected = Some(name);
         self.vfx_ui.spec = spec;
         self.vfx_ui.dirty = false;
-        self.vfx_ui.sheet = None;
-        self.vfx_ui.gif = None;
-        self.vfx_ui.last_build = None;
         self.vfx_ui.editor_for = None;
         self.update_vfx_sketch();
     }
 
     fn update_vfx_sketch(&mut self) {
+        self.vfx_ui.draft_revision = Arc::new(());
+        self.vfx_ui.preview = None;
+        self.vfx_ui.last_build = None;
+        if let Some(old) = self.vfx_ui.sketch.take() {
+            let _ = std::fs::remove_file(old);
+        }
         let Some(s) = self.backend.studio() else { return };
         let Some(plan) = self.vfx_ui.spec.as_ref().and_then(|sp| vfx::plan(sp).ok()) else { return };
         // a new file per render: images are cached by path
         let out = studio_dir(&s.paths.root).join(format!("sketch-{}-{}.png", plan.name, studio_core::db::now_ms()));
         match render_sketch(&plan, 280, &out) {
-            Ok(p) => {
-                if let Some(old) = self.vfx_ui.sketch.replace(p) {
-                    let _ = std::fs::remove_file(old);
-                }
-            }
+            Ok(p) => self.vfx_ui.sketch = Some(p),
             Err(e) => self.backend.log(Level::Warn, "vfx", format!("sketch: {e:#}")),
         }
     }
@@ -310,9 +313,21 @@ impl StudioApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, T) + 'static,
     ) {
+        let Some(studio) = self.backend.studio() else { return };
+        if self.vfx_ui.busy.is_some() {
+            return;
+        }
+        let owner = Arc::downgrade(&studio);
+        let revision = Arc::downgrade(&self.vfx_ui.draft_revision);
         self.vfx_ui.busy = Some(busy);
         self.run_bg("vfx", async move { Ok(fut.await) }, cx, move |app, r: anyhow::Result<T>| {
+            if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                return;
+            }
             app.vfx_ui.busy = None;
+            if !revision.ptr_eq(&Arc::downgrade(&app.vfx_ui.draft_revision)) {
+                return;
+            }
             match r {
                 Ok(v) => done(app, v),
                 Err(e) => app.backend.log(Level::Error, "vfx", format!("{e:#}")),
@@ -330,6 +345,8 @@ impl StudioApp {
             Err(e) => return self.backend.log(Level::Error, "vfx", format!("{e:#}")),
         };
         let root = s.paths.root.clone();
+        self.vfx_ui.preview = None;
+        self.vfx_ui.last_build = None;
         self.run_vfx_job(
             "building…",
             async move {
@@ -345,43 +362,61 @@ impl StudioApp {
     fn preview_vfx(&mut self, gif: bool, cx: &mut Context<Self>) {
         let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return };
         let Ok(plan) = vfx::plan(&spec) else { return };
-        let dir = studio_dir(&s.paths.root).join(format!("{}-{}", plan.name, studio_core::db::now_ms()));
+        let root = s.paths.root.clone();
         self.run_vfx_job(
             "rendering in Unity…",
             async move {
-                let r = s.vfx_preview(&plan, 8, 256).await?;
-                let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
-                if frames.is_empty() {
-                    anyhow::bail!("no frames were rendered: {}", r["frames"]);
-                }
-                let sheet = dir.join("contact-sheet.png");
-                let (f2, s2) = (frames.clone(), sheet.clone());
-                tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&f2, 4, 1200, &s2)).await??;
-                let gif_path = if gif {
-                    let ff = studio_media::trailer::Ffmpeg::resolve(None)?;
-                    let seq = dir.join("frames");
-                    std::fs::create_dir_all(&seq)?;
-                    for (i, f) in frames.iter().enumerate() {
-                        std::fs::copy(f, seq.join(format!("frame_{i:03}.png")))?;
-                    }
-                    let out = dir.join("preview.gif");
-                    let args = vfx_textures::gif_from_frames_args(&seq, 10, &out);
-                    tokio::task::spawn_blocking(move || ff.run(&args, std::time::Duration::from_secs(60))).await??;
-                    Some(out)
-                } else {
-                    None
-                };
-                Ok((sheet, gif_path))
+                let reply = s.vfx_preview(&plan, preview::SAMPLES, preview::SIZE).await?;
+                let times = vfx::preview_times(&plan, preview::SAMPLES);
+                tokio::task::spawn_blocking(move || {
+                    preview::Preview::compose(&root, plan.prefab_path, &times, reply, gif)
+                }).await?
             },
             cx,
-            |app, (sheet, gif): (PathBuf, Option<PathBuf>)| {
-                app.vfx_ui.sheet = Some(sheet);
-                if let Some(g) = gif {
-                    app.backend.log(Level::Info, "vfx", format!("GIF: {}", g.display()));
-                    app.vfx_ui.gif = Some(g);
-                }
-            },
+            |app, capture| app.vfx_ui.preview = Some(Arc::new(capture)),
         );
+    }
+
+    fn inspect_vfx_frame(
+        &self,
+        capture: &Arc<preview::Preview>,
+        index: usize,
+    ) -> impl Fn(&mut Self, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Self>) + use<> {
+        let capture = Arc::downgrade(capture);
+        let scope = super::editor::OutputScope::capture(self);
+        move |app, _, _, cx| {
+            if scope.as_ref().is_some_and(|scope| scope.current(app)) {
+                if let Some(current) = app.vfx_ui.preview.as_ref().filter(|current| {
+                    capture.ptr_eq(&Arc::downgrade(current))
+                }) {
+                    app.inspect_tool_files_at(current.files().collect(), Some(index), "Unity VFX preview", cx);
+                }
+            }
+        }
+    }
+
+    fn vfx_capture_panel(&self, capture: &Arc<preview::Preview>, cx: &mut Context<Self>) -> gpui::Div {
+        let mut panel = self.nav.sections.panel("Built prefab preview");
+        panel = panel
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{} · {} samples", capture.prefab, capture.frames.len()
+            )))
+            .when(self.editor_visible(), |panel| {
+                let overview = button("inspect-vfx", "Inspect all frames", ACCENT)
+                    .on_click(cx.listener(self.inspect_vfx_frame(capture, 0)));
+                let samples = capture.frames.iter().enumerate().map(|(index, frame)| {
+                    let sample = button(("inspect-vfx-frame", index as u64), format!(
+                        "{:.3} s · {} particles", frame.seconds, frame.particles
+                    ), MUTED).on_click(cx.listener(self.inspect_vfx_frame(capture, index + 1)));
+                    super::editor::routes::measure_tool("vfx-frame", index == 2, sample, cx)
+                });
+                panel.child(overview).child(div().flex().flex_wrap().gap_1().children(samples))
+            })
+            .child(img(capture.sheet.clone()).w_full().max_w(px(600.)))
+            .when_some(capture.gif_error.as_ref(), |panel, error| {
+                panel.child(div().text_xs().text_color(rgb(WARN)).child(format!("GIF unavailable · {error}")))
+            });
+        panel
     }
 
     fn knob_row(&self, ix: usize, knob: Knob, cur: &VfxPlan, base: &VfxPlan, cx: &mut Context<Self>) -> impl IntoElement {
@@ -616,7 +651,7 @@ impl StudioApp {
                                     }
                                     cx.notify();
                                 })))
-                                .child(button("vfx-preview", if busy == Some("rendering in Unity…") { "Rendering…" } else { "Preview in Unity" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                .child(button("vfx-preview", if busy == Some("rendering in Unity…") { "Rendering…" } else { "Preview Built Prefab" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                                     if this.vfx_ui.busy.is_none() {
                                         this.preview_vfx(false, cx);
                                     }
@@ -705,12 +740,6 @@ impl StudioApp {
                     detail = detail.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {}", w.as_str().unwrap_or(""))));
                 }
             }
-            if let Some(sheet) = self.vfx_ui.sheet.clone().filter(|p| p.is_file()) {
-                let files=std::iter::once(sheet.clone()).chain(self.vfx_ui.gif.clone()).collect::<Vec<_>>();
-                detail = detail.child(section("UNITY PREVIEW (8 frames)")).child(img(sheet).w(px(600.)))
-                    .when(self.editor_visible(),|d|d.child(button("inspect-vfx","Inspect VFX frames",ACCENT)
-                        .on_click(cx.listener(self.tool_result_click(files, "VFX preview")))));
-            }
             if let Some(ed) = editor {
                 detail = detail
                     .child(section(SharedString::from(format!("SPEC ({})", vfx::spec_rel(&spec.name)))))
@@ -727,6 +756,9 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
+            .when_some(self.vfx_ui.preview.as_ref(), |pane, capture| {
+                pane.child(self.vfx_capture_panel(capture, cx))
+            })
             .child(sections.panel("Effect presets")
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Particle effects (Shuriken) from presets: pick one below to start, shape it with the sliders, check the budget, then Build in Unity (a prefab under Assets/_Project/VFX/). Specs live in Design/vfx/<name>.toml; agents use vfx_presets / vfx_build / vfx_preview.",
