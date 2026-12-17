@@ -147,6 +147,26 @@ fn session(s: &StudioApp, root: &Path, nonce: &str) -> bool {
         && e.files[0] == Path::new(ASSET)
 }
 
+// The workspace enables serde_json's preserve_order. Scene pins append an
+// optional object last, while a verifier may construct it earlier. Compare
+// exact JSON values and require a compact round trip for every original line
+// so duplicate keys, extraneous text and empty lines still fail.
+fn matches_draft(text: &str, expected: &[Value]) -> bool {
+    let mut lines = text.split('\n');
+    lines.next() == Some(SEED)
+        && expected.iter().all(|wanted| {
+            let Some(raw) = lines
+                .next()
+                .and_then(|s| s.strip_prefix("MAGS snapshot · "))
+            else {
+                return false;
+            };
+            serde_json::from_str::<Value>(raw)
+                .is_ok_and(|observed| observed == *wanted && observed.to_string() == raw)
+        })
+        && lines.next().is_none()
+}
+
 async fn wait(cx: &AsyncApp, ms: u64) {
     cx.background_executor()
         .timer(Duration::from_millis(ms))
@@ -267,9 +287,9 @@ async fn run(
                     expected.push(e.shown_reference(Command::PinDiagnostics).ok_or_else(||anyhow::anyhow!("Missing Console sample"))?);
                 }
                 expected.truncate(count);
-                let mut draft=if i==0 {String::new()}else{SEED.to_owned()};
-                for entry in &expected {draft.push_str(&format!("\nMAGS snapshot · {entry}"));}
-                ensure!(prompt.read(cx).text==draft,"Unexpected draft contents before {step}");
+                let draft=&prompt.read(cx).text;
+                ensure!(if i==0 {draft.is_empty()} else {matches_draft(draft, &expected)},
+                    "Unexpected draft contents before {step}");
                 let hit=if let Some(name)=target {
                     let Some(bounds)=e.lab_targets.borrow().get(name).copied() else {return Ok(None)};
                     Some(bounds.center())
@@ -359,4 +379,24 @@ async fn run(
     }
     println!("MAGS_HOME_DONE");
     Ok(())
+}
+
+#[test]
+fn snapshot_wire_requires_exact_fields_but_accepts_scene_object_appended_last() {
+    let expected = [json!({"scene":SCENE, "object":ID, "revision":21, "tree":4})];
+    let mut product = json!({"scene":SCENE, "revision":21, "tree":4});
+    product["object"] = json!(ID);
+    let text = format!("{SEED}\nMAGS snapshot · {product}");
+    assert!(matches_draft(&text, &expected));
+    assert!(matches_draft(SEED, &[]));
+    for extra in ["\n", " ", "\nextra", "\nMAGS snapshot · {}"] {
+        assert!(!matches_draft(&format!("{text}{extra}"), &expected));
+    }
+    assert!(!matches_draft(&text.replace("21", "22"), &expected));
+    for member in [r#""tree":4,"#, r#""message":"private","#] {
+        assert!(!matches_draft(
+            &text.replace('{', &format!("{{{member}")),
+            &expected
+        ));
+    }
 }
