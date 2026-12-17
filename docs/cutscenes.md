@@ -59,6 +59,34 @@ need `look_at`), `offset` (overrides the preset's camera offset), `fov`,
 | orbit | radius 5, height 2, sweeps `orbit_degrees` (default 90), 40° | 1.2 |
 | tracking | (−1.2, 1.8, −4) following the subject, 45° | 1.2 |
 
+### Edit camera keys and optional Animator cues
+
+In the flagged Studio editor, open **Tools → Animation → Cutscenes**. Select a shot in the saved storyboard and choose **Camera keys**. The ruler uses 30 frames per second for steps. Click the ruler to seek or select a key on a curve. **Insert here** copies the position on the guide. **Move here** retimes the selected key. Adjust X, Y and Z, move a frame at a time, or remove a key. Undo and Redo affect the open draft. **Reset to preset** restores procedural camera motion. **Cancel** leaves the saved script alone.
+
+**Save keys** updates the selected script after checking its revision. **Build in Unity** generates the Timeline and its animation clips. A camera with a subject uses the subject's position and yaw at build time. A shot with a world position and a look-at target uses world coordinates. Tracking keeps control of movement while it follows a subject. Choose another preset before editing its path.
+
+The position graph uses straight segments as a guide. Unity evaluates the generated clip with eased two-key curves or clamped automatic tangents for longer paths. The camera holds the first pose through any incoming blend and up to the first key, and holds the last pose through the end of the shot. A single key gives a fixed position. With no override, the existing procedural shot behavior is unchanged.
+
+An example shot with a camera move and an optional trigger follows. Remove the triggers line to leave the Animator alone.
+
+```toml
+[[shot]]
+id = "arrival"
+subject = "Actors/Host"
+duration = 3.0
+camera = "medium"
+camera_keys = [
+  { t = 0.0, offset = [0.0, 1.6, 5.0] },
+  { t = 1.2, offset = [0.5, 1.8, 4.0] },
+  { t = 3.0, offset = [0.0, 1.6, 3.5] },
+]
+triggers = [{ target = "Actors/Host", trigger = "Wave", at = 1.2 }]
+```
+
+Times start at the cut. Supply up to 256 strictly increasing keys per shot, at least one millisecond apart. The script retains subframe precision. The bridge plan rounds time to milliseconds. Arrays with internal comments or nested key tables can be edited in the script to preserve their formatting.
+
+For an optional Animator transition, enter the exact hierarchy path, the case-sensitive Trigger parameter and the shot-relative time on the shot card. Review the cue and apply it to the open script. Use **Save script** before building. The attached Unity Editor checks the path and the actual controller. The controller determines whether the transition fires, which state follows and how long the blend takes. MAGS leaves the controller graph intact. The builder preserves developer reactions, warns about invalid or conflicting links and skips unsafe bindings. A matching generated root and director are required before replacing an existing Timeline. Shared playables on other loaded directors are protected.
+
 **What gets built**
 
 - The Timeline asset is `Assets/_Project/Cutscenes/<name>/<name>.playable`, on

@@ -428,6 +428,9 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Use a shared storyboard playhead for five lanes with a silent local waveform. Navigate simultaneous cues, missing media, animation and exact subframe times in GPUI.
 - [x] In a disposable Unity project, import a planned Timeline with two overlapping audio cues, mixed sample rates and three signals. Inspect four frames and three independent assertions before and after a restart. Save once. The regular cameras use hard cuts.
 - [x] Edit cue boundaries in a draft, Undo and Redo the edit, and verify a reviewed local save. Reject a replacement with the same size and timestamp.
+- [x] Place and retime XYZ camera keys from the native editor, use draft Undo and Redo, save, reopen and discard a reset. Replay the saved script into Unity and verify the Director pose at 1.233 seconds.
+- [x] Test optional Animator links with a real controller in EditMode. Verify normal and override controllers, wrong parameter types, ambiguous paths, preserved manual reactions and the exact signal binding from the saved script.
+- [x] Refuse replacement of same-named objects, orphaned playables, prefab instances and assets shared with an inactive director. Verify original identities, bytes and Undo state.
 - [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
