@@ -237,6 +237,11 @@ namespace Studio.AgentBridge
 
             JObject volume = ApplyVolume(scene, args["volume"] as JObject, assets, warnings);
             DynamicGI.UpdateEnvironment();
+            // RecordObject normally flushes at end of frame. The Camera's
+            // URP post switch is the last edit, after the profile save. Let
+            // its diff land before the one scene save or the next update
+            // marks the just-saved scene dirty and blocks guarded restore.
+            Undo.FlushUndoRecordObjects();
             bool saved = SaveScene(scene, args, assets);
             return new JObject
             {
@@ -361,7 +366,9 @@ namespace Studio.AgentBridge
                 }
             }
             EditorUtility.SetDirty(profile);
-            // A lighting action must never flush unrelated dirty assets.
+            // Keep the profile and override diffs on the saved side of
+            // the boundary too. Never save other dirty assets here.
+            Undo.FlushUndoRecordObjects();
             AssetDatabase.SaveAssetIfDirty(profile);
             assets.Add(profilePath);
             bool cameraPost = false;
