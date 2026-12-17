@@ -200,7 +200,8 @@ impl Studio {
                 continue;
             }
             if self.check_declared_dependencies(idea).is_ok() && self.ensure_open_workflow(idea).is_ok()
-                && self.db.release_document(&self.paths.root,idea,item.id)?{
+                && (self.db.release_document(&self.paths.root,idea,item.id)?
+                    || self.db.release_document_dependents(&self.paths.root,idea,item.id)?) {
                 self.emit(StudioEvent::BacklogChanged);
                 tokio::spawn(self.clone().execute(idea.to_owned()));
                 return Ok(())

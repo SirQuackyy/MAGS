@@ -51,8 +51,8 @@ pub const TOOLS: &[ItemsTool] = &[
     },
     ItemsTool {
         name: "items_build",
-        description: "Build Design/items/*.toml into the inventory starter kit's assets through the Unity bridge: ItemDefinition / RecipeDefinition / LootTable under Assets/_Project/Data/Items/ and the ItemDatabase in its Resources/ folder (existing assets updated in place, removed entries reported as orphans, icons resolved by id from Assets/_Project/Art/Icons/Items/<id>.png and imported as Sprites). Refuses while items_design reports errors. Needs the inventory kit (unity_starter_kit_install kit=inventory, unity_compile). dryRun lists what would be created.",
-        schema: || obj(json!({"dryRun": {"type":"boolean"}, "force": {"type":"boolean","description":"build even with validation errors (not recommended)"}}), &[]),
+        description: "Build Design/items/*.toml into the inventory starter kit's assets through the Unity bridge: ItemDefinition / RecipeDefinition / LootTable under Assets/_Project/Data/Items/ and the ItemDatabase in Resources/ by default. Set databaseLocation=project for direct references to Assets/_Project/Data/Items/ItemDatabase.asset outside Resources. Dotted IDs retain their canonical values with encoded filenames (existing assets updated in place, removed entries reported as orphans, icons resolved by id from Assets/_Project/Art/Icons/Items/<id>.png and imported as Sprites). Refuses while items_design reports errors. Needs the inventory kit (unity_starter_kit_install kit=inventory, unity_compile). dryRun lists what would be created.",
+        schema: || obj(json!({"databaseLocation":{"type":"string","enum":["resources","project"]}, "dryRun": {"type":"boolean"}, "force": {"type":"boolean","description":"build even with validation errors (not recommended)"}}), &[]),
     },
     ItemsTool {
         name: "items_icons",
@@ -243,6 +243,50 @@ async fn items_icons(ctx: Arc<Ctx>) -> Result<Value> {
     .await
 }
 
+const PROJECT_DATABASE: &str = "Assets/_Project/Data/Items/ItemDatabase.asset";
+
+// Namespace separators belong to the item identity, never the path grammar.
+// Use a reversible, reserved spelling so a plain ID cannot alias a dotted one.
+fn prepare_item_plan(ctx: &Ctx, plan: &mut Value, args: &Value) -> Result<Vec<String>> {
+    let location = match args.get("databaseLocation") {
+        None => "resources",
+        Some(v) => v.as_str().context("invalid databaseLocation")?,
+    };
+    let database = match location {
+        "resources" => items::DATABASE_ASSET,
+        "project" => PROJECT_DATABASE,
+        _ => bail!("databaseLocation must be resources or project"),
+    };
+    plan["database"] = json!(database);
+    for (group, kind) in [("items","item"),("recipes","recipe"),("tables","table")] {
+        for entry in plan[group].as_array_mut().context("invalid catalogue plan")? {
+            let id=entry["id"].as_str().context("missing item ID")?;
+            if id.to_ascii_lowercase().starts_with("__mags_id_") ||
+               !id.split('.').all(|part| !part.is_empty() && part.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'))) {
+                bail!("invalid or reserved inventory ID");
+            }
+            if id.contains('.') {
+                if id.len()>108 {bail!("namespaced inventory ID too long");}
+                let old=items::asset_path(kind,id);
+                // A preexisting hand-authored asset must be moved by Unity
+                // with its identity intact, never duplicated or overwritten.
+                if ctx.worktree.join(&old).try_exists()? || ctx.worktree.join(format!("{old}.meta")).try_exists()? {
+                    bail!("move the existing dotted asset with Unity before rebuilding: {old}");
+                }
+                let encoded=id.bytes().map(|b|format!("{b:02x}")).collect::<String>();
+                entry["asset"]=json!(items::asset_path(kind,&format!("__mags_id_{encoded}")));
+            }
+        }
+    }
+    let mut paths=items::plan_paths(plan);
+    // The shared planner appends the default database. Validate the actual
+    // selected destination instead, including symlink and duplicate checks.
+    if paths.pop().as_deref()!=Some(items::DATABASE_ASSET) {bail!("invalid inventory plan");}
+    paths.push(database.to_owned());
+    validate_item_outputs(ctx,&paths)?;
+    Ok(paths)
+}
+
 /// Only the typed ItemsBuild command can create these ScriptableObjects. Never grant
 /// agents permission to write serialized Unity files directly, even with force=true.
 fn validate_item_outputs(ctx: &Ctx, paths: &[String]) -> Result<()> {
@@ -261,7 +305,7 @@ fn validate_item_outputs(ctx: &Ctx, paths: &[String]) -> Result<()> {
                         !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                     })
             });
-        if &rel != path || !(valid_asset || rel == items::DATABASE_ASSET) || !seen.insert(rel.to_ascii_lowercase()) {
+        if &rel != path || !(valid_asset || rel == items::DATABASE_ASSET || rel == PROJECT_DATABASE) || !seen.insert(rel.to_ascii_lowercase()) {
             bail!("unsafe or conflicting inventory asset path: {path}");
         }
         // An in-project symlink can also redirect an allowed path to an unrelated asset.
@@ -283,7 +327,7 @@ async fn items_build(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let dry = a.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
     let c = ctx.clone();
-    let (plan, report) = blocking(move || {
+    let (mut plan, report) = blocking(move || {
         let db = load(&c)?.context("no Design/items/*.toml yet — items_design action=template")?;
         let r = validate::analyze(&db);
         Ok((items::build_plan(&c.worktree, &db), r))
@@ -296,8 +340,7 @@ async fn items_build(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             report.findings.iter().filter(|f| f.severity == studio_core::narrative::graph::Severity::Error).take(5).map(|f| f.message.clone()).collect::<Vec<_>>().join("; ")
         );
     }
-    let paths = items::plan_paths(&plan);
-    validate_item_outputs(&ctx, &paths)?;
+    prepare_item_plan(&ctx, &mut plan, &a)?;
     let r = ctx.bridge().call("items_build", json!({"plan": plan, "dryRun": dry}), &ctx.bridge_opts(300)).await?.into_result()?;
     if !dry {
         if let Some(idea) = ctx.idea.as_deref() {
@@ -358,6 +401,34 @@ mod tests {
         for t in TOOLS {
             assert_eq!((t.schema)()["type"], "object", "{}", t.name);
         }
+    }
+
+    #[test]
+    fn namespaced_inventory_roundtrip_preserves_identity_and_scope() {
+        let dir=tempfile::tempdir().unwrap();
+        let c=ctx(dir.path(), Role::UnitySystems);
+        let id="heartjack.relic.reinforced_lining";
+        let original=json!({"items":[{"id":id,"asset":items::asset_path("item",id)}],"recipes":[],"tables":[]});
+        let args=json!({"databaseLocation":"project"});
+        let mut plan=original.clone();
+        let paths=prepare_item_plan(&c,&mut plan,&args).unwrap();
+        assert_eq!(plan["items"][0]["id"],id);
+        assert_eq!(plan["database"],PROJECT_DATABASE);
+        assert_eq!(paths[1],PROJECT_DATABASE);
+        assert!(paths[0].starts_with("Assets/_Project/Data/Items/Items/__mags_id_"));
+        assert_eq!(prepare_item_plan(&c,&mut plan,&args).unwrap(),paths);
+        assert!(paths.iter().all(|p|c.write_path(p).is_err()));
+        assert_eq!(prepare_item_plan(&c,&mut original.clone(),&json!({})).unwrap()[1],items::DATABASE_ASSET);
+        for bad in ["a..b",".a","a.","../x","a/b","__MAGS_ID_123",""] {
+            let mut p=original.clone();
+            p["items"][0]["id"]=json!(bad);
+            assert!(prepare_item_plan(&c,&mut p,&args).is_err());
+        }
+        assert!(prepare_item_plan(&c,&mut plan,&json!({"databaseLocation":"../x","force":true})).is_err());
+        let existing=dir.path().join(items::asset_path("item",id));
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(existing,b"retained").unwrap();
+        assert!(prepare_item_plan(&c,&mut plan,&args).is_err());
     }
 
     #[test]
