@@ -123,6 +123,40 @@ pub fn prepare(root: &Path, target: &Pointer) -> Result<Plan> {
     })
 }
 
+// One stable lock file per checkout. Never unlink it or replay a transfer
+// because a lock is held. Only a successful acquisition owns the unlock.
+struct TransferLock(fs::File);
+
+impl TransferLock {
+    fn acquire(git: &Path) -> Result<Self> {
+        let lock = git.join("mags-lfs-transfer.lock");
+        if lock.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            return Err(Failure::Cache);
+        }
+        let guard = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock)
+            .map_err(|_| Failure::Cache)?;
+        match guard.try_lock() {
+            Ok(()) => Ok(Self(guard)),
+            Err(fs::TryLockError::WouldBlock) => Err(Failure::Busy),
+            Err(fs::TryLockError::Error(_)) => Err(Failure::Cache),
+        }
+    }
+}
+
+impl Drop for TransferLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain this open file description until exec.
+        // Release it on every exit even if another descriptor is still open.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!("Could not release the Git LFS transfer lock: {error}");
+        }
+    }
+}
+
 impl Plan {
     pub fn is_local_fixture(&self, root: &Path) -> bool {
         root.parent().is_some_and(|parent| {
@@ -147,17 +181,7 @@ impl Plan {
     pub fn fetch(&self) -> Result<()> {
         self.recheck()?;
         let git = self.root.join(".git");
-        let lock = git.join("mags-lfs-transfer.lock");
-        if lock.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            return Err(Failure::Cache);
-        }
-        let guard = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock)
-            .map_err(|_| Failure::Cache)?;
-        guard.try_lock().map_err(|_| Failure::Busy)?;
+        let _guard = TransferLock::acquire(&git)?;
         self.recheck()?;
         let temp = tempfile::tempdir().map_err(|_| Failure::Download)?;
         let workspace = temp.path().join("object");
@@ -298,6 +322,49 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn inherited_descriptor_cannot_hold_or_release_a_later_transfer_lock() {
+        let git = tempfile::tempdir().unwrap();
+        let acquire = || TransferLock::acquire(git.path());
+        let mut inherited = None;
+        let failed: Result<()> = (|| {
+            let guard = acquire()?;
+            // Model a parallel fork without starting a child or touching an origin.
+            inherited = Some(guard.0.try_clone().unwrap());
+            assert!(matches!(acquire(), Err(Failure::Busy)));
+            Err(Failure::Download)
+        })();
+        assert_eq!(failed, Err(Failure::Download));
+        let next = acquire().expect("release on error even before the inherited close");
+        drop(inherited.unwrap());
+        assert!(matches!(acquire(), Err(Failure::Busy)));
+        drop(next);
+        assert!(acquire().is_ok());
+    }
+
+    #[test]
+    fn transfer_lock_preserves_the_existing_file_and_scopes_exclusion_to_its_checkout() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let path = a.path().join("mags-lfs-transfer.lock");
+        fs::write(&path, b"retained").unwrap();
+        let owner = TransferLock::acquire(a.path()).unwrap();
+        assert!(matches!(
+            TransferLock::acquire(a.path()),
+            Err(Failure::Busy)
+        ));
+        let independent = TransferLock::acquire(b.path()).unwrap();
+        drop(owner);
+        assert_eq!(fs::read(&path).unwrap(), b"retained");
+        assert!(TransferLock::acquire(a.path()).is_ok());
+        assert!(matches!(
+            TransferLock::acquire(b.path()),
+            Err(Failure::Busy)
+        ));
+        drop(independent);
+    }
+
+    #[cfg(unix)]
+    #[test]
     #[ignore = "requires git-lfs with file transfer support"]
     fn isolated_bare_origin_only_populates_verified_cache() {
         let home = tempfile::tempdir().unwrap();
@@ -353,7 +420,13 @@ mod tests {
         assert_eq!(plan.fetch(), Err(Failure::Changed));
         repo.set_head(&first).unwrap();
         fs::write(&upstream, b"bad object").unwrap();
-        assert!(plan.fetch().is_err());
+        let active = TransferLock::acquire(repo.path()).unwrap();
+        assert_eq!(plan.fetch(), Err(Failure::Busy));
+        drop(active);
+        assert!(matches!(
+            plan.fetch(),
+            Err(Failure::Download | Failure::Mismatch)
+        ));
         assert!(!cache.exists());
         fs::write(upstream, payload).unwrap();
         plan.fetch().unwrap();
