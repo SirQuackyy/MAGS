@@ -90,10 +90,15 @@ def identity(path, digest):
     with path.open('rb') as stream:
         s = os.fstat(stream.fileno())
         actual = hashlib.sha256(stream.read(513)).hexdigest()
-    need(before == s == path.stat() and s.st_size <= 512 and s.st_nlink == 1 and actual == digest,
+    # Do not compare access time. Reading the bytes can update it.
+    def snapshot(info):
+        return Identity(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode,
+                        info.st_uid, info.st_gid, info.st_nlink, actual, info.st_ctime_ns)
+    receipt = snapshot(s)
+    need(snapshot(before) == receipt == snapshot(path.stat()) and s.st_size <= 512
+         and s.st_nlink == 1 and actual == digest,
          'Replaced, multiply linked or incorrect LFS payload')
-    return Identity(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_mode,
-                    s.st_uid, s.st_gid, s.st_nlink, actual, s.st_ctime_ns)
+    return receipt
 
 
 def after_local_fetch(before, source, cached):
