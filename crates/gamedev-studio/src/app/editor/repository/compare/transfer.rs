@@ -60,7 +60,7 @@ impl Compare {
                     )),
             )
             .child(label(
-                "Fetch   ·   The remote has not been queried. New revisions are unknown.",
+                "File comparisons use cached commits only. No fetch or sync requested.",
             ))
             .child(label(impact(plan, true)).when(
                 plan.incoming_risk.deleted + plan.incoming_risk.type_changed > 0,
