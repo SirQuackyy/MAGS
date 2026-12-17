@@ -90,13 +90,19 @@ pub(super) async fn run(
         ]
     };
     for step in steps.iter().copied() {
+        // Only this offline transition waits on a PID-scoped capture (8 s)
+        // followed by the helper's same-commit ref check. Keep the usual
+        // four-second bound for all other steps and non-capture runs.
+        let waiting_for_preview = impact && step == "confirm"
+            && std::env::var("MAGS_WORKSPACE_CAPTURE").as_deref() == Ok("1");
+        let deadline = Duration::from_secs(if waiting_for_preview { 12 } else { 4 });
         let start = Instant::now();
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(140))
                 .await;
             ensure!(
-                start.elapsed() < Duration::from_secs(4),
+                start.elapsed() < deadline,
                 "Manual sync fixture lost focus or bounds before {step}"
             );
             let observed = cx.update_window(window, |_, w, cx| -> Result<_> {

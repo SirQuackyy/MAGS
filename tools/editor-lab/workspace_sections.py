@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 import subprocess
 import uuid
+import zlib
 
 from review_inputs import need
 from sync_impact import ScopeMove
@@ -14,6 +15,34 @@ PREVIEWS = {1: "repository", 2: "devices", 5: "jobs", 7: "projects"}
 KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-alt-right "
         "ctrl-alt-right ctrl-alt-left ctrl-alt-left ctrl-alt-left ctrl-alt-left ctrl-1 "
         "ctrl-alt-right").split()
+
+
+def capture_window(helper, pid, path):
+    """Finish one PID-scoped capture before acknowledging or moving a lab ref."""
+    need(not path.exists() and not path.is_symlink(), "Reused Workspace preview")
+    subprocess.run([helper, str(pid), path], timeout=8, check=True)
+    need(path.is_file() and not path.is_symlink() and 45 <= path.stat().st_size <= 64 * 1024**2,
+         "Missing or oversized Workspace preview")
+    # A killed window helper can leave a PNG signature and a partial data chunk.
+    data = path.read_bytes()
+    need(data.startswith(b"\x89PNG\r\n\x1a\n"), "Invalid Workspace preview")
+    start, pixels = 8, False
+    while start + 12 <= len(data):
+        length = int.from_bytes(data[start:start+4], "big")
+        name = data[start+4:start+8]
+        end = start + 8 + length
+        need(end + 4 <= len(data) and zlib.crc32(data[start+4:end]) ==
+             int.from_bytes(data[end:end+4], "big"), "Damaged Workspace preview")
+        if start == 8 or name == b"IHDR":
+            need(start == 8 and name == b"IHDR" and length == 13
+                 and all(int.from_bytes(data[i:i+4], "big") for i in (16, 20)),
+                 "Invalid Workspace preview dimensions")
+        if name == b"IEND":
+            need(pixels and not length and end + 4 == len(data), "Incomplete Workspace preview")
+            return
+        pixels |= name == b"IDAT" and length > 0
+        start = end + 4
+    raise ValueError("Incomplete Workspace preview")
 
 
 class CheckpointPeer:
@@ -129,9 +158,7 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
                         if move:
                             def capture_preview():
                                 path = out / "sync-preview.png"
-                                subprocess.run([capture, str(app.pid), path], timeout=3, check=True)
-                                need(path.is_file() and not path.is_symlink() and path.stat().st_size > 24
-                                     and path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing sync impact preview")
+                                capture_window(capture, app.pid, path)
                             move.observe(len(rows), record, capture_preview if capture else None)
                         if peer:
                             peer.reply(len(rows), record)
@@ -151,11 +178,7 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
                              and row.get("active") and row.get("mainFocus") and row.get("sameWindow"),
                              "Unverified capture target")
                         path = out / (PREVIEWS[index] + ".png")
-                        subprocess.run([capture, str(app.pid), path], timeout=8, check=True)
-                        need(path.is_file() and not path.is_symlink() and path.stat().st_size > 24,
-                             "Missing preview")
-                        with path.open("rb") as stream:
-                            need(stream.read(8) == b"\x89PNG\r\n\x1a\n", "Invalid preview")
+                        capture_window(capture, app.pid, path)
                         # Acknowledge only after the PID-scoped helper returns.
                         # The native side holds this section until the marker.
                         (out / f".workspace-captured-{app.pid}-{index}").touch(exist_ok=False)
