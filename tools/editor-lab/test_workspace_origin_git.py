@@ -42,6 +42,18 @@ class LocalOriginTests(unittest.TestCase):
                 check()
             self.assertEqual(origin.read_text().strip(), base)
 
+    def test_unrelated_stages_and_foreign_lock_remain_identifiable(self):
+        for blocked in ("conflict", "lock"):
+            with self.subTest(blocked=blocked), TemporaryDirectory() as tmp:
+                case = Path(tmp) / "run"
+                _, _, check = fixture(case, push=True, blocked=blocked)
+                before = check()
+                self.assertEqual(check(), before)
+                name = "Different.txt" if blocked == "conflict" else ".git/refs/heads/pier.lock"
+                (case / "Workspace" / name).write_bytes(b"fixture changed")
+                with self.assertRaises(ValueError):
+                    check()
+
     def test_one_byte_change_after_setup_invalidates_pull_fixture(self):
         with TemporaryDirectory() as tmp:
             case = Path(tmp) / "run"

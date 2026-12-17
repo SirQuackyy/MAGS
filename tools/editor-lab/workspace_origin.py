@@ -1,6 +1,6 @@
 """Check the real Transfer preview against a fresh, private bare sibling.
 
-Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact] [--pull | --push] [--stale]
+Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact] [--pull | --push] [--stale | --blocked conflict|lock]
 Each commit is created independently with Git plumbing. Neither the fixture nor
 the desktop runs a Git transport, fetch, checkout or push.
 """
@@ -19,11 +19,19 @@ def need(ok, why):
         raise ValueError(why)
 
 
-def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False):
+BLOCKED = {
+    "conflict": ("Conflicts", "Git has unresolved files. Review Conflicts, then refresh the local branch."),
+    "lock": ("Busy", "Git is busy or recovery is pending. Inspect the operation before checking again."),
+}
+
+
+def verify(data, base, first, last, origin, refresh=False, impact=False, pull_project=None, push_project=None, stale=False, blocked=None):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
     need(not (pull_project and push_project) and (not stale or (push_project and not refresh)),
          "Conflicting transfer preview modes")
+    if blocked is not None:
+        need(blocked in BLOCKED and push_project and not refresh and not stale, "Independent blocked Push required")
     if push_project is not None:
         need(impact and re.fullmatch('[a-f0-9]{64}', push_project), "Invalid project identity or missing Push proof")
     if pull_project is not None:
@@ -59,6 +67,10 @@ def verify(data, base, first, last, origin, refresh=False, impact=False, pull_pr
                                         commits=2, deleted=0, risks=1, cachedDelta=False))
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
+    if blocked:
+        issue, message = BLOCKED[blocked]
+        observed = dict(initial, recover=True, net=dict(issue=issue, message=message, project=push_project))
+        expected[3:5] = [("blocked", observed), ("refreshed", initial)]
     if refresh:
         expected[5:5] = [('refresh', observed), ('refreshed', initial), ('preview', initial), ('updated', observed)]
     if stale:
@@ -82,7 +94,8 @@ def manifest(root):
     return ans
 
 
-def fixture(out, pull=False, push=False):
+def fixture(out, pull=False, push=False, blocked=None):
+    need(blocked is None or (blocked in BLOCKED and push), "Blocked fixture requires Push")
     need(not (push and pull), "Separate Pull and Push fixtures required")
     out = out.resolve()
     out.mkdir(mode=0o700)
@@ -134,7 +147,25 @@ def fixture(out, pull=False, push=False):
     work.write_text('Staged edit')
     git(root, 'add', '--', work.name)
     work.write_text('Unstaged edits must survive')
+    if blocked == "conflict":
+        stages = []
+        for i, content in enumerate((b"base", b"ours", b"theirs"), 1):
+            blob = git(root, "hash-object", "-w", "--stdin", data=content)
+            stages.append(f"100644 {blob} {i}\tDifferent.txt")
+        (root/"Different.txt").write_text("private resolution draft")
+        git(root, "update-index", "--index-info", data=("\n".join(stages)+"\n").encode())
+    if blocked == "lock":
+        lock = root / ".git/refs/heads/pier.lock"
+        with lock.open("xb") as handle:
+            handle.write(b"Owned by another operation")
+
     def check():
+        if blocked == "conflict":
+            need(git(root, "ls-files", "-u").splitlines() == stages
+                 and (root/"Different.txt").read_text() == "private resolution draft",
+                 "Conflict stage or unrelated resolution draft changed")
+        if blocked == "lock":
+            need(lock.read_bytes() == b"Owned by another operation", "Foreign lock changed")
         if pull:
             need(git(root, 'rev-parse', 'HEAD') == base
                  and git(root, 'rev-parse', 'refs/remotes/origin/pier') == last
@@ -166,17 +197,20 @@ def fixture(out, pull=False, push=False):
     return (base, first, last, origin), env, check
 
 
-def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False):
+def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=False, blocked=None):
+    need(not blocked or (push and not refresh and not stale), "Use --push --blocked conflict or lock separately")
     need(not stale or (push and not refresh), "Recovery needs --push without --refresh")
     binary = binary.resolve(strict=True)
     out = out.resolve()
-    ids, env, check = fixture(out, pull, push)
+    ids, env, check = fixture(out, pull, push, blocked)
     before = check()
     project = None
     if pull or push:
         impact = True
         env['MAGS_ORIGIN_PULL' if pull else 'MAGS_ORIGIN_PUSH'] = '1'
         project = hashlib.sha256(str(out/'Workspace').encode()).hexdigest()
+    if blocked:
+        env["MAGS_ORIGIN_BLOCKED"] = blocked
     if stale:
         env["MAGS_ORIGIN_STALE"] = "1"
     if refresh:
@@ -194,12 +228,16 @@ def run(binary, out, refresh=False, impact=False, pull=False, push=False, stale=
                 raise
             need(app.returncode == 0, 'Desktop failed')
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
-    receipt = verify(log.read_text(), *ids, refresh, impact, project if pull else None, project if push else None, stale)
+    receipt = verify(log.read_text(), *ids, refresh, impact, project if pull else None, project if push else None, stale, blocked)
     proof = dict(inputs=8, localReads=2, cachedHeadEqual=not (pull or push),
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
     if pull:
         proof.update(preview="Pull", fastForwardOnly=True, commitsBehind=2, writes=0)
-    if push:
+    if blocked:
+        proof.pop("localReads")
+        proof.update(operation="Push", refused=blocked, writes=0, published=False, explicitLocalRefresh=True,
+                     previewAttempts=1)
+    elif push:
         proof.update(preview="Push", fastForwardOnly=True, commitsAhead=2, writes=0, published=False)
     if stale:
         proof.update(expired=True, explicitLocalRefresh=True)
@@ -223,5 +261,7 @@ if __name__ == '__main__':
                         help='Two local commits ahead of the verified origin with mixed local edits excluded')
     parser.add_argument('--stale', action='store_true',
                         help='Wait for a real Push preview expiry, then refresh locally before a new read')
+    parser.add_argument('--blocked', choices=("conflict", "lock"),
+                        help='Require an unrelated three-stage conflict or foreign branch lock to block the review')
     args = parser.parse_args()
-    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale)
+    run(args.binary, args.out, args.refresh, args.impact, args.pull, args.push, args.stale, args.blocked)

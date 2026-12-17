@@ -230,7 +230,21 @@ impl StudioApp {
                 .unwrap_or_else(|| {
                     "Branch check expired. Refresh locally, then preview origin again.".into()
                 });
-            return panel.child(label(message).text_color(rgb(0xffbe75)));
+            let note = label(message.clone()).py_1().text_color(rgb(0xffbe75));
+            #[cfg(debug_assertions)]
+            let note = if std::env::var_os("MAGS_ORIGIN_BLOCKED").is_some() {
+                let issue = result
+                    .and_then(|v| v.3.as_ref().err())
+                    .map(|issue| format!("{issue:?}"));
+                state.measure_change(
+                    note,
+                    json!({"issue":issue,"message":message,
+                    "project":plan.project_fingerprint()}),
+                )
+            } else {
+                note
+            };
+            return panel.child(note);
         }
         let Some((_, _, at, receipt)) = result else {
             return panel.child(label(

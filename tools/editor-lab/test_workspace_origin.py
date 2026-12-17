@@ -16,9 +16,9 @@ class OriginPreviewTests(unittest.TestCase):
             ('ctrl-0',None),('left',None),('preview',blank),('recheck',receipt),
             ('receipt',receipt),('right',None),('left',None),('return',blank)]]
 
-    def check(self, rows, extra='', refresh=False, impact=False, pull=None, push=None, stale=False):
+    def check(self, rows, extra='', refresh=False, impact=False, pull=None, push=None, stale=False, blocked=None):
         data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(row) for row in rows)
-        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact,pull_project=pull,push_project=push,stale=stale)
+        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact,pull_project=pull,push_project=push,stale=stale,blocked=blocked)
 
     def test_correct_local_branch_and_new_commits_including_true_recheck(self):
         self.assertEqual(self.check(self.rows),self.rows[4]['proof'])
@@ -166,6 +166,31 @@ class OriginPreviewTests(unittest.TestCase):
             altered[8]["proof"]["net"][key] = value
             with self.assertRaises(ValueError):
                 self.check(altered, impact=True, push=project, stale=True)
+
+    def test_blocked_proofs_require_a_painted_reason_no_success_and_a_local_refresh(self):
+        for cause, issue, message in [
+            ("lock", "Busy", "Git is busy or recovery is pending. Inspect the operation before checking again."),
+            ("conflict", "Conflicts", "Git has unresolved files. Review Conflicts, then refresh the local branch."),
+        ]:
+            project = "6" * 64
+            blank = dict(self.rows[2]["proof"], local=self.ids[2], net=None)
+            error = dict(issue=issue, message=message, project=project)
+            refusal = dict(blank, recover=True, net=error)
+            rows = [dict(step=k, proof=copy.deepcopy(v)) for k, v in [
+                ("ctrl-0", None), ("left", None), ("preview", blank), ("blocked", refusal),
+                ("refreshed", blank), ("right", None), ("left", None), ("return", blank)]]
+            self.assertEqual(self.check(rows, impact=True, push=project, blocked=cause), refusal)
+            for index, key, wrong in [
+                (2, "recover", True), (3, "tip", self.ids[0]), (3, "net", None),
+                (3, "net", dict(error, message="Completed")), (3, "net", dict(error, issue="Changed")),
+                (4, "net", error), (7, "net", error),
+            ]:
+                altered = copy.deepcopy(rows)
+                altered[index]["proof"][key] = wrong
+                with self.subTest(cause=cause, index=index, key=key), self.assertRaises(ValueError):
+                    self.check(altered, impact=True, push=project, blocked=cause)
+            with self.assertRaises(ValueError):
+                self.check(rows, impact=True, push=project)
 
     def test_lost_extra_reordered_or_failed_input_is_not_accepted(self):
         for sample in [self.rows[:-1],self.rows+self.rows[-1:],list(reversed(self.rows))]:
