@@ -21,8 +21,11 @@ class CompareModels(unittest.TestCase):
         for file, value in zip(self.files, [b"before", b"after"]):
             file.write_bytes(value)
         self.hashes = tuple(sha(f.read_bytes()) for f in self.files)
+        self.frames = {key:[dict(hash=sha(f"{i}{key}".encode()), different=1200, size=[360,286])
+                           for i in range(4)] for key in ("before","after")}
         self.commits = dict(base="a", candidate="b", merge="m")
         self.reads = {("show","-s","--format=%P","m"): "a b", ("diff","--name-only","a","m"): MODEL}
+        self.reads[("rev-parse","HEAD")] = "m"
         for rev in ("a","b","m","HEAD"):
             self.reads[("rev-parse",rev+":"+MODEL)] = "before" if rev == "a" else "after"
             self.reads[("rev-parse",rev+"^{tree}")] = "tree"
@@ -40,7 +43,7 @@ class CompareModels(unittest.TestCase):
         self.steps.append(dict(step="finish",review=None))
 
     def check(self, steps):
-        verify(self.root, steps, self.commits, lambda *args: self.reads[args], self.hashes)
+        verify(self.root, steps, self.commits, lambda *args: self.reads[args], self.hashes, self.frames)
 
     def test_pair_and_all_four_angles(self):
         self.check(self.steps)
@@ -58,8 +61,14 @@ class CompareModels(unittest.TestCase):
             with self.assertRaises(ValueError, msg=which):
                 self.check(steps)
 
+    def test_missing_blank_or_repeated_frame(self):
+        for wrong in [None, dict(self.frames["after"][2], different=0), self.frames["before"][2]]:
+            self.frames["after"][2] = wrong
+            with self.assertRaises(ValueError):
+                self.check(self.steps)
+
     def test_unrelated_merge_and_changed_model(self):
-        for key in [("show","-s","--format=%P","m"), ("rev-parse","m^{tree}"),
+        for key in [("rev-parse","HEAD"), ("show","-s","--format=%P","m"), ("rev-parse","m^{tree}"),
                     ("rev-parse","HEAD:"+MODEL), ("rev-parse","a:"+MODEL)]:
             value = self.reads[key]
             self.reads[key] = "wrong"

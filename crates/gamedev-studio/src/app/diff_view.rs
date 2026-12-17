@@ -168,15 +168,17 @@ fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f:
                 let Some(snapshot) = snapshot else { return (YAW.map(|_| None), "—".into()) };
                 match studio_mesh::scene::load_scene(&snapshot.path) {
                     Ok(scene) => {
-                        // A failed camera must keep its slot on both sides.
+                        let Some((min,max)) = studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene)) else {
+                            return (YAW.map(|_| None), "No geometry".into());
+                        };
+                        let Some(dimensions) = model_compare::dimensions(scene.triangle_count(), min.to_array(), max.to_array()) else {
+                            return (YAW.map(|_| None), "No visible triangle geometry or invalid bounds".into());
+                        };
+                        // A failed camera keeps its slot. This comparison uses
+                        // the measured dimensions and no world-origin grid.
                         let shots = YAW.map(|yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams {
-                            width: 360, height: 286, yaw_deg, ..Default::default()
+                            width: 360, height: 286, yaw_deg, show_grid:false, ..Default::default()
                         }).ok());
-                        let dimensions = studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene))
-                            .map(|(min, max)| max - min)
-                            .filter(|v| v.is_finite() && v.min_element() >= 0. && v.max_element() > 0.)
-                            .map(|v|format!(" · rest XYZ {:.3} × {:.3} × {:.3} m", v.x, v.y, v.z))
-                            .unwrap_or_default();
                         let stats = format!(
                             "{} tris · {} meshes · {} materials · {} clips · {} joints{dimensions}",
                             scene.triangle_count(),
@@ -192,6 +194,11 @@ fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f:
             };
             let (o, os) = side(&old);
             let (n, ns) = side(&new);
+            #[cfg(debug_assertions)]
+            if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck")
+                && std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("model") {
+                model_compare::record_pixels(&o,&n);
+            }
             Ok(AssetData::Model { old: o, new: n, old_stats: os, new_stats: ns })
         }
         FileKind::Audio => {

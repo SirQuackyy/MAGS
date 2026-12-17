@@ -152,7 +152,7 @@ def run(args):
                  and not scene["truncated"] and all(c["object"] == angle["object"] for c in scene["changed"]),
                  "Unexpected additional scene changes")
         a,b,merged = [result[key] for key in ("base","candidate","merge")]
-        need(rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
+        need(git("rev-parse","HEAD") == merged and rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
              git("rev-parse", b+"^{tree}") == git("rev-parse", merged+"^{tree}") and
              git("diff","--name-only",a,merged) == "Assets/North Pier.unity", "Wrong scene merge")
         for rev, source in [(a, "before.unity"), (b, "after.unity"), (merged, "after.unity")]:
@@ -169,7 +169,8 @@ def run(args):
         return
     if args.scenario == "model":
         from review_model import verify
-        verify(root, steps, result, git, model_hashes)
+        frames, = [json.loads(l.split(" ",1)[1]) for l in lines if l.startswith("MAGS_MODEL_PIXELS ")]
+        verify(root, steps, result, git, model_hashes, frames)
         return
     if args.scenario == "image":
         need([s["step"] for s in steps] == ["rv-before", "rv-after", "rv-heat", "rv-pair",

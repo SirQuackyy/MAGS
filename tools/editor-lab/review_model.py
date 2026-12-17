@@ -38,7 +38,12 @@ def prepare(sample, lab):
     return sha(data), sha(changed)
 
 
-def verify(root, steps, result, git, hashes):
+def verify(root, steps, result, git, hashes, frames):
+    need(len(frames["before"]) == len(frames["after"]) == 4, "Missing camera proof")
+    for old, new in zip(frames["before"], frames["after"]):
+        need(all(f and f["size"] == [360,286] and 0 < f["different"] < 360*286 and
+                 len(f["hash"]) == 64 and all(ch in "0123456789abcdef" for ch in f["hash"])
+                 for f in (old,new)) and old["hash"] != new["hash"], "Missing, empty or identical resized render")
     need([s["step"] for s in steps] == ["rv-model-prev","rv-model-next","rv-model-next",
          "rv-model-before","rv-model-after","rv-model-compare","rv-model-next","rv-model-all",
          "rv-merge","finish"], "Incomplete model comparison")
@@ -53,7 +58,7 @@ def verify(root, steps, result, git, hashes):
              v["before"] == v["after"] == [True]*4, "Missing view or changed comparison target")
         need("1.080 × 1.860 × 1.080 m" in r["model"]["old"] and
              "1.566 × 1.265 × 1.566 m" in r["model"]["new"], "Model dimensions are incorrect")
-    need(git("show","-s","--format=%P",merged) == f"{a} {b}" and
+    need(git("rev-parse","HEAD") == merged and git("show","-s","--format=%P",merged) == f"{a} {b}" and
          git("rev-parse",b+"^{tree}") == git("rev-parse",merged+"^{tree}") and
          git("diff","--name-only",a,merged) == MODEL, "Wrong model merge")
     for rev, name, digest in [(a,"before",hashes[0]),(b,"after",hashes[1]),

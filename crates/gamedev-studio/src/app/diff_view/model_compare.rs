@@ -3,6 +3,42 @@ use super::*;
 
 type Frames = [Option<Arc<RenderImage>>; YAW.len()];
 
+pub(super) fn dimensions(triangles: usize, min: [f32; 3], max: [f32; 3]) -> Option<String> {
+    if triangles == 0 {
+        return None;
+    }
+    let span: [f32; 3] = std::array::from_fn(|i| max[i] - min[i]);
+    // The camera computes a center and a squared distance in f32.
+    let safe = (0..3).all(|i| span[i] >= 0. && (min[i] + max[i]).is_finite());
+    let squared = span.iter().map(|v| v * v).sum::<f32>();
+    if !safe || squared <= 0. || !squared.is_finite() {
+        return None;
+    }
+    let [x, y, z] = span;
+    Some(format!(" · rest XYZ {x:.3} × {y:.3} × {z:.3} m"))
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn record_pixels(
+    old: &[Option<image::RgbaImage>; YAW.len()],
+    new: &[Option<image::RgbaImage>; YAW.len()],
+) {
+    use sha2::{Digest, Sha256};
+    let proof = |frames: &[Option<image::RgbaImage>; YAW.len()]| {
+        frames.each_ref().map(|entry| {
+            entry.as_ref().map(|frame| {
+                let first = frame.get_pixel(0, 0);
+                serde_json::json!({"hash":format!("{:x}",Sha256::digest(frame.as_raw())),
+                "size":frame.dimensions(),"different":frame.pixels().filter(|p|*p!=first).count()})
+            })
+        })
+    };
+    println!(
+        "MAGS_MODEL_PIXELS {}",
+        serde_json::json!({"before":proof(old),"after":proof(new)})
+    );
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) enum Side {
     #[default]
@@ -221,6 +257,19 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_bounds_refuse_empty_and_unframeable_scenes() {
+        assert!(dimensions(0, [0.; 3], [1.; 3]).is_none());
+        assert!(dimensions(1, [0.; 3], [0.; 3]).is_none());
+        assert!(dimensions(1, [1.; 3], [0.; 3]).is_none());
+        assert!(dimensions(1, [0.; 3], [f32::NAN; 3]).is_none());
+        assert!(dimensions(1, [0.; 3], [f32::MAX; 3]).is_none());
+        assert!(dimensions(1, [0.; 3], [1., 1., 0.]).is_some());
+        assert!(dimensions(1, [-0.54, -0.9, -0.54], [0.54, 0.96, 0.54])
+            .unwrap()
+            .contains("1.080 × 1.860 × 1.080 m"));
+    }
+
     #[test]
     fn review_orbit_preserves_side_and_visits_all_angles_in_both_directions() {
         for side in [Side::Before, Side::After, Side::Compare] {
