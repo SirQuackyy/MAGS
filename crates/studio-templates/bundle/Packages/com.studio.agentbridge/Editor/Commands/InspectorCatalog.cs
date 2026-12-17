@@ -15,7 +15,7 @@ namespace Studio.AgentBridge
         sealed class Entry
         {
             internal Type Type;
-            internal string Id, Name, Menu;
+            internal string Id, Name, Menu, SearchIdentity;
         }
 
         static Entry[] entries;
@@ -39,6 +39,7 @@ namespace Studio.AgentBridge
                 var label = ObjectNames.NicifyVariableName(t.Name);
                 rows.Add(new Entry {
                     Type = t, Id = t.AssemblyQualifiedName, Name = label,
+                    SearchIdentity = t.FullName + ", " + assembly,
                     Menu = attr?.componentMenu ?? ((typeof(MonoBehaviour).IsAssignableFrom(t)
                         ? "Scripts/" + (t.Namespace ?? assembly) : (t.Namespace ?? assembly)) + "/" + label)
                 });
@@ -73,7 +74,7 @@ namespace Studio.AgentBridge
             if (query.Length > 96) throw new CliException("Search with up to 96 characters.");
             const int size = 8;
             bool Match(string text) => text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-            var matches = Entries.Where(e => Match(e.Name) || Match(e.Menu) || Match(e.Type.FullName))
+            var matches = Entries.Where(e => Match(e.Name) || Match(e.Menu) || Match(e.SearchIdentity))
                 .OrderByDescending(e => string.Equals(e.Type.FullName,query,StringComparison.OrdinalIgnoreCase))
                 .ThenByDescending(e => string.Equals(e.Name,query,StringComparison.OrdinalIgnoreCase)
                     || string.Equals(e.Type.Name,query,StringComparison.OrdinalIgnoreCase))
@@ -81,7 +82,7 @@ namespace Studio.AgentBridge
             int pages = Math.Max(1, (matches.Length + size - 1) / size);
             int page = Mathf.Clamp((int?)args["page"] ?? 0, 0, pages - 1);
             return new JObject {
-                ["signature"] = EditorInspector.Signature(go, ""),
+                ["signature"] = EditorInspector.Signature(go, ""), ["assemblySearch"] = true,
                 ["query"] = query, ["count"] = matches.Length, ["page"] = page, ["pages"] = pages,
                 ["items"] = new JArray(matches.Skip(page * size).Take(size).Select(e => Row(go, e)))
             };

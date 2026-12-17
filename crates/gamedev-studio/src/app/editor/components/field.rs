@@ -501,6 +501,7 @@ impl StudioApp {
             match draft.command["filter"].as_str() {
                 Some("disabled") => "Find disabled components",
                 Some("missing") => "Find missing scripts",
+                Some("scripts") => "Find attached scripts",
                 _ => "Find on this object",
             }
         } else if search {
@@ -510,8 +511,12 @@ impl StudioApp {
         };
         let hint = if jump {
             "Open the page containing this index. The first item is 0."
+        } else if attached && self.editor.components.data["slotSummary"]["scripts"].is_u64() {
+            "Search by name, type, script assembly or #slot."
         } else if attached {
             "Search by name, type or #slot. Clear the text to keep only the filter."
+        } else if search && self.editor.components.catalog["assemblySearch"] == true {
+            "Search by name, category, assembly or Type, Assembly."
         } else if search {
             "Search by name or category. Leave blank to browse all."
         } else {
