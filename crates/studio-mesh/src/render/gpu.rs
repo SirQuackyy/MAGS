@@ -248,23 +248,36 @@ impl GpuRenderer {
         let mut cutoffs = std::collections::HashMap::new();
         let mut groups = Vec::new();
         for map in &scene.maps {
-            let view = views.entry(std::sync::Arc::as_ptr(&map.pixels)).or_insert_with(|| {
+            let key = (std::sync::Arc::as_ptr(&map.pixels), map.mips.len());
+            let view = views.entry(key).or_insert_with(|| {
                 let (width, height) = map.pixels.dimensions();
-                self.device.create_texture_with_data(&self.queue, &wgpu::TextureDescriptor {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("Embedded base color"),
                     size: wgpu::Extent3d {width, height, depth_or_array_layers: 1},
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    mip_level_count: 1, sample_count: 1,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    mip_level_count: 1 + map.mips.len() as u32, sample_count: 1,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[], texture_binding_view_dimension: None,
-                }, wgpu::util::TextureDataOrder::LayerMajor, map.pixels.as_raw())
-                    .create_view(&Default::default())
+                });
+                for (mip, image) in std::iter::once(map.pixels.as_ref()).chain(map.mips.iter()).enumerate() {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: mip as u32,
+                            origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        image.as_raw(),
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * image.width()), rows_per_image: None },
+                        wgpu::Extent3d {width: image.width(), height: image.height(), depth_or_array_layers: 1},
+                    );
+                }
+                texture.create_view(&Default::default())
             });
             let filter = if map.nearest { FilterMode::Nearest } else { FilterMode::Linear };
             let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: wrap(map.wrap[0]), address_mode_v: wrap(map.wrap[1]),
-                mag_filter: filter, min_filter: filter, ..Default::default()
+                mag_filter: filter,
+                min_filter: if map.min.nearest { FilterMode::Nearest } else { FilterMode::Linear },
+                mipmap_filter: if map.min.blend_levels { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
+                ..Default::default()
             });
             let cutoff = cutoffs.entry((map.cutoff.to_bits(), map.double_sided)).or_insert_with(|| {
                 self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

@@ -226,6 +226,22 @@ impl Scene {
         self.maps.iter().filter(|m| m.blend).count()
     }
 
+    /// Active preview samplers, counted per textured primitive. Does not infer
+    /// Unity importer settings from the source model.
+    pub fn preview_sampling(&self) -> String {
+        let count = self.maps.len();
+        if count == 0 {
+            return "No embedded base map in this preview".into();
+        }
+        let point = self.maps.iter().filter(|map|map.nearest).count();
+        let distant = self.maps.iter().filter(|map|map.min.nearest).count();
+        let mipped = self.maps.iter().filter(|map|!map.mips.is_empty()).count();
+        let blend = self.maps.iter().filter(|map|!map.mips.is_empty() && map.min.blend_levels).count();
+        let filter = |n| if n==0 { "linear" } else if n==count { "nearest" } else { "mixed" };
+        format!("Preview sampling · Close {} · Distant {} · Mipmaps {mipped}/{count} · Blended levels {blend}",
+            filter(point),filter(distant))
+    }
+
     pub fn preview_materials(&self) -> &'static str {
         match self.preview_maps() {
             (0, 0) => "Solid colors",

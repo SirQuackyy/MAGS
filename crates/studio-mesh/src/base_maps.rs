@@ -1,5 +1,6 @@
 //! Bounded embedded glTF color maps. A primitive owns its UV stream even when
 //! multiple materials share a name, image or vertex accessor.
+mod filter;
 use glam::{Vec2, Vec4};
 use gltf::texture::{MagFilter, WrappingMode as Wrap};
 use image::{GenericImageView, RgbaImage};
@@ -11,6 +12,8 @@ pub(crate) struct Surface {
     pub pixels: Arc<RgbaImage>,
     pub wrap: [Wrap; 2],
     pub nearest: bool,
+    pub(super) min: filter::Filter,
+    pub mips: Arc<[RgbaImage]>,
     pub base: usize,
     pub coords: Vec<[f32; 2]>,
     // An opaque material always passes, even for a fully transparent texel.
@@ -23,6 +26,7 @@ pub(crate) struct Surface {
 
 #[derive(Default)]
 pub(crate) struct Decoder {
+    chains: HashMap<usize, Arc<[RgbaImage]>>,
     images: HashMap<usize, Option<Arc<RgbaImage>>>,
     pixels: u64,
     vertices: usize,
@@ -157,7 +161,18 @@ impl Decoder {
             };
         self.vertices += count;
         let sampler = tex.sampler();
+        let min = filter::Filter::from_sampler(sampler.min_filter());
+        let mips = if min.mips {
+            self.chains
+                .entry(index)
+                .or_insert_with(|| filter::chain(&pixels).into())
+                .clone()
+        } else {
+            Arc::default()
+        };
         self.maps.push(Surface {
+            min,
+            mips,
             range,
             pixels,
             base,
@@ -200,16 +215,20 @@ pub(crate) fn linear(channel: u8) -> f32 {
 
 impl Surface {
     pub fn sample(&self, uv: Vec2) -> Vec4 {
-        let (w, h) = self.pixels.dimensions();
+        self.sample_at(&self.pixels, uv, self.nearest)
+    }
+
+    fn sample_at(&self, image: &RgbaImage, uv: Vec2, nearest: bool) -> Vec4 {
+        let (w, h) = image.dimensions();
         let at = |x, y| {
-            let c = self.pixels.get_pixel(
+            let c = image.get_pixel(
                 index(x, w as i32, self.wrap[0]),
                 index(y, h as i32, self.wrap[1]),
             );
             Vec4::new(linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.)
         };
         let pos = uv * Vec2::new(w as f32, h as f32);
-        if self.nearest {
+        if nearest {
             return at(pos.x.floor() as i32, pos.y.floor() as i32);
         }
         let p = pos - Vec2::splat(0.5);
@@ -242,6 +261,8 @@ mod tests {
             ),
             wrap: [Wrap::Repeat, Wrap::Repeat],
             nearest: true,
+            min: filter::Filter::from_sampler(None),
+            mips: Arc::default(),
         };
         assert_eq!(
             surface.sample(Vec2::new(-0.25, 0.)),

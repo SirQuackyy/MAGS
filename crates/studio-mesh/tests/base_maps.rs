@@ -26,6 +26,15 @@ fn plane_file(
     transformed: bool,
     mask: Option<(f32, Option<f32>, u8, bool)>,
 ) -> tempfile::NamedTempFile {
+    sampled_plane(opaque, transformed, mask, None)
+}
+
+fn sampled_plane(
+    opaque: bool,
+    transformed: bool,
+    mask: Option<(f32, Option<f32>, u8, bool)>,
+    min_filter: Option<u32>,
+) -> tempfile::NamedTempFile {
     let file = tempfile::Builder::new().suffix(".glb").tempfile().unwrap();
     let mut payload = Vec::new();
     for value in [
@@ -46,6 +55,17 @@ fn plane_file(
         ],
     )
     .unwrap();
+    let pixels = if min_filter.is_some() {
+        RgbaImage::from_fn(128, 128, |x, y| {
+            if (x + y) % 2 == 0 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 255, 255])
+            }
+        })
+    } else {
+        pixels
+    };
     let mut stream = Cursor::new(Vec::new());
     pixels.write_to(&mut stream, ImageFormat::Png).unwrap();
     let png = stream.into_inner();
@@ -63,6 +83,9 @@ fn plane_file(
         "samplers":[{"magFilter":9728,"wrapS":33071,"wrapT":33071}],
         "textures":[{"source":0,"sampler":0}],"images":[{"bufferView":3,"mimeType":"image/png"}]
     });
+    if let Some(min_filter) = min_filter {
+        doc["samplers"][0]["minFilter"] = json!(min_filter);
+    }
     if let Some((factor, cutoff, alpha, backing)) = mask {
         let m = &mut doc["materials"][0];
         if opaque {
@@ -340,8 +363,14 @@ fn check_levels(mut renderer: Previewer) {
     assert!(proxy.pixels().any(|x| x.0 != p.background));
     assert_eq!(all, renderer.render(&s, &p).unwrap());
     assert!(renderer.render_level(&s, &p, Some(2)).is_err());
-    let wire = RenderParams { wireframe: true, ..p.clone() };
-    assert_ne!(renderer.render_level(&s, &wire, Some(0)).unwrap(), renderer.render_level(&s, &wire, Some(1)).unwrap());
+    let wire = RenderParams {
+        wireframe: true,
+        ..p.clone()
+    };
+    assert_ne!(
+        renderer.render_level(&s, &wire, Some(0)).unwrap(),
+        renderer.render_level(&s, &wire, Some(1)).unwrap()
+    );
     // A later map must keep its original stream offsets if the preceding mesh is hidden.
     s.nodes[0].name = "Gate_LOD1".into();
     s.nodes[1].name = "Gate_LOD0".into();
@@ -359,4 +388,64 @@ fn named_levels_on_the_real_adapter() {
     let gpu = Previewer::new(true);
     assert!(gpu.is_gpu());
     check_levels(gpu);
+}
+
+fn check_sampler_distances(mut renderer: Previewer) {
+    let render = |renderer: &mut Previewer, filter, zoom| {
+        let file = sampled_plane(true, false, None, Some(filter));
+        let scene = load_scene(file.path()).unwrap();
+        assert_eq!(scene.preview_maps(), (1, 1));
+        let description = scene.preview_sampling();
+        assert!(description.contains("Close nearest"));
+        assert!(description.contains(if filter >= 9984 {
+            "Mipmaps 1/1"
+        } else {
+            "Mipmaps 0/1"
+        }));
+        assert!(description.contains(if filter >= 9986 {
+            "Blended levels 1"
+        } else {
+            "Blended levels 0"
+        }));
+        renderer
+            .render(&scene, &RenderParams { zoom, ..view() })
+            .unwrap()
+    };
+    // At high magnification all six samplers use the same authored point filter.
+    // At a distance the mipmapped checker must converge to its linear-light mean.
+    let near = render(&mut renderer, 9728, 2.4);
+    let far = render(&mut renderer, 9728, 0.55);
+    let linear = render(&mut renderer, 9729, 0.55);
+    assert_ne!(linear, far);
+    for f in [9728, 9729, 9984, 9985, 9986, 9987] {
+        assert_eq!(render(&mut renderer, f, 2.4), near, "magnification {f}");
+        if f < 9984 {
+            continue;
+        }
+        let distant = render(&mut renderer, f, 0.55);
+        for y in 55..73 {
+            for x in 55..73 {
+                let [r, g, b, a] = distant.get_pixel(x, y).0;
+                assert!(
+                    r > 60 && r.abs_diff(b) < 3 && g == 0 && a == 255,
+                    "minification {f} {r} {g} {b} {a}"
+                );
+                let [pr, _, pb, _] = far.get_pixel(x, y).0;
+                assert!(pr.abs_diff(pb) > 100);
+            }
+        }
+    }
+}
+
+#[test]
+fn authored_filters_distinguish_near_and_distant_views() {
+    check_sampler_distances(Previewer::cpu());
+}
+
+#[test]
+#[ignore = "requires a real GPU adapter"]
+fn authored_filters_on_real_adapter() {
+    let gpu = Previewer::new(true);
+    assert!(gpu.is_gpu());
+    check_sampler_distances(gpu);
 }
