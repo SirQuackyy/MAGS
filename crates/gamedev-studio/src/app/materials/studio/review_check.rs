@@ -1,5 +1,6 @@
 //! Exercise the real material sample and its read-only Review entry points.
 use super::*;
+use crate::app::editor::shortcuts::Command;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, AsyncApp, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
@@ -71,6 +72,18 @@ async fn replay(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 Ok(())
             })??;
+            if step == "material-sample" {
+                // Run the same saved-still action offered by the offline Scene.
+                // The material render gives the initial offline link time to bind.
+                cx.background_executor().timer(Duration::from_millis(450)).await;
+                app.update(cx, |app, cx| -> Result<()> {
+                    ensure!(app.backend.studio().is_none() && app.offline_lab_window(&root).is_some());
+                    if app.lighting_lab_window().is_some_and(|(_, cached)| !cached) {
+                        app.editor_command(Command::Still, cx);
+                    }
+                    Ok(())
+                })??;
+            }
             break;
         }
     }
