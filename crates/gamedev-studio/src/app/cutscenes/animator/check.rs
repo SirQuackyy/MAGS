@@ -25,6 +25,35 @@ subject = "Pier"
 "#;
 const VALUES: [&str; 3] = ["Harbor/Gate", "Open", "0.625"];
 
+fn live_pid() -> Option<u32> {
+    std::env::var("MAGS_ANIMATOR_ATTACHED").ok()?.parse::<u32>().ok().filter(|p| *p > 0)
+}
+
+const LIVE_SCENE: &str = "Assets/MagsActorFixture/Beacon.unity";
+const LIVE_VALUES: [&str; 3] = ["Pier/Beacon", "LightUp", "0.625"];
+
+fn values() -> [&'static str;3] {
+    if live_pid().is_some() { LIVE_VALUES } else { VALUES }
+}
+
+fn attached(root: &Path, pid:u32) -> bool {
+    let read = |name:&str| {
+        let path = root.join(name);
+        if path.canonicalize().ok().as_ref()!=Some(&path) || fs::metadata(&path).ok()?.len()>16384 { return None; }
+        serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok()
+    };
+    let Some(ready)=read(".mags-actor-fixture/ready.json") else{return false};
+    let Some(h)=read("Library/AgentBridge/heartbeat.json") else{return false};
+    let age = studio_core::db::now_ms().saturating_sub(h["utcMs"].as_i64().unwrap_or(0));
+    root.file_name().is_some_and(|name|name=="Lab") && root.join(".mags-timeline-issued").is_file()
+        && ready["pid"]==pid && ready["target"]==LIVE_VALUES[0] && ready["scene"]==LIVE_SCENE
+        && ready["clean"]==true && ready["controller"]=="Assets/MagsActorFixture/Beacon.controller"
+        && h["protocol"]==1 && h["pid"]==pid && (-1000..5000).contains(&age)
+        && h["projectPath"].as_str().is_some_and(|path| Path::new(path).canonicalize().as_deref().ok()==Some(root))
+        && h["isPlaying"]==false && h["isCompiling"]==false && h["isUpdating"]==false && h["busyJobId"].is_null()
+        && root.join(LIVE_SCENE).is_file()
+}
+
 fn enabled() -> bool {
     std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-animator")
 }
@@ -32,6 +61,12 @@ fn enabled() -> bool {
 // Never turn a missed click into a provider request or a saved script. Both
 // are failures, including when the fixture markers have disappeared.
 pub(in crate::app::cutscenes) fn reject_dispatch(kind: &str) -> bool {
+    if enabled() && kind == "animator-inspection" && live_pid().is_some_and(|pid| {
+        std::env::var_os("MAGS_EDITOR_LAB").is_some_and(|path| {
+            let root=Path::new(&path);
+            marked(root) && attached(root,pid)
+        })
+    }) {return false;}
     if enabled() {
         eprintln!("MAGS_ANIMATOR_BLOCKED {kind}");
         true
@@ -106,26 +141,32 @@ fn marked(root: &Path) -> bool {
         && [".mags-disposable", MARK]
             .iter()
             .all(|m| fs::symlink_metadata(root.join(m)).is_ok_and(|f| f.is_file() && f.len() == 0))
-        && !root.join("ProjectSettings").exists()
         && !root.join(".git").exists()
         && !root.join(".mags-workspace.json").exists()
-        && !root.join("Library").exists()
+        && match live_pid() {
+            Some(pid) => attached(root,pid),
+            None => !root.join("ProjectSettings").exists() && !root.join("Library").exists()
+                && std::env::var_os("MAGS_ANIMATOR_ATTACHED").is_none(),
+        }
 }
 
 async fn open(root: PathBuf) -> Result<Arc<Studio>> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing lab home")?);
     ensure!(
         marked(&root)
-            && root == home.join("AnimatorLab")
+            && (root == home.join("AnimatorLab") || live_pid().is_some())
             && studio_core::config::studio_config_dir() == Some(home.join("prefs/gamedev-studio"))
             && studio_core::config::studio_data_dir() == Some(home.join("data/gamedev-studio")),
         "unsafe fixture home"
     );
+    if live_pid().is_none() {
     exactly(&root, &["Assets", "Design", MARK, ".mags-disposable"])?;
     exactly(&root.join("Assets"), &[])?;
     exactly(&root.join("Design"), &["cutscenes"])?;
     exactly(&root.join("Design/cutscenes"), &["lookout.toml"])?;
+    }
     let path = root.join(FILE);
+    ensure!(path.canonicalize()? == path);
     ensure!(fs::metadata(&path)?.len() == SCRIPT.len() as u64 && fs::read_to_string(&path)? == SCRIPT);
     let (tx, _rx) = studio_core::events::channel();
     let mut cfg = StudioConfig::default();
@@ -218,7 +259,7 @@ impl Replay<'_> {
     // Scroll only the production document. Every click is dispatched once,
     // with a hit from a fresh paint inside the window and the viewport.
     async fn click(&self, cx: &mut AsyncApp, name: &'static str) -> Result<()> {
-        let mut hold = matches!(name, "cs-trigger-review" | "cs-trigger-apply")
+        let mut hold = matches!(name, "cs-trigger-review" | "cs-trigger-apply" | "cs-trigger-choice")
             .then(|| {
                 std::env::var("MAGS_ANIMATOR_PREVIEW_SECONDS")
                     .ok()?
@@ -331,6 +372,35 @@ impl Replay<'_> {
         bail!("no painted control {name}")
     }
 
+    async fn pick(&self,cx:&mut AsyncApp,name:&'static str,choose:bool)->Result<()> {
+        self.click(cx,name).await?;
+        for _ in 0..85 {
+            wait(cx,110).await;
+            if self.app.update(cx,|s,_|s.cutscene_ui.busy.is_some())? { continue; }
+            let done=self.inspect(cx,|s,cx|{
+                let draft=s.cutscene_ui.animator_link.as_ref().context("lost picker")?;
+                let (data,warning,running)=draft.picker.lab_state();
+                ensure!(warning.is_none(),"controller check failed: {warning:?}");
+                if running {return Ok(false);}
+                let data=data.context("no checked controller snapshot")?;
+                ensure!(data.target==LIVE_VALUES[0] && data.scene_path==LIVE_SCENE && data.controller=="Beacon"
+                    && !data.truncated && data.triggers.len()==2 && data.triggers[0].name=="LightUp"
+                    && data.triggers[0].transitions==["Idle → Lit"] && data.triggers[1].name=="Unused"
+                    && data.triggers[1].transitions.is_empty(),"wrong controller or transition hints");
+                let fields=draft.fields.each_ref().map(|f|f.read(cx).text.as_str());
+                ensure!(fields == [LIVE_VALUES[0], if choose {LIVE_VALUES[1]} else {""}, LIVE_VALUES[2]],
+                    "unexpected cue field replacement");
+                ensure!(self.field.read(cx).text == SCRIPT && draft.review.is_none());
+                Ok(true)
+            })?;
+            if done {
+                println!("MAGS_ANIMATOR_PICKER {}",if choose {"choice"} else {"lookup"});
+                return Ok(());
+            }
+        }
+        bail!("controller inspection timed out")
+    }
+
     fn key(
         &self,
         cx: &mut AsyncApp,
@@ -358,8 +428,8 @@ impl Replay<'_> {
 fn verify_link(text: &str) -> Result<()> {
     let mut expected = cutscene::parse(SCRIPT)?;
     expected.shots[1].triggers.push(ShotTrigger {
-        target: VALUES[0].into(),
-        trigger: VALUES[1].into(),
+        target: values()[0].into(),
+        trigger: values()[1].into(),
         at: 0.625,
     });
     ensure!(
@@ -550,6 +620,11 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
     this.update(cx, |s, cx| -> Result<()> {
         ensure!(marked(root) && s.output_root().as_ref() == Some(root) && s.backend.studio().is_none());
         *s.backend.studio.lock().unwrap() = Some(owner.clone());
+        if live_pid().is_some() {
+            s.refresh_cutscenes(true,cx);
+            s.cutscene_ui.selected=Some(FILE.to_string());
+            s.refresh_cutscenes(true,cx);
+        }
         cx.notify();
         Ok(())
     })??;
@@ -583,6 +658,7 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
         .into_iter()
         .enumerate()
     {
+        if i == 1 && live_pid().is_some() { continue; }
         lab.click(cx, id).await?;
         let field = lab.inspect(cx, |s, _| {
             Ok(s.cutscene_ui
@@ -592,11 +668,15 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
                 .fields[i]
                 .clone())
         })?;
-        lab.key(cx, &field, "ctrl-a", Some(VALUES[i]))?;
+        lab.key(cx, &field, "ctrl-a", Some(values()[i]))?;
         lab.inspect(cx, |_, cx| {
-            ensure!(field.read(cx).text == VALUES[i], "field input mismatch");
+            ensure!(field.read(cx).text == values()[i], "field input mismatch");
             Ok(())
         })?;
+    }
+    if live_pid().is_some() {
+        lab.pick(cx,"cs-trigger-lookup",false).await?;
+        lab.pick(cx,"cs-trigger-choice",true).await?;
     }
     lab.observe(cx, "filled", SCRIPT, "form")?;
     if std::env::var("MAGS_ANIMATOR_RETENTION").as_deref() == Ok("1") {
@@ -634,6 +714,6 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
     lab.key(cx, &lab.field, "ctrl-z", None)?;
     lab.observe(cx, "finish", SCRIPT, "closed")?;
     ensure!(fs::read_to_string(root.join(FILE))? == SCRIPT);
-    exactly(&root.join("Assets"), &[])?;
+    if live_pid().is_none() { exactly(&root.join("Assets"), &[])?; }
     Ok(())
 }

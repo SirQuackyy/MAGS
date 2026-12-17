@@ -27,7 +27,10 @@ impl StudioApp {
         let e = &self.editor;
         (e.lab.as_deref() == Some(root) && self.tab == Tab::Cutscenes
             && self.editor_visible() && self.editor_unobstructed()
-            && !e.connected && !e.busy && e.picture.is_none()
+            && e.connected == std::env::var_os("MAGS_ANIMATOR_ATTACHED").is_some()
+            && (!e.connected || (e.modern && e.state["activeScene"] == "Assets/MagsActorFixture/Beacon.unity"
+                && e.state["dirty"] == false && e.state["playing"] == false))
+            && !e.busy && e.picture.is_none()
             && e.link.as_ref().is_some_and(|link| link.root == root))
             .then_some(e.windows.main?)
     }
