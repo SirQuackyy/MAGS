@@ -1,5 +1,8 @@
 //! Explicit URP scene study. The renderer is attached-only. A ticket names the
 //! reviewed scene, camera and light, never a path supplied by the desktop.
+#[cfg(debug_assertions)]
+mod check;
+
 use super::*;
 use crate::app::Tab;
 use anyhow::{ensure, Context as _};
@@ -339,6 +342,10 @@ impl StudioApp {
             self.clear_sun_study(cx);
         }
         let ui = &self.lighting;
+        #[cfg(debug_assertions)]
+        for hit in &ui.sun_wipe.buttons {
+            hit.set(None);
+        }
         let token = &ui.owner;
         let idle = self.sun_can_click(token);
         let note = |text: String, color| div().text_xs().text_color(rgb(color)).child(text);
@@ -361,6 +368,8 @@ impl StudioApp {
                     },
                     ACCENT,
                 )
+                .relative()
+                .child(ui.sun_wipe.mark(0))
                 .on_click(cx.listener(move |s, _, _, cx| s.compare_sun(&key, &preset, cx))),
             );
         }
@@ -392,18 +401,19 @@ impl StudioApp {
                         .wipe_picture(Some(study.frames.clone()), true, cx),
                 )
                 .child(note(study.stats.clone(), MUTED));
-            for (id, label, position) in [
-                ("lt-sun-a", "A · Scene", 1.),
-                ("lt-sun-split", "Wipe", 0.5),
-                ("lt-sun-b", "B · Preset", 0.),
+            for (index, id, label, position) in [
+                (1, "lt-sun-a", "A · Scene", 1.),
+                (2, "lt-sun-split", "Wipe", 0.5),
+                (3, "lt-sun-b", "B · Preset", 0.),
             ] {
                 controls = controls.child(
-                    button(id, label, if split == position { ACCENT } else { MUTED }).on_click(
-                        cx.listener(move |s, _, _, cx| {
+                    button(id, label, if split == position { ACCENT } else { MUTED })
+                        .relative()
+                        .child(ui.sun_wipe.mark(index))
+                        .on_click(cx.listener(move |s, _, _, cx| {
                             s.lighting.sun_wipe.split = position;
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 );
             }
             let (description, color) = match &study.phase {
@@ -439,10 +449,14 @@ impl StudioApp {
                     } else {
                         ("Apply sun only", OK)
                     };
-                    controls =
-                        controls.child(primary("lt-sun-change", label, color).on_click(
-                            cx.listener(move |s, _, _, cx| s.change_sun(&key, &ticket, cx)),
-                        ));
+                    controls = controls.child(
+                        primary("lt-sun-change", label, color)
+                            .relative()
+                            .child(ui.sun_wipe.mark(4))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.change_sun(&key, &ticket, cx)),
+                            ),
+                    );
                 }
                 let key = token.clone();
                 controls = controls.child(
@@ -455,6 +469,8 @@ impl StudioApp {
                         },
                         MUTED,
                     )
+                    .relative()
+                    .child(ui.sun_wipe.mark(5))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if s.sun_can_click(&key) {
                             s.clear_sun_study(cx);
