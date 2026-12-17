@@ -747,9 +747,14 @@ namespace Studio.AgentBridge
             });
         }
 
-        [CliCommand("lighting_bake_status", Description = "Whether a lighting bake is running and its progress (0..1).")]
+        [CliCommand("lighting_bake_status", AllowWhilePlaying = true, Description = "Whether a lighting bake is running and its progress (0..1).")]
         public static object BakeStatus(JObject args)
         {
+#if UNITY_6000_0_OR_NEWER
+            if (args["ticket"] != null) return ReviewedProgress((string)args["ticket"]);
+#else
+            if (args["ticket"] != null) throw new CliException("Update Unity to review this bake.");
+#endif
             return new JObject { ["running"] = Lightmapping.isRunning, ["progress"] = Math.Round(Lightmapping.buildProgress, 4) };
         }
 
