@@ -6,6 +6,7 @@ mod access_settings;
 pub(super) use access_settings::back_to_form;
 mod combat;
 mod required;
+mod rig;
 mod sound;
 
 use super::{
@@ -69,6 +70,7 @@ pub(in crate::app::editor) struct Form {
     access_controls: Arc<()>,
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
+    rig: Option<Result<rig::Report, &'static str>>,
     sound: Option<sound::Preview>,
     preview_key: Arc<()>,
     note: &'static str,
@@ -161,6 +163,7 @@ impl Form {
                         if form.shown.is_some() && form.payload(cx).ok() != form.shown {
                             form.shown = None;
                             form.combat = None;
+                            form.rig = None;
                             form.sound = None;
                             form.note = ""
                         }
@@ -185,6 +188,7 @@ impl Form {
             access_controls: Arc::new(()),
             shown: None,
             combat: None,
+            rig: None,
             sound: None,
             preview_key: Arc::new(()),
             note: "",
@@ -401,6 +405,8 @@ impl Form {
                     {
                         if let Some(form) = app.editor.tool_form.as_mut() {
                             form.combat = combat::inspect(form.scope.tool, &payload);
+                            form.rig = (form.scope.tool == "camera_rig")
+                                .then(|| rig::Report::read(&payload));
                             form.preview_key = Arc::new(());
                             form.shown = Some(payload.clone());
                             form.note = "";
@@ -524,12 +530,14 @@ pub(super) fn comparison(
     cx: &mut Context<StudioApp>,
 ) -> Option<(Div, Option<gpui::ScrollHandle>)> {
     let form = app.editor.tool_form.as_ref()?;
-    if (form.combat.is_some() || form.sound.is_some())
+    if (form.combat.is_some() || form.sound.is_some() || form.rig.is_some())
         && form.scope.current(app)
         && form.shown.is_some()
         && form.payload(cx).ok() == form.shown
     {
-        let panel = form.sound_panel(cx).or_else(|| form.combat_panel(cx))?;
+        let panel = form.sound_panel(cx)
+            .or_else(|| form.combat_panel(cx))
+            .or_else(|| form.rig_panel(cx))?;
         let scroll = form.sound.as_ref().map(|s| s.scroll.clone());
         return Some((panel, scroll));
     }
@@ -548,12 +556,13 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
     let scope = Scope::capture(app, spec.id);
     let example = scope.clone();
     col()
-        .when(spec.id == "ability_design", |panel| {
+        .when(matches!(spec.id, "ability_design" | "camera_rig"), |panel| {
+            let camera = spec.id == "camera_rig";
             panel.child(
                 routes::measure_tool(
-                    "combat-example",
+                    if camera { "rig-example" } else { "combat-example" },
                     true,
-                    button("ability-example", "Explore built-in example", MUTED),
+                    button("tool-example", if camera {"Compare camera presets"} else {"Explore built-in example"}, MUTED),
                     cx,
                 )
                 .on_click(cx.listener(move |app, _, w, cx| {
@@ -571,13 +580,14 @@ pub(super) fn panel(app: &StudioApp, spec: &'static Schema, cx: &mut Context<Stu
                         return;
                     };
                     entry.input.update(cx, |input, cx| {
-                        input.text = "template".into();
+                        input.text = if camera {"presets"} else {"template"}.into();
                         cx.notify();
                     });
                     let Ok(payload) = form.payload(cx) else {
                         return;
                     };
                     form.combat = combat::inspect(spec.id, &payload);
+                    form.rig = camera.then(|| rig::Report::read(&payload));
                     form.shown = Some(payload);
                     app.editor.tool_form = Some(form);
                     w.focus(&app.pane_focus(w), cx);
