@@ -71,6 +71,7 @@ impl StudioApp {
         if !self.editor_visible() || !self.editor_unobstructed() {
             return;
         }
+        self.workspace_ui.open_repository();
         self.editor_command(Command::Page(Tab::Workspace), cx);
         self.run_save_point(None, cx);
     }

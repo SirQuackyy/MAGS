@@ -6,6 +6,8 @@ mod shared_workflows;
 mod cloud_preferences;
 #[path = "cloud_submission.rs"]
 mod cloud_submission;
+#[path = "workspace_status.rs"]
+mod workspace_status;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -24,6 +26,8 @@ struct Connection {
     repeat_job: Option<String>,
     checkpoint_at: Option<std::time::Instant>,
     jobs_at: Option<std::time::Instant>,
+    route_at: Option<std::time::Instant>,
+    phone_at: Option<std::time::Instant>,
     tools: Vec<String>,
     cloud_flows: Vec<super::cloud_records::CloudFlow>,
     flow_error: bool,
@@ -137,21 +141,26 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
     (json.len() <= 65536).then_some(json)
 }
 
-fn service_facts(view: &Connection) -> gpui::Div {
+fn service_facts(view: &Connection, live: bool) -> gpui::Div {
     fn fact(name: &str, value: &str, at: Option<std::time::Instant>) -> String {
         match at.filter(|_| !value.is_empty()) {
             Some(time) => format!("{name}   ·   {value}   ·   reported {}s ago", time.elapsed().as_secs()),
             None => format!("{name}   ·   Unknown"),
         }
     }
-    let route = if view.route.is_empty() { "Unknown" } else { &view.route };
-    let session = if view.connected { "Session connected" } else { "No live session" };
+    let (session, tone) = view.status(live);
+    let device = if view.phone.starts_with("Both phone replies verified") {
+        format!("iPhone test   ·   Both replies verified   ·   {}", super::workspace::sections::age(view.phone_at))
+    } else if view.phone.is_empty() { "iPhone test   ·   Not verified".to_owned() }
+      else { "iPhone test   ·   Awaiting both verified replies".to_owned() };
     let receipt = match view.submitted {
         Some((known, unknown)) => format!("Local requests   ·   {known} with job IDs   ·   {unknown} awaiting confirmation"),
         None => "Local receipt history unavailable".to_owned(),
     };
     div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181b20)).text_xs()
-        .child(div().text_color(rgb(TEXT)).child(format!("{session}   ·   Last route   ·   {route}")))
+        .child(div().text_color(rgb(tone)).child(session))
+        .child(fact("Last route", &view.route, view.route_at))
+        .child(device)
         .child(fact("Checkpoint", &view.head, view.checkpoint_at))
         .child(fact("Cloud jobs", &view.jobs, view.jobs_at))
         .child(div().text_color(rgb(if view.submitted.is_some_and(|(_,n)|n>0) {WARN} else {MUTED})).child(receipt))
@@ -159,6 +168,7 @@ fn service_facts(view: &Connection) -> gpui::Div {
 }
 
 pub struct SettingsForm {
+    workspace_status: workspace_status::SessionUi,
     workspace: Entity<TextInput>,
     workflow_prompt: Entity<TextInput>,
     cloud_choices: std::collections::HashMap<String,bool>,
@@ -202,6 +212,7 @@ impl SettingsForm {
             cloud_action: input(cx, "role/tool", "studio/codex".into()),
             cloud_request: cx.new(|cx| TextInput::new(cx, "Codex request or tool arguments as JSON", true)),
             connections: Default::default(),
+            workspace_status: Default::default(),
             unity_path: input(cx, r"Auto-detect from Unity Hub", cfg.unity.editor_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             build_dir: input(cx, "Build output folder (relative to project)", cfg.unity.build_output_dir.clone()),
             parallel: input(cx, "Max agents running at once", cfg.harness.max_parallel_agents.to_string()),
@@ -330,6 +341,7 @@ impl StudioApp {
             let mut map = state.lock().unwrap();
             let view = map.entry(root.clone()).or_default();
             if view.watch_open || (automatic && view.disconnected) { return; }
+            view.reset_reports();
             view.queue.close();
             view.queue_owner = std::sync::Arc::downgrade(&studio);
             view.watch_open = true;
@@ -553,6 +565,7 @@ impl StudioApp {
                             view.receipt = text.clone();
                             view.message = "Follow the job from either device.".into();
                         } else if line.starts_with("MAGS_PHONE") {
+                            view.phone_at = Some(std::time::Instant::now());
                             view.phone = text.clone();
                             if line != "MAGS_PHONE_OK" {
                                 drop(map);
@@ -572,7 +585,11 @@ impl StudioApp {
                             view.jobs_at = Some(std::time::Instant::now());
                             view.jobs = text.clone();
                         }
-                        else if line.starts_with("MAGS_ROUTE ") { view.route = text.clone(); }
+                        else if line.starts_with("MAGS_ROUTE ") {
+                            if !view.route.is_empty() && view.route != text { view.reset_reports(); }
+                            view.route_at = Some(std::time::Instant::now());
+                            view.route = text.clone();
+                        }
                         else { view.message = text.clone(); }
                         drop(map);
                         b.log(level, "sync", text);
@@ -661,12 +678,19 @@ impl StudioApp {
     }
 
     pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let panel = self.nav.sections.panel("Project sync");
+        use super::workspace::sections::Section;
+        let in_workspace = self.tab == super::Tab::Workspace && self.editor_visible();
+        let jobs_only = in_workspace && self.workspace_ui.section == Section::Jobs;
+        let panel = self.nav.sections.panel(if jobs_only { "Cloud jobs" } else { "Project sync" });
         let Some(studio) = self.backend.studio() else {
             return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Open or create the desktop project, then connect it here. Use the same pairing name on iPhone."));
         };
         let root = studio.paths.root.clone();
+        if in_workspace && self.output_root().as_ref()!=Some(&root) {
+            return panel.child("Service controls are unavailable for this folder.");
+        }
         let view = self.settings.connections.lock().unwrap().get(&root).cloned().unwrap_or_default();
+        let live = view.queue_live(&studio);
         let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
             let path = root.clone();
             button(id, label, if verb == "watch" { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -743,8 +767,14 @@ impl StudioApp {
         let import_root = root.clone();
         let export_root = root.clone();
         let repeat_root = root.clone();
-        let panel = panel
-            .when(self.editor_visible(), |d|d.child(service_facts(&view)))
+        let panel = panel.when(self.editor_visible(), |d|d.child(service_facts(&view, live)));
+        let panel = if jobs_only {
+            panel.child(self.receipt_history(&studio, cx))
+                .when(!view.message.is_empty(), |d|d.child(div().text_xs().text_color(rgb(MUTED)).child(view.message.clone())))
+        } else {
+        panel
+            .when(in_workspace, |d|d.child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Checkpoints use a separate GitHub and LFS snapshot archive. Branch history, checkpoint acceptance and device delivery are independent.")))
             .child(div().text_sm().text_color(rgb(TEXT)).child(format!("Active folder · {}", root.display())))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Paired projects reconnect after wake and when reopened. Disconnect stops automatic sync until you reconnect."))
             .child(div().flex().gap_2().items_center()
@@ -805,7 +835,9 @@ impl StudioApp {
             .when(!view.phone.is_empty(), |d| d.child(div().text_sm().text_color(rgb(ACCENT)).child(view.phone)))
             .when(view.linked_paused, |p| p.child(div().text_sm().text_color(rgb(WARN)).child("A linked worktree has a different pairing. Its files are paused. Main project sync remains active.")))
             .child(div().text_sm().text_color(rgb(TEXT)).child(if view.message.is_empty() { "Ready to check access".into() } else {view.message}))
-            .child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
+            .when(!in_workspace,|d|d.child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))))
+        };
+        if in_workspace && !jobs_only { return panel; }
         let mut tools=div().flex().flex_wrap().gap_2();
         for (index, tool) in view.tools.iter().enumerate() {
             let selected=self.settings.cloud_action.read(cx).text==*tool;
@@ -828,6 +860,7 @@ impl StudioApp {
                 let request = this.settings.cloud_request.read(cx).text.trim();
                 if let Some(body) = cloud_payload(action, request) {
                     this.project_session(&root, "submit", Some(body.into()));
+                    this.refresh_receipt_history(cx);
                 } else {
                     this.backend.log(Level::Warn,"sync","Enter studio/codex and a prompt or role/tool and a JSON object.");
                 }
@@ -840,6 +873,7 @@ impl StudioApp {
                         let request = this.settings.cloud_request.read(cx).text.trim();
                         if let Some(body) = cloud_payload(action, request) {
                             this.start_project_session(&repeat_root, "submit", Some(body.into()), false, Some(&job));
+                            this.refresh_receipt_history(cx);
                             cx.notify();
                         }
                     })))

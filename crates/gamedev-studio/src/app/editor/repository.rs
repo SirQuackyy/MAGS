@@ -791,3 +791,59 @@ impl StudioApp {
         }));
     }
 }
+
+impl StudioApp {
+    pub(in crate::app) fn workspace_repository_labels(&self) -> (String, String) {
+        use crate::app::workspace::sections::age;
+        let e = &self.editor;
+        let root = self.output_root();
+        if root.is_none() || e.link.as_ref().map(|v| &v.root) != root.as_ref() || e.repo_checked.is_none() {
+            return ("Checking folder".into(), "Local Git status pending".into());
+        }
+        let Some(repo) = e.repo.as_ref() else {
+            return ("Unavailable".into(), "No local repository verified for this folder".into());
+        };
+        let changes = repo.details.as_ref().and_then(|d|d.changes.as_ref())
+            .map_or_else(|| "changes unknown".to_owned(), |(n,_)| format!("{n} changed"));
+        let lfs = match repo.pointers {
+            Some(n) => format!("{n} LFS pointers"),
+            None => "LFS index unknown".to_owned(),
+        };
+        let checked = if e.repo_pending { "refreshing".into() } else { age(e.repo_checked) };
+        (format!("{} · {changes}",e.branch),
+            format!("Local index · {checked} · {lfs} · Remote references are cached"))
+    }
+}
+
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(in crate::app::editor) fn check_workspace_sections(&mut self, cx: &mut Context<Self>) {
+        use gpui::{AppContext, Keystroke};
+        self._tasks.push(cx.spawn(async move |this,cx| {
+            let window=cx.update(|cx|cx.windows()[0]);
+            for (index,key) in ["ctrl-0","right","ctrl-alt-right","right","ctrl-alt-i","ctrl-alt-right","down","ctrl-alt-right","ctrl-alt-right","ctrl-alt-left","ctrl-alt-left","ctrl-alt-left","ctrl-alt-left","ctrl-1","ctrl-alt-right"].into_iter().enumerate() {
+                cx.background_executor().timer(Duration::from_millis(280)).await;
+                cx.update_window(window,|_,w,cx| {
+                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
+                }).unwrap();
+                for _ in 0..55 {
+                    cx.background_executor().timer(Duration::from_millis(90)).await;
+                    if this.update(cx,|s,_|s.editor.repo.as_ref().is_some_and(|r|r.details.is_some())).unwrap_or(false) {break}
+                }
+                this.update(cx,|s,_|{
+                    let e=&s.editor;
+                    println!("MAGS_WORKSPACE {}",serde_json::json!({
+                        "i":index,"key":key,"tab":format!("{:?}",s.tab),
+                        "section":s.workspace_section_key(),"view":VIEWS[e.repo_browser.view],
+                        "index":e.repo_browser.index,"live":e.connected,
+                        "project":s.backend.studio().is_some(),"checked":e.repo_checked.is_some()
+                    }));
+                }).unwrap();
+                if [1,2,5,7].contains(&index) {
+                    cx.background_executor().timer(Duration::from_millis(1450)).await;
+                }
+            }
+            cx.update(|cx|cx.quit());
+        }));
+    }
+}

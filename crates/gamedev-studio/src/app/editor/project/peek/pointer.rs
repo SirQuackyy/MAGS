@@ -213,6 +213,7 @@ impl StudioApp {
                     status.branch.clone().unwrap_or_else(|| "No branch".into())
                 };
                 e.repo = Some(status);
+                s.workspace_ui.open_repository();
                 s.editor_command(Command::Page(Tab::Workspace), cx);
             });
         })

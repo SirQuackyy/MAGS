@@ -1,0 +1,319 @@
+//! Service evidence is independent of branch freshness and device delivery.
+//! A job ID acknowledges a submission. It does not establish its outcome.
+use super::*;
+use crate::app::workspace::sections::age;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Instant,
+};
+use studio_core::engine::Studio;
+
+#[derive(Default)]
+pub(super) struct SessionUi {
+    drafts: std::collections::HashMap<PathBuf, [String; 4]>,
+    request: Option<Arc<()>>,
+    page: Option<(Weak<Studio>, Instant, Vec<cloud_submission::Receipt>)>,
+    unreadable: bool,
+    first: usize,
+}
+
+const PAGE: usize = 6;
+
+impl Connection {
+    pub(super) fn status(&self, live: bool) -> (&'static str, u32) {
+        if self.message.starts_with("Conflicting") {
+            ("Conflict · review copies", WARN)
+        } else if self.disconnected {
+            ("Disconnected", MUTED)
+        } else if self.retry_at.is_some() {
+            ("Reconnecting", WARN)
+        } else if !live {
+            if self.watch_open {
+                ("Connecting", MUTED)
+            } else if self.message.starts_with("Enter a pairing name") {
+                ("Unpaired", MUTED)
+            } else {
+                ("No live session", MUTED)
+            }
+        } else if self.sync_limited {
+            ("Sync rate limited", WARN)
+        } else if self.linked_paused {
+            ("Worktree paused", WARN)
+        } else {
+            ("Session connected", OK)
+        }
+    }
+
+    fn job_status(&self, live: bool) -> String {
+        if let Some((_, n)) = self.submitted.filter(|(_, n)| *n > 0) {
+            return format!("{n} unconfirmed");
+        }
+        if !live {
+            return "No live report".into();
+        }
+        if self.activity_limited {
+            return "Activity rate limited".into();
+        }
+        if self.activity_delayed {
+            return "Activity delayed".into();
+        }
+        match self.jobs_at {
+            Some(_) if !self.jobs.is_empty() => self.jobs.replace(" cloud", ""),
+            _ => "Awaiting report".into(),
+        }
+    }
+
+    // A new watch or binding must not display the earlier workspace's
+    // checkpoint, action catalog, device proof, or cloud review choices.
+    pub(super) fn reset_reports(&mut self) {
+        self.head.clear();
+        self.jobs.clear();
+        self.route.clear();
+        self.phone.clear();
+        self.tools.clear();
+        self.cloud_flows.clear();
+        self.receipt.clear();
+        self.repeat_job = None;
+        self.flow_error = false;
+        self.activity_delayed = false;
+        self.activity_limited = false;
+        self.sync_limited = false;
+        self.linked_paused = false;
+        self.checkpoint_at = None;
+        self.jobs_at = None;
+        self.phone_at = None;
+        self.route_at = None;
+    }
+}
+
+impl StudioApp {
+    pub(in crate::app) fn reset_service_draft(&mut self, cx: &mut Context<Self>) {
+        let old = self.workspace_ui.previous_root();
+        let current = self.backend.studio().map(|s| s.paths.root.clone());
+        let f = &mut self.settings;
+        let fields = [
+            &f.workspace,
+            &f.cloud_action,
+            &f.cloud_request,
+            &f.workflow_prompt,
+        ];
+        let mut values = current
+            .as_ref()
+            .and_then(|r| f.workspace_status.drafts.remove(r))
+            .unwrap_or_else(|| {
+                [
+                    String::new(),
+                    "studio/codex".into(),
+                    String::new(),
+                    String::new(),
+                ]
+            });
+        for (field, value) in fields.into_iter().zip(values.iter_mut()) {
+            field.update(cx, |input, cx| {
+                std::mem::swap(&mut input.text, value);
+                cx.notify();
+            });
+        }
+        if let Some(root) = old {
+            f.workspace_status.drafts.insert(root.clone(), values);
+            if let Ok(mut map) = f.connections.lock() {
+                if let Some(view) = map.get_mut(&root) {
+                    view.pending_pair = None;
+                    view.repeat_job = None;
+                }
+            }
+        }
+        f.cloud_choices.clear();
+        f.cloud_confirmation = None;
+        f.workspace_status.page = None;
+        f.workspace_status.request = None;
+        f.workspace_status.first = 0;
+        f.workspace_status.unreadable = false;
+    }
+
+    pub(in crate::app) fn workspace_service_labels(&self) -> (String, String) {
+        let unknown = || ("No live session".to_owned(), "No live report".to_owned());
+        let Some(studio) = self.backend.studio() else {
+            return unknown();
+        };
+        if self.output_root().as_ref() != Some(&studio.paths.root) {
+            return unknown();
+        }
+        let Ok(map) = self.settings.connections.lock() else {
+            return unknown();
+        };
+        let Some(view) = map.get(&studio.paths.root) else {
+            return unknown();
+        };
+        let live = view.queue_live(&studio);
+        (view.status(live).0.to_owned(), view.job_status(live))
+    }
+
+    pub(in crate::app) fn refresh_receipt_history(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        if self.output_root().as_ref() != Some(&studio.paths.root) {
+            return;
+        }
+        let state = &mut self.settings.workspace_status;
+        if state.request.is_some() {
+            return;
+        }
+        let ticket = Arc::new(());
+        state.request = Some(ticket.clone());
+        let owner = Arc::downgrade(&studio);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { cloud_submission::receipts(&studio.db) })
+                .await;
+            let _ = this.update(cx, move |app, cx| {
+                let state = &mut app.settings.workspace_status;
+                if !state
+                    .request
+                    .as_ref()
+                    .is_some_and(|v| Arc::ptr_eq(v, &ticket))
+                {
+                    return;
+                }
+                state.request = None;
+                state.first = 0;
+                state.page = None;
+                if app
+                    .backend
+                    .studio()
+                    .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                {
+                    state.unreadable = result.is_err();
+                    state.page = result.ok().map(|rows| (owner, Instant::now(), rows));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn receipt_history(
+        &self,
+        studio: &Arc<Studio>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let state = &self.settings.workspace_status;
+        let mut panel=div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181e28)).text_xs()
+            .child(div().flex().items_center().gap_2()
+                .child(div().flex_1().text_color(rgb(TEXT)).child("Local submission receipts"))
+                .child(button("receipt-reload",if state.request.is_some(){"Reading…"}else{"Refresh receipts"},ACCENT)
+                    .on_click(cx.listener(|app,_,_,cx|app.refresh_receipt_history(cx)))))
+            .child(div().text_color(rgb(MUTED)).child("A job ID confirms submission only. Check its outcome in the original job feed. Unconfirmed requests stay blocked."));
+        let Some((_, at, rows)) = state
+            .page
+            .as_ref()
+            .filter(|(owner, _, _)| owner.ptr_eq(&Arc::downgrade(studio)))
+        else {
+            return panel.child(if state.unreadable {
+                "Could not read the local journal"
+            } else {
+                "Waiting for local receipts"
+            });
+        };
+        if rows.is_empty() {
+            return panel.child(format!("No local submissions · checked {}", age(Some(*at))));
+        }
+        let first = state.first.min((rows.len() - 1) / PAGE * PAGE);
+        let end = (first + PAGE).min(rows.len());
+        for entry in &rows[first..end] {
+            panel =
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .child(format!("Request {}", entry.prefix)),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(if entry.id.is_some() { TEXT } else { WARN }))
+                                .child(entry.id.clone().unwrap_or_else(|| {
+                                    "No acknowledgement · do not resubmit".into()
+                                })),
+                        ),
+                );
+        }
+        panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(first > 0, |d| {
+                    d.child(
+                        button("receipt-prev", "Previous", MUTED).on_click(cx.listener(
+                            move |a, _, _, cx| {
+                                a.settings.workspace_status.first = first.saturating_sub(PAGE);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                })
+                .child(format!(
+                    "{}–{end} of {} · checked {}",
+                    first + 1,
+                    rows.len(),
+                    age(Some(*at))
+                ))
+                .when(end < rows.len(), |d| {
+                    d.child(button("receipt-next", "Next", MUTED).on_click(cx.listener(
+                        move |a, _, _, cx| {
+                            a.settings.workspace_status.first = end;
+                            cx.notify();
+                        },
+                    )))
+                }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn connectivity_never_proves_device_or_job_delivery() {
+        let mut c = Connection::default();
+        assert_eq!(c.status(false).0, "No live session");
+        c.jobs = "1 active cloud jobs · 0 cloud reviews".into();
+        c.jobs_at = Some(Instant::now());
+        assert_eq!(c.job_status(false), "No live report");
+        assert!(c.job_status(true).starts_with("1 active"));
+        c.activity_delayed = true;
+        assert_eq!(c.job_status(true), "Activity delayed");
+        assert_eq!(c.status(true).0, "Session connected");
+        c.sync_limited = true;
+        assert_eq!(c.status(true).0, "Sync rate limited");
+        c.submitted = Some((3, 2));
+        assert_eq!(c.job_status(false), "2 unconfirmed");
+        c.message = "Conflicting edits".into();
+        assert_eq!(c.status(true).0, "Conflict · review copies");
+    }
+    #[test]
+    fn rebinding_drops_old_facts_without_clearing_submission_protection() {
+        let mut c = Connection {
+            route: "previous".into(),
+            head: "Checkpoint 81".into(),
+            jobs: "1 active".into(),
+            phone: "phone code".into(),
+            repeat_job: Some("previous".into()),
+            checkpoint_at: Some(Instant::now()),
+            submitted: Some((3, 1)),
+            tools: vec!["previous".into()],
+            ..Default::default()
+        };
+        c.reset_reports();
+        assert!(c.route.is_empty() && c.head.is_empty() && c.jobs.is_empty() && c.phone.is_empty());
+        assert!(c.checkpoint_at.is_none() && c.tools.is_empty() && c.repeat_job.is_none());
+        assert_eq!(c.submitted, Some((3, 1)));
+    }
+}

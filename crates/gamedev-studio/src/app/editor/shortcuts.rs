@@ -49,6 +49,7 @@ pub enum Command {
     ReviewLfs,
     FetchLfs,
     CompareConflict,
+    WorkspaceSection(bool),
     Still,
     Console,
     Playtests,
@@ -109,6 +110,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
         "ctrl-shift-i",
     ),
     (Page(Tab::Workspace), "Workspace", "ctrl-0"),
+    (Command::WorkspaceSection(false), "Previous Workspace section", "ctrl-alt-left"),
+    (Command::WorkspaceSection(true), "Next Workspace section", "ctrl-alt-right"),
     (
         Command::VerifyLocalLfs,
         "Verify local LFS object",
@@ -257,6 +260,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::ReviewLfs
             | Command::FetchLfs
             | Command::CompareConflict
+            | Command::WorkspaceSection(_)
             | Command::OpenAsset
             | Command::Playtests => 3,
             _ => 4,
@@ -705,6 +709,11 @@ impl StudioApp {
         {
             return;
         }
+        if self.tab == Tab::Workspace && !self.workspace_ui.browsing_repository()
+            && matches!(cmd, Command::VerifyLocalLfs | Command::ReviewLfs | Command::FetchLfs
+                | Command::CompareConflict | Command::Row(_) | Command::Branch(_)) {
+            return;
+        }
         if self.build_picker_command(cmd) {
             cx.stop_propagation();
             if !ev.is_held {
@@ -746,7 +755,13 @@ impl StudioApp {
         if cmd == Command::PreviewPlayback && !preview && !music && !(project && self.editor.project.has_transport()) {
             return;
         }
+        if matches!(cmd, Command::WorkspaceSection(_))
+            && (self.tab != Tab::Workspace || !self.focus.is_focused(w) || self.editor.dock.scene_focus
+                || ev.prefer_character_input || !w.is_window_active()) {
+            return;
+        }
         let repository = self.tab == Tab::Workspace
+            && self.workspace_ui.browsing_repository()
             && self.editor_visible()
             && self.focus.is_focused(w)
             && self
@@ -801,6 +816,11 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        if self.tab == Tab::Workspace && !self.workspace_ui.browsing_repository()
+            && matches!(cmd, Command::VerifyLocalLfs | Command::ReviewLfs | Command::FetchLfs
+                | Command::CompareConflict | Command::Row(_) | Command::Branch(_)) {
+            return;
+        }
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
             return;
@@ -970,6 +990,11 @@ impl StudioApp {
                     self.editor.open_family = None;
                 }
             }
+            Command::WorkspaceSection(next) => {
+                if self.tab == Tab::Workspace && !e.legacy && !e.dock.scene_focus {
+                    self.cycle_workspace_section(next, cx);
+                }
+            }
             Page(t) => {
                 e.leave_build_picker();
                 e.dock.scene_focus = false;
@@ -1107,7 +1132,7 @@ impl StudioApp {
                     Tab::Home
                 });
             }
-            Command::Cancel if self.tab == Tab::Workspace && !e.dock.scene_focus
+            Command::Cancel if self.tab == Tab::Workspace && self.workspace_ui.browsing_repository() && !e.dock.scene_focus
                 && e.drag.is_none() && e.repo_browser.cancel_save_point() => {}
             Command::Cancel if self.tab == Tab::Review && e.drag.is_none() => {
                 if e.outputs.confirm {

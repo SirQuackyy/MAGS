@@ -4,6 +4,8 @@
 //! shared kits / plugins. The top bar's project switcher lives here too.
 
 use super::{StudioApp, Tab};
+pub(super) mod sections;
+use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::path::PathBuf;
@@ -20,6 +22,7 @@ impl LibraryItem {
 
 #[derive(Default)]
 pub struct WorkspaceUi {
+    pub(super) section: Section,
     share_key: Option<String>,
     share_epoch: u64,
     share_offer: Option<Offer>,
@@ -40,6 +43,10 @@ pub struct WorkspaceUi {
     confirm_remove: Option<PathBuf>,
     /// Active project root last rendered (the views are reset when it changes).
     seen_root: Option<PathBuf>,
+}
+
+impl WorkspaceUi {
+    pub(super) fn previous_root(&self) -> Option<PathBuf> { self.seen_root.clone() }
 }
 
 fn input(cx: &mut Context<StudioApp>, placeholder: &str) -> Entity<TextInput> {
@@ -101,6 +108,9 @@ impl StudioApp {
     fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
         let cur = self.backend.studio().map(|s| s.paths.root.clone());
         if cur != self.workspace_ui.seen_root {
+            self.workspace_ui.open_repository();
+            self.reset_service_draft(cx);
+            self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;
             self.workspace_ui.share_offer=None;
@@ -260,8 +270,13 @@ impl StudioApp {
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.refresh_workspace(false, cx);
-        let local=self.editor_visible().then(|| self.repository_panel(cx));
-        let services=self.editor_visible().then(|| self.cloud_panel(cx));
+        if self.editor_visible() {
+            match self.workspace_ui.section {
+                Section::Repository => return self.repository_panel(cx),
+                Section::Sync | Section::Jobs => return self.cloud_panel(cx),
+                Section::Projects => {}
+            }
+        }
         let ui = &self.workspace_ui;
         let cfg = self.backend.config();
         let now = studio_core::db::now_ms();
@@ -270,10 +285,6 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .children(local)
-            .when(services.is_some(),|d|d.child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Checkpoint storage uses a separate snapshot archive. Checking this page does not fetch, push or start a sync.")))
-            .children(services)
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "All your game projects in one studio. Each open project keeps its own agents, review queue and budget; switching applies the background policy to the project you leave. Toasts and warnings from background projects show up with the project's name.",
             ))

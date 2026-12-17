@@ -211,3 +211,62 @@ mod tests {
         ));
     }
 }
+
+/// Project-local journal, intentionally independent of a service's current
+/// queue. Never expose the stored pending token or untrusted database text.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Receipt {
+    pub prefix: String,
+    pub id: Option<String>,
+}
+
+pub(super) fn receipts(db: &Db) -> Result<Vec<Receipt>> {
+    let mut result = Vec::new();
+    for (key, value) in db.meta_prefixed(PREFIX)? {
+        let digest = key.strip_prefix(PREFIX).context("unexpected journal key")?;
+        ensure!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "invalid journal key"
+        );
+        result.push(Receipt {
+            prefix: digest[..12].into(),
+            id: valid_job(&value).then_some(value),
+        });
+    }
+    // Pending outcomes come first. Ordering by the stable request fingerprint
+    // does not suggest that row order is a reliable chronology of retries.
+    result.sort_by(|a, b| {
+        a.id.is_some()
+            .cmp(&b.id.is_some())
+            .then(a.prefix.cmp(&b.prefix))
+    });
+    Ok(result)
+}
+
+#[cfg(test)]
+#[test]
+fn receipt_view_redacts_pending_tokens_and_refuses_bad_fingerprints() {
+    let db = Db::open_in_memory().unwrap();
+    let key = |c: char| format!("{PREFIX}{}", c.to_string().repeat(64));
+    let job = "cloud-12aabbcc-1122-4433-9abc-deadbeef1234";
+    db.meta_set(&key('0'), job).unwrap();
+    db.meta_set(&key('f'), "pending-do-not-display").unwrap();
+    db.meta_set("another-project-key", "not-a-job").unwrap();
+    let rows = receipts(&db).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        Receipt {
+            prefix: "f".repeat(12),
+            id: None
+        }
+    );
+    assert_eq!(rows[1].id.as_deref(), Some(job));
+    assert!(!format!("{rows:?}").contains("do-not-display"));
+    assert_eq!(counts(&db).unwrap(), (1, 1));
+    db.meta_set(&format!("{PREFIX}bad"), job).unwrap();
+    assert!(receipts(&db).is_err());
+}

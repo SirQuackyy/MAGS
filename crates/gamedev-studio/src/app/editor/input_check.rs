@@ -159,6 +159,10 @@ impl StudioApp {
             self.check_conflict_review(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace-sections") {
+            self.check_workspace_sections(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace") {
             self.check_repository(cx);
             return;

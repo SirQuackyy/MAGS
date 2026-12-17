@@ -1070,6 +1070,7 @@ impl StudioApp {
         let header = self.tab_header(cx);
         let connections = self.connections(cx);
         let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
+        let key = if self.tab == Tab::Workspace { self.workspace_section_key() } else { key };
         let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
         let changed = self.nav.page_key.as_ref() != Some(&id);
         self.nav.page_key = Some(id.clone());
@@ -1149,7 +1150,7 @@ impl StudioApp {
         if self.tab == Tab::Activity {
             return page.child(body);
         }
-        page.children(self.nav.sections.links(cx))
+        page.children(self.workspace_rail(cx)).children(self.nav.sections.links(cx))
             .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)
                 .child(div().w_full().min_w(px(320.)).p_3().child(body)))
     }
