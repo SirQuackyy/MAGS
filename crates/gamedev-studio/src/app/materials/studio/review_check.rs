@@ -46,7 +46,7 @@ async fn replay(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
                     "project-outputs" => hit.is_some() && app.lab_tool_set(&paths, 2, "Material maps")
                         .is_some_and(|(now, hash)| original.as_ref().is_some_and(|(old, before)|
                             !old.ptr_eq(&now) && hash == *before)),
-                    "return" => app.lab_empty_output_catalog(),
+                    "return" => app.lab_project_output_catalog(),
                     "finish" => app.tab == crate::app::Tab::Materials && m.draft.channel == 2
                         && m.draft.set.is_some(),
                     _ => false,

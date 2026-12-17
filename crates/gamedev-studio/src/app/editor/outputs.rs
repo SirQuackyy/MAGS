@@ -822,10 +822,14 @@ impl StudioApp {
         Some((Arc::downgrade(&b.decision_visit), loaded.sha.clone()))
     }
 
-    pub(in crate::app) fn lab_empty_output_catalog(&self) -> bool {
+    pub(in crate::app) fn lab_project_output_catalog(&self) -> bool {
         let b = &self.editor.outputs;
-        self.tab == Tab::Review && !b.tool_set && !b.scan && !b.loading && b.files.is_empty()
+        self.tab == Tab::Review && !b.tool_set && !b.scan && !b.loading
             && self.editor.review_with_scene()
+            && b.files.iter().any(|item| {
+                item.source == "Camera" && item.rel == Path::new("Library/AgentBridge/shots/saved.png")
+            })
+            && b.files.iter().all(|item| item.source != "Material maps")
     }
 
     pub(in crate::app) fn lab_output_browser_empty(&self) -> bool {
