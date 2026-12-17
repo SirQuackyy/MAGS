@@ -305,9 +305,11 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 ensure!(step == "anchor", "window inactive at {step}");
                 continue;
             }
-            if matches!(step, "range" | "review-again") && hold > 0 {
+            if matches!(step, "range" | "review-again" | "undone") && hold > 0 {
                 if step == "range" {
                     println!("MAGS_GROUP_PREVIEW {hold}");
+                } else if step == "undone" {
+                    println!("MAGS_GROUP_LIGHT_RESTORED {hold}");
                 } else {
                     println!("MAGS_GROUP_LIGHT_PREVIEW {hold}");
                 }
@@ -315,7 +317,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 app.update(cx, |s, cx| -> Result<()> {
                     ensure_ready(s, &lab, window, &owner, current)?;
                     let e = &s.editor;
-                    if step == "review-again" {
+                    if matches!(step, "review-again" | "undone") {
                         edit::verify(e, &lab, step, &original)?;
                     }
                     ensure!(
