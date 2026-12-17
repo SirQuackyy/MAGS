@@ -65,6 +65,78 @@ public static class PierSunLab
         using var so = new SerializedObject(selected);
         if (!so.FindProperty("m_Intensity").prefabOverride || !so.FindProperty("m_BounceIntensity").prefabOverride)
             throw new InvalidOperationException("Both initial light overrides are required.");
+        Watch(scene, selected, otherSun, asset);
         Debug.Log("MAGS_LINKED_SUN_READY");
+    }
+
+    [Serializable]
+    sealed class Observed
+    {
+        public string epoch, name;
+        public int pid, group, samples;
+        public bool redo, siblingUnchanged;
+        public float intensity;
+    }
+
+    static string Sibling(Light other)
+    {
+        var value = new System.Text.StringBuilder();
+        foreach (var component in other.GetComponents<Component>())
+            value.Append(EditorJsonUtility.ToJson(component)).Append('\n');
+        foreach (var change in (PrefabUtility.GetPropertyModifications(other.gameObject) ??
+            Array.Empty<PropertyModification>()).OrderBy(m => m.propertyPath))
+            value.Append(change.propertyPath).Append('=').Append(change.value).Append(':')
+                .Append(change.objectReference ? change.objectReference.name : "").Append('\n');
+        return value.ToString();
+    }
+
+    // Observe this launch only. Inspect the sibling without changing Selection
+    // between a command and Undo. A different Undo group is a test failure.
+    static void Watch(Scene scene, Light target, Light other, Light source)
+    {
+        const string issued = "Library/MagsSunInstanceIssued";
+        if ((File.GetAttributes("Library") & FileAttributes.ReparsePoint) != 0 ||
+            File.Exists(issued) || File.Exists("Library/MagsSunUndo1.json") || File.Exists("Library/MagsSunUndo2.json"))
+            throw new InvalidOperationException("Use a fresh linked-sun observer.");
+        string baseline = Sibling(other);
+        bool unchanged = true;
+        int count = 0, samples = 0;
+        double deadline = EditorApplication.timeSinceStartup + 1800;
+        void End()
+        {
+            Undo.undoRedoEvent -= Observe;
+            EditorApplication.update -= Sample;
+        }
+        void Sample()
+        {
+            if (EditorApplication.timeSinceStartup > deadline || EditorApplication.isPlayingOrWillChangePlaymode ||
+                !scene.isLoaded || scene != SceneManager.GetActiveScene() || !target || !other || !source)
+            {
+                End();
+                return;
+            }
+            if (!File.Exists(issued)) return;
+            samples++;
+            unchanged &= !other.enabled && PrefabUtility.GetCorrespondingObjectFromSource(other) == source &&
+                other.intensity == 1.125f && other.bounceIntensity == .75f && Sibling(other) == baseline;
+        }
+        void Observe(in UndoRedoInfo info)
+        {
+            if (!File.Exists(issued) || count >= 2 || !target || !other ||
+                EditorApplication.timeSinceStartup > deadline || scene != SceneManager.GetActiveScene()) return;
+            Sample();
+            var record = new Observed {
+                epoch = File.ReadAllText(issued), name = info.undoName, group = info.undoGroup,
+                pid = System.Diagnostics.Process.GetCurrentProcess().Id, redo = info.isRedo,
+                intensity = target.intensity, siblingUnchanged = unchanged, samples = samples
+            };
+            count++;
+            if (count == 2) End();
+            using var file = new FileStream("Library/MagsSunUndo" + count + ".json", FileMode.CreateNew, FileAccess.Write);
+            using var writer = new StreamWriter(file, new System.Text.UTF8Encoding(false));
+            writer.Write(JsonUtility.ToJson(record));
+        }
+        Undo.undoRedoEvent += Observe;
+        EditorApplication.update += Sample;
     }
 }
