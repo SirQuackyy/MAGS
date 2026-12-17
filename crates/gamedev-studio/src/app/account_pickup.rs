@@ -49,14 +49,15 @@ fn explanation(state: &State) -> &'static str {
     match state{
         State::SigningIn=>"Sign in to the same MAGS account in your browser. This one-time session is separate from workflow sync.",
         State::CodexLogin=>"Finish Codex sign-in in your browser. Your normal desktop login stays separate.",
-        State::Waiting=>"Waiting for a request. Choose this computer’s Local Codex entry in Companion.",
+        State::Waiting=>"Choose this computer’s Local Codex entry in Account jobs or Companion. Other requests can proceed while an earlier result is unconfirmed.",
+        State::Offer{retry_after_generation:Some(_),..}=>"Review this retry carefully. A previous attempt may already have changed files or used paid services.",
         State::Offer{..}=>"Review the complete request below. Accepting runs Codex in a read-only scratch folder and sends the text result to the project. Your Codex usage limits apply.",
         State::Running=>"Running your approved request. Keep MAGS open until the result syncs.",
         State::Completed=>"Result synced. Check the project’s job history on either device.",
         State::Declined=>"Request declined. You can select another desktop in Companion.",
         State::Expired=>"The pickup window closed. Start another session when you’re ready.",
         State::Failed=>"Couldn’t complete pickup. Check this computer’s Codex CLI, browser login and project access. Refresh the job before trying again.",
-        State::Unconfirmed=>"The result couldn’t be confirmed. Refresh the job and check its saved result before deciding whether to retry.",
+        State::Unconfirmed=>"A previous run has no confirmed result. Check Account jobs and the saved result on the original desktop. Open pickup here again to check for a match and continue with other requests.",
     }
 }
 
@@ -84,8 +85,8 @@ impl StudioApp {
         };
         let refresh = matches!(
             &next,
-            State::Completed | State::Unconfirmed | State::Declined
-        );
+            State::Completed | State::Unconfirmed | State::Declined | State::Expired
+        ) || (!pickup.committed && matches!(next, State::Waiting));
         pickup.last = next;
         if let Some(text) = message {
             self.model
@@ -103,6 +104,88 @@ impl StudioApp {
             );
         }
         cx.notify();
+    }
+
+    pub(super) fn pickup_targets(
+        &self,
+        index: usize,
+        row: &account::recovery::Record,
+        mut card: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use account::recovery::Request;
+        let account = &self.settings.account;
+        let jobs = &account.jobs;
+        let epoch = account::epoch();
+        if let Some(choice) = jobs.offer.as_ref().filter(|choice| &choice.row == row) {
+            let choice = choice.clone();
+            let risky = row.uncertain_pickup();
+            let label = if risky {
+                "Send another attempt"
+            } else {
+                "Send offer"
+            };
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(if risky { WARN } else { TEXT }))
+                    .child(choice.warning()),
+            );
+            return card.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        button(
+                            ("confirm-pickup", index as u64),
+                            label,
+                            if risky { WARN } else { ACCENT },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if account::epoch() == epoch {
+                                this.job_request(Request::Offer(choice.clone()), cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        button(("cancel-pickup", index as u64), "Cancel", MUTED).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if this.settings.account.jobs.pending.is_none() {
+                                    this.settings.account.jobs.offer = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        }
+        if jobs.targets.is_empty() {
+            return card.child(div().text_xs().text_color(rgb(MUTED)).child(
+                "No desktop is waiting. Choose “Wait for a request” on the computer you want, then refresh."
+            ));
+        }
+        let mut actions = div().flex().flex_wrap().gap_2();
+        for (number, target) in jobs.targets.iter().enumerate() {
+            let target = target.clone();
+            let record = row.clone();
+            let label = format!("Offer to {}", target.label);
+            actions = actions.child(
+                button(
+                    ("choose-pickup", ((index as u64) << 32) | number as u64),
+                    label,
+                    ACCENT,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if account::epoch() != epoch || this.settings.account_busy {
+                        return;
+                    }
+                    this.settings.account.jobs.select_offer(&record, &target);
+                    cx.notify();
+                })),
+            );
+        }
+        card.child(actions)
     }
 
     pub(super) fn pickup_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -135,6 +218,7 @@ impl StudioApp {
             if let State::Offer {
                 job_id,
                 generation,
+                retry_after_generation,
                 model,
                 input,
             } = &state
@@ -157,8 +241,16 @@ impl StudioApp {
                             .text_sm()
                             .child(prompt),
                     );
+                let accept_label = if let Some(previous) = retry_after_generation {
+                    panel = panel.child(div().text_sm().text_color(rgb(WARN)).child(format!(
+                        "Attempt {previous} may have run. Check the original desktop first. Running this request again uses Codex and may duplicate work."
+                    )));
+                    "Run again and sync"
+                } else {
+                    "Run and sync result"
+                };
                 let mut actions = div().flex().gap_2().flex_wrap();
-                for (accept, label) in [(true, "Run and sync result"), (false, "Decline")] {
+                for (accept, label) in [(true, accept_label), (false, "Decline")] {
                     let job_id = job_id.clone();
                     let generation = *generation;
                     actions = actions.child(
@@ -208,7 +300,7 @@ impl StudioApp {
             }
         }
         if can_start && !s.account_busy {
-            panel=panel.child(div().text_xs().text_color(rgb(MUTED)).child("Make this desktop available for one text request. You’ll review it here before it runs."))
+            panel=panel.child(div().text_xs().text_color(rgb(MUTED)).child("Check saved results for this project and wait for one request. Nothing runs until you accept it."))
                 .child(button("start-local-pickup","Wait for a request",ACCENT).on_click(cx.listener(move|this,_,_,cx|{
                     let s=&mut this.settings;
                     if s.account_busy || !s.account.signed_in || s.account.owner!=owner || s.account.selected.as_ref()!=Some(&project)
@@ -232,5 +324,14 @@ mod tests {
         let input = format!("a\u{202e}\r\n{tail}");
         assert_eq!(preview(&input), format!("a\\u{{202e}}\\u{{d}}\n{tail}"));
         assert!(explanation(&State::Unconfirmed).contains("saved result"));
+        let retry = State::Offer {
+            job_id: Uuid::new_v4().to_string(),
+            generation: 3,
+            retry_after_generation: Some(1),
+            model: "default".into(),
+            input: "secret prompt".into(),
+        };
+        assert!(explanation(&retry).contains("paid services"));
+        assert!(!explanation(&retry).contains("secret"));
     }
 }

@@ -86,7 +86,11 @@ import Foundation
         precondition(pending.safeRepairs==[.outbox] && !pending.canOffer)
         try await recoveryIssues(account,project,job)
         try await editorRecovery(project,job,target)
-        if CommandLine.arguments.count==2 {try await wire(CommandLine.arguments[1])}
+        try await desktopPickup(project,job,desk,target)
+        if CommandLine.arguments.count==2 {
+            if CommandLine.arguments[1]=="--pickup-wire" {try await pickupWire()}
+            else {try await wire(CommandLine.arguments[1])}
+        }
         print("Account recovery passed for scoped pagination, consent routing, lost replies, competing owners and quarantined effects")
     }
 }
@@ -389,5 +393,154 @@ extension TestJobRecovery {
             precondition(offer==nil && !blocked.canOffer)
         }
         print("Unity recovery, terminal results, project holds and read-only preflight passed")
+    }
+}
+
+
+extension TestJobRecovery {
+    @MainActor static func desktopPickup(_ project:String,_ job:String,_ prior:String,_ target:JobRecovery.Target) async throws {
+        let status="jobs/"+job+"/status",offer="jobs/"+job+"/offer"
+        let base:JSON=["projectId":project,"jobId":job,"kind":"codex","mode":"local","status":"WAITING",
+                       "generation":4,"device":prior,"repairScopes":[]]
+        let waiting=base.merging(["pickupProtocol":1,"waitReason":"execution-unconfirmed"]){_,new in new}
+        func record(_ fields:JSON)throws->JobRecovery.Record {try JobRecovery.decode(fields)}
+        func rejected(_ row:JobRecovery.Record,_ action:JobRecovery.Action) async {
+            let result=try? await JobRecovery.perform(row,to:action,project:project){_,_ in
+                preconditionFailure("Unreviewed or unsupported pickup reached transport")
+            }
+            precondition(result==nil)
+        }
+        let review=JobRecovery.Action.retryAfterReview(target)
+        let ordinary=JobRecovery.Action.offer(target)
+        let warning=review.explanation(previous:"Office desktop")
+        precondition(warning.contains("Office desktop") && warning.contains(target.label))
+        precondition(warning.contains("duplicate changes or charges") && warning.contains("saved result"))
+        let pending=try record(waiting)
+        precondition(pending.pickup == .reviewRetry && !pending.canOffer && pending.canChooseDesktop)
+        precondition(pending.guidance.contains("paid services") && pending.title=="Desktop result unconfirmed")
+        await rejected(pending,ordinary)
+        // Missing or newer protocol versions cannot inherit a consent decision.
+        for patch:JSON in [
+            ["pickupProtocol":NSNull()],["pickupProtocol":2],["device":NSNull()],
+            ["retryAfterGeneration":0],["retryAfterGeneration":4],["waitReason":"unknown"],
+            ["waitReason":"lease-lost","pickupProtocol":NSNull()],
+            ["waitReason":"interrupted","pickupProtocol":NSNull()],
+            ["waitReason":"declined","pickupProtocol":2],["waitReason":NSNull()],
+            ["repairScopes":["outbox"]],["effectState":"UNCERTAIN"]
+        ] {
+            let item=try record(waiting.merging(patch){_,new in new})
+            precondition(!item.canChooseDesktop)
+            await rejected(item,ordinary)
+            await rejected(item,review)
+        }
+        for reason in ["declined","offer-timeout","lease-lost","interrupted"] {
+            var fields=base
+            fields["waitReason"]=reason
+            if ["lease-lost","interrupted"].contains(reason) {fields["pickupProtocol"]=1}
+            let item=try record(fields)
+            precondition(item.canOffer && item.canChooseDesktop)
+            await rejected(item,review)
+            var calls=0
+            let attempt=try await JobRecovery.perform(item,to:ordinary,project:project){path,body in
+                calls+=1
+                if let body {
+                    precondition(path==offer && Set(body.keys)==["generation","device"])
+                    return ["status":"LOCAL","generation":5,"device":target.id]
+                }
+                precondition(path==status)
+                if calls==1 {return fields}
+                return base.merging(["status":"LOCAL","generation":5,"device":target.id]){_,new in new}
+            }
+            precondition(calls==3 && attempt.outcome == .offered)
+        }
+
+        // A late original result, new generation, changed phone view, or removal
+        // of protocol support between review and preflight prevents the write.
+        for patch:JSON in [
+            ["status":"COMPLETE"],["generation":5],["device":target.id],["pickupProtocol":NSNull()],
+            ["waitReason":"declined"],["retryAfterGeneration":3]
+        ] {
+            var calls=0
+            let changed=try await JobRecovery.perform(pending,to:review,project:project){path,body in
+                calls+=1
+                precondition(path==status && body==nil)
+                return waiting.merging(patch){_,new in new}
+            }
+            precondition(calls==1 && changed.outcome == .changed)
+        }
+        let ack:JSON=["generation":5,"device":target.id,"retryAfterGeneration":4,"status":"LOCAL"]
+        let advanced=base.merging(ack){_,new in new}
+        for scenario in ["success","lost","complete","missing-ack","wrong-ack","lost-and-no-proof",
+                         "wrong-proof","other-target","other-generation","late-finish","other-phone"] {
+            var calls=[String]()
+            let result=try await JobRecovery.perform(pending,to:review,project:project){path,body in
+                calls.append(path)
+                if let body {
+                    precondition(path==offer && calls.count==2)
+                    precondition(Set(body.keys)==["generation","device","confirmRetry"])
+                    precondition(body["generation"] as? Int==4 && body["device"] as? String==target.id && body["confirmRetry"] as? Bool==true)
+                    switch scenario {
+                    case "lost","lost-and-no-proof":throw URLError(.timedOut)
+                    case "other-phone","late-finish":throw Issue.conflict
+                    case "missing-ack":return ack.filter{$0.key != "retryAfterGeneration"}
+                    case "wrong-ack":return ack.merging(["retryAfterGeneration":3]){_,new in new}
+                    default:return ack
+                    }
+                }
+                precondition(path==status)
+                if calls.count==1 {return waiting}
+                switch scenario {
+                case "complete":return advanced.merging(["status":"COMPLETE"]){_,new in new}
+                case "lost-and-no-proof":return advanced.filter{$0.key != "retryAfterGeneration"}
+                case "wrong-proof":return advanced.merging(["retryAfterGeneration":3]){_,new in new}
+                case "other-target":return advanced.merging(["device":prior]){_,new in new}
+                case "other-generation":return advanced.merging(["generation":6]){_,new in new}
+                case "late-finish":return base.merging(["status":"COMPLETE"]){_,new in new}
+                default:return advanced
+                }
+            }
+            precondition(calls==[status,offer,status])
+            switch scenario {
+            case "success","lost","complete":
+                precondition(result.outcome == .offered && result.row.retryHistory != nil)
+            case "other-phone","late-finish":
+                precondition(result.outcome == .changed)
+            default:precondition(result.outcome == .unconfirmed)
+            }
+        }
+        print("Desktop pickup passed for legacy compatibility, reviewed retries, changed owners, late results and lost replies")
+    }
+}
+
+
+extension TestJobRecovery {
+    // Optional offline service-fixture input. Only public /status responses
+    // and /offer requests/acknowledgements are needed, never a claim or token.
+    @MainActor static func pickupWire() async throws {
+        let data=FileHandle.standardInput.readDataToEndOfFile()
+        let cases=try JSONSerialization.jsonObject(with:data) as! [JSON]
+        var reviewed=Set<Bool>()
+        for test in cases {
+            let before=test["before"] as! JSON,after=test["after"] as! JSON
+            let request=test["request"] as! JSON,ack=test["ack"] as! JSON
+            let row:JobRecovery.Record=try JobRecovery.decode(before)
+            let target=JobRecovery.Target(id:request["device"] as! String,name:"Desktop",localProject:row.projectId)
+            let retry=request["confirmRetry"] as? Bool==true
+            reviewed.insert(retry)
+            let action:JobRecovery.Action=retry ? .retryAfterReview(target):.offer(target)
+            var calls=0
+            let result=try await JobRecovery.perform(row,to:action,project:row.projectId){path,body in
+                calls+=1
+                if let body {
+                    precondition(calls==2 && path=="jobs/"+row.id+"/offer" && NSDictionary(dictionary:body).isEqual(to:request))
+                    return ack
+                }
+                precondition(path=="jobs/"+row.id+"/status")
+                return calls==1 ? before:after
+            }
+            precondition(calls==3 && result.outcome == .offered)
+        }
+        precondition(reviewed==[true,false])
+        print("Local service fixtures passed for \(cases.count) desktop pickup decisions and saved acknowledgements")
     }
 }

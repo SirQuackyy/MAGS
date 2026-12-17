@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     ops::ControlFlow::{self, Break, Continue},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ pub enum State {
     Offer {
         job_id: String,
         generation: u64,
+        retry_after_generation: Option<u64>,
         model: String,
         input: String,
     },
@@ -59,6 +60,12 @@ enum Event {
         #[serde(rename = "jobId")]
         job_id: String,
         generation: u64,
+        #[serde(
+            default,
+            rename = "retryAfterGeneration",
+            deserialize_with = "retry_marker"
+        )]
+        retry_after_generation: Option<u64>,
         model: String,
         input: String,
     },
@@ -68,6 +75,12 @@ enum Event {
     Expired {},
     Failed {},
     Unconfirmed {},
+}
+
+// Only an omitted field is a first attempt. A present null or malformed
+// marker must not silently remove the duplicate-execution warning.
+fn retry_marker<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(de).map(Some)
 }
 
 #[derive(Serialize)]
@@ -246,11 +259,13 @@ impl Phase {
                 Event::Offer {
                     job_id,
                     generation,
+                    retry_after_generation,
                     model,
                     input,
                 },
             ) if canonical_id(&job_id)
                 && (1..=9_007_199_254_740_991).contains(&generation)
+                && retry_after_generation.is_none_or(|old| (1..generation).contains(&old))
                 && valid_model(&model)
                 && !input.is_empty()
                 && input.chars().count() <= 16_000 =>
@@ -260,6 +275,7 @@ impl Phase {
                     State::Offer {
                         job_id,
                         generation,
+                        retry_after_generation,
                         model,
                         input,
                     },
@@ -268,8 +284,11 @@ impl Phase {
             (Self::Accept, Event::Running {}) => (Self::Running, State::Running),
             (Self::Running, Event::Completed {}) => return Break(State::Completed),
             (Self::Decline, Event::Declined {}) => return Break(State::Declined),
-            (Self::Accept | Self::Running, Event::Unconfirmed {}) => {
+            (Self::Waiting | Self::Accept | Self::Running, Event::Unconfirmed {}) => {
                 return Break(State::Unconfirmed);
+            }
+            (Self::Accept | Self::Running, Event::Expired {} | Event::Failed {}) => {
+                return Break(State::Unconfirmed)
             }
             (_, Event::Expired {}) => return Break(State::Expired),
             (_, Event::Failed {}) => return Break(State::Failed),
@@ -453,6 +472,40 @@ emit("completed")
     }
 
     #[test]
+    fn prior_execution_requires_a_valid_generation_and_stays_redacted() {
+        let mut line = serde_json::json!({"event":"offer","jobId":JOB,"generation":4,
+            "model":"default","input":"private answer","retryAfterGeneration":2});
+        let valid = serde_json::from_value::<Event>(line.clone()).unwrap();
+        assert!(matches!(
+            Phase::Waiting.apply(valid),
+            Continue(State::Offer {
+                retry_after_generation: Some(2),
+                ..
+            })
+        ));
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(0),
+            serde_json::json!(4),
+            serde_json::json!(5),
+        ] {
+            line["retryAfterGeneration"] = bad;
+            if let Ok(event) = serde_json::from_value::<Event>(line.clone()) {
+                assert_eq!(Phase::Waiting.apply(event), Break(State::Failed));
+            }
+        }
+        assert_eq!(
+            Phase::Waiting.apply(Event::Unconfirmed {}),
+            Break(State::Unconfirmed)
+        );
+        assert_eq!(
+            Phase::Running.apply(Event::Failed {}),
+            Break(State::Unconfirmed)
+        );
+    }
+
+    #[test]
     fn exact_offer_responds_once_and_only_a_receipt_completes() {
         for (mode, accept, state) in [
             ("complete", true, State::Completed),
@@ -526,6 +579,7 @@ emit("completed")
                 phase.apply(Event::Offer {
                     job_id: id.into(),
                     generation,
+                    retry_after_generation: None,
                     model: model.into(),
                     input
                 }),

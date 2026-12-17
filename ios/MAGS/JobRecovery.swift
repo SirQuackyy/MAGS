@@ -111,6 +111,7 @@ enum JobRecovery {
     struct Record:Decodable,Identifiable,Equatable {
         let jobId,projectId,kind,mode,status:String
         let generation:Int
+        let pickupProtocol,retryAfterGeneration:Int?
         let saved,dueAt:Int64?
         let device,waitReason,providerFailure,effectState,cleanupState,outboxState:String?
         let editorState,expiryReason:String?
@@ -203,9 +204,26 @@ enum JobRecovery {
             }
             return parts
         }
-        var canOffer:Bool {
-            !statusOnly && mode=="local" && kind=="codex" && status=="WAITING" && effectState==nil && generation>0 &&
-                verifiedActions && issues.isEmpty && (repairScopes ?? []).isEmpty
+        // Old services used the same interruption codes both before and after
+        // starting work. Only a versioned response can distinguish those cases.
+        enum Pickup {case offer, reviewRetry, unavailable}
+        var pickup:Pickup? {
+            guard !statusOnly,mode=="local",kind=="codex",status=="WAITING",effectState==nil,
+                  generation>0,generation<Int.max,verifiedActions,issues.isEmpty,(repairScopes ?? []).isEmpty else{return nil}
+            guard let device,uuid(device),pickupProtocol==nil || pickupProtocol==1 else{return .unavailable}
+            if let prior=retryAfterGeneration, pickupProtocol != 1 || prior<1 || prior>=generation {return .unavailable}
+            switch waitReason {
+            case "declined","offer-timeout":return .offer
+            case "interrupted","lease-lost":return pickupProtocol==1 ? .offer:.unavailable
+            case "execution-unconfirmed":return pickupProtocol==1 ? .reviewRetry:.unavailable
+            default:return .unavailable
+            }
+        }
+        var canOffer:Bool {pickup == .offer}
+        var canChooseDesktop:Bool {canOffer || pickup == .reviewRetry}
+        var retryHistory:String? {
+            guard mode=="local",let prior=retryAfterGeneration,prior>0,prior<generation else{return nil}
+            return "A retry was approved. MAGS can no longer accept the earlier desktop’s result."
         }
         var safeRepairs:[Repair] {
             guard !statusOnly,verifiedActions,["cloud","api","subscription"].contains(mode),generation>0 else{return []}
@@ -248,6 +266,8 @@ enum JobRecovery {
                 if editorState=="running" { return "Unity checks in progress" }
                 if editorState=="interrupted" { return "Unity stopped responding" }
             }
+            if pickup == .reviewRetry {return "Desktop result unconfirmed"}
+            if pickup == .unavailable {return "Check the original desktop"}
             if canOffer {return "Choose a desktop"}
             if cleanupState=="NEEDS_REPAIR" {return "Cleanup needs attention"}
             if outboxState=="NEEDS_REPAIR" {return "Delivery needs attention"}
@@ -263,11 +283,17 @@ enum JobRecovery {
         var guidance:String {
             if uncertain {return "The provider may have accepted this request. Check its record before starting any new generation. MAGS will not resubmit it here."}
             if statusOnly {return recoveryNote ?? ""}
+            if pickup == .reviewRetry {
+                return "The original desktop may have changed files or used paid services. Reopen MAGS there and check status first. A retry could duplicate changes or charges."
+            }
+            if pickup == .unavailable {
+                return "This service hasn’t verified whether work started. Check the original desktop for a saved result and refresh after the service is updated."
+            }
             if canOffer {
                 switch waitReason {
                 case "declined":return "The desktop declined the request. Choose another available desktop."
                 case "offer-timeout":return "The desktop did not accept in time. No execution started on this offer."
-                case "interrupted","lease-lost":return "The desktop stopped reporting before a result was confirmed. Check for local work before offering the same job again."
+                case "interrupted","lease-lost":return "The desktop disconnected before starting this attempt. Choose an available desktop to pick it up."
                 default:return "An available desktop must accept before work starts."
                 }
             }
@@ -304,11 +330,31 @@ enum JobRecovery {
     }
     enum Action:Equatable {
         case offer(Target)
+        case retryAfterReview(Target)
         case repair(Repair)
+        var desktop:Target? {
+            switch self {
+            case .offer(let target),.retryAfterReview(let target):return target
+            case .repair:return nil
+            }
+        }
         var title:String {
             switch self {
             case .offer(let target):return "Offer to "+target.label
+            case .retryAfterReview(let target):return "Authorize retry on "+target.label
             case .repair(let scope):return scope.label
+            }
+        }
+        func explanation(previous:String)->String {
+            switch self {
+            case .offer(let target):
+                return "Send this existing request to "+target.label+"? The desktop must accept before it starts."
+            case .retryAfterReview(let target):
+                return previous+" may already have changed files or used paid services. Retrying on "+target.label+" could duplicate changes or charges. Once the new offer is accepted by MAGS, the original desktop can no longer submit its saved result."
+            case .repair(.job):
+                return "Schedule worker cleanup for this job? This leaves the saved result unchanged. It does not retry a provider request or resolve a charge."
+            case .repair(.outbox):
+                return "Schedule delivery of this queued job using its existing ID? A worker can start it once it is delivered."
             }
         }
     }
@@ -356,7 +402,7 @@ enum JobRecovery {
     private struct Receipt:Decodable {
         let scheduled:Bool?
         let scope,status,device,jobId,projectId,accountId:String?
-        let generation:Int?
+        let generation,retryAfterGeneration:Int?
         static func matches(_ raw:[String:Any],row:Record,owner:String?,action:Action)->Bool {
             guard let reply:Receipt=try? decode(raw),
                   raw["jobId"]==nil || reply.jobId==row.jobId,
@@ -366,8 +412,10 @@ enum JobRecovery {
             case .repair(let scope):
                 return reply.scheduled==true && reply.scope==scope.rawValue &&
                     (raw["generation"]==nil || reply.generation==row.generation)
-            case .offer(let target):
-                return reply.status=="LOCAL" && reply.generation==row.generation+1 && reply.device==target.id
+            case .offer(let target),.retryAfterReview(let target):
+                guard reply.status=="LOCAL",reply.generation==row.generation+1,reply.device==target.id else{return false}
+                if case .retryAfterReview=action {return reply.retryAfterGeneration==row.generation}
+                return raw["retryAfterGeneration"]==nil || reply.retryAfterGeneration==row.retryAfterGeneration
             }
         }
     }
@@ -377,8 +425,14 @@ enum JobRecovery {
         let path="jobs/"+row.jobId
         let route:String
         switch action {
-        case .offer(let target):
-            guard row.canOffer,uuid(target.id),target.localProject==project else{throw Failure.stale}
+        case .offer(let target),.retryAfterReview(let target):
+            guard uuid(target.id),target.localProject==project else{throw Failure.stale}
+            if case .retryAfterReview=action {
+                guard row.pickup == .reviewRetry else{throw Failure.stale}
+                body["confirmRetry"]=true
+            } else {
+                guard row.canOffer else{throw Failure.stale}
+            }
             body["device"]=target.id
             route=path+"/offer"
         case .repair(let scope):
@@ -393,6 +447,12 @@ enum JobRecovery {
         try Task.checkCancellation()
         let reply:[String:Any]?
         do {reply=try await send(route,body)}
+        catch Issue.conflict where action.desktop != nil {
+            // A saved result or another phone may have won after preflight.
+            // Read its outcome. Never attribute the other phone’s action to us.
+            let fresh=try await status(row,project:project,owner:owner,send:send)
+            return Checked(row:fresh,outcome:fresh==row ? .unconfirmed:.changed)
+        }
         catch let error as URLError {
             guard error.code != .cancelled else{throw CancellationError()}
             reply=nil
@@ -406,8 +466,12 @@ enum JobRecovery {
         catch {throw Failure.uncertain}
         let matches=reply.map{Receipt.matches($0,row:row,owner:owner,action:action)} ?? false
         switch action {
-        case .offer(let target):
+        case .offer(let target),.retryAfterReview(let target):
+            // A target and generation alone do not prove a server understood
+            // the risk confirmation. Require its durable marker after a lost ACK.
+            let expectedRetry=row.pickup == .reviewRetry ? row.generation:row.retryAfterGeneration
             let offered=fresh.generation==row.generation+1 && fresh.device==target.id &&
+                fresh.retryAfterGeneration==expectedRetry &&
                 ["LOCAL","RUNNING","COMPLETE","FAILED"].contains(fresh.status) && (reply==nil || matches)
             return Checked(row:fresh,outcome:offered ? .offered:.unconfirmed)
         case .repair(let scope):
@@ -496,6 +560,23 @@ private struct JobRecoveryList:View {
         default:return error.localizedDescription
         }
     }
+    private func desktopName(_ id:String?)->String {
+        guard let id else{return "The original desktop"}
+        return targets.first{$0.id==id}?.label ?? ("Desktop · "+String(id.prefix(6)).uppercased())
+    }
+    private func refreshTargets(_ token:UUID) async {
+        do {
+            let found=try await account.recoveryTargets(project,owner:owner)
+            try Task.checkCancellation()
+            guard current,epoch==token else{return}
+            targetError=false
+            targets=found
+        } catch {
+            guard current,epoch==token,!Task.isCancelled else{return}
+            targetError=true
+            targets=[]
+        }
+    }
     private func refresh(more:Bool=false) async {
         guard current,phase == .active,sending==nil,(!more || (next != nil && !loading)) else{return}
         let token=UUID()
@@ -513,18 +594,9 @@ private struct JobRecoveryList:View {
             guard page.jobs.allSatisfy({$0.generation >= (prior[$0.id] ?? 0)}) else{throw JobRecovery.Failure.stale}
             var known=Set(page.jobs.map(\.id))
             let rows=more ? items.filter{known.insert($0.id).inserted}+page.jobs : page.jobs
-            if rows.contains(where:\.canOffer) {
-                do {
-                    let found=try await account.recoveryTargets(project,owner:owner)
-                    try Task.checkCancellation()
-                    guard current,epoch==token,attention==filter else{return}
-                    targetError=false
-                    targets=found
-                } catch {
-                    guard current,epoch==token,attention==filter,!Task.isCancelled else{return}
-                    targetError=true
-                    targets=[]
-                }
+            if rows.contains(where:\.canChooseDesktop) {
+                await refreshTargets(token)
+                guard current,epoch==token,attention==filter,!Task.isCancelled else{return}
             } else {targets=[];targetError=false}
             items=rows
             if !more {confirmed=[];statusTimes=[:]}
@@ -548,6 +620,9 @@ private struct JobRecoveryList:View {
             items=items.map{$0.id==fresh.id ? fresh:$0}
             confirmed.insert(fresh.id)
             statusTimes[fresh.id]=Date()
+            // A running job may have become available since the last list read.
+            if fresh.canChooseDesktop {await refreshTargets(token)}
+            guard current,epoch==token,!Task.isCancelled else{return}
             note=fresh.uncertain ? "Status checked. The provider result is still unconfirmed. No request was resubmitted.":"Status checked. "+fresh.title+"."
         } catch {
             guard current,token==epoch else{return}
@@ -562,7 +637,7 @@ private struct JobRecoveryList:View {
         note=nil
         defer {if epoch==token {sending=nil}}
         do {
-            if case .offer(let target)=choice.action {
+            if let target=choice.action.desktop {
                 let live=try await account.recoveryTargets(project,owner:owner)
                 guard live.contains(target) else{throw JobRecovery.Failure.stale}
             }
@@ -572,7 +647,9 @@ private struct JobRecoveryList:View {
             items=items.map{$0.jobId==result.row.jobId ? result.row:$0}
             statusTimes[result.row.id]=Date()
             switch result.outcome {
-            case .changed:note="The job changed. Review the updated status before deciding again."
+            case .changed:
+                note="The job changed. Review the updated status before deciding again."
+                if result.row.canChooseDesktop {await refreshTargets(token)}
             case .offered:note="Desktop offer confirmed. "+result.row.title+"."
             case .scheduled:note="Recovery scheduled. Check status for progress."
             case .unconfirmed:
@@ -611,7 +688,7 @@ private struct JobRecoveryList:View {
                 if sending==row.id {ProgressView()}
                 else if let saved=row.saved {Text(Date(timeIntervalSince1970:Double(saved)),style:.relative).font(.caption).foregroundStyle(.secondary)}
             }
-            Text(row.title).font(.subheadline.bold()).foregroundStyle(row.uncertain || row.quarantined ? Color.orange:Color.primary)
+            Text(row.title).font(.subheadline.bold()).foregroundStyle(row.uncertain || row.quarantined || row.pickup == .reviewRetry ? Color.orange:Color.primary)
             if !row.guidance.isEmpty && (row.issues.isEmpty || row.uncertain || row.canOffer || row.statusOnly) {Text(row.guidance).font(.subheadline)}
             if let note=row.recoveryNote,note != row.guidance {Text(note).font(.subheadline)}
             ForEach(row.editorTimeline,id:\.self) {line in Text(line).font(.caption).foregroundStyle(.secondary)}
@@ -619,9 +696,9 @@ private struct JobRecoveryList:View {
             if !row.verifiedActions {
                 Text("This version cannot verify all recovery steps. Only status checks are available.").font(.caption).foregroundStyle(.orange)
             }
+            if let history=row.retryHistory {Text(history).font(.caption).foregroundStyle(.secondary)}
             if let device=row.device {
-                let name=targets.first{$0.id==device}?.label ?? ("Desktop · "+String(device.prefix(6)).uppercased())
-                Text(name).font(.caption).foregroundStyle(.secondary)
+                Text(desktopName(device)).font(.caption).foregroundStyle(.secondary)
             }
             Text(row.jobId).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             HStack {
@@ -631,7 +708,7 @@ private struct JobRecoveryList:View {
                     Text(when,style:.relative).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if row.canOffer && confirmed.contains(row.id) {
+            if row.canChooseDesktop && confirmed.contains(row.id) {
                 if targetError {
                     Text("Desktop availability could not be verified. Pull down to refresh.").font(.caption).foregroundStyle(.orange)
                 } else if targets.isEmpty {
@@ -639,9 +716,13 @@ private struct JobRecoveryList:View {
                 } else {
                     Menu {
                         ForEach(targets) {target in
-                            Button(target.label){decision=Decision(row:row,action:.offer(target))}
+                            Button(target.label){
+                                let action:JobRecovery.Action = row.pickup == .reviewRetry ? .retryAfterReview(target):.offer(target)
+                                decision=Decision(row:row,action:action)
+                            }
                         }
-                    } label:{Label("Choose desktop",systemImage:"desktopcomputer")}
+                    } label:{Label(row.pickup == .reviewRetry ? "Review retry on desktop":"Choose desktop",systemImage:"desktopcomputer")}
+                    .buttonStyle(.borderless).accessibilityIdentifier("recovery.desktop."+row.id)
                 }
             }
             if confirmed.contains(row.id) {
@@ -686,14 +767,15 @@ private struct JobRecoveryList:View {
         }
         .confirmationDialog("Confirm recovery",isPresented:Binding(get:{decision != nil},set:{if !$0 {decision=nil}}),
                             titleVisibility:.visible,presenting:decision) {choice in
-            Button(choice.action.title){Task{await apply(choice)}}
+            if case .retryAfterReview=choice.action {
+                Button("Check for saved result"){Task{await check(choice.row)}}
+                Button(choice.action.title,role:.destructive){Task{await apply(choice)}}
+            } else {
+                Button(choice.action.title){Task{await apply(choice)}}
+            }
             Button("Cancel",role:.cancel){}
         } message:{choice in
-            switch choice.action {
-            case .offer(let target):Text("Send this existing request to "+target.label+"? The desktop must accept before it starts. Check for local progress first.")
-            case .repair(.job):Text("Schedule worker cleanup for this job? This leaves the saved result unchanged. It does not retry a provider request or resolve a charge.")
-            case .repair(.outbox):Text("Schedule delivery of this queued job using its existing ID? A worker can start it once it is delivered.")
-            }
+            Text(choice.action.explanation(previous:desktopName(choice.row.device)))
         }
     }
 }

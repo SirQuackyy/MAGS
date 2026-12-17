@@ -6,6 +6,10 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+#[path = "account_offer.rs"]
+mod offers;
+pub use offers::{Desktop, Offer};
+
 #[derive(Clone, Default, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
@@ -99,6 +103,8 @@ pub struct Record {
     status: String,
     device: Option<String>,
     wait_reason: Option<String>,
+    pickup_protocol: Option<u64>,
+    retry_after_generation: Option<u64>,
     editor_state: Option<String>,
     editor_recovery: Option<String>,
     editor_recovery_at: Option<i64>,
@@ -183,6 +189,8 @@ impl Record {
                 Some("not-assigned") => "No Unity editor is assigned to this account. Ask the operator to check the assignment.",
                 _ => "MAGS is checking the existing Unity run. Do not start another run.",
             }
+        } else if self.local_wait() {
+            self.pickup_notice()
         } else if self.parked() {
             "MAGS is holding this request during the project handoff. Wait for delivery to resume. Do not submit it again."
         } else {
@@ -190,7 +198,8 @@ impl Record {
         };
         self.recovery_issues.retain(|issue| {
             issue.notice.is_none()
-                && !matches!(issue.action.as_str(), "retry-delivery" | "retry-cleanup")
+                && (!matches!(issue.action.as_str(), "retry-delivery" | "retry-cleanup")
+                    || self.mode == "local")
         });
         self.recovery_issues.push(Issue {
             attempts: self.editor_recovery_attempts.unwrap_or_default(),
@@ -277,8 +286,12 @@ impl Record {
             (_, _, Some("openai-billing" | "openai-rate")) => "Check billing and rate limits",
             (_, _, Some("openai-model")) => "Check model availability",
             ("WAITING", _, _) => match self.wait_reason.as_deref() {
-                Some("declined") => "Desktop declined · choose another desktop in Companion",
+                Some("execution-unconfirmed") => "Previous run unconfirmed",
+                Some("declined") => "Desktop declined · waiting for another offer",
                 Some("offer-timeout") => "Desktop did not accept · offer expired",
+                Some("lease-lost" | "interrupted") if self.pickup_protocol == Some(1) => {
+                    "Desktop disconnected before starting"
+                }
                 Some("lease-lost" | "interrupted") => "Desktop disconnected · check saved progress",
                 _ => "Waiting for a desktop",
             },
@@ -328,6 +341,8 @@ impl Record {
 pub struct Page {
     pub jobs: Vec<Record>,
     pub next: Option<String>,
+    #[serde(skip)]
+    targets: Vec<Desktop>,
 }
 
 pub enum Request {
@@ -336,6 +351,7 @@ pub enum Request {
         cursor: Option<String>,
     },
     Status(Record),
+    Offer(Offer),
     Repair(Record, Repair),
 }
 pub enum Reply {
@@ -347,6 +363,9 @@ pub enum Outcome {
     Refreshed,
     Changed,
     Scheduled,
+    Offered,
+    OfferUnconfirmed,
+    DesktopUnavailable,
     Unconfirmed,
 }
 #[derive(Default)]
@@ -358,6 +377,9 @@ pub struct View {
     pub checked: bool,
     pub message: Option<&'static str>,
     pub confirm: Option<(String, Repair)>,
+    pub targets: Vec<Desktop>,
+    pub offer: Option<Offer>,
+    pub(crate) unconfirmed_offers: HashSet<String>,
 }
 impl View {
     pub fn accept(&mut self, ticket: Uuid, more: bool, reply: Result<Reply>) {
@@ -367,12 +389,26 @@ impl View {
         self.pending = None;
         self.confirm = None;
         self.message = None;
-        self.checked = reply.is_ok();
+        let pending_offer = self.offer.take();
+        self.checked = reply.is_ok() || pending_offer.is_some();
         match reply {
+            Err(_) if pending_offer.is_some() => {
+                if let Some(offer) = pending_offer {
+                    self.unconfirmed_offers.insert(offer.row.job_id);
+                }
+                self.message=Some("The offer could not be verified. Check this job before sending it again. Other jobs are available.");
+            }
             Err(_) => {
                 self.message=Some("Couldn’t verify these jobs. Refresh to check the current status and service connection.");
             }
             Ok(Reply::Page(page)) => {
+                self.targets = page.targets;
+                if !more {
+                    self.unconfirmed_offers.clear();
+                }
+                for row in &page.jobs {
+                    self.unconfirmed_offers.remove(&row.job_id);
+                }
                 let rows = page
                     .jobs
                     .into_iter()
@@ -388,6 +424,16 @@ impl View {
                 self.next = page.next;
             }
             Ok(Reply::Checked(fresh, outcome)) => {
+                if outcome == Outcome::OfferUnconfirmed {
+                    self.unconfirmed_offers.insert(fresh.job_id.clone());
+                } else {
+                    self.unconfirmed_offers.remove(&fresh.job_id);
+                }
+                if outcome == Outcome::DesktopUnavailable {
+                    if let Some(offer) = pending_offer {
+                        self.targets.retain(|target| target != &offer.target);
+                    }
+                }
                 if let Some(row) = self.rows.iter_mut().find(|v| v.job_id == fresh.job_id) {
                     *row = fresh.for_display();
                 }
@@ -396,6 +442,9 @@ impl View {
                     Outcome::Refreshed=>"Job status updated.",
                     Outcome::Changed=>"The job changed. Review its latest status before acting.",
                     Outcome::Scheduled=>"Recovery scheduled. Refresh to check progress.",
+                    Outcome::Offered=>"Desktop offer confirmed. Check the job for acceptance and progress.",
+                    Outcome::OfferUnconfirmed=>"The offer was not confirmed. Check this job before deciding what to do next.",
+                    Outcome::DesktopUnavailable=>"That desktop is no longer available for this project. Refresh to see who is waiting.",
                     Outcome::Unconfirmed=>"The service didn’t confirm the request. The latest status is shown. Refresh before deciding whether to retry.",
                 });
             }
@@ -449,6 +498,7 @@ where
             ensure!(fresh.job_id == original.job_id && fresh.generation >= original.generation);
             Ok(Reply::Checked(fresh, Outcome::Refreshed))
         }
+        Request::Offer(offer) => offers::send_offer(project, offer, send),
         Request::Repair(original, scope) => {
             original.check(project)?;
             ensure!(original.can_repair(scope));
@@ -497,13 +547,21 @@ pub fn run(owner: &str, project: &str, epoch: u64, request: Request) -> Result<R
         ensure!(super::epoch() == epoch);
         authorize(None, false)?.0
     };
-    ensure!(call(&access, "me", None)?["accountId"] == owner);
-    exchange(project, request, |path, body| {
+    let me = call(&access, "me", None)?;
+    ensure!(me["accountId"] == owner && super::epoch() == epoch);
+    if let Request::Offer(offer) = &request {
+        ensure!(offer.belongs_to(owner, project));
+    }
+    let mut reply = exchange(project, request, |path, body| {
         ensure!(super::epoch() == epoch);
         let result = call(&access, path, body)?;
         ensure!(super::epoch() == epoch);
         Ok(result)
-    })
+    })?;
+    if let Reply::Page(page) = &mut reply {
+        page.targets = offers::targets(&me, owner, project);
+    }
+    Ok(reply)
 }
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn run(_: &str, _: &str, _: u64, _: Request) -> Result<Reply> {
@@ -597,6 +655,7 @@ mod tests {
             Ok(Reply::Page(Page {
                 jobs: vec![fresh],
                 next: None,
+                targets: vec![],
             })),
         );
         let card = &view.rows[0];

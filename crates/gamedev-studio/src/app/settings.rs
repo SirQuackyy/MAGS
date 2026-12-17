@@ -295,6 +295,11 @@ impl StudioApp {
         if let Request::Status(row)= &request {
             if !state.checked || !state.rows.contains(row){return}
         }
+        if let Request::Offer(offer) = &request {
+            if !state.confirms(offer,&owner,&project) {return}
+        } else {
+            state.offer=None;
+        }
         if let Request::Repair(row,op)= &request {
             if !state.checked || state.confirm.as_ref()!=Some(&(row.job_id.clone(),*op)) || !state.rows.contains(row){return}
         }
@@ -346,10 +351,13 @@ impl StudioApp {
                 card=card.child(div().text_xs().text_color(rgb(WARN)).child(issue.detail()));
             }
             if enabled && jobs.checked {
-                if !row.recovery_issues.is_empty() {
+                if !row.recovery_issues.is_empty() || jobs.unconfirmed_offers.contains(&row.job_id) {
                     let record=row.clone();
                     card=card.child(button(("check-account-job",index as u64),"Check status",ACCENT)
                         .on_click(cx.listener(move|this,_,_,cx|this.job_request(Request::Status(record.clone()),cx))));
+                }
+                if jobs.eligible(row) {
+                    card=self.pickup_targets(index,row,card,cx);
                 }
                 for op in [Repair::Cleanup,Repair::Delivery] {
                     if !row.can_repair(op){continue}
@@ -371,7 +379,7 @@ impl StudioApp {
                             .on_click(cx.listener(move|this,_,_,cx|{
                                 let state=&mut this.settings.account.jobs;
                                 if state.pending.is_none() && state.checked && state.rows.contains(&record) {
-                                    state.confirm=Some((record.job_id.clone(),op));cx.notify();
+                                    state.offer=None;state.confirm=Some((record.job_id.clone(),op));cx.notify();
                                 }
                             })));
                     }
@@ -433,7 +441,7 @@ impl StudioApp {
                         restore_account_project(&mut data,&s.account,bound);
                         if data.owner==s.account.owner && data.selected.is_some() && data.selected==s.account.selected {
                             data.jobs=std::mem::take(&mut s.account.jobs);
-                            data.jobs.pending=None;data.jobs.confirm=None;data.jobs.checked=false;
+                            data.jobs.pending=None;data.jobs.confirm=None;data.jobs.offer=None;data.jobs.checked=false;
                         }
                         refresh_jobs=data.signed_in && data.selected.is_some();
                         s.account=data;
