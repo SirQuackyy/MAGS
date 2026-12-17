@@ -73,26 +73,47 @@ impl Placement {
         if !self.0.into_iter().all(f32::is_finite) || w < 260. || h < 180. {
             return fallback;
         }
-        // Require the title bar to be reachable. Negative origins on secondary
-        // displays are valid. Clamp the entire window in logical pixels.
-        for b in screens {
-            let left = f32::from(b.origin.x);
-            let top = f32::from(b.origin.y);
-            let right = left + f32::from(b.size.width);
-            let bottom = top + f32::from(b.size.height);
-            if y >= top - 1. && y + 32. <= bottom && x + w >= left + 100. && x <= right - 100. {
-                let w = w.min(right - left);
-                let h = h.min(bottom - top);
-                return Bounds::new(
-                    point(
-                        px(x.max(left).min(right - w)),
-                        px(y.max(top).min(bottom - h)),
-                    ),
-                    gpui::size(px(w), px(h)),
-                );
+        // A reachable title bar is required. Prefer the display containing
+        // most of the saved window, independent of enumeration order.
+        let candidate = screens.iter().filter_map(|bounds| {
+            let [left, top, right, bottom] = [
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.right()),
+                f32::from(bounds.bottom()),
+            ];
+            if ![left, top, right, bottom].into_iter().all(f32::is_finite)
+                || right - left < 260. || bottom - top < 180.
+                || y < top - 1. || y + 32. > bottom
+            {
+                return None;
             }
-        }
-        fallback
+            let overlap = right.min(x + w) - left.max(x);
+            if overlap < 100. {
+                return None;
+            }
+            let area = overlap * (bottom.min(y + h) - top.max(y)).max(0.);
+            Some((area, left, top, right, bottom))
+        }).max_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.3.total_cmp(&b.3))
+                .then_with(|| a.4.total_cmp(&b.4))
+        });
+        let Some((_, left, top, right, bottom)) = candidate else {
+            return fallback;
+        };
+        let w = w.min(right - left);
+        let h = h.min(bottom - top);
+        Bounds::new(
+            point(
+                px(x.clamp(left, right - w)),
+                px(y.clamp(top, bottom - h)),
+            ),
+            gpui::size(px(w), px(h)),
+        )
+
     }
 }
 
@@ -532,6 +553,34 @@ fn disconnected_displays_and_negative_origins() {
             .x,
         px(-900.)
     );
+}
+
+#[test]
+fn straddling_window_restores_to_the_display_with_the_most_visible_area() {
+    let screen = |x, y, w, h| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+    let left = screen(-1440., 0., 1440., 900.);
+    let right = screen(0., 0., 1920., 1080.);
+    let fallback = screen(20., 40., 500., 400.);
+    let saved = Placement([-180., 100., 850., 650.]);
+    let target = screen(0., 100., 850., 650.);
+    assert_eq!(saved.recover(&[left, right], fallback), target);
+    assert_eq!(saved.recover(&[right, left], fallback), target);
+    assert_eq!(saved.recover(&[left], fallback), screen(-850., 100., 850., 650.));
+    assert_eq!(saved.recover(&[screen(4000., 0., 1000., 800.)], fallback), fallback);
+}
+
+#[test]
+fn equal_overlap_is_stable_and_unreachable_title_bars_use_fallback() {
+    let screen = |x, y, w, h| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+    let left = screen(-1200., 0., 1200., 800.);
+    let right = screen(0., 0., 1600., 900.);
+    let fallback = screen(20., 40., 500., 400.);
+    let saved = Placement([-300., 120., 600., 560.]);
+    let expected = screen(-600., 120., 600., 560.);
+    assert_eq!(saved.recover(&[left, right], fallback), expected);
+    assert_eq!(saved.recover(&[right, left], fallback), expected);
+    let hidden_title = Placement([100., -80., 600., 560.]);
+    assert_eq!(hidden_title.recover(&[left, right], fallback), fallback);
 }
 
 #[test]
