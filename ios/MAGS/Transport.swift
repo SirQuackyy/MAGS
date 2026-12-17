@@ -573,7 +573,8 @@ extension Transport {
         guard offer.valid,let id=offer.id,job.id==offer.job,job.projectScope==space.scope,
               ["failed","done","cancelled"].contains(job.state),job.recovery?.pending != true,UUID(uuidString:feed) != nil else {throw Issue.stale}
         let body=["op":"return-pickup","attempt":offer.attempt,"id":id]
-        _=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let receipt=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        try offer.verifyReturn(receipt)
     }
 }
 

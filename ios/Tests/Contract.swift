@@ -399,6 +399,14 @@ func rejects(_ block:() throws -> Void) {
             check(!Pickup(attempt:token,id:screen,commitref:nil,input:nil).valid)
             let accepted=Pickup(attempt:token,id:session,commitref:commit,input:token)
             check(accepted.valid && accepted.job=="cloud-"+session)
+            let returned:[String:Any]=["returned":true,"attempt":token,"id":session]
+            try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned))
+            try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned.merging(["duplicate":true]){$1}))
+            for bad:[String:Any] in [["returned":false],["attempt":stale.attempt],["id":screen],["returned":1]] {
+                rejects{try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned.merging(bad){$1}))}
+            }
+            rejects{try accepted.verifyReturn(JSONSerialization.data(withJSONObject:["returned":true]))}
+            rejects{try offer.verifyReturn(JSONSerialization.data(withJSONObject:returned))}
             print("PASS • interrupted pickup requires the exact attempt, verified dependencies and a complete claim receipt")
         }
         do {

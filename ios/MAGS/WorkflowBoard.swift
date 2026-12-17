@@ -3117,12 +3117,12 @@ struct TaskPickup:View {
                 NavigationLink {Detail(id:job.id)} label:{Label("Cloud pickup · "+job.statusLabel,systemImage:"cloud")}
                 if ["done","failed","cancelled"].contains(job.state) && job.recovery?.pending != true {
                     Button("Return to "+studio.desktopName(feed)){confirmReturn=true}
-                        .confirmationDialog("Have you reviewed the cloud result? The Mac will continue this task from its own checkout. Reconcile any changed files first.",isPresented:$confirmReturn,titleVisibility:.visible){
+                        .confirmationDialog("Have you reviewed the cloud result? The selected desktop will continue this task from its own checkout. Reconcile any changed files first.",isPresented:$confirmReturn,titleVisibility:.visible){
                             Button("Return after review"){Task{await send(job)}}
                         }
                 }
             } else {
-                Text("Interrupted · cloud can use the last shared checkpoint. Changes only on this Mac are unavailable.").font(.footnote).foregroundStyle(.secondary)
+                Text("Interrupted · cloud can use the last shared checkpoint. Changes saved only on the desktop are unavailable.").font(.footnote).foregroundStyle(.secondary)
                 if let brief=task.brief,!brief.isEmpty {DisclosureGroup("Task brief"){Text(brief).font(.callout)}}
                 Button(offer.id==nil ? "Pick up in cloud" : "Check cloud pickup"){confirm=true}
                     .confirmationDialog("Continue only “"+task.title+"” in the cloud? Checkpoint "+String(studio.space?.head.revision ?? 0)+" will be used. Completed tasks stay complete.",isPresented:$confirm,titleVisibility:.visible){
@@ -3139,11 +3139,18 @@ struct TaskPickup:View {
         do {
             let api=try await studio.client()
             let devices=try await api.desktops(in:base)
-            guard studio.space?.scope==base.scope,let offered=devices.first(where:{$0.id==feed})?.pickups?.first(where:{$0.attempt==offer.attempt}) else{throw Issue.stale}
+            guard studio.space?.scope==base.scope else{throw Issue.stale}
+            let current=devices.first(where:{$0.id==feed})?.pickups?.first(where:{$0.attempt==offer.attempt})
             if let returning {
-                try await api.returnPickup(offered,feed:feed,job:returning,in:base)
-                message="Returned. The Mac will continue when it syncs."
+                // The first return removes the offer. An explicit retry can
+                // still recover its exact receipt after a dropped response.
+                guard current == nil || (current?.id==offer.id && current?.input==offer.input
+                    && current?.commitref==offer.commitref) else {throw Issue.stale}
+                try await api.returnPickup(offer,feed:feed,job:returning,in:base)
+                guard studio.space?.scope==base.scope else {throw Issue.stale}
+                message="Return recorded. Waiting for "+studio.desktopName(feed)+" to sync."
             } else {
+                guard let offered=current else {throw Issue.stale}
                 let latest=try await api.workspace(named:studio.workspaceName,previous:base)
                 guard latest.head==base.head,studio.space?.head==base.head,studio.space?.scope==base.scope else {throw Issue.stale}
                 _=try await api.pickup(offered,feed:feed,run:run,task:task,in:base)

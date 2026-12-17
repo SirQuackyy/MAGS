@@ -1451,6 +1451,13 @@ struct Pickup:Decodable {
         if let id {return UUID(uuidString:id)?.uuidString.lowercased()==id && commitref?.isRef==true && input?.isDigest==true}
         return input==nil && commitref==nil
     }
+    /// The service can accept a return while the receiving desktop is offline.
+    func verifyReturn(_ data:Data) throws {
+        struct Receipt:Decodable {let returned:Bool,attempt:String,id:String}
+        let receipt=try JSONDecoder().decode(Receipt.self,from:data)
+        guard valid, let id, receipt.returned, receipt.id==id,
+              receipt.attempt==attempt else {throw Issue.stale}
+    }
     func prompt(_ run:DesktopActivity.Run,_ task:DesktopActivity.Step) throws -> String {
         guard valid,run.gate=="approved",task.attempt==attempt,["running","paused"].contains(task.status),
               run.tasks.contains(where:{$0.id==task.id && $0.attempt==attempt}),let deps=task.deps,
