@@ -170,6 +170,16 @@ def launch(app, out, root, env, helper):
     return captures, failures
 
 
+def preflight_lantern(asset):
+    # Older North Pier fixtures saved a plain Light with no MonoBehaviour.
+    # A selection would make the Unity URP Inspector add data implicitly.
+    # Recognize only that definite failure before arming the one-shot test.
+    # Unity's selection guard remains authoritative for all other formats.
+    if asset.startswith(b"%YAML") and re.search(rb"(?m)^--- !u!108 ", asset):
+        need(re.search(rb"(?m)^--- !u!114 ", asset),
+             "Unprepared URP Light. Generate a fresh disposable lab with the current PierLab.Create.")
+
+
 def run(args):
     root = args.lab.resolve(strict=True)
     app = args.binary.resolve(strict=True)
@@ -186,6 +196,7 @@ def run(args):
                  "Assets/Amber.mat", "Library/AgentBridge/heartbeat.json"):
         path = root / name
         need(path.is_file() and path.resolve() == path, "Missing or linked lab marker or resource")
+    preflight_lantern((root / "Assets/Lantern.prefab").read_bytes())
     package = Path("Packages/com.studio.agentbridge/Editor")
     for file in ("EditorInspector.cs", "EditorInspectorEdit.cs", "EditorObjects.cs"):
         rel = package / "Commands" / file

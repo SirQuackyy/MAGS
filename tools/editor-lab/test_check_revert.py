@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from check_revert import SCENE, capture_frame, verify_final, verify_trace
+from check_revert import SCENE, capture_frame, preflight_lantern, verify_final, verify_trace
 from test_check_prefab import attached, fixture
 
 
@@ -64,6 +64,13 @@ def trace(capture=False):
 
 
 class RevertTests(unittest.TestCase):
+    def test_old_urp_fixture_is_detected_before_arming_or_selecting(self):
+        light = b"%YAML 1.1\r\n--- !u!108 &42\r\nLight:\r\n"
+        with self.assertRaisesRegex(ValueError, "Unprepared URP Light"):
+            preflight_lantern(light)
+        preflight_lantern(light + b"--- !u!114 &43\r\nMonoBehaviour:\r\n")
+        preflight_lantern(b"opaque binary, checked by Unity")
+
     def test_preserves_review_and_unwinds_exactly_two_actions(self):
         for capture in (False, True):
             before, _, log = trace(capture)
