@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 58 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 57 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -150,14 +150,16 @@ On X, 32 GPUI observations kept Scene read-only for legacy, saved, missing and r
 Two identically named non-collider prefabs were picked separately. Fifty pointer moves yielded one rotation and one Unity Undo. Cancellation, redo, prefab overrides, stale edits, external Light changes and save/reopen were exercised. Both Create Child shortcuts changed the correct parent, each reverted with one Unity Undo. Project focus prevented creation. On the Mac lab a long Scene drag committed one translation. Ctrl+Z restored the exact selection and clean state. Escape cancelled separate rotation and scale drags.
 
 - [x] Observe Unity menu Undo and Redo on the same saved ID in the inactive GPUI window. Save through the bridge, reopen and verify both prefab instances.
-- [ ] Repeat with a foreground GPUI pointer drag. Cover unsaved scenes, parent changes and reload during drag.
+- [x] Repeat with a foreground GPUI pointer drag. Cover unsaved scenes, parent changes and reload during drag. The save after Redo used a separate checked bridge operation. Foreground Ctrl+S remains a keyboard check.
 - [x] Check independent edits during the gesture and confirm foreign Undo groups are never collapsed. In attached Unity EditMode, cancellation preserved a competing Inspector edit. A new successful drag and the independent edit each required their own Undo and Redo. Retested with a pending record, a flushed record and a substituted revision.
 
-The first foreground lab observed stream generation zero and stopped before a press. The second stopped on a delayed read after selection. Both preserved the 47-object hierarchy. No new foreground gesture has been credited from those runs.
+Early foreground runs stopped before a press, on a delayed read and after four preview samples. The Y run recorded 50 distinct proposals, one Begin and one Commit. Unity’s menu Undo and Redo changed the same saved non-collider from 25° to 0° and back to 25° in the active GPUI window. The sibling stayed unchanged. The foreground check then lost the live Scene before confirming Save. Two fresh Unity reads found revision 10 dirty, no pending command and the original scene bytes. One revision-bound bridge Save persisted the exact rotation. Reopen confirmed all 47 objects and a clean scene. This is separate from proving Ctrl+S on the same uninterrupted run.
+
+Two attached EditMode cases covered unsaved temporary handles, real domain reload, expired tokens and denial of an earlier epoch. The attached 355-case suite included reparent, ancestor-transform and selection-change refusals in PreviewDragIsolationTests.
 
 **Acceptance**  Selection matches. Exactly one Undo, correct redo, cancel, save, reopen, stale revision rejection and prefab override.
 
-**Evidence**  pass100/m03-w/closing.json · pass100/m03-w-b/closing.json · pass100/north108/EditMode.json · pass100/north108/sources.sha256 · scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json · picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
+**Evidence**  pass100/m03-action-y.json · pass100/m03-y/replay/input.log · pass100/m03-y/reconciliation.json · pass100/m03-y/reconciled-exit.json · pass100/m03-w-reload/verified.json · pass100/hierarchy355/verified.json · pass100/m03-w/closing.json · pass100/m03-w-b/closing.json · pass100/north108/EditMode.json · pass100/north108/sources.sha256 · scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json · picking-final.log · persistence3.log · input-c.log · final9-child.log · scene30/handles2/input.log
 
 ### M04 · Real gameplay and transport decision
 
@@ -169,12 +171,14 @@ On the latest disposable Editor run, one background PlayMode keyboard test misse
 
 In the W split run, the player moved from Z −2 to 3.28 and the listener received nonzero samples. The Editor observer never saw W held. This remains a failed input check. During movement, both streams averaged 25.97 fps, each with 23 paints in the slowest rolling second. Scene and Game capture-to-paint p95 were 81 and 113 ms. These timings exclude physical input and display latency.
 
+A separate X run observed the player’s Dynamic input buffer. It recorded 38 held samples and 135 releases or absence samples, one trigger crossing, nonzero listener samples, a Game-only counter and Step from 1259 to 1260. Scene and Game averaged 32.20 and 28.32 fps during a 1.801 s movement interval. The lowest rolling seconds were 28 and 25. The corresponding p95 frame ages were 77 and 47 ms. These software measurements leave sustained 30 fps, human input latency and audible playback open.
+
 - [ ] Reproduce keyboard input during focus changes and compare isolated and concurrent runs. Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
 - [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
 
 **Acceptance**  Video, timings and play trace show one trigger and no input leaks. Set tested capability flags and revise estimates.
 
-**Evidence**  pass100/split-lab/failure.json · pass100/split-lab/reconciliation.json · pass100/split-lab/rates.json · pass100/split-helper/w-current-visual-only.json · visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log · scene30/ruler24-rate.json
+**Evidence**  pass100/split-player-lab/verified.json · pass100/split-player-lab/rates.json · pass100/split-lab/failure.json · pass100/split-lab/reconciliation.json · pass100/split-lab/rates.json · pass100/split-helper/w-current-visual-only.json · visibility2.log · audit-play.log · pier-play.mp4 · overnight/final9-hud.result · dock3-split.log · scene30/split-comparison.json · final16-split.log · final16-replay.log · scene30/ruler24-rate.json
 
 ### M05 · Editor state and commands
 
@@ -274,7 +278,7 @@ The native enum picker used the latest option order and issued a single revision
 
 In a fresh, attached North Pier scene the Inspector checks covered broken references, managed property drawers and nested component pages. The test for the two same-named lights waits for the hierarchy notification before requesting review. An edit offer still expires on a later hierarchy change. Custom drawers remain in Unity.
 
-**Evidence**  pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/flags-y.log · pass100/hierarchy355/verified.json · pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -500,6 +504,8 @@ The exact linked sun was reviewed with an existing intensity override, a separat
 - [x] Repeat the protected two-shot build with a role-scoped server and close both Editors cleanly. Render again after restart without a second Build. A second read in the reopened session matched both PNGs exactly. The cross-restart close shot still differed by one pixel.
 - [x] Verify two Cinemachine 3.1.8 cameras through a 400 ms overlap. Check forward and reverse sampling at the cut and at 50% contribution, reject an incorrect incoming camera and restore output state after failure.
 - [x] Check a linked and unlinked marker on its first observed crossing. Verify the receipt after returning to Edit Mode without issuing a second test.
+The first source-length trim now preserves the artist clip while changing the Timeline clip. A separate Unity Timeline 1.8.13 fixture passed 125 EditMode cases with 56 scene rows and 186 protected files. The GPUI camera-cue fixture passed 14 observations including frame navigation without moving the selected key and discarding the local draft. See pass100/animation125/verified.json and pass100/frames-y.log.
+
 - [ ] Verify audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
