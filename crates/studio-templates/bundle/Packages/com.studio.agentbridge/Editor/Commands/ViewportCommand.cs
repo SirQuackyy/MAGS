@@ -574,15 +574,7 @@ namespace Studio.AgentBridge
                     }
                     break;
                 case 5:
-                    if (camera.orthographic) goto case 1;
-                    var view=tr.eulerAngles;
-                    float tilt=Mathf.Clamp(Mathf.DeltaAngle(0f,view.x)-y*140f,-89f,89f);
-                    tr.rotation=Quaternion.Euler(tilt,view.y+x*240f,0f);
-                    int Bit(int mask) => (move.fly&mask)!=0 ? 1 : 0;
-                    var direction=tr.forward*(Bit(1)-Bit(4))+tr.right*(Bit(8)-Bit(2))+Vector3.up*(Bit(32)-Bit(16));
-                    // Apply only this packet. A missing packet cannot keep flying.
-                    float elapsed=Mathf.Clamp((move.stamp-acknowledged)*.001f,0f,.05f);
-                    tr.position+=direction.normalized*(elapsed*Mathf.Clamp(move.speed,10,240)*.04f*(Bit(64)==1 ? 3f : 1f));
+                    Fly(camera,x,y,move.fly,move.speed,move.stamp-acknowledged);
                     break;
                 case 4:
                     tr.SetPositionAndRotation(homePosition,homeRotation);
@@ -592,6 +584,21 @@ namespace Studio.AgentBridge
             }
             acknowledged=move.stamp;
             cameraMovedAt=sequence;
+        }
+
+        // Use the newly turned camera basis for this same input sample. An
+        // orthographic preview can also fly without moving a framed pivot or
+        // changing its lens. No key state survives a missing packet.
+        static void Fly(Camera view, float x, float y, int keys, int speed, long elapsedMs)
+        {
+            var tr=view.transform;
+            var angles=tr.eulerAngles;
+            float tilt=Mathf.Clamp(Mathf.DeltaAngle(0f,angles.x)-y*140f,-89f,89f);
+            tr.rotation=Quaternion.Euler(tilt,angles.y+x*240f,0f);
+            int Bit(int mask) => (keys&mask)!=0 ? 1 : 0;
+            var direction=tr.forward*(Bit(1)-Bit(4))+tr.right*(Bit(8)-Bit(2))+Vector3.up*(Bit(32)-Bit(16));
+            float elapsed=Mathf.Clamp(elapsedMs*.001f,0f,.05f);
+            tr.position+=direction.normalized*(elapsed*Mathf.Clamp(speed,10,240)*.04f*(Bit(64)==1 ? 3f : 1f));
         }
 
         void ClearPreview()
