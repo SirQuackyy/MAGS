@@ -1,0 +1,202 @@
+#if UNITY_6000_0_OR_NEWER && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+// Request/receipt boundaries only. No active project gesture, socket, scene
+// save or synthetic transform commit is needed to exercise these checks.
+public sealed class PreviewSnapProbeTests
+{
+    const string Gesture="00000000000000000000000000000004";
+    Type ticket;
+    JObject begin, sample;
+
+    static Type Find(string name)
+    {
+        var result=AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a=>a.GetType("Studio.AgentBridge."+name)).FirstOrDefault(t=>t!=null);
+        Assert.NotNull(result,"Missing attached bridge type: "+name);
+        return result;
+    }
+
+    [SetUp]
+    public void SetUp()
+    {
+        if (!File.Exists(".mags-disposable")) Assert.Ignore("Disposable projects only");
+        ticket=Find("PreviewSnapTicket");
+        begin=new JObject {
+            ["action"]="begin",["tool"]=1,["snapProbe"]=1,["axis"]=0,["id"]="GlobalObjectId_Example",
+            ["owner"]="00000000000000000000000000000001",
+            ["editorEpoch"]="00000000000000000000000000000002",
+            ["session"]="00000000000000000000000000000003",
+            ["scene"]="Assets/Example.unity",["revision"]=3,["treeRevision"]=2,["projection"]=7
+        };
+        sample=(JObject)begin.DeepClone();
+        sample.Remove("tool");
+        sample.Remove("snapProbe");
+        sample["action"]="snapQuery";
+        sample["gesture"]=Gesture;
+        sample["kind"]="sourceVertex";
+        sample["x"]=.25;
+        sample["y"]=.75;
+        sample["sequence"]=8;
+        sample["capturedMs"]=1000;
+        sample["issuedMs"]=1100;
+        sample["ack"]=0;
+    }
+
+    object Create() => ticket.GetMethod("Create").Invoke(null,new object[]{begin,Gesture,7L});
+    bool Take(object t) => (bool)ticket.GetMethod("Take").Invoke(t,new object[]{sample});
+
+    [TestCase("snapProbe","0")]
+    [TestCase("snapProbe","true")]
+    [TestCase("tool","2")]
+    [TestCase("tool","3")]
+    [TestCase("axis","-1")]
+    [TestCase("axis","3")]
+    [TestCase("id","\"temporary-session-handle\"")]
+    [TestCase("scene","null")]
+    [TestCase("projection","0")]
+    [TestCase("editorEpoch","\"no-session\"")]
+    [TestCase("owner","null")]
+    [TestCase("stream","1")]
+    public void OnlyAProjectedMoveCanBegin(string key,string value)
+    {
+        Assert.NotNull(Create());
+        begin[key]=JToken.Parse(value);
+        Assert.IsNull(Create());
+    }
+
+    [TestCase("owner")]
+    [TestCase("session")]
+    [TestCase("editorEpoch")]
+    [TestCase("gesture")]
+    [TestCase("scene")]
+    [TestCase("id")]
+    [TestCase("axis")]
+    [TestCase("projection")]
+    [TestCase("revision")]
+    [TestCase("treeRevision")]
+    public void ReplacingTheRequestCannotRetargetTheIssuedMove(string key)
+    {
+        var t=Create();
+        // Mutate the original as well. The ticket must own a snapshot.
+        if (sample[key].Type==JTokenType.Integer) sample[key]=(long)sample[key]+1;
+        else if (key=="scene") sample[key]="Assets/Other.unity";
+        else if (key=="id") sample[key]="GlobalObjectId_Other";
+        else sample[key]="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        begin[key]=sample[key];
+        Assert.IsFalse(Take(t));
+    }
+
+    [TestCase("x","-0.001")]
+    [TestCase("y","1.01")]
+    [TestCase("x","\"0.25\"")]
+    [TestCase("y","null")]
+    [TestCase("sequence","7")]
+    [TestCase("sequence","6")]
+    [TestCase("capturedMs","1.25")]
+    [TestCase("issuedMs","0")]
+    [TestCase("ack","-1")]
+    [TestCase("projection","7.0")]
+    [TestCase("kind","\"fallback\"")]
+    [TestCase("action","\"commit\"")]
+    [TestCase("point","[0,0,0]")]
+    [TestCase("stream","3")]
+    [TestCase("tool","1")]
+    public void RejectMalformedAndPreBeginSamples(string key,string value)
+    {
+        sample[key]=JToken.Parse(value);
+        Assert.IsFalse(Take(Create()));
+    }
+
+    [Test]
+    public void RejectNonFiniteCoordinates()
+    {
+        var t=Create();
+        foreach (var n in new[]{double.NaN,double.PositiveInfinity,double.NegativeInfinity})
+        {
+            sample["x"]=n;
+            Assert.IsFalse(Take(t));
+        }
+    }
+
+    [Test]
+    public void OneClaimPerNewFrameAndSixteenTotal()
+    {
+        var t=Create();
+        sample["x"]=0;
+        sample["y"]=1;
+        for (int i=0;i<16;i++)
+        {
+            sample["sequence"]=8+i;
+            sample["kind"]=new[]{"sourceVertex","targetVertex","surface"}[i%3];
+            Assert.IsTrue(Take(t));
+            Assert.IsFalse(Take(t));
+        }
+        sample["sequence"]=24;
+        Assert.IsFalse(Take(t));
+    }
+
+    [Test]
+    public void CaptureAloneCannotAuthorizeADroppedOrExpiredFrame()
+    {
+        var type=Find("DeliveredSceneFrames");
+        var history=Activator.CreateInstance(type,true);
+        void Send(long n) => type.GetMethod("Record").Invoke(history,new object[]{n});
+        bool Sent(long n) => (bool)type.GetMethod("Contains").Invoke(history,new object[]{n});
+        Assert.IsFalse(Sent(0));
+        Assert.IsFalse(Sent(-1));
+        Send(7);
+        Send(9);
+        Assert.IsTrue(Sent(7));
+        Assert.IsFalse(Sent(8));
+        Assert.IsTrue(Sent(9));
+        Send(7+32);
+        Assert.IsFalse(Sent(7));
+        Assert.IsTrue(Sent(39));
+    }
+
+    [Test]
+    public void IndependentFrameReadDoesNotConsumeAlignmentAndRejectsStalePose()
+    {
+        var type=Find("PreviewAlignment");
+        var history=Activator.CreateInstance(type,true);
+        var scene=EditorSceneManager.NewPreviewScene();
+        try
+        {
+            var lens=new GameObject("Snap test view");
+            SceneManager.MoveGameObjectToScene(lens,scene);
+            var view=lens.transform;
+            type.GetMethod("Record").Invoke(history,new object[]{8L,1000L,0L,7L,view});
+            bool Check(string method="Matches",long now=1150,long moved=0,long ack=0) =>
+                (bool)type.GetMethod(method).Invoke(history,new object[]{sample,now,7L,moved,ack,view});
+            Assert.IsFalse(Check(now:1451));
+            Assert.IsFalse(Check(moved:8));
+            Assert.IsFalse(Check(ack:1));
+            Assert.IsTrue(Check());
+            Assert.IsTrue(Check());
+            Assert.IsTrue(Check("Claim"));
+            Assert.IsFalse(Check("Claim"));
+            view.position=Vector3.right;
+            Assert.IsFalse(Check());
+        }
+        finally { EditorSceneManager.ClosePreviewScene(scene); }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DirectCommandInvocationHasNoDesktopAuthority(bool issuing)
+    {
+        var run=Find("EditorObjects").GetMethod("Run");
+        var error=Assert.Throws<TargetInvocationException>(()=>run.Invoke(null,new object[]{issuing ? begin : sample}));
+        Assert.AreEqual("Invalid desktop snap request.",error.InnerException.Message);
+    }
+}
+#endif
