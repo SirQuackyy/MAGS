@@ -180,3 +180,228 @@ fn managed_assets_non_documents_and_links_are_refused() {
     assert_eq!(plan.stage(dir.path()), Err(Unsupported));
     assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
 }
+
+#[test]
+fn stale_side_is_reopened_by_path_after_row_moves_and_cannot_reuse_the_old_confirmation() {
+    let (dir, repo, old) = ready(true);
+    let root = dir.path();
+    let mut index = repo.index().unwrap();
+    let path = Path::new(old.path());
+    let mut changed = index.get_path(path, 3).unwrap();
+    changed.id = repo.blob(b"incoming revision two").unwrap();
+    index.add(&changed).unwrap();
+    // A new unmerged path sorts before the original row.
+    let mut earlier = index.get_path(path, 2).unwrap();
+    earlier.path = b"Earlier.txt".to_vec();
+    index.add(&earlier).unwrap();
+    index.write().unwrap();
+    let original = fs::read(repo.path().join("index")).unwrap();
+    assert_eq!(old.stage(root), Err(Stale));
+    let (status, n) = reopen(root, old.branch(), old.head(), old.path()).unwrap();
+    assert_eq!(n, 1);
+    let items = status.details.unwrap().conflicts.unwrap();
+    let latest = &items[n];
+    assert_eq!(latest.exact_path(), Some(old.path()));
+    let fresh = review(root, old.branch(), old.head(), latest).unwrap();
+    assert_ne!(fresh, old);
+    assert_eq!(fresh.copy.versions[2].blob, changed.id.to_string());
+    assert_eq!(old.stage(root), Err(Stale));
+    assert!(matches!(
+        reopen(root, old.branch(), old.head(), "Missing.txt"),
+        Err(Stale)
+    ));
+    assert!(matches!(
+        reopen(root, "another", old.head(), old.path()),
+        Err(Stale)
+    ));
+    assert!(matches!(
+        reopen(root, old.branch(), "wrong", old.path()),
+        Err(Stale)
+    ));
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), original);
+    assert!(super::super::history::scan(root)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn interrupted_identity_requires_consistent_index_and_original_blobs_even_after_rehash() {
+    for phase in [Phase::Prepared, Phase::Installed] {
+        let (dir, repo, plan) = ready(false);
+        let root = dir.path();
+        assert_eq!(plan.stage_until(root, |at| at == phase), Err(Pending));
+        let git = repo.path();
+        let index = fs::read(git.join("index")).unwrap();
+        let mut note: Journal =
+            serde_json::from_slice(&fs::read(git.join(PENDING)).unwrap()).unwrap();
+        let folder = git.join(&note.folder);
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+        // Even a self-consistent set of replacement checksums cannot prove a
+        // forged original that disagrees with its saved index entry.
+        let changed = b"bogus";
+        fs::write(folder.join("asset-ours.bin"), changed).unwrap();
+        manifest["versions"][1]["sha256"] = sha256_hex(changed).into();
+        manifest["versions"][1]["blob"] = repo.blob(changed).unwrap().to_string().into();
+        let raw = serde_json::to_vec(&manifest).unwrap();
+        note.manifest = sha256_hex(&raw);
+        fs::write(folder.join("manifest.json"), &raw).unwrap();
+        fs::write(
+            folder.join("manifest.sha256"),
+            format!("{}  manifest.json\n", note.manifest),
+        )
+        .unwrap();
+        let note = serde_json::to_vec(&note).unwrap();
+        fs::write(git.join(PENDING), &note).unwrap();
+        fs::write(folder.join("resolution.json"), &note).unwrap();
+        assert_eq!(interrupted(root), Some(Interrupted::Unknown));
+        assert_eq!(plan.stage(root), Err(Pending));
+        assert_eq!(fs::read(git.join("index")).unwrap(), index);
+    }
+}
+
+#[test]
+fn an_in_progress_reference_update_cannot_be_mistaken_for_a_stable_branch() {
+    let (dir, repo, plan) = ready(true);
+    let original = fs::read(repo.path().join("index")).unwrap();
+    for rel in [
+        "HEAD.lock".to_owned(),
+        "packed-refs.lock".to_owned(),
+        format!("refs/heads/{}.lock", plan.branch()),
+    ] {
+        let lock = repo.path().join(rel);
+        fs::write(&lock, b"foreign").unwrap();
+        assert_eq!(plan.stage(dir.path()), Err(Busy));
+        assert_eq!(fs::read(&lock).unwrap(), b"foreign");
+        fs::remove_file(lock).unwrap();
+    }
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), original);
+    assert!(super::super::history::scan(dir.path())
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+// The child creates a brand new Git fixture in a caller-owned private temporary
+// directory. Its deliberate exit skips Rust cleanups and is never invoked by
+// product code. The parent inspects the surviving files through the public API.
+#[test]
+fn real_process_exit_before_and_after_index_publication_has_no_replay() {
+    const KEY: &str = "MAGS_TEST_RESOLVE_EXIT_BOUNDARY";
+    if let Ok(mark) = std::env::var(KEY) {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        assert!(parent
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("mags-stage-exit-"));
+        assert_eq!(
+            fs::read(parent.join(".mags-disposable")).unwrap(),
+            mark.as_bytes()
+        );
+        let (dir, _repo, plan) = ready(false);
+        assert_eq!(
+            dir.path().canonicalize().unwrap().parent(),
+            Some(parent.as_path())
+        );
+        let (phase, exit) = match mark.as_str() {
+            "prepared" => (Phase::Prepared, 87),
+            "installed" => (Phase::Installed, 88),
+            _ => panic!("invalid test boundary"),
+        };
+        let _ = plan.stage_until(dir.path(), |at| {
+            if at == phase {
+                std::process::exit(exit);
+            }
+            false
+        });
+        panic!("did not reach the requested index boundary");
+    }
+    use crate::gitops::save_review;
+    for (mark, exit, expected) in [
+        ("prepared", 87, Interrupted::Prepared),
+        ("installed", 88, Interrupted::Installed),
+    ] {
+        let parent = tempfile::Builder::new()
+            .prefix("mags-stage-exit-")
+            .tempdir()
+            .unwrap();
+        let scratch = parent.path().canonicalize().unwrap();
+        fs::write(scratch.join(".mags-disposable"), mark).unwrap();
+        let path = concat!(
+            module_path!(),
+            "::real_process_exit_before_and_after_index_publication_has_no_replay"
+        );
+        let exact = path.split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", exact, "--test-threads=1"])
+            .env(KEY, mark)
+            .env("TMPDIR", &scratch)
+            .env("TEMP", &scratch)
+            .env("TMP", &scratch)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .current_dir(&scratch)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "unexpected child result at {mark}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dirs = fs::read_dir(&scratch)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir()))
+            .map(|e| e.path())
+            .collect::<Vec<_>>();
+        assert_eq!(dirs.len(), 1);
+        let root = &dirs[0];
+        let git = root.join(".git");
+        let index = fs::read(git.join("index")).unwrap();
+        let raw = fs::read(git.join(PENDING)).unwrap();
+        let note: Journal = serde_json::from_slice(&raw).unwrap();
+        let lock = fs::read(git.join("index.lock")).ok();
+        assert_eq!(
+            sha256_hex(&index),
+            if mark == "prepared" {
+                &note.original
+            } else {
+                &note.candidate
+            }
+            .as_str()
+        );
+        assert_eq!(
+            lock.as_deref().map(sha256_hex),
+            (mark == "prepared").then(|| note.candidate.clone())
+        );
+        for _ in 0..2 {
+            let status = inspect_workspace(root).unwrap();
+            assert_eq!(status.head.as_deref(), Some(note.head.as_str()));
+            assert_eq!(
+                status.conflicts,
+                Some(if mark == "prepared" { 1 } else { 0 })
+            );
+            assert_eq!(status.details.unwrap().interrupted, Some(expected.clone()));
+            assert_eq!(
+                save_review::prepare(root).err(),
+                Some(save_review::Failure::Resolution)
+            );
+            assert!(matches!(
+                reopen(root, &note.branch, &note.head, &note.path),
+                Err(Pending)
+            ));
+            assert_eq!(super::super::history::scan(root).unwrap().entries.len(), 1);
+            assert_eq!(fs::read(git.join("index")).unwrap(), index);
+            assert_eq!(fs::read(git.join(PENDING)).unwrap(), raw);
+            assert_eq!(fs::read(git.join("index.lock")).ok(), lock);
+            assert_eq!(fs::read(root.join("Pier.txt")).unwrap(), b"other");
+            assert_eq!(fs::read(root.join("Other.txt")).unwrap(), b"other working");
+        }
+    }
+}

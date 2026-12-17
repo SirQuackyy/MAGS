@@ -28,6 +28,8 @@ pub enum Failure {
     Busy,
     #[error("Resolve conflicts or finish the current Git operation first.")]
     Unmerged,
+    #[error("A previous document resolution needs inspection. Open Workspace to check its index and recovery copies. No save was attempted.")]
+    Resolution,
     #[error("Resolve partially staged changes in Git before making a full save point.")]
     Mixed,
     #[error("Use Git for detached branches, links, submodules and nonstandard index formats.")]
@@ -51,7 +53,7 @@ impl Failure {
     pub fn needs_inspection(self) -> bool {
         matches!(
             self,
-            Self::Inspect | Self::Prepared | Self::Advanced | Self::Persisted
+            Self::Inspect | Self::Prepared | Self::Advanced | Self::Persisted | Self::Resolution
         )
     }
 }
@@ -112,7 +114,10 @@ fn base(root: &Path) -> Result<Base> {
     }
     if !repo.path().join("mags-resolve.pending").symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        || repo.state() != RepositoryState::Clean
+    {
+        return Err(Failure::Resolution);
+    }
+    if repo.state() != RepositoryState::Clean
         || repo.index().map_err(|_| Failure::Git)?.has_conflicts()
     {
         return Err(Failure::Unmerged);
