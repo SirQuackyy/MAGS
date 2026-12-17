@@ -18,6 +18,46 @@ def rows(log):
             if line.startswith("MAGS_VOICE ") and line.endswith("}")]
 
 
+def verify_startup(log, activate_once):
+    """Recompute the uninterrupted startup interval from the window probes."""
+    probes = []
+    started = False
+    for line in log.splitlines():
+        if line.startswith("MAGS_VOICE "):
+            started = True
+        elif line.startswith("MAGS_MIX_START "):
+            need(not started and len(probes) < 80, "Late or repeated mix startup")
+            probes.append(json.loads(line.split(" ", 1)[1]))
+        elif line.startswith("MAGS_MIX_BLOCKED startup"):
+            need(False, f"Mix startup blocked after {len(probes)} probes, last={probes[-1:]}")
+    need(probes, "No mix startup observations")
+    previous = losses = samples = since = 0
+    for i, probe in enumerate(probes):
+        need(isinstance(probe, dict) and all(type(probe.get(key)) is bool for key in
+             ("windowActive", "editorFocused", "ready", "activate", "focus"))
+             and all(type(probe.get(key)) is int for key in ("ms", "losses", "samples", "stableMs")),
+             "Incomplete startup observations")
+        now = probe["ms"]
+        need(previous < now <= 8000 and probe["losses"] >= losses, "Invalid startup clock or loss count")
+        active, focused = probe["windowActive"], probe["editorFocused"]
+        need(probe["activate"] == (activate_once and i == 0 and not active)
+             and probe["focus"] == (activate_once and i == 0 and not focused),
+             "Unexpected activation or focus request")
+        if not (active and focused and probe["ready"]) or probe["losses"] != losses or now - previous > 300:
+            samples = 0
+        if active and focused and probe["ready"]:
+            if not samples:
+                since = now
+            samples += 1
+        stable = now - since if samples else 0
+        need(samples == probe["samples"] and stable == probe["stableMs"], "False mix stability receipt")
+        if samples >= 5 and stable >= 500:
+            need(i == len(probes) - 1, "Repeated stable startup")
+            return probe
+        previous, losses = now, probe["losses"]
+    need(False, f"Active editor focus never stabilized, last={probes[-1]}")
+
+
 def expected_peaks(path):
     """Independent double-precision reference, including one stereo frame per over."""
     with wave.open(str(path)) as clip:
@@ -68,6 +108,11 @@ def verify_focus(trace, focus_cycle):
     need(not failures, "Mix interruptions: " + " | ".join(failures))
     need(all("interruption" in t and isinstance(t.get("windowActive"), bool)
              and isinstance(t.get("editorFocused"), bool) for t in trace), "Missing mix focus receipts")
+    for row in trace:
+        step = row["before"]
+        expected_blur = step == "dismiss" or (focus_cycle and step == "focus-return")
+        need(row["windowActive"] and row["editorFocused"] != expected_blur,
+             f"Inactive window or wrong editor focus before {step}")
     if not focus_cycle:
         return trace
     cycle = trace[12:17]
@@ -150,6 +195,9 @@ def run(args, observe=None):
     make_tone(asset, 24000)
     before = snapshot(root)
     env.update(MAGS_STORY_MIX="1", MAGS_CHECK_DRAW="1")
+    activate_once = getattr(args, "activate_once", False)
+    if activate_once:
+        env["MAGS_MIX_ACTIVATE_ONCE"] = "1"
     focus_cycle = getattr(args, "focus_cycle", False)
     if focus_cycle:
         env["MAGS_MIX_FOCUS_CYCLE"] = "1"
@@ -162,7 +210,9 @@ def run(args, observe=None):
             while app.poll() is None:
                 need(time.monotonic() - start < 90, "Mix replay timed out")
                 trace = rows(log)
-                if trace and not replaced and trace[-1]["before"] == "replace":
+                if (trace and not replaced and trace[-1]["before"] == "replace"
+                        and trace[-1].get("windowActive") is True and trace[-1].get("editorFocused") is True
+                        and trace[-1].get("running") is True and trace[-1].get("interruption") is None):
                     need(snapshot(root) == before, "Preparing the mix wrote to the project")
                     meta = asset.stat()
                     temp = asset.with_suffix(".replacement")
@@ -180,7 +230,12 @@ def run(args, observe=None):
             if app.poll() is None:
                 app.terminate()
                 app.wait(timeout=10)
+    output = log.read_text()
+    startup = verify_startup(output, activate_once)
     verify(rows(log), expected_peaks(root / "Assets/Cue.wav"), focus_cycle=focus_cycle)
+    need("MAGS_MIX_BLOCKED" not in output, "Blocked window input during mix trial")
+    print(f"Mix ready after {startup['ms']}ms, {startup['stableMs']}ms stable over "
+          f"{startup['samples']} observations, {startup['losses']} startup focus loss events")
     need(replaced and snapshot(root) == before, "Project changed outside the replacement fixture")
     print(f"Passed {28 if focus_cycle else 23} silent-sink GPUI checks, exact peak jumps, "
           "mixed-rate clipping, scrubbing and stale recovery"
@@ -192,6 +247,8 @@ def options():
     for name in ["approach", "beacon", "output"]:
         parser.add_argument(name, type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--activate-once", action="store_true",
+                        help="Request focus once at startup in the marked, silent GPUI lab")
     parser.add_argument("--focus-cycle", action="store_true",
                         help="Add a same-window blur and check that playback needs explicit resume")
     return parser.parse_args()

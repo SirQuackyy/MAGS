@@ -32,7 +32,136 @@ impl StudioApp {
     }
 }
 
+// App activation and editor focus are independent. Only the first observation
+// of the marked window can request either one. Even a momentary loss resets
+// the quiet interval, never the permission to claim focus.
+async fn startup(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+) -> Option<gpui::AnyWindowHandle> {
+    let opt_in = std::env::var("MAGS_MIX_ACTIVATE_ONCE").as_deref() == Ok("1");
+    let start = Instant::now();
+    let losses = Rc::new(Cell::new(0u32));
+    let mut guards = None;
+    let mut owner = None;
+    let mut previous = 0;
+    let mut last_losses = 0;
+    let mut samples = 0;
+    let mut since = 0;
+    for _ in 0..80 {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        let ms = start.elapsed().as_millis() as u64;
+        if ms > 8000 {
+            break;
+        }
+        let target = this
+            .read_with(cx, |s, _| {
+                let (window, scene) = s.story_lab_window(".mags-mix-test")?;
+                let root = s.output_root()?;
+                let t = &s.cutscene_ui.transport;
+                if !s.editor_visible()
+                    || s.palette_open
+                    || t.mix.open
+                    || t.draft.is_some()
+                    || s.cutscene_ui.busy.is_some()
+                    || root.canonicalize().ok()? != root
+                    || ![".mags-disposable", ".mags-mix-test"].iter().all(|name| {
+                        root.join(name)
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() == 0)
+                    })
+                {
+                    return None;
+                }
+                let ready = scene
+                    && s.cutscene_ui.loaded_root.as_ref() == Some(&root)
+                    && t.source
+                        .as_ref()
+                        .is_some_and(|(dir, _, plan)| dir == &root && !plan.audio.is_empty())
+                    && t.ruler.get().is_some()
+                    && t.mix.button.get().is_some();
+                Some((window, s.focus.clone(), ready))
+            })
+            .ok()?;
+        let Some((window, focus, ready)) = target else {
+            if owner.is_some() {
+                return None;
+            }
+            continue;
+        };
+        let first = owner.is_none();
+        if *owner.get_or_insert(window) != window {
+            return None;
+        }
+        let (active, focused, activate, focus_request) = cx
+            .update_window(window, |_, w, cx| {
+                if first {
+                    let inactive = losses.clone();
+                    let blur = losses.clone();
+                    guards = this
+                        .update(cx, |_, context| {
+                            (
+                                context.observe_window_activation(w, move |_, w, _| {
+                                    if !w.is_window_active() {
+                                        inactive.set(inactive.get() + 1);
+                                    }
+                                }),
+                                context.on_blur(&focus, w, move |_, _, _| blur.set(blur.get() + 1)),
+                            )
+                        })
+                        .ok();
+                }
+                let active = w.is_window_active();
+                let focused = focus.is_focused(w);
+                let activate = first && opt_in && !active && guards.is_some();
+                let focus_request = first && opt_in && !focused && guards.is_some();
+                if activate {
+                    cx.activate(true);
+                    w.activate_window();
+                }
+                if focus_request {
+                    w.focus(&focus, cx);
+                }
+                (active, focused, activate, focus_request)
+            })
+            .ok()?;
+        guards.as_ref()?;
+        let count = losses.get();
+        if !active || !focused || !ready || count != last_losses || ms - previous > 300 {
+            samples = 0;
+        }
+        if active && focused && ready {
+            if samples == 0 {
+                since = ms;
+            }
+            samples += 1;
+        }
+        let stable = if samples > 0 { ms - since } else { 0 };
+        println!(
+            "MAGS_MIX_START {}",
+            serde_json::json!({
+                "ms":ms, "windowActive":active, "editorFocused":focused, "ready":ready,
+                "activate":activate, "focus":focus_request, "losses":count,
+                "samples":samples, "stableMs":stable
+            })
+        );
+        if samples >= 5 && stable >= 500 {
+            return Some(window);
+        }
+        previous = ms;
+        last_losses = count;
+    }
+    None
+}
+
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    let Some(owner) = startup(&this, cx).await else {
+        eprintln!("MAGS_MIX_BLOCKED startup");
+        cx.update(|app| app.quit());
+        return;
+    };
     let focus_cycle = std::env::var("MAGS_MIX_FOCUS_CYCLE").as_deref() == Ok("1");
     for (step, key) in [
         ("voice", "cue"),
@@ -69,7 +198,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         }
         cx.background_executor()
             .timer(Duration::from_millis(match step {
-                "voice" => 2600,
+                "voice" => 0,
                 "invalidated" => 3600,
                 "play" | "replay" => 1550,
                 "pause" | "palette" | "replace" => 950,
@@ -78,6 +207,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             .await;
         let Ok(Some((window, position, focus, mut state))) = this.update(cx, |s, _| {
             let (window,scene)=s.story_lab_window(".mags-mix-test")?;
+            if window != owner { return None; }
             let lab = &mut s.cutscene_ui.transport.mix.lab;
             let interruption = lab.interruption.take();
             lab.step = Some(step);
@@ -109,20 +239,40 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "error":m.error,"editing":t.draft.is_some(),"job":s.cutscene_ui.busy.is_some(),
             });
             Some((window,position,s.focus.clone(),state))
-        }) else { break; };
-        let _ = cx.update_window(window, |_, w, cx| {
+        }) else {
+            eprintln!("MAGS_MIX_BLOCKED target {step}");
+            break;
+        };
+        let dispatch = cx.update_window(window, |_, w, cx| {
             state["windowActive"] = w.is_window_active().into();
             state["editorFocused"] = focus.is_focused(w).into();
             println!("MAGS_VOICE {state}");
+            // The palette and explicit blur trial are the only planned focus changes.
+            // Never issue a new Play, a retry, or an activation after losing the window.
+            let expected_blur = matches!(step, "dismiss" | "focus-return");
+            let event = &state["interruption"];
+            if !w.is_window_active()
+                || focus.is_focused(w) == expected_blur
+                || (!event.is_null() && (!expected_blur || event["reason"] != "focus-lost"))
+                || (step == "focus-return" && event["after"] != "focus-blur")
+            {
+                return false;
+            }
             match key {
-                "" => return,
-                "blur" => return w.blur(cx),
-                "refocus" => return w.focus(&focus, cx),
+                "" => return true,
+                "blur" => {
+                    w.blur(cx);
+                    return true;
+                }
+                "refocus" => {
+                    w.focus(&focus, cx);
+                    return true;
+                }
                 _ => {}
             }
             if !matches!(key, "mix" | "cue" | "time" | "peak" | "first" | "bar") {
                 w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                return;
+                return true;
             }
             let button = MouseButton::Left;
             w.dispatch_event(
@@ -152,7 +302,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 }),
                 cx,
             );
+            true
         });
+        if !matches!(dispatch, Ok(true)) {
+            eprintln!("MAGS_MIX_BLOCKED input {step}");
+            break;
+        }
     }
     cx.update(|app| app.quit());
 }
