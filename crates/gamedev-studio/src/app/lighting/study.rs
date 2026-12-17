@@ -44,7 +44,7 @@ struct Receipt {
     to: f32,
 }
 
-fn hex(value: &str, length: usize) -> bool {
+pub(super) fn hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
             .bytes()
@@ -133,7 +133,7 @@ pub(super) fn verified_png(
     digest: &str,
 ) -> Result<image::RgbaImage> {
     ensure!(
-        hex(ticket, 32) && hex(digest, 64) && matches!(side, "a" | "b" | "before" | "after"),
+        hex(ticket, 32) && hex(digest, 64) && matches!(side, "a" | "b" | "before" | "after" | "fixed-before" | "fixed-after"),
         "Invalid lighting image receipt."
     );
     let path = root
@@ -434,7 +434,7 @@ impl StudioApp {
                 ))
                 .child(
                     ui.sun_wipe
-                        .wipe_picture(Some(study.frames.clone()), true, cx),
+                        .wipe_picture(Some(study.frames.clone()), trial::Wipe::Sun, cx),
                 )
                 .child(note(study.stats.clone(), MUTED));
             if let Some(link) = &r.instance {

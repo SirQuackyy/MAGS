@@ -7,6 +7,7 @@ mod rig;
 mod trial;
 mod study;
 mod review;
+mod comparison;
 mod bake;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
@@ -18,22 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use studio_core::events::Level;
 use studio_core::lighting::{self, AmbientMode, BakeMode, BakeQuality, LightAudit, LightBudget, LightInfo, LightingPreset};
-use studio_media::exposure::Exposure;
 
 /// Cells per slider bar.
 const CELLS: usize = 24;
 
-pub struct Shot {
-    pub pixels: Arc<RenderImage>,
-    pub view: String,
-    pub exposure: Option<Exposure>,
-}
-
 pub struct ApplyOutcome {
-    pub before: Vec<Shot>,
-    pub after: Vec<Shot>,
-    pub heat: Option<image::RgbaImage>,
-    pub changed_pct: Option<f32>,
+    comparison: Option<comparison::Comparison>,
     pub audit: Option<LightAudit>,
     pub warnings: Vec<String>,
     restore: Option<review::Review>,
@@ -56,7 +47,7 @@ pub struct LightingUi {
     pub save_name: Entity<TextInput>,
     pub busy: Option<String>,
     pub outcome: Option<ApplyOutcome>,
-    pub heat: Option<Arc<RenderImage>>,
+    result_wipe: trial::Trial,
     pub probe_spacing: f32,
     pub bake_mode: BakeMode,
     pub bake_quality: BakeQuality,
@@ -87,13 +78,9 @@ fn release_operation(
 
 impl LightingUi {
     fn clear_comparison(&mut self, cx: &mut Context<StudioApp>) {
-        if let Some(previous) = self.outcome.take() {
-            for shot in previous.before.into_iter().chain(previous.after) {
-                cx.defer(move |cx| cx.drop_image(shot.pixels, None));
-            }
-        }
-        if let Some(old) = self.heat.take() {
-            cx.defer(move |cx| cx.drop_image(old, None));
+        self.result_wipe.discard(cx);
+        if let Some(previous) = self.outcome.take().and_then(|o| o.comparison) {
+            previous.discard(cx);
         }
     }
 
@@ -112,7 +99,7 @@ impl LightingUi {
             save_name: cx.new(|cx| TextInput::new(cx, "Preset name (e.g. Boss Arena)", false)),
             busy: None,
             outcome: None,
-            heat: None,
+            result_wipe: trial::Trial::default(),
             probe_spacing: 4.0,
             bake_mode: BakeMode::Mixed,
             bake_quality: BakeQuality::Draft,
@@ -159,11 +146,6 @@ pub fn cell_value(i: usize, cells: usize, lo: f32, hi: f32, step: f32) -> f32 {
     }
 }
 
-fn shot(frame: image::RgbaImage) -> Shot {
-    let exposure = Some(studio_media::exposure::analyze(&frame));
-    Shot { pixels: to_render_image(frame), view: "main".into(), exposure }
-}
-
 fn audit(r: &Value) -> Option<LightAudit> {
     let lights: Vec<LightInfo> = serde_json::from_value(r.get("lights")?.clone()).ok()?;
     Some(lighting::audit_lights(&lights, &LightBudget::default()))
@@ -171,17 +153,10 @@ fn audit(r: &Value) -> Option<LightAudit> {
 
 /// Snapshot → apply → snapshot, with exposure, heat-map and light audit (explicit click only).
 async fn apply_with_compare(root: PathBuf, project: std::sync::Weak<studio_core::engine::Studio>, preset: LightingPreset) -> Result<ApplyOutcome> {
-    let review::Output { frames, after, result: r, restore } = review::apply(&root, preset.plan(None)).await?;
-    let (before_shots, after_shots, heat, changed_pct) = match frames {
-        Some((a, b)) => {
-            let diff = studio_media::image_diff::compare(&a, &b, 8);
-            let pct = diff.stats.changed_pct();
-            (vec![shot(a)], vec![shot(b)], Some(diff.heatmap), Some(pct))
-        }
-        None => (vec![], vec![], None, None),
-    };
+    let review::Output { frames, matched, after, result: r, restore } = review::apply(&root, preset.plan(None)).await?;
+    let comparison = frames.map(|pair| comparison::Comparison::new(pair, matched));
     let mut warnings: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default();
-    if heat.is_none() {
+    if comparison.is_none() {
         warnings.push("The camera pair could not be verified. Check the saved scene in Unity.".into());
     }
     if restore.is_none() {
@@ -189,10 +164,7 @@ async fn apply_with_compare(root: PathBuf, project: std::sync::Weak<studio_core:
     }
     let volume = if r["volume"]["skipped"].is_string() { "no post volume (built-in pipeline)".to_string() } else { format!("volume {}", r["volume"]["profile"].as_str().unwrap_or("")) };
     Ok(ApplyOutcome {
-        before: before_shots,
-        after: after_shots,
-        heat,
-        changed_pct,
+        comparison,
         audit: audit(&r).or_else(|| after.as_ref().and_then(audit)),
         warnings,
         restore, project,
@@ -295,7 +267,6 @@ impl StudioApp {
                     app.backend.log(Level::Info, "lighting", o.summary.clone());
                     app.lighting.status = Some((true, o.summary.clone()));
                     app.lighting.clear_comparison(cx);
-                    app.lighting.heat = o.heat.clone().map(to_render_image);
                     app.lighting.outcome = Some(o);
                 }
                 Err(e) => app.lighting.status = Some((false, format!("{e:#}"))),
@@ -552,33 +523,8 @@ impl StudioApp {
         // ---- results
         let mut results = div().flex().flex_col().gap_1();
         if let Some(o) = &ui.outcome {
-            let pic = |label: String, p: &Arc<RenderImage>| div().flex().flex_col().gap_0p5().child(div().text_xs().text_color(rgb(MUTED)).child(label)).child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(p.clone()).w(px(300.)).h(px(169.))));
-            let mut row = div().flex().flex_wrap().gap_2();
-            if let Some(b) = o.before.first() {
-                row = row.child(pic(format!("Before — {}", b.view), &b.pixels));
-            }
-            if let Some(a) = o.after.first() {
-                row = row.child(pic(format!("After — {}", a.view), &a.pixels));
-            }
-            if let Some(h) = &ui.heat {
-                row = row.child(div().flex().flex_col().gap_0p5().child(div().text_xs().text_color(rgb(MUTED)).child(format!("What changed{}", o.changed_pct.map(|p| format!(" ({p:.0}% of pixels)")).unwrap_or_default()))).child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(h.clone()).w(px(300.)).h(px(169.)))));
-            }
-            results = results.child(row);
-            for (label, shots) in [("Before", &o.before), ("After", &o.after)] {
-                if let Some(ex) = shots.first().and_then(|s| s.exposure.as_ref()) {
-                    let good = ex.verdict == "balanced";
-                    results = results.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .items_center()
-                            .child(div().w(px(52.)).text_xs().text_color(rgb(MUTED)).child(label))
-                            .child(chip(ex.verdict.clone(), if good { OK } else { WARN }))
-                            .child(div().text_xs().text_color(rgb(TEXT)).child(format!("brightness {:.0}/255 · blown-out {:.1}% · crushed blacks {:.1}%", ex.mean, ex.over_pct, ex.under_pct)))
-                            .when(!good, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("→ {}", ex.advice)))),
-                    );
-                }
+            if let Some(pair) = &o.comparison {
+                results = results.child(self.preset_comparison(pair, &o.summary, cx));
             }
             if let Some(a) = &o.audit {
                 results = results.child(div().text_xs().text_color(rgb(if a.ok { OK } else { WARN })).child(format!(
@@ -618,7 +564,7 @@ impl StudioApp {
                 .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s))))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Before and after")
-                .child(if ui.outcome.is_some() { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Apply a mood to see before/after renders here.").into_any_element() }),
+                .child(if ui.outcome.is_some() { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Choose a URP base camera in Unity or use Main Camera. Applying and saving captures both the preset result and a 0 EV comparison when supported.").into_any_element() }),
                 sections.panel("Probes and baking")
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Light probes light moving objects; reflection probes give shiny surfaces their surroundings. Baking stores lighting in lightmaps: Mixed bakes bounce light and keeps the sun realtime. Mark level geometry Static first."))
                 .child(probe_row)
