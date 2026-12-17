@@ -106,6 +106,27 @@ class SyncFixtureTests(unittest.TestCase):
 
 
 class PartialTransferTests(unittest.TestCase):
+    def test_open_descriptor_access_time_may_differ_but_metadata_change_is_rejected(self):
+        import hashlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir='.') as directory:
+            source = Path(directory).resolve()/'first'
+            source.write_bytes(b'reviewed')
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            expected = identity(source, digest)
+            info = source.stat()
+            fields = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
+            fields['st_atime'] += 1
+            fields['st_atime_ns'] += 1_000_000_000
+            with patch('lfs_partial.os.fstat', return_value=SimpleNamespace(**fields)):
+                self.assertEqual(identity(source, digest), expected)
+            for field in ('st_ctime_ns', 'st_mtime_ns', 'st_ino', 'st_nlink'):
+                changed = SimpleNamespace(**{**fields, field: fields[field]+1})
+                with self.subTest(field=field), patch('lfs_partial.os.fstat', return_value=changed):
+                    with self.assertRaises(ValueError):
+                        identity(source, digest)
+
     def test_only_transient_origin_metadata_may_change_during_the_first_local_fetch(self):
         import hashlib
         import os
