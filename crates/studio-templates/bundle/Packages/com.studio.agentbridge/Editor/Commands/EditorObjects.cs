@@ -136,6 +136,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
+                ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
@@ -347,6 +348,22 @@ namespace Studio.AgentBridge
                 if (op=="undo") Undo.PerformUndo(); else Undo.PerformRedo();
                 revision++;
                 return State();
+            }
+            if (op=="newScene" || op=="openScene")
+            {
+                if ((string)args["id"]!=(string)((state["selection"] as JObject)?["id"]))
+                    throw new CliException("Selection changed. Refresh before continuing.");
+                var outcome=EditorSceneDocuments.Switch(args,()=>revision,()=>treeRevision);
+                if (outcome=="created" || outcome=="opened")
+                {
+                    objects.Clear(); transient.Clear(); previous=null;
+                    revision++; treeRevision++;
+                }
+                var completed=State();
+                completed["documentAction"]=op;
+                completed["documentOutcome"]=outcome;
+                completed["sourceSceneSet"]=args["sceneSet"];
+                return completed;
             }
             if (op=="save" || op=="saveAs")
             {
