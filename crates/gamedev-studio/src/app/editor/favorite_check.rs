@@ -45,6 +45,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let rig = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("rig");
     let combat = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("combat");
     let form = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("form");
+    let project_file = std::env::var("MAGS_PIN_PHASE").as_deref() == Ok("project-file");
     let _ = this.update(cx, |app, cx| {
         if !app.editor.connected
             && app.editor.cached.is_none()
@@ -58,6 +59,12 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     cx.notify();
                 });
             }
+        }
+        if project_file && app.editor.lab.as_ref().is_some_and(|root| {
+            root.join("Assets/Lantern.shader").is_file() && !root.join(".git").exists()
+        }) {
+            app.editor.inspect_asset(PathBuf::from("Assets/Lantern.shader"), cx);
+            app.editor_command(Command::Locate(Tab::Materials, "shader_check"), cx);
         }
     });
     let steps: &[&str] = match std::env::var("MAGS_PIN_PHASE").as_deref() {
@@ -74,6 +81,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             "ctrl-k","type","enter","combat-example","combat-level","combat-target",
             "combat-ability","combat-all","combat-reset","finish",
         ],
+        Ok("project-file") => &["form-open", "project-file", "ctrl-z", "ctrl-shift-z", "finish"],
         Ok("form") => &[
             "ctrl-k",
             "type",
@@ -101,6 +109,14 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                         "still":e.cached.is_some()});
                     println!("MAGS_FAVORITE {state}");
                     let hit=e.lab_targets.borrow_mut().remove(step);
+                    if project_file {
+                        let input=e.tool_form.as_ref().and_then(|f|f.lab_input());
+                        println!("MAGS_PROJECT_FILE {}", json!({"step":step,"scene":e.cached.is_some(),
+                            "detail":e.tool_detail.map(|detail|detail.1),"click":hit.is_some(),
+                            "field":input.map(|input|input.read(cx).text.clone()),
+                            "draft_empty":s.prompt.read(cx).text.is_empty(),
+                            "selected":e.project.selected().and_then(|path|path.to_str())}));
+                    }
                     if form {
                         let draft=&s.prompt.read(cx).text;
                         let pushed=concat!("Check the ability name\nMAGS tool · ability_build ",r#"{"name":"LanternDash"}"#);
@@ -139,7 +155,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 .timer(Duration::from_millis(2400))
                 .await;
         }
-        if (step.starts_with("combat-") || step.starts_with("rig-")) && hit.is_none() {break;}
+        if (step.starts_with("combat-") || step.starts_with("rig-") || step == "project-file")
+            && hit.is_none() {break;}
         if matches!(
             step,
             "pin" | "Favorites" | "Recent" | "form-open" | "form-view" | "form-add"
@@ -148,8 +165,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             break;
         }
         let _ = cx.update_window(handle, |_, w, cx| {
-            if rig && (!w.is_window_active() || cx.active_window() != Some(handle)) {
-                eprintln!("MAGS_CHECK_FAILED Inactive camera tool window");
+            if (rig || project_file) && (!w.is_window_active() || cx.active_window() != Some(handle)) {
+                eprintln!("MAGS_CHECK_FAILED Inactive tool window");
                 return;
             }
             if matches!(step, "type" | "fill") {

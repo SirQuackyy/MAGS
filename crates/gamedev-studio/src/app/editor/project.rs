@@ -189,6 +189,21 @@ impl Browser {
             || settings::identity(root, &shown.path).as_deref() != Some(guid) {return None}
         Some((&shown.path,guid))
     }
+    pub(super) fn tool_selection(&self) -> Option<(&Path, std::sync::Weak<()>)> {
+        if self.multiple() || self.moving.is_some() || self.refreshing.is_some() || self.form.is_some() {
+            return None;
+        }
+        let selected = self.peek.as_ref()?;
+        selected.stamp.as_ref()?;
+        settings::allowed(&selected.path).then(|| (selected.path.as_path(), Arc::downgrade(&selected.request)))
+    }
+
+    pub(super) fn current_tool_selection(&self, root: &Path, request: &std::sync::Weak<()>) -> Option<&Path> {
+        let (path, current) = self.tool_selection()?;
+        (request.ptr_eq(&current) && self.peek.as_ref()?.stamp.as_ref()? == &peek::stamp(root, path)?)
+            .then_some(path)
+    }
+
     pub(super) fn selected(&self) -> Option<&Path> {
         self.peek.as_ref().map(|p| p.path.as_path())
     }

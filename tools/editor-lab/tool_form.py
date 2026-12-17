@@ -60,9 +60,25 @@ def verify_combat(log):
     return inputs
 
 
+def verify_project_file(log):
+    need(not any(tag in log for tag in ("MAGS_RECEIPT", "MAGS_CHECK_FAILED", "panicked at")),
+         "Unexpected effect or missed focus")
+    rows = [json.loads(line.removeprefix("MAGS_PROJECT_FILE ")) for line in log.splitlines()
+            if line.startswith("MAGS_PROJECT_FILE ")]
+    steps = ["form-open", "project-file", "ctrl-z", "ctrl-shift-z", "finish"]
+    path = "Assets/Lantern.shader"
+    need([row["step"] for row in rows] == steps, "Missing Project input handoff")
+    need(all(row["scene"] and row["detail"] == "shader_check" and row["draft_empty"]
+             and row["selected"] == path for row in rows), "Lost the template context or edited a request")
+    need([row["field"] for row in rows] == [None, "", path, "", path],
+         "The chosen path, text Undo or text Redo changed")
+    need(rows[0]["click"] and rows[1]["click"], "Missing measured tool input")
+    return rows
+
+
 def run(args):
     rig = getattr(args, "rig", False)
-    need(not (args.combat and rig), "Select one comparison")
+    phase = "rig" if rig else "combat" if args.combat else "project-file" if args.project_file else "form"
     out = args.out.resolve()
     binary, image = [p.resolve(strict=True) for p in (args.binary, args.capture)]
     need(binary.is_file() and image.suffix.lower() == ".png" and 0 < image.stat().st_size < 16 << 20, "Use a lab still")
@@ -72,11 +88,15 @@ def run(args):
     bridge = lab / "Library/AgentBridge"
     (bridge / "shots").mkdir(parents=True)
     (lab / "Assets").mkdir()
+    asset = lab / "Assets/Lantern.shader"
+    source = b'Shader "MAGS/LocalFixture" { SubShader {} }\n'
+    if args.project_file:
+        asset.write_bytes(source)
     (lab / ".mags-disposable").touch()
     frame = bridge / "shots/snapshot.png"
     shutil.copyfile(image, frame)
     env = dict(PATH="/usr/bin:/bin", HOME=str(out), XDG_CONFIG_HOME=str(prefs),
-               APPDATA=str(prefs), LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_PIN_PHASE="rig" if rig else "combat" if args.combat else "form",
+               APPDATA=str(prefs), LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_PIN_PHASE=phase,
                MAGS_EDITOR_LAB=str(lab), MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1",
                MAGS_CHECK_INPUT="favorite-tools", MAGS_EDITOR_START="lighting",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -86,16 +106,21 @@ def run(args):
     if rig:
         from tool_rig import verify_rig
         rows = verify_rig(log.read_text())
+    elif args.project_file:
+        rows = verify_project_file(log.read_text())
     else:
         rows = (verify_combat if args.combat else verify)(log.read_text())
     stored = json.loads((prefs / "gamedev-studio/editor-tools.json").read_text())
-    need(stored == dict(favorites=[], recent=["camera_rig" if rig else "ability_design" if args.combat else "ability_build"]), "Unexpected preferences")
-    need(not list((lab / "Assets").iterdir()) and frame.read_bytes() == image.read_bytes()
+    recent = {"rig": "camera_rig", "combat": "ability_design", "project-file": "shader_check", "form": "ability_build"}
+    need(stored == dict(favorites=[], recent=[recent[phase]]), "Unexpected preferences")
+    assets = list((lab / "Assets").iterdir())
+    need((assets == [asset] and asset.read_bytes() == source if args.project_file else not assets)
+         and frame.read_bytes() == image.read_bytes()
          and not (lab / ".git").exists() and not (bridge / "inbox").exists(), "Unexpected project change")
     need(not any(b"LanternDash" in p.read_bytes() for p in prefs.rglob("*") if p.is_file()), "Persisted draft")
     with (out / "verified.json").open("x") as proof:
         json.dump(dict(scope="GPUI and offline draft only", observations=rows), proof, indent=2)
-    print("PASS camera framing, blends and unchanged draft" if rig else "PASS offline ability comparison and unchanged draft" if args.combat else "PASS tool form, validation, preview, add to draft, Undo/Redo and unchanged project")
+    print("PASS Project file into tool form, text Undo and Redo, unchanged asset" if args.project_file else "PASS camera framing, blends and unchanged draft" if rig else "PASS offline ability comparison and unchanged draft" if args.combat else "PASS tool form, validation, preview, add to draft, Undo/Redo and unchanged project")
 
 
 if __name__ == "__main__":
@@ -103,6 +128,8 @@ if __name__ == "__main__":
     parser.add_argument("capture", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--rig", action="store_true")
-    parser.add_argument("--combat", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rig", action="store_true")
+    mode.add_argument("--combat", action="store_true")
+    mode.add_argument("--project-file", action="store_true")
     run(parser.parse_args())

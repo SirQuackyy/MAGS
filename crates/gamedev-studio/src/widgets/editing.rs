@@ -114,6 +114,19 @@ impl TextInput {
         self.edit.caret = Caret::at(end);
         self.edit.fingerprint = Some(fingerprint(&self.text));
     }
+    pub(crate) fn fill_empty(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.text.is_empty() || self.masked || self.composition_pending()
+            || value.is_empty() || value.contains(['\r', '\n'])
+        {
+            return false;
+        }
+        self.sync();
+        self.replace(0..0, value, false);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn insert_snapshot(&mut self, line: &str) -> bool {
         self.sync();
         if !self.multiline || self.masked || self.edit.marked.is_some() || self.text.trim().is_empty()

@@ -5,6 +5,7 @@ mod access_panel;
 mod access_settings;
 pub(super) use access_settings::back_to_form;
 mod combat;
+mod project_file;
 mod required;
 mod rig;
 mod sound;
@@ -227,7 +228,7 @@ impl Form {
             .filter(|form| key.ptr_eq(&Arc::downgrade(&form.key)) && form.scope.current(app))
     }
 
-    fn field(&self, i: usize, entry: &Entry, group: Option<&[&str]>, cx: &mut Context<StudioApp>) -> Div {
+    fn field(&self, app: &StudioApp, i: usize, entry: &Entry, group: Option<&[&str]>, cx: &mut Context<StudioApp>) -> Div {
         let prop = &FORMS[self.scope.tool]["properties"][entry.name];
         let choices = choices(prop);
         let mut item = col().flex_none().min_w_0().gap_1().child(
@@ -246,7 +247,7 @@ impl Form {
             item = item.child(label(desc.to_owned()));
         }
         if choices.is_empty() {
-            item = item.child(entry.input.clone());
+            item = item.child(entry.input.clone()).children(self.project_file(app, i, entry, cx));
         } else {
             let mut options = row().gap_1().flex_wrap();
             for (j, value) in choices.into_iter().enumerate() {
@@ -340,7 +341,7 @@ impl Form {
         for (i, field) in self.fields.iter().enumerate() {
             let group = groups.iter().copied().find(|group| group.contains(&field.name));
             if field.required || group.is_some() {
-                panel = panel.child(self.field(i, field, group, cx));
+                panel = panel.child(self.field(app, i, field, group, cx));
             } else {
                 optional.push((i, field));
             }
@@ -373,7 +374,7 @@ impl Form {
             );
             if self.show_options {
                 for (i, field) in optional {
-                    panel = panel.child(self.field(i, field, None, cx));
+                    panel = panel.child(self.field(app, i, field, None, cx));
                 }
             }
         }

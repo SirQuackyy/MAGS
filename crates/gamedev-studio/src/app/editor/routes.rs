@@ -195,7 +195,7 @@ pub(in crate::app) fn measure_tool(
                         let studio = app.read(cx);
                         if studio.editor.lab.is_some() && studio.backend.studio().is_none() {
                             let mut marks = studio.editor.lab_targets.borrow_mut();
-                            if _name.starts_with("rig-")
+                            if (_name.starts_with("rig-") || _name == "project-file")
                                 && window.content_mask().bounds.intersect(&bounds) != bounds
                             {
                                 // Refuse a clipped control even if a previous paint exposed it.
