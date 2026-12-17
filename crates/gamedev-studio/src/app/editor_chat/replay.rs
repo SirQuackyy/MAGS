@@ -3,6 +3,7 @@
 //! sends a request, starts Codex, attaches Unity or applies an edit.
 use super::*;
 mod events;
+mod journal;
 mod projects;
 mod restore;
 use crate::app::{editor::shortcuts::Command, nav::meta};
@@ -515,6 +516,9 @@ async fn run(
         w.activate_window();
     })?;
     let lab = Lab { this, hub, window };
+    if std::env::var_os("MAGS_WORKSPACE_JOURNAL").is_some(){
+        return journal::run(&lab,cx,a,b,hold).await;
+    }
     if std::env::var_os("MAGS_THREAD_RESTORE").is_some(){
         return restore::run(&lab,cx,a,b,hold).await;
     }

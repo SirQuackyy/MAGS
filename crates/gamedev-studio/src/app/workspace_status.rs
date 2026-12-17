@@ -9,6 +9,22 @@ use std::{
 };
 use studio_core::engine::Studio;
 
+#[cfg(debug_assertions)]
+#[path = "workspace_status/journal_check.rs"]
+mod journal_check;
+
+fn receipt_button(
+    id: &'static str,
+    text: &'static str,
+    tone: u32,
+    _cx: &Context<StudioApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let control = button(id, text, tone);
+    #[cfg(debug_assertions)]
+    let control = StudioApp::journal_lab_button(id, control, _cx);
+    control
+}
+
 #[derive(Default)]
 pub(super) struct SessionUi {
     drafts: std::collections::HashMap<PathBuf, [String; 4]>,
@@ -489,7 +505,7 @@ impl StudioApp {
         let mut panel=div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181e28)).text_xs()
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().text_color(rgb(TEXT)).child("Local submission receipts"))
-                .child(button("receipt-reload",if loading{"Reading…"}else{"Refresh receipts"},ACCENT)
+                .child(receipt_button("receipt-reload",if loading{"Reading…"}else{"Refresh receipts"},ACCENT,cx)
                     .on_click(cx.listener(move |app,_,_,cx|app.receipt_action(&reload,None,cx)))))
             .child(div().text_color(rgb(MUTED)).child("Stored on this desktop. A job ID confirms submission only. Check its outcome in the original job feed. Unconfirmed requests stay blocked."));
         let Some(page) = state.page.as_ref().filter(|page| page.owned(studio)) else {
@@ -514,39 +530,18 @@ impl StudioApp {
         }
         let first = state.first.min((rows.len() - 1) / PAGE * PAGE);
         let end = (first + PAGE).min(rows.len());
-        for entry in &rows[first..end] {
-            panel =
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .child(format!("Request {}", entry.prefix)),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(if entry.id.is_some() { TEXT } else { WARN }))
-                                .child(entry.id.clone().unwrap_or_else(|| {
-                                    "No acknowledgement · do not resubmit".into()
-                                })),
-                        ),
-                );
-        }
-        panel.child(
+        panel = panel.child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .when(first > 0, |d| {
                     d.child(
-                        button("receipt-prev", "Previous", MUTED).on_click(cx.listener(
-                            move |a, _, _, cx| {
+                        receipt_button("receipt-prev", "Previous", MUTED, cx).on_click(
+                            cx.listener(move |a, _, _, cx| {
                                 a.receipt_action(&prev, Some(first.saturating_sub(PAGE)), cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                 })
                 .child(format!(
@@ -556,13 +551,42 @@ impl StudioApp {
                     age(Some(*at))
                 ))
                 .when(end < rows.len(), |d| {
-                    d.child(button("receipt-next", "Next", MUTED).on_click(cx.listener(
-                        move |a, _, _, cx| {
+                    d.child(receipt_button("receipt-next", "Next", MUTED, cx).on_click(
+                        cx.listener(move |a, _, _, cx| {
                             a.receipt_action(&action, Some(end), cx);
-                        },
-                    )))
+                        }),
+                    ))
                 }),
-        )
+        );
+        for entry in &rows[first..end] {
+            let row = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(format!("Request {}", entry.prefix)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(if entry.id.is_some() { TEXT } else { WARN }))
+                        .child(
+                            entry
+                                .id
+                                .clone()
+                                .unwrap_or_else(|| "No acknowledgement · do not resubmit".into()),
+                        ),
+                );
+            #[cfg(debug_assertions)]
+            let row = if std::ptr::eq(entry, &rows[first]) {
+                Self::journal_lab_row(row, entry.id.is_some(), cx)
+            } else {
+                row
+            };
+            panel = panel.child(row);
+        }
+        panel
     }
 }
 

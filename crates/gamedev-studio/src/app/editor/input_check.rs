@@ -33,6 +33,26 @@ impl StudioApp {
             && self.editor_visible() && self.editor_unobstructed()).then_some(e.windows.main?)
     }
 
+    // The offline harness normally pins one lab root even as it swaps its two
+    // Studios. This opt-in receipt replay must pass the real output-root check.
+    pub(in crate::app) fn journal_lab_root(&mut self, previous: &std::path::Path) -> bool {
+        let Some(owner) = self.backend.studio() else { return false; };
+        let root = &owner.paths.root;
+        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return false; };
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("thread-switch")
+            || std::env::var("MAGS_WORKSPACE_JOURNAL").as_deref() != Ok("1")
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+            || self.offline_lab_window(previous).is_none()
+            || ![home.join("Alpha/Pier"),home.join("Beta/Pier")].contains(root)
+            || root.canonicalize().as_ref().ok() != Some(root)
+            || ![".mags-disposable",".mags-thread-fixture"].iter().all(|f|
+                root.join(f).symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==0))
+            || root.join("ProjectSettings").exists()
+        {return false;}
+        self.editor.lab=Some(root.clone());
+        true
+    }
+
     pub(in crate::app) fn lighting_lab_window(&self) -> Option<(gpui::AnyWindowHandle, bool)> {
         let lab = self.editor.lab.as_ref()?;
         if self.backend.studio().is_some() || self.editor.connected
