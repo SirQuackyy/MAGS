@@ -36,7 +36,7 @@ public static class MagsBakeStudyFixture
     sealed class Evidence
     {
         public int pid, saves, starts, dirtyEvents, undos, observations;
-        public string nonce, scene, guid, sceneHash, metaHash, fingerprint;
+        public string nonce, scene, guid, sceneHash, metaHash, fingerprint, initialLighting;
         public bool clean, running, assigned, hasData;
     }
 
@@ -148,12 +148,64 @@ public static class MagsBakeStudyFixture
         return lease;
     }
 
+    // Unity 6000.5.10f1 can seed even NewSceneSetup.EmptyScene with its
+    // built-in default lighting reference. This only identifies that single
+    // resource, never a project asset, a similarly named object or a bake.
+    const string BuiltinGuid = "0000000000000000f000000000000000";
+
+    static bool DefaultLighting(LightingDataAsset data)
+    {
+        var path = AssetDatabase.GetAssetPath(data);
+        if (!string.IsNullOrEmpty(path) && path != "Resources/unity_builtin_extra" &&
+            path != "Library/unity default resources") return false;
+        if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(data, out string guid, out long local))
+            return guid == BuiltinGuid && local == 20201;
+        var id = GlobalObjectId.GetGlobalObjectIdSlow(data);
+        return id.assetGUID.ToString() == BuiltinGuid && id.targetObjectId == 20201 && id.targetPrefabId == 0;
+    }
+
+    static void NewStudyOnly(Scene scene, Lease lease)
+    {
+        EmptyAssets();
+        Require(scene.IsValid() && scene.isLoaded && scene == SceneManager.GetActiveScene() &&
+            SceneManager.sceneCount == 1 && string.IsNullOrEmpty(scene.path) && scene.rootCount == 3 &&
+            StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()) &&
+            !EditorApplication.isPlayingOrWillChangePlaymode && !Lightmapping.isRunning &&
+            (LightmapSettings.lightmaps?.Length ?? 0) == 0 &&
+            !(Lightmapping.TryGetLightingSettings(out var settings) && settings) &&
+            string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(ScenePath)) &&
+            Local(Issued, 32) && File.ReadAllText(Issued) == lease.nonce &&
+            Local(LeasePath, 2048) && JsonUtility.FromJson<Lease>(File.ReadAllText(LeasePath)).nonce == lease.nonce &&
+            Local(Source, 65536) && Hash(File.ReadAllBytes(Source)) == lease.source &&
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < lease.expires);
+    }
+
+    static string PrepareLighting(Scene scene, LightingDataAsset initial, Lease lease)
+    {
+        NewStudyOnly(scene, lease);
+        var data = Lightmapping.GetLightingDataAssetForScene(scene);
+        Require(data == initial && data == Lightmapping.lightingDataAsset);
+        if (!data) return "empty";
+        if (!DefaultLighting(data))
+            throw new InvalidOperationException("Unrecognized lighting reference. The study scene was not saved.");
+        // Detach only the binding of this newly created, unsaved scene. Never
+        // clear lighting data, delete outputs or modify the resource itself.
+        Lightmapping.SetLightingDataAssetForScene(scene, null);
+        NewStudyOnly(scene, lease);
+        Require(data && DefaultLighting(data) && !Lightmapping.GetLightingDataAssetForScene(scene) &&
+            !Lightmapping.lightingDataAsset);
+        return "detached-unity-20201";
+    }
+
     // Only this explicitly requested, one-shot initializer creates a new scene.
     public static void Create()
     {
         var lease = Check();
         WriteOnce(Issued, lease.nonce);
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        Require(scene.IsValid() && scene.isLoaded && scene == SceneManager.GetActiveScene() &&
+            SceneManager.sceneCount == 1 && string.IsNullOrEmpty(scene.path) && scene.rootCount == 0);
+        var initial = Lightmapping.GetLightingDataAssetForScene(scene);
         var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
         floor.name = "GI receiver";
         floor.transform.localScale = new Vector3(4, .2f, 4);
@@ -168,14 +220,13 @@ public static class MagsBakeStudyFixture
         camera.tag = "MainCamera";
         camera.transform.position = new Vector3(4, 3, -5);
         camera.transform.LookAt(Vector3.zero);
-        EmptyAssets();
-        Require(SceneManager.sceneCount == 1 && scene == SceneManager.GetActiveScene() &&
-            string.IsNullOrEmpty(scene.path) && scene.rootCount == 3 && !Lightmapping.isRunning &&
-            string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(ScenePath)));
+        var lighting = PrepareLighting(scene, initial, lease);
+        Debug.Log("MAGS_BAKE_INITIAL_LIGHTING " + lighting);
         Require(EditorSceneManager.SaveScene(scene, ScenePath) && !scene.isDirty && scene.path == ScenePath);
         var evidence = new Evidence {
             pid = System.Diagnostics.Process.GetCurrentProcess().Id,
-            nonce = lease.nonce, scene = ScenePath, guid = AssetDatabase.AssetPathToGUID(ScenePath)
+            nonce = lease.nonce, scene = ScenePath, guid = AssetDatabase.AssetPathToGUID(ScenePath),
+            initialLighting = lighting
         };
         Observe(scene, lease, evidence);
         Debug.Log("MAGS_BAKE_STUDY_READY");
@@ -204,7 +255,8 @@ public static class MagsBakeStudyFixture
             v.metaHash = Hash(File.ReadAllBytes(ScenePath + ".meta"));
             v.clean = !scene.isDirty;
             v.running = Lightmapping.isRunning;
-            v.hasData = Lightmapping.lightingDataAsset || (LightmapSettings.lightmaps?.Length ?? 0) != 0;
+            v.hasData = Lightmapping.GetLightingDataAssetForScene(scene) || Lightmapping.lightingDataAsset ||
+                (LightmapSettings.lightmaps?.Length ?? 0) != 0;
             v.assigned = Lightmapping.TryGetLightingSettings(out var assigned) && assigned;
             Require(v.clean && !v.running && !v.hasData && !v.assigned);
         }
