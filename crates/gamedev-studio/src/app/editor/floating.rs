@@ -108,12 +108,11 @@ impl Placement {
         let h = h.min(bottom - top);
         Bounds::new(
             point(
-                px(x.clamp(left, right - w)),
-                px(y.clamp(top, bottom - h)),
+                px(x.clamp(left, (right - w).max(left))),
+                px(y.clamp(top, (bottom - h).max(top))),
             ),
             gpui::size(px(w), px(h)),
         )
-
     }
 }
 
