@@ -56,6 +56,8 @@ class EnumPeer(unittest.TestCase):
         first = self.send(dict(self.base, op="read", revision=1), "open")
         route, flags = first["inspector"]["detail"]["properties"]
         self.assertEqual(route["options"].index("Last"), 3)
+        self.assertEqual(route["enumChoice"], 1)
+        self.assertNotIn("enumChoice", flags)
         self.assertFalse(flags["editable"])
         self.assertNotIn("options", flags)
 

@@ -67,7 +67,7 @@ class Peer:
         panel = dict(page=0, pages=1, count=1, components=[item], signature=str(rev) * 64)
         if expanded:
             panel["detail"] = dict(page=0, pages=1, key=KEY, properties=[
-                dict(path="route", label="Route", depth=0, kind="enum", editable=True, reason="",
+                dict(path="route", label="Route", depth=0, kind="enum", enumChoice=1, editable=True, reason="",
                      value=2 if rev == 3 else 0, options=list(FIRST if rev == 1 else SECOND)),
                 dict(path="audience", label="Audience", depth=0, kind="summary", editable=False,
                      value="Local, High · 0x80000001", reason="Change individual flags in Unity."),

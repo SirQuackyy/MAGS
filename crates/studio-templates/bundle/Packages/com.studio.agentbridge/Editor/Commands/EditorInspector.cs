@@ -554,11 +554,16 @@ namespace Studio.AgentBridge
         // A flags enum can have a valid enumValueIndex for a single bit or
         // a named combination. A single-choice picker would erase other bits.
         // Resolve declared field metadata only, without running script getters.
-        static string ScriptFlags(SerializedProperty p)
+        static string ScriptFlags(SerializedProperty p, out bool classified)
         {
-            if (p.depth > MaxDepth || p.propertyPath.Length > 512 || CollectionChild(p.propertyPath)) return null;
+            var owner = p.serializedObject.targetObject;
+            classified = !(owner is MonoBehaviour) && !(owner is ScriptableObject);
+            if (classified || p.depth > MaxDepth || p.propertyPath.Length > 512 || CollectionChild(p.propertyPath))
+                return null;
             var type = EditorInspectorEdit.ScriptField(p)?.FieldType;
-            if (type == null || !type.IsEnum || !type.IsDefined(typeof(FlagsAttribute), false)) return null;
+            if (type == null || !type.IsEnum) return null;
+            classified = true;
+            if (!type.IsDefined(typeof(FlagsAttribute), false)) return null;
             var bits = Enum.ToObject(type, p.intValue);
             return Shorten(Enum.Format(type, bits, "F"), 96) + " · 0x" + Enum.Format(type, bits, "X");
         }
@@ -587,6 +592,7 @@ namespace Studio.AgentBridge
             string kind = "summary";
             JToken value = null;
             JArray options = null;
+            bool enumChecked = false;
             JObject reference = null;
             if (Collection(p))
             {
@@ -626,7 +632,8 @@ namespace Studio.AgentBridge
                     }
                     break;
                 case SerializedPropertyType.Enum:
-                    string flags = ScriptFlags(p);
+                    string flags = ScriptFlags(p, out enumChecked);
+                    if (!enumChecked && writable) reason = "Check this enum in Unity.";
                     if (flags != null)
                     {
                         value = flags;
@@ -710,7 +717,13 @@ namespace Studio.AgentBridge
             };
             if (drawer) field["unityDrawer"] = true;
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
-            if (options != null) field["options"] = options;
+            if (options != null)
+            {
+                field["options"] = options;
+                // Older protocol-1 rows looked identical for a named flags
+                // value. Advertise the script-flags-aware choice check per row.
+                if (enumChecked) field["enumChoice"] = 1;
+            }
             if (kind == "summary")
             {
                 DescribeCoordinates(p, field, writable);
