@@ -110,9 +110,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     );
     let id = studio.db.create_idea(
         if model_review() {
-            "Resize one pier lantern"
+            "Review the pier lantern model"
         } else if scene_review() {
-            "Rotate one pier lantern"
+            "Review North Pier lanterns"
         } else if image_review() {
             "Light the beacon icon"
         } else {

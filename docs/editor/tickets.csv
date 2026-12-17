@@ -1,7 +1,7 @@
 Ticket,Work,Requires,State,Evidence
 M00,Baseline and preserve concurrent work,,partial,ledger.md
 M01,Instrument existing bridge,M00,partial,ledger.md · pass100/history-d.log · combined64/nav69/missing-beat/input.log · combined64/nav69/resumed-beat/input.log · combined64/nav69/chooser2.log
-M02,Prove continuous GPUI presentation,M01,partial,ledger.md · pass100/north116/fly/result.log · pass100/north116/fly-guards2/result.log · scene30/measurements23.json
+M02,Prove continuous GPUI presentation,M01,partial,ledger.md · pass100/flight118/mixed4/poses.json · pass100/flight118/motion-summary.json · pass100/flight118/home/paint-exact.json · pass100/flight118/lighting/paint-exact.json · pass100/flight118/fly2/result.log · pass100/flight118/fly-guards/result.log · pass100/north116/fly/result.log · pass100/north116/fly-guards2/result.log · scene30/measurements23.json
 M03,Prove one reversible mutation,M01 M02,partial,ledger.md · pass100/north108/EditMode.json · scene58/fourth/verified.json · scene58/fourth/input.log · scene58/merged/verified.json
 M04,Prove gameplay and choose transport,M02 M03,partial,ledger.md · scene30/ruler24-rate.json
 M05,Create state and command boundary,M00,partial,ledger.md
