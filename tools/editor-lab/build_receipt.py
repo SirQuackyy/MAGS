@@ -96,12 +96,24 @@ def capture(helper, child, env, out, label):
     dst = out / f"{label}.png"
     need(child.poll() is None and not dst.exists() and not dst.is_symlink(), "Invalid capture target")
     subprocess.run([helper, str(child.pid), dst], env={key: env[key] for key in ("HOME", "PATH", "LANG")},
-                   cwd=out, timeout=1.6, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   cwd=out, timeout=8, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     need(not dst.is_symlink() and dst.is_file(), "Missing frame")
     data = dst.read_bytes()
     need(data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR"
          and min(struct.unpack(">II", data[16:24])) >= 100, "Invalid frame")
     return digest(data)
+
+
+def acknowledge(root, step, line):
+    need(step in (1, 2) and line.endswith("\n") and line.startswith(PREFIX), "Invalid capture step")
+    folder = root / "Library"
+    need(folder.resolve(strict=True) == folder, "Linked acknowledgement directory")
+    dst = folder / f"receipt-{step}.ack"
+    tmp = dst.with_suffix(".tmp")
+    with tmp.open("xb") as stream:
+        stream.write(digest(line[:-1].encode()).encode("ascii"))
+    os.link(tmp, dst)  # atomic and refuses an existing acknowledgement
+    tmp.unlink()
 
 
 def desktop(binary):
@@ -125,6 +137,8 @@ def run(binary, out, helper):
     need(not out.is_symlink(), "Refusing a linked output directory")
     out = out.resolve()
     env = prepare(out)
+    if helper:
+        env["MAGS_RECEIPT_CAPTURE"] = "1"
     log = out / "input.log"
     count, revision, frames = 0, None, {}
     with log.open("x") as stream, subprocess.Popen(
@@ -141,6 +155,7 @@ def run(binary, out, helper):
                     if helper and count in (1, 2):
                         label = "matched" if count == 1 else "replaced"
                         frames[label] = capture(helper, child, env, out, label)
+                        acknowledge(out / "Lab", count, line)
                     count += 1
                 elif line.startswith(("MAGS_RECEIPT", "MAGS_BUILD_KEY_DISPATCH", "MAGS_RUN_OBSERVER")):
                     raise ValueError("Unexpected operation while checking a receipt")
@@ -149,6 +164,8 @@ def run(binary, out, helper):
             timer.cancel()
             if child.poll() is None:
                 child.kill()
+    if helper:
+        need(len(frames) == 2 and len(set(frames.values())) == 2, "Missing or repeated frame")
     result = verify(log.read_text())
     closed(out / "Lab")
     result.update(captures=frames, binarySha256=binary_hash, logSha256=digest(log.read_bytes()))

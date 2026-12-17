@@ -251,15 +251,43 @@ async fn replay(
         ensure!(fs::read(&file)? == expected);
         state["step"] = json!(step);
         state["observed"] = json!(digest(expected));
-        println!("MAGS_LOG_REPLAY {state}");
+        // A capture helper may be slower than an arbitrary frame hold under load.
+        // The isolated launcher acknowledges this exact observation only after
+        // validating its PNG. Keep the output file and the visible state pinned.
+        let frame = format!("MAGS_LOG_REPLAY {state}");
+        let capture =
+            (1..=2).contains(&step) && std::env::var("MAGS_RECEIPT_CAPTURE").as_deref() == Ok("1");
+        let ack = lab.root.join(format!("Library/receipt-{step}.ack"));
+        if capture {
+            ensure!(
+                ack.symlink_metadata().is_err(),
+                "stale capture acknowledgement"
+            );
+        }
+        println!("{frame}");
         prior = token;
         if step == 3 {
             break;
         }
-        if step > 0 {
-            cx.background_executor()
-                .timer(Duration::from_millis(1800))
-                .await;
+        if capture {
+            let start = Instant::now();
+            let hash = digest(frame.as_bytes());
+            loop {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "missing capture for step {step}"
+                );
+                if let Ok(meta) = ack.symlink_metadata() {
+                    ensure!(
+                        meta.is_file() && meta.len() == 64 && fs::read_to_string(&ack)? == hash,
+                        "wrong capture acknowledgement"
+                    );
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+            }
         }
         this.update(cx, |s, _| -> Result<()> {
             ensure!(

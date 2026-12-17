@@ -47,6 +47,24 @@ class BuildReceipt(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.verify("\n".join(bad))
 
+    def test_capture_acknowledges_one_observation_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp).resolve() / "out"
+            lab.prepare(out)
+            root = out / "Lab"
+            rows = trace()
+            for step in (1, 2):
+                line = rows[step] + "\n"
+                lab.acknowledge(root, step, line)
+                ack = root / "Library" / f"receipt-{step}.ack"
+                self.assertEqual(ack.read_text(), lab.digest(rows[step].encode()))
+                with self.assertRaises(FileExistsError):
+                    lab.acknowledge(root, step, rows[3] + "\n")
+                self.assertEqual(ack.read_text(), lab.digest(rows[step].encode()))
+            for step in (0, 3):
+                with self.assertRaises(ValueError):
+                    lab.acknowledge(root, step, rows[step] + "\n")
+
     def test_private_fixture_and_cleanup(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp).resolve() / "out"
