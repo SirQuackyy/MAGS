@@ -1091,10 +1091,12 @@ impl Cards<'_> {
                 if pair {
                     let grant = &action["urpPair"];
                     let extra = text(grant, "extra");
-                    return d.child(explained_line("confirm-component-object", &target, &full_path))
-                        .child(explained_line("confirm-component-type", name, ty).text_color(rgb(ACCENT)))
-                        .child(explained_line("confirm-urp-extra", &format!("Universal Additional {name} Data"), extra))
-                        .child(type_line("confirm-urp-pipeline", &format!("Pipeline · {}", text(grant, "pipelineName"))))
+                    let measured = |tag, line| self.measured(tag, action, line);
+                    return d
+                        .child(measured("confirm-component-object", explained_line("confirm-component-object", &target, &full_path)))
+                        .child(measured("confirm-component-type", explained_line("confirm-component-type", name, ty).text_color(rgb(ACCENT))))
+                        .child(measured("confirm-urp-extra", explained_line("confirm-urp-extra", &format!("Universal Additional {name} Data"), extra)))
+                        .child(measured("confirm-urp-pipeline", type_line("confirm-urp-pipeline", &format!("Pipeline · {}", text(grant, "pipelineName")))))
                         .child(label("Two components · One Undo in Unity"));
                 }
                 if child {
@@ -1262,6 +1264,7 @@ impl Cards<'_> {
                 ("component-read", "Movement") if _action["key"] == "enum-fixture.route" => {
                     Some("component-read-handoff")
                 }
+                ("component-read", "Camera") => Some("component-read-camera"),
                 ("component-read", "Light") => Some("component-read-light"),
                 ("component-read", "Mesh Renderer" | "MeshRenderer") => {
                     Some("component-read-renderer")

@@ -12,6 +12,7 @@ mod physics_input;
 mod prefab_mask;
 mod render_input;
 mod ui_child_input;
+mod urp_input;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -179,6 +180,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_URP_PAIR").is_some() {
+        return urp_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     if std::env::var_os("MAGS_UI_CHILD").is_some() {
         return ui_child_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }

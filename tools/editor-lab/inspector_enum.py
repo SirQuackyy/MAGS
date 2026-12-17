@@ -34,6 +34,10 @@ def same(a, b):
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+class Refused(Exception):
+    """One expected negative protocol reply from the opt-in pipeline fixture."""
+
+
 class Peer:
     def __init__(self, out):
         self.root = out.resolve(strict=True) / "Inspector Enum Fixture"
@@ -152,8 +156,9 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False):
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False, urp_pair=None):
+    need(urp_pair in (None, "Light", "Camera"), "Choose a built-in Camera or Light")
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child, urp_pair is not None)) <= 1, 'Select only one Inspector replay')
     need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
@@ -167,6 +172,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if urp_pair:
+        env["MAGS_URP_PAIR"] = urp_pair
     if ui_child:
         env["MAGS_UI_CHILD"] = "1"
     if prefab_mask:
@@ -218,9 +225,16 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
                     need(path.resolve(strict=True) == path and path.is_file(), "Unexpected mailbox link")
                     req = json.loads(path.read_text())
                     need(path.stem == req["id"], "Request ID mismatch")
-                    result = peer.request(req, log.read_text())
+                    try:
+                        result = peer.request(req, log.read_text())
+                    except Refused as error:
+                        if not urp_pair:
+                            raise
+                        response = dict(protocol=1, id=req["id"], ok=False, error=str(error))
+                    else:
+                        response = dict(protocol=1, id=req["id"], ok=True, result=result)
                     path.unlink()
-                    publish(peer.bridge / "outbox" / path.name, dict(protocol=1, id=req["id"], ok=True, result=result))
+                    publish(peer.bridge / "outbox" / path.name, response)
                 time.sleep(.01)
         finally:
             if proc.poll() is None:
@@ -230,7 +244,9 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    if ui_child:
+    if urp_pair:
+        print(f"PASS native GPUI synthetic Inspector · {urp_pair} · {len(observed)} observations · stale pipeline denied · one reviewed pair · slots 8 and 9")
+    elif ui_child:
         print("PASS native GPUI synthetic Inspector · 15 observations · one empty child · Canvas pending separate review")
     elif prefab_mask:
         print("PASS native GPUI synthetic Inspector · 12 observations · 7 clicks · old review retired · one fresh prefab mask revert")
