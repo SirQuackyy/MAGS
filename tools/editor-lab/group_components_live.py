@@ -74,7 +74,7 @@ def run(root, unity, binary, capture, out):
     stop=root/"Library/MagsGroupStop"
     env=dict(PATH="/usr/bin:/bin", XDG_CONFIG_HOME=str(out/"prefs"), APPDATA=str(out/"prefs"),
              LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root),
-             MAGS_DISABLE_STREAM="1", MAGS_CHECK_INPUT="group-live-observe", MAGS_CHECK_DRAW="1",
+             MAGS_DISABLE_STREAM="1",
              GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     with (out/"unity-launch.log").open("x") as editor_log, subprocess.Popen(
         [unity, "-batchmode","-nographics","-agentbridgeServe","-projectPath",root,
