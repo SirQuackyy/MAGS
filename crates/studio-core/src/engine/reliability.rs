@@ -46,6 +46,9 @@ impl Studio {
         self.wake.notify_waiters();
     }
     pub fn drained(&self) -> bool {
+        // This is a local process barrier. A saved outbox transfers with
+        // the same project database to the next process. Cloud ownership
+        // transfer and explicit unlink have their own strict receipt checks.
         if !self.draining.settled()
             || self.running_count() != 0
             || !self.executing.lock().is_empty()

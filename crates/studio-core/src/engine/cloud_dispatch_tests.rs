@@ -319,3 +319,6 @@ async fn enrollment_survives_reopen_and_corruption_never_restores_offline_mode()
     assert!(s.db.meta_get("dispatch-used-v1:x")?.is_some());
     Ok(())
 }
+
+#[path = "durable_dispatch_tests.rs"]
+mod durable_tests;

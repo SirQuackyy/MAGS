@@ -47,6 +47,8 @@ struct Connection {
     adapter_id: Option<uuid::Uuid>,
     #[cfg(any(target_os="macos",target_os="linux",windows))]
     admission: task_admission::Admission,
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
+    warned_hold: bool,
     last_tick: Option<std::time::SystemTime>,
     #[cfg(any(target_os="macos",target_os="linux",windows))]
     companion_open: bool,
@@ -1109,6 +1111,8 @@ impl SessionHost {
         let path=root.to_owned();
         let state=self.connections.clone();
         let handle=self.backend.rt.handle().clone();
+        #[cfg(any(target_os="macos",target_os="linux",windows))]
+        let backend=self.backend.clone();
         self.backend.rt.spawn_blocking(move||{
             let current=||account::epoch()==epoch && account::binding(&path).as_ref()==Some(&identity)
                 && !studio_core::config::account_migration_held(&path) && !studio.draining();
@@ -1119,11 +1123,17 @@ impl SessionHost {
                     && v.owner_epoch==epoch && v.owner.as_ref()==Some(&identity) && !v.disconnected)
                     else {anyhow::bail!("Account inspection superseded")};
                 let ready=account::task_authority(inspection,studio.requires_dispatch_authorizer(),
-                    ||studio.enroll_dispatch_authorizer(&identity.0,&identity.1))?;
+                    studio.requires_durable_dispatch_authorizer(),|durable| if durable {
+                        studio.enroll_durable_dispatch_authorizer(&identity.0,&identity.1)
+                    } else {
+                        studio.enroll_dispatch_authorizer(&identity.0,&identity.1)
+                    })?;
                 #[cfg(any(target_os="macos",target_os="linux",windows))]
-                v.admission.observed(&studio,proof.filter(|_|ready));
+                v.admission.observed(&studio,proof.filter(|p|ready || p.durable));
                 Ok(())
             }).is_ok() && current();
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            let (mut flush,mut warn_hold)=(false,false);
             if let Some(v)=state.lock().unwrap().get_mut(&path).filter(|v|v.probe==Some(probe)
                 && v.owner_epoch==epoch && v.owner.as_ref()==Some(&identity)){
                 v.watch_open=false;
@@ -1135,7 +1145,22 @@ impl SessionHost {
                 if v.connected {
                     v.verification=Some(now);v.failures=0;
                     v.retry_at=Some(now+std::time::Duration::from_secs(12));
+                    #[cfg(any(target_os="macos",target_os="linux",windows))]
+                    {
+                        if let Some(adapter)=v.adapter_id.filter(|&id|v.owns_adapter(id,epoch,&identity)) {
+                            flush=v.admission.refresh_drain(&studio,&state,adapter,&identity,epoch);
+                        }
+                        let blocked=v.admission.needs_drain_recovery();
+                        warn_hold=blocked && !v.warned_hold;
+                        v.warned_hold=blocked;
+                    }
                 }else {v.retry_later(now);}
+            }
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            if flush {studio.flush_dispatch_settlements();}
+            #[cfg(any(target_os="macos",target_os="linux",windows))]
+            if warn_hold {
+                backend.log(Level::Warn,"sync","This desktop lost its verified session during handoff. If task results are waiting here, ask the operator to abort the handoff and reconnect the original desktop. Verify the results before retrying.");
             }
         });
     }
@@ -1211,6 +1236,11 @@ impl SessionHost {
                             else {return Ok(())};
                         anyhow::ensure!(view.admission.pulse(&studio,&state,adapter_id,&expected,epoch,&line),
                             "Desktop writer changed");
+                        // Never call back into the scheduler while holding the
+                        // adapter map. A receipt uses the same live checks.
+                        let flush=view.admission.confirmed_durable();
+                        drop(map);
+                        if flush {studio.flush_dispatch_settlements();}
                         continue;
                     }
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){

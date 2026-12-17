@@ -311,6 +311,8 @@ pub(super) fn build_post(path: &str, auth: String, body: Value)
 
 fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
+    let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
+        Some("admit-task" | "start-task-v2" | "settle-task-v2")));
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
         Some(v) => {
             let (post, text) = build_post(path, auth, v);
@@ -319,6 +321,15 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
         None => agent().get(format!("{API}/{path}")).header("Authorization", auth).call(),
     }, reject_access)?;
     ensure!(r.status() == 200);
+    if task {
+        // Read only the small, strict UTF-8 decision. Never trust a large or
+        // malformed reply from a gateway as proof that a launch was rejected.
+        use std::io::Read;
+        let mut raw = String::new();
+        r.body_mut().as_reader().take(2049).read_to_string(&mut raw)?;
+        ensure!(raw.len()<=2048, "Oversize task receipt");
+        return Ok(raw);
+    }
     Ok(r.body_mut().read_to_string()?)
 }
 #[derive(Default)]
@@ -1028,12 +1039,19 @@ where F:FnMut(u64)->Result<Value> {
 pub(super) struct DispatchProof {
     lease: LeaseId,
     pub(super) scope: String,
+    pub(super) durable: bool,
+    pub(super) starts: bool,
+    pub(super) target: String,
+    pub(super) draining: bool,
 }
 
 fn task_proof(me: &Value, project: &str, target: &str, state: &Value, lease: &LeaseId)
     -> Option<DispatchProof> {
-    if state["projectId"] != project || state["target"] != target
-        || state["online"] != true || state["current"] != true {
+    let draining = state["taskAdmissionDraining"] == true;
+    if state["projectId"] != project || state["target"] != target || state["current"] != true
+        || (state["online"] != true && !(draining && state["online"] == false))
+        || (draining && (state["taskAdmission"] != "v2" || state["taskAdmissionReady"] != false
+            || state.get("reason").is_some())) {
         return None;
     }
     let mut rows = me["projects"].as_array()?.iter().filter(|r| r["projectId"] == project);
@@ -1042,7 +1060,16 @@ fn task_proof(me: &Value, project: &str, target: &str, state: &Value, lease: &Le
     if rows.next().is_some() || row["status"] != "READY" || !super::valid_workspace(name) {
         return None;
     }
-    Some(DispatchProof { lease: lease.clone(), scope: primary_scope(name) })
+    Some(DispatchProof { lease: lease.clone(), scope: primary_scope(name),
+        target: target.to_owned(), draining,
+        durable: state["taskAdmission"] == "v2", starts: state["taskAdmissionReady"] == true })
+}
+
+#[cfg(test)]
+pub(super) fn test_hold_proof(scope: &str) -> DispatchProof {
+    DispatchProof {lease: LeaseId::new("fixture", 3), scope: scope.into(),
+        target: "00000000-0000-4000-8000-0000000000dd".into(),
+        durable: true, starts: false, draining: true}
 }
 
 // Use the authenticated primary workspace, never a linked folder's scope.
@@ -1073,22 +1100,60 @@ pub(super) fn admit_task(
     call_text(&grant, path, Some(body))
 }
 
+fn inspect_request(target: &str) -> Value {
+    // Existing services still negotiate v1. Only the authenticated project
+    // inspection can opt a desktop into durable task decisions.
+    json!({"op":"inspect","target":target,"taskAdmission":"v1","taskAdmissionV2":true})
+}
+
 pub(super) fn task_authority(
     state: &Value,
     required: bool,
-    enroll: impl FnOnce() -> Result<()>,
+    durable: bool,
+    enroll: impl FnOnce(bool) -> Result<()>,
 ) -> Result<bool> {
     let version = state.get("taskAdmission");
     let ready = state.get("taskAdmissionReady");
-    if required || version.is_some() || ready.is_some() {
-        // Pin first. A missing, malformed or newer service reply must never
-        // accidentally reopen the legacy scheduling path.
-        enroll()?;
+    let v2 = version.is_some_and(|v| v == "v2");
+    let draining = state.get("taskAdmissionDraining");
+    if required || durable || version.is_some() || ready.is_some() || draining.is_some() {
+        // A previously durable binding must never be reset by a missing,
+        // malformed or older service reply, even before the first heartbeat.
+        enroll(durable || v2)?;
+    }
+    ensure!(!durable || v2, "Durable task admission is unavailable. Check the project deployment.");
+    if let Some(drain) = draining {
+        // Only a registered, original writer under an explicit project hold
+        // can drain. Expiry of an active writer is a normal reconnect instead.
+        ensure!(drain == true && v2 && state["taskAdmissionReady"] == false
+            && state["current"] == true && state["online"].is_boolean()
+            && state.get("reason").is_none(), "Unsupported task handoff response");
     }
     match (version, ready) {
         (None, None) => Ok(false),
-        (Some(v), Some(Value::Bool(ready))) if v == "v1" => Ok(*ready),
+        (Some(v), Some(Value::Bool(ready))) if v == "v1" || v2 => Ok(*ready),
         _ => bail!("Unsupported task admission response"),
+    }
+}
+
+// A freeze can race the last authorize/stage/publish after a ready inspect.
+// Confirm the hold with a fresh read. Never retry or infer the outcome of
+// that write, and do not keep a session from the 409 status alone.
+fn studio_write_result(
+    state: &Value,
+    result: Result<Value>,
+    inspect_hold: impl FnOnce() -> Result<bool>,
+) -> Result<Option<Value>> {
+    match result {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error) => {
+            if state["taskAdmission"] == "v2" && state["taskAdmissionReady"] == true
+                && matches!(error.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(409)))
+                && inspect_hold()? {
+                return Ok(None);
+            }
+            Err(error)
+        }
     }
 }
 
@@ -1096,7 +1161,7 @@ pub(super) fn task_authority(
 pub(super) fn sync(
     engine: Engine,
     rt: tokio::runtime::Handle,
-    inspected: impl FnOnce(&Value, Option<DispatchProof>) -> Result<()>,
+    mut inspected: impl FnMut(&Value, Option<DispatchProof>) -> Result<()>,
 ) -> Result<()> {
     let session_epoch = epoch();
     let root = &engine.paths.root;
@@ -1122,12 +1187,18 @@ pub(super) fn sync(
     let path = format!("projects/{p}/studio");
     let target=me["devices"].as_array().and_then(|ds|ds.iter().find(|d|d["current"]==true))
         .and_then(|d|d["id"].as_str()).context("unregistered desktop")?;
-    let state = call(&token, &path, Some(json!({"op":"inspect","target":target,"taskAdmission":"v1"})))?;
+    let state = call(&token, &path, Some(inspect_request(target)))?;
     ensure!(state["projectId"] == p);
     session()?;
     // The session host serializes enrollment with explicit unlink. Check
     // here even if another desktop owns the legacy summary or we are held.
-    inspected(&state, task_proof(&me, &p, target, &state, &token.id))?;
+    let proof = task_proof(&me, &p, target, &state, &token.id);
+    let settle_only = proof.as_ref().is_some_and(|p| p.durable && !p.starts);
+    inspected(&state, proof)?;
+    // A held incumbent can report results without publishing a new heartbeat.
+    // Only an already confirmed in-memory adapter can use this proof. A normal
+    // expired lease (no explicit hold) must re-establish its Studio writer.
+    if settle_only { return session(); }
     // The old compact summary has a single writer. The complete Companion
     // protocol uses independent feed IDs, receipts and leases on each Mac.
     // Never publish over that writer or consume its outstanding request.
@@ -1135,6 +1206,18 @@ pub(super) fn sync(
         session()?;
         return Ok(());
     }
+    let mut write=|body:Value| -> Result<Option<Value>> {
+        session()?;
+        studio_write_result(&state,call(&token,&path,Some(body)),|| {
+            session()?;
+            let held=call(&token,&path,Some(inspect_request(target)))?;
+            session()?;
+            let Some(proof)=task_proof(&me,&p,target,&held,&token.id)
+                .filter(|proof|proof.draining) else {return Ok(false)};
+            inspected(&held,Some(proof))?;
+            Ok(true)
+        })
+    };
     let configured=engine.project_auto_enabled();
     let automatic=||engine.db.meta_get("account-auto-hold").map(|v|configured && v.as_deref()!=Some("yes"));
     let mut body = json!({"op":"publish","target":target,"revision":state["revision"],"auto":automatic()?,"autoCapable":configured});
@@ -1149,8 +1232,8 @@ pub(super) fn sync(
             if ids.is_empty() { vec![] } else {
                 session()?;
                 let asked=Clock::now();
-                let auth=call(&token,&path,Some(json!({"op":"authorize","target":target,
-                    "revision":state["revision"],"ids":ids})))?;
+                let Some(auth)=write(json!({"op":"authorize","target":target,
+                    "revision":state["revision"],"ids":ids}))? else {return session()};
                 ensure!(auth["projectId"]==p && auth["target"]==target && auth["revision"]==state["revision"]);
                 let commands=auth["commands"].as_array().context("invalid commands")?;
                 if !commands.is_empty() {
@@ -1221,7 +1304,7 @@ pub(super) fn sync(
             let exists=state["pages"].as_array().is_some_and(|p|p.iter().any(|h|*h==digest));
             if state["refreshPages"]==true || !exists {
                 session()?;
-                let answer=call(&token,&path,Some(json!({"op":"stage","target":target,"runs":chunk})))?;
+                let Some(answer)=write(json!({"op":"stage","target":target,"runs":chunk}))? else {return session()};
                 ensure!(answer["digest"]==digest,"Mismatched activity page");
             }
             pages.push(digest);
@@ -1240,7 +1323,7 @@ pub(super) fn sync(
     }
     body["runs"] = runs;
     session()?;
-    let result = call(&token, &path, Some(body))?;
+    let Some(result)=write(body)? else {return session()};
     ensure!(result["current"] == true && result["projectId"] == p);
     if modern {
         ensure!(result["target"]==target && result["total"].as_u64()==Some(rows.len() as u64));
@@ -1249,7 +1332,7 @@ pub(super) fn sync(
 }
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(super) fn sync(_: Engine, _: tokio::runtime::Handle,
-    _: impl FnOnce(&Value, Option<DispatchProof>) -> Result<()>) -> Result<()> {
+    _: impl FnMut(&Value, Option<DispatchProof>) -> Result<()>) -> Result<()> {
     bail!("unsupported platform")
 }
 #[cfg(test)]
@@ -1263,6 +1346,16 @@ mod wake_tests {
         let head=json!({"projectId":"p","target":"d","online":true,"current":true});
         let check=|m:&Value,s:&Value|task_proof(m,"p","d",s,&LeaseId::new("sample",3));
         assert_eq!(check(&me,&head).unwrap().scope,"2e77a9966ece9e52caa649429af55edc03aca330");
+        for ready in [false,true] {
+            let mut v2=head.clone();
+            v2["taskAdmission"]=json!("v2");
+            v2["taskAdmissionReady"]=json!(ready);
+            let proof=check(&me,&v2).unwrap();
+            assert!(proof.durable);
+            assert_eq!(proof.starts,ready);
+            v2["online"]=json!(false);
+            assert!(check(&me,&v2).is_none());
+        }
         for (field,value) in [("target",json!("other")),("projectId",json!("q")),
             ("online",json!(false)),("current",json!(false))] {
             let mut other=head.clone();
@@ -1274,6 +1367,61 @@ mod wake_tests {
         assert!(check(&invalid,&head).is_none());
         let duplicated=json!({"projects":[me["projects"][0],me["projects"][0]]});
         assert!(check(&duplicated,&head).is_none());
+    }
+
+    #[test]
+    fn task_admission_settlement_after_lease_expiry_requires_explicit_current_hold() {
+        let me=json!({"projects":[{"projectId":"p","status":"READY","workspace":"workspace"}]});
+        let state=json!({"projectId":"p","target":"d","online":false,"current":true,
+            "taskAdmission":"v2","taskAdmissionReady":false,"taskAdmissionDraining":true});
+        let check=|s:&Value|task_proof(&me,"p","d",s,&LeaseId::new("sample",3));
+        for online in [true,false] {
+            let mut view=state.clone();
+            view["online"]=json!(online);
+            assert!(!task_authority(&view,true,true,|d|{assert!(d);Ok(())}).unwrap());
+            let proof=check(&view).unwrap();
+            assert!(proof.durable && proof.draining && !proof.starts);
+            assert_eq!(proof.target,"d");
+        }
+        for (key,value) in [("taskAdmission",json!("v1")),("taskAdmissionReady",json!(true)),
+                ("taskAdmissionDraining",json!("yes")),("taskAdmissionDraining",json!(false)),
+                ("online",json!(null)),("current",json!(false)),("reason",json!("repository-changed"))] {
+            let mut bad=state.clone();
+            bad[key]=value;
+            assert!(task_authority(&bad,true,true,|_|Ok(())).is_err());
+            assert!(check(&bad).is_none());
+        }
+        let mut inactive=state.clone();
+        inactive.as_object_mut().unwrap().remove("taskAdmissionDraining");
+        assert!(check(&inactive).is_none());
+        for key in ["target","projectId"] {
+            let mut bad=state.clone();
+            bad[key]=json!("other");
+            assert!(check(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn task_admission_racing_hold_is_checked_once_without_replaying_publish() {
+        let ready=json!({"taskAdmission":"v2","taskAdmissionReady":true});
+        let conflict=||Err(ureq::Error::StatusCode(409).into());
+        let probes=Cell::new(0);
+        assert!(studio_write_result(&ready,conflict(),||{
+            probes.set(probes.get()+1);Ok(true)
+        }).unwrap().is_none());
+        assert_eq!(probes.get(),1);
+        assert!(studio_write_result(&ready,conflict(),||Ok(false)).is_err());
+        assert!(studio_write_result(&ready,conflict(),||bail!("unverified")).is_err());
+        for old in [json!({}),json!({"taskAdmission":"v1","taskAdmissionReady":true}),
+                json!({"taskAdmission":"v2","taskAdmissionReady":false})] {
+            assert!(studio_write_result(&old,conflict(),||panic!("unexpected probe")).is_err());
+        }
+        for code in [401,403,429,500] {
+            assert!(studio_write_result(&ready,Err(ureq::Error::StatusCode(code).into()),
+                ||panic!("unexpected probe")).is_err());
+        }
+        assert_eq!(studio_write_result(&ready,Ok(json!({"ok":true})),||panic!("unexpected probe"))
+            .unwrap(),Some(json!({"ok":true})));
     }
 
     #[test]
@@ -1289,22 +1437,30 @@ mod wake_tests {
 
     #[test]
     fn task_admission_enrolls_before_readiness_and_never_downgrades_on_omission() {
-        assert!(!task_authority(&json!({}), false, || panic!("legacy enrollment")).unwrap());
-        let pinned = Cell::new(0);
-        let enroll = || { pinned.set(pinned.get() + 1); Ok(()) };
+        assert_eq!(inspect_request("d"),json!({"op":"inspect","target":"d",
+            "taskAdmission":"v1","taskAdmissionV2":true}));
+        assert!(!task_authority(&json!({}),false,false,|_|panic!("legacy enrollment")).unwrap());
         for ready in [false,true] {
-            let reply=json!({"taskAdmission":"v1","taskAdmissionReady":ready});
-            assert_eq!(task_authority(&reply, false, enroll).unwrap(),ready);
-            assert!(task_authority(&reply, true, || bail!("binding changed")).is_err());
+            for durable in [false,true] {
+                let version=if durable{"v2"}else{"v1"};
+                let reply=json!({"taskAdmission":version,"taskAdmissionReady":ready});
+                let pinned=Cell::new(None);
+                assert_eq!(task_authority(&reply,false,false,|v|{pinned.set(Some(v));Ok(())}).unwrap(),ready);
+                assert_eq!(pinned.get(),Some(durable));
+                assert!(task_authority(&reply,true,false,|_|bail!("binding changed")).is_err());
+                assert_eq!(task_authority(&reply,true,true,|v|{assert!(v);Ok(())}).is_ok(),durable);
+            }
         }
-        assert!(!task_authority(&json!({}),true,enroll).unwrap());
-        assert_eq!(pinned.get(),3);
-        for invalid in [json!({"taskAdmission":"v2","taskAdmissionReady":true}),
+        assert!(!task_authority(&json!({}),true,false,|d|{assert!(!d);Ok(())}).unwrap());
+        assert!(task_authority(&json!({}),true,true,|d|{assert!(d);Ok(())}).is_err());
+        for invalid in [json!({"taskAdmission":"v3","taskAdmissionReady":true}),
             json!({"taskAdmission":"v1"}),json!({"taskAdmissionReady":true}),
+            json!({"taskAdmission":"v2","taskAdmissionReady":"true"}),
             json!({"taskAdmission":"v1","taskAdmissionReady":1}),json!({"taskAdmission":null})] {
-            assert!(task_authority(&invalid, false, enroll).is_err());
+            let pinned=Cell::new(None);
+            assert!(task_authority(&invalid,false,false,|d|{pinned.set(Some(d));Ok(())}).is_err());
+            assert_eq!(pinned.get(),Some(invalid["taskAdmission"]=="v2"));
         }
-        assert_eq!(pinned.get(),8);
     }
 
     fn base() -> Clock {
@@ -1561,7 +1717,7 @@ pub fn competing_work(
     let target = me["devices"].as_array().context("devices")?.iter()
         .find(|d| d["current"] == true).and_then(|d| d["id"].as_str()).context("device")?;
     let inspect = |pid: &str| call(&token, &format!("projects/{pid}/studio"),
-        Some(json!({"op":"inspect","target":target})));
+        Some(inspect_request(target)));
     for other in pause {
         ensure!(other.target == target && siblings.contains(&other.project) && other.project != current.1);
         check_project(&me, &current.0, &other.project)?;
@@ -1585,8 +1741,9 @@ pub fn competing_work(
             ensure!(receipt["state"] == "waiting");
             std::thread::sleep(Duration::from_secs(2));
             ensure!(epoch()==session_epoch);
-            reply=call(&token,&format!("projects/{}/studio",other.project),
-                Some(json!({"op":"inspect","target":target,"requestId":ticket})))?;
+            let mut inspect=inspect_request(target);
+            inspect["requestId"]=json!(ticket);
+            reply=call(&token,&format!("projects/{}/studio",other.project),Some(inspect))?;
         }
     }
     let mut out = Vec::new();

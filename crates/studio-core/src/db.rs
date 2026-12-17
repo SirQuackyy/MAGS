@@ -4,6 +4,7 @@
 
 mod lane;
 mod pause;
+pub(crate) mod durable;
 pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;
@@ -25,6 +26,21 @@ pub fn now_ms() -> i64 {
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dispatch_journal_v2 (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT NOT NULL UNIQUE,
+ idea TEXT NOT NULL, task TEXT NOT NULL, binding TEXT NOT NULL,
+ previous TEXT NOT NULL, instance TEXT NOT NULL, phase TEXT NOT NULL
+ CHECK(phase IN ('prepared','claimed','pending','acked','denied')),
+ payload TEXT NOT NULL, checksum TEXT NOT NULL, rotation INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dispatch_one_child_v2
+ ON dispatch_journal_v2(idea,task,previous) WHERE phase!='denied';
+CREATE INDEX IF NOT EXISTS dispatch_head_v2
+ ON dispatch_journal_v2(idea,task,seq DESC);
+CREATE INDEX IF NOT EXISTS dispatch_open_v2
+ ON dispatch_journal_v2(idea,task) WHERE phase NOT IN ('acked','denied');
+CREATE INDEX IF NOT EXISTS dispatch_outbox_v2
+ ON dispatch_journal_v2(binding,phase,rotation,seq);
 CREATE TABLE IF NOT EXISTS ideas (
     id TEXT PRIMARY KEY, seq INTEGER NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
     kind TEXT NOT NULL, gate TEXT NOT NULL, blueprint TEXT, constraints TEXT NOT NULL DEFAULT '[]',
@@ -41,6 +57,50 @@ CREATE TABLE IF NOT EXISTS resource_wait (
     idea_id TEXT NOT NULL, task_id TEXT NOT NULL, resource TEXT NOT NULL,
     failures INTEGER NOT NULL, ready_ms INTEGER NOT NULL, PRIMARY KEY (idea_id,task_id)
 );
+-- A pre-v2 executable opening this file still executes these triggers.
+-- Never commit a bypass token. The claim transaction creates one after
+-- checking its preparation, and this trigger consumes it on the transition.
+CREATE TABLE IF NOT EXISTS dispatch_binding_v2 (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT NOT NULL,
+ mode TEXT NOT NULL CHECK(mode IN ('strict','detached')), last_seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dispatch_permit_v2 (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS durable_enroll_v2 AFTER INSERT ON meta
+ WHEN NEW.key='mags-durable-dispatch-v2' BEGIN
+ INSERT INTO dispatch_binding_v2 VALUES(1,NEW.value,'strict',0)
+ ON CONFLICT(singleton) DO UPDATE SET binding=NEW.value,mode='strict',last_seq=0
+ WHERE mode='detached';
+END;
+CREATE TRIGGER IF NOT EXISTS durable_rebind_v2 AFTER UPDATE OF key,value ON meta
+ WHEN NEW.key='mags-durable-dispatch-v2' BEGIN
+ INSERT INTO dispatch_binding_v2 VALUES(1,NEW.value,'strict',0)
+ ON CONFLICT(singleton) DO UPDATE SET binding=NEW.value,mode='strict',last_seq=0
+ WHERE mode='detached';
+END;
+CREATE VIEW IF NOT EXISTS dispatch_required_v2 AS SELECT (
+ EXISTS(SELECT 1 FROM meta WHERE key='mags-durable-dispatch-v2')
+ OR EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
+ OR (EXISTS(SELECT 1 FROM dispatch_journal_v2) AND NOT EXISTS(
+    SELECT 1 FROM dispatch_binding_v2 WHERE mode='detached'
+    AND last_seq=(SELECT max(seq) FROM dispatch_journal_v2)
+    AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE phase NOT IN ('acked','denied')))
+ )) AS required;
+CREATE TRIGGER IF NOT EXISTS durable_worker_insert_v2 BEFORE INSERT ON tasks
+ WHEN NEW.status='running' AND (SELECT required FROM dispatch_required_v2)
+ BEGIN SELECT RAISE(ABORT,'Fenced task start required'); END;
+CREATE TRIGGER IF NOT EXISTS durable_worker_claim_v2 BEFORE UPDATE OF status ON tasks
+ WHEN NEW.status='running' AND OLD.status!='running' AND (SELECT required FROM dispatch_required_v2)
+ BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM dispatch_permit_v2 p JOIN dispatch_journal_v2 j ON j.nonce=p.nonce
+   JOIN dispatch_binding_v2 b ON b.binding=j.binding AND b.mode='strict'
+   WHERE j.idea=NEW.idea_id AND j.task=NEW.task_id AND j.phase='claimed'
+   AND (SELECT COUNT(*) FROM meta WHERE key IN ('mags-authorized-dispatch-v1','mags-durable-dispatch-v2') AND value=b.binding)=2
+ ) THEN RAISE(ABORT,'Fenced task start required') END;
+ DELETE FROM dispatch_permit_v2;
+END;
 CREATE TRIGGER IF NOT EXISTS clear_worker_wait AFTER UPDATE OF status ON tasks
 WHEN NEW.status IN ('done','failed','cancelled','awaiting-review')
 BEGIN DELETE FROM resource_wait WHERE idea_id=NEW.idea_id AND task_id=NEW.task_id; END;
@@ -124,6 +184,7 @@ CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 
 #[derive(Clone)]
 pub struct Db {
+    durable_instance: uuid::Uuid,
     conn: Arc<lane::Lane>,
     snapshot_reader: Option<Arc<lane::Lane>>,
     snapshot_spare: Option<Arc<lane::Lane>>,
@@ -307,6 +368,7 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
+        durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         Self::with_scheduler_readers(conn, path)
@@ -333,7 +395,7 @@ impl Db {
             open_reader()
         } else { None };
         let snapshot_spare = snapshot_reader.as_ref().and_then(|_| open_reader());
-        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader, snapshot_spare,
+        Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader, snapshot_spare,
             retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
     }
 
@@ -346,6 +408,7 @@ impl Db {
         conn.pragma_update(None, "query_only", "ON")?;
         conn.pragma_update(None, "trusted_schema", "OFF")?;
         Ok(Self {
+            durable_instance: uuid::Uuid::new_v4(),
             conn: Arc::new(lane::Lane::new(conn)),
             snapshot_reader: None,
             snapshot_spare: None,
@@ -358,9 +421,10 @@ impl Db {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
-        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
+        Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
     pub fn path(&self) -> &Path {
@@ -620,10 +684,16 @@ impl Db {
 
     /// A restart must never observe a saved successful result as a running attempt.
     pub(crate) fn finish_task(&self, idea:&str, task:&str, status:TaskStatus, summary:&str) -> Result<()> {
-        let n = self.with(|c| c.execute(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute(
             "UPDATE tasks SET summary=?3,status=?4,updated_ms=?5 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
-            params![idea,task,summary,enum_str(&status),now_ms()]))?;
+            params![idea,task,summary,enum_str(&status),now_ms()])?;
         anyhow::ensure!(n == 1, "Attempt is no longer active");
+        if matches!(status, TaskStatus::Done | TaskStatus::Cancelled) {
+            durable::terminal(&tx, idea, task, enum_str(&status).as_ref(), summary, None)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -654,6 +724,7 @@ impl Db {
                 }
             }
         anyhow::ensure!(count==1,"Task changed before the result could be saved");
+        durable::terminal(&tx, idea, task, "done", summary, receipt)?;
         tx.commit()?;
         Ok(())
     }

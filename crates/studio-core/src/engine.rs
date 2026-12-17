@@ -45,7 +45,7 @@ mod task_inputs;
 mod diagnosis;
 mod dispatch;
 mod cloud_dispatch;
-pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent};
+pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent, DispatchSettlement, DurableDispatch};
 mod parallel_tasks;
 mod evidence;
 mod qa_hold;
@@ -2014,6 +2014,7 @@ impl Studio {
                     }
                     if !workers.insert((idea.clone(),t.clone())){continue}
                 }
+                let execution = proof.execution();
                 let claimed = self.claim_dispatch(&idea, &t, &version, proof);
                 if !matches!(claimed, Ok(true)) {
                     self.running.lock().remove(&(idea.clone(), t.clone()));
@@ -2031,7 +2032,14 @@ impl Studio {
                 tokio::spawn(async move {
                     use futures::FutureExt;
                     crate::codex::agent::with_capacity(lease.take_permit(),async move {
-                    let joined=std::panic::AssertUnwindSafe(worker.clone().run_task_inner(&current,&t)).catch_unwind().await;
+                    let mut entered_turn=false;
+                    let joined=std::panic::AssertUnwindSafe(worker.clone().run_task_inner(&current,&t,&mut entered_turn)).catch_unwind().await;
+                    let stopped_before_agent = !entered_turn && match &joined {
+                        Ok(Ok(())) => true,
+                        Ok(Err(e)) => e.downcast_ref::<manifest::DispatchHold>().is_some()
+                            || e.downcast_ref::<task_inputs::InputChanged>().is_some(),
+                        Err(_) => false,
+                    };
                     let result=match joined {
                         Ok(Ok(()))=>Ok(()),
                         // A producer can be paused or invalidated after a slot
@@ -2043,8 +2051,15 @@ impl Studio {
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
                     };
+                    let safe_to_release = stopped_before_agent && result.is_ok();
                     drop(admission);
+                    // Park a raced phone pause before sealing a retryable outcome.
+                    // Any ambiguous turn or failure keeps its original winner.
                     lease.finish(result);
+                    if let Some(attempt) = execution {
+                        if safe_to_release { attempt.preflight_stopped(&worker); }
+                        worker.flush_dispatch_settlements();
+                    }
                     }).await;
                 });
             }
@@ -2134,7 +2149,7 @@ impl Studio {
         Ok(s)
     }
 
-    async fn run_task_inner(self: Arc<Self>, idea: &str, task_id: &str) -> Result<()> {
+    async fn run_task_inner(self: Arc<Self>, idea: &str, task_id: &str, entered_turn: &mut bool) -> Result<()> {
         let row = self.db.idea(idea)?.context("idea not found")?;
         let bp = row.blueprint.clone().context("idea has no blueprint")?;
         let tasks = self.db.tasks(idea)?;
@@ -2323,6 +2338,7 @@ impl Studio {
             return Ok(());
         }
         s.queue_skills(skills);
+        *entered_turn=true; // No release on ambiguous turn/start or transport loss.
         let outcome = s.drive(&prompt, None, &ctl).await?;
         if s.thread_id != thread_before {
             self.db.record_thread(&s.thread_id, Some(idea), Some(task_id), role, &wt, Some(&thread_before))?;

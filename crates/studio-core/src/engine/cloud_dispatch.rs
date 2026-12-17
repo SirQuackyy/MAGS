@@ -6,11 +6,16 @@ use crate::db::scheduler::Version;
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 use uuid::Uuid;
+#[path = "durable_dispatch.rs"]
+mod durable;
+use durable::{DURABLE, Preparation};
+pub use durable::{DispatchSettlement, DurableDispatch};
 
 const MARKER: &str = "mags-authorized-dispatch-v1";
 const LEASE: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DispatchIntent {
     pub id: String,
     pub idea: String,
@@ -18,6 +23,8 @@ pub struct DispatchIntent {
     pub attempt: u32,
     pub version: String,
     pub stamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable: Option<DurableDispatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +32,8 @@ pub enum DispatchError {
     Conflict,
     Unavailable,
     Denied,
+    /// Only an exact signed-in settlement response with advanced=false.
+    NotStarted,
 }
 
 /// The application binds this callback to one project, writer, feed and
@@ -47,8 +56,11 @@ pub(super) struct Control {
     session: AdmissionSession,
     enrollment: Enrollment,
     callback: Option<Arc<DispatchAuthorizer>>,
+    settlement_only: bool,
     generation: watch::Sender<()>,
-    waits: HashMap<(String, String), (Instant, DispatchError)>,
+    waits: HashMap<(String, String), (Instant, &'static str)>,
+    durable: bool,
+    flushing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn binding(root: &Path) -> Result<Option<String>> {
@@ -79,12 +91,22 @@ impl Control {
     }
 
     fn from_binding(db: &Db, external: Result<Option<String>>) -> Self {
-        let enrollment = match (db.meta_get(MARKER), &external) {
+        let mut enrollment = match (db.meta_get(MARKER), &external) {
             (Ok(None), Ok(_)) => Enrollment::Legacy,
             (Ok(Some(value)), Ok(Some(current))) if &value == current => {
                 Enrollment::Required(value)
             }
             _ => Enrollment::Invalid,
+        };
+        let durable = match db.meta_get(DURABLE) {
+            Ok(None) if matches!(db.has_pending_durable_dispatch(), Ok(false)) => false,
+            Ok(Some(value)) if matches!(&enrollment, Enrollment::Required(bound) if bound == &value) => {
+                true
+            }
+            _ => {
+                enrollment = Enrollment::Invalid;
+                true
+            }
         };
         // A restored database can predate enrollment. No bound engine may
         // start from a default local session before the first account probe.
@@ -97,8 +119,11 @@ impl Control {
             session,
             enrollment,
             callback: None,
+            settlement_only: false,
             generation: watch::channel(()).0,
             waits: HashMap::new(),
+            durable,
+            flushing: Arc::default(),
         }
     }
 
@@ -110,6 +135,7 @@ impl Control {
     fn block(&mut self) {
         self.invalidate();
         self.callback = None;
+        self.settlement_only = false;
         self.enrollment = Enrollment::Invalid;
         self.session = AdmissionSession::Disconnected;
     }
@@ -183,6 +209,7 @@ fn digest(v: &Version) -> String {
 pub(super) struct Proof {
     generation: watch::Receiver<()>,
     grant: Option<Grant>,
+    prepared: Option<Preparation>,
 }
 
 impl Studio {
@@ -193,6 +220,10 @@ impl Studio {
     pub fn enroll_dispatch_authorizer(&self, owner: &str, project: &str) -> Result<()> {
         let expected = format!("{owner}/{project}");
         let mut state = self.dispatch_control.write();
+        if state.durable || !matches!(self.db.meta_get(DURABLE), Ok(None)) {
+            state.block();
+            bail!("Durable task admission is required. Reconnect with a compatible service.");
+        }
         let result = state.enroll(&self.db, &expected, binding(&self.paths.root));
         drop(state);
         self.wake.notify_waiters();
@@ -204,7 +235,22 @@ impl Studio {
     pub fn set_dispatch_authorizer(&self, callback: Option<Arc<DispatchAuthorizer>>) {
         let mut state = self.dispatch_control.write();
         state.invalidate();
+        state.settlement_only = false;
         state.callback = callback.filter(|_| matches!(state.enrollment, Enrollment::Required(_)));
+        drop(state);
+        self.wake.notify_waiters();
+    }
+
+    /// A held incumbent may forward existing receipts, never start a task.
+    pub fn set_settlement_authorizer(&self, callback: Arc<DispatchAuthorizer>) {
+        let mut state = self.dispatch_control.write();
+        state.invalidate();
+        state.settlement_only = true;
+        state.callback = if state.durable && matches!(state.enrollment, Enrollment::Required(_)) {
+            Some(callback)
+        } else {
+            None
+        };
         drop(state);
         self.wake.notify_waiters();
     }
@@ -264,6 +310,21 @@ impl Studio {
             {
                 return Ok(false);
             }
+            let saved: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key=?1", [DURABLE], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if saved.is_some() != state.durable
+                || saved.as_deref().is_some_and(|s| s != expected)
+                || !crate::db::durable::can_unlink(&tx, expected)?
+            {
+                return Ok(false);
+            }
+            if state.durable {
+                crate::db::durable::record_unlink(&tx, expected)?;
+            }
+            tx.execute("DELETE FROM meta WHERE key=?1", [DURABLE])?;
             tx.execute(
                 "DELETE FROM meta WHERE key=?1 OR key GLOB 'dispatch-holds-v1:*'",
                 [MARKER],
@@ -278,6 +339,7 @@ impl Studio {
             removed,
             "Could not verify the original project binding. Reconnect before unlinking."
         );
+        state.durable = false;
         state.enrollment = Enrollment::Legacy;
         state.session = AdmissionSession::Local;
         drop(state);
@@ -292,6 +354,8 @@ impl Studio {
         state.callback = None;
         if matches!(state.enrollment, Enrollment::Legacy)
             && matches!(binding(&self.paths.root), Ok(None))
+            && !state.durable
+            && matches!(self.db.meta_get(DURABLE), Ok(None))
             && matches!(self.db.meta_get(MARKER), Ok(None))
         {
             state.session = AdmissionSession::Local;
@@ -318,6 +382,9 @@ impl Studio {
             Enrollment::Invalid => {
                 Some("Cannot verify workflow admission · reconnect the original project account")
             }
+            Enrollment::Required(_) if state.settlement_only => {
+                Some("Project transfer in progress. Sending saved results only.")
+            }
             Enrollment::Required(_) if state.callback.is_none() => {
                 Some("Waiting for a verified desktop control connection")
             }
@@ -328,31 +395,42 @@ impl Studio {
             .waits
             .iter()
             .filter(|((i, _), (until, _))| i == idea && *until > now)
-            .map(|((_, task), (_, kind))| (task.clone(), reason(*kind)))
+            .map(|((_, task), (_, kind))| (task.clone(), *kind))
             .collect();
         (hold, reasons)
     }
 
     fn wait_for_dispatch(&self, proof: &Proof, idea: &str, task: &str, why: DispatchError) {
+        let seconds = match why {
+            DispatchError::Conflict => 4,
+            DispatchError::Unavailable => 15,
+            DispatchError::NotStarted | DispatchError::Denied => 12,
+        };
+        self.explain_hold(proof, idea, task, seconds, reason(why));
+    }
+
+    fn explain_hold(
+        &self,
+        proof: &Proof,
+        idea: &str,
+        task: &str,
+        seconds: u64,
+        note: &'static str,
+    ) {
         let mut state = self.dispatch_control.write();
         if !matches!(proof.generation.has_changed(), Ok(false)) {
             return;
         }
         let now = Instant::now();
         state.waits.retain(|_, (until, _)| *until > now);
-        let seconds = match why {
-            DispatchError::Conflict => 4,
-            DispatchError::Unavailable => 15,
-            DispatchError::Denied => 12,
-        };
         state.waits.insert(
             (idea.to_owned(), task.to_owned()),
-            (now + Duration::from_secs(seconds), why),
+            (now + Duration::from_secs(seconds), note),
         );
         drop(state);
         let _ = self
             .db
-            .explain_dispatch(idea, &[(task.to_owned(), reason(why).to_owned())].into());
+            .explain_dispatch(idea, &[(task.to_owned(), note.to_owned())].into());
     }
 
     pub(super) async fn authorized_worker(
@@ -361,19 +439,26 @@ impl Studio {
         task: &str,
         shape: &str,
     ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit, Version, Proof)>> {
-        let (mut proof, callback) = {
+        let (mut proof, callback, durable_binding) = {
             let state = self.dispatch_control.read();
             let callback = match &state.enrollment {
                 Enrollment::Legacy => None,
-                Enrollment::Required(_) if state.callback.is_some() => state.callback.clone(),
+                Enrollment::Required(_) if !state.settlement_only && state.callback.is_some() => {
+                    state.callback.clone()
+                }
                 _ => return Ok(None),
             };
             (
                 Proof {
                     generation: state.generation.subscribe(),
                     grant: None,
+                    prepared: None,
                 },
                 callback,
+                match &state.enrollment {
+                    Enrollment::Required(binding) if state.durable => Some(binding.clone()),
+                    _ => None,
+                },
             )
         };
         let Some((permit, version)) = self.wait_worker(idea, task, shape).await? else {
@@ -389,7 +474,7 @@ impl Studio {
             return Ok(None);
         };
         self.wake.notify_waiters();
-        let intent = {
+        let mut intent = {
             let view = self.db.scheduler_view(idea)?;
             if version != view.version || !matches!(proof.generation.has_changed(), Ok(false)) {
                 return Ok(None);
@@ -404,8 +489,18 @@ impl Studio {
                 attempt: node.attempts,
                 version: digest(&version),
                 stamp: self.db.dispatch_stamp(idea)?,
+                durable: None,
             }
         };
+        if let Some(binding) = durable_binding {
+            if let Err(error) = self.db.prepare_durable_dispatch(&mut intent, &binding) {
+                let note=error.downcast_ref::<crate::db::durable::Hold>().map(|h| h.0)
+                    .unwrap_or("Could not verify the task journal. Check storage and reconnect before starting.");
+                self.explain_hold(&proof, idea, task, 15, note);
+                return Ok(None);
+            }
+            proof.prepared = Some(Preparation::new(self.db.clone(), binding, intent.clone()));
+        }
         let grant = Grant {
             intent,
             start: Instant::now(),
@@ -448,7 +543,7 @@ impl Studio {
         idea: &str,
         task: &str,
         version: &Version,
-        proof: Proof,
+        mut proof: Proof,
     ) -> Result<bool> {
         let mut signals = self.pause_signals.lock();
         let state = self.dispatch_control.read();
@@ -466,7 +561,13 @@ impl Studio {
             .admit(idea, || match (&state.enrollment, proof.grant) {
                 (Enrollment::Legacy, None) => self.db.reserve_version(idea, task, version),
                 (Enrollment::Required(binding), Some(grant))
-                    if grant.matches(idea, task, version) && grant.fresh() =>
+                    if grant.matches(idea, task, version)
+                        && grant.fresh()
+                        && grant.intent.durable.is_some() == state.durable
+                        && proof
+                            .prepared
+                            .as_ref()
+                            .map_or(!state.durable, |p| p.matches(binding, &grant.intent)) =>
                 {
                     self.db.reserve_authorized(
                         idea,
@@ -487,6 +588,9 @@ impl Studio {
                 _ => Ok(false),
             })?;
         if claimed {
+            if let Some(mut prepared) = proof.prepared.take() {
+                prepared.consumed();
+            }
             signals.insert((idea.to_owned(), task.to_owned()), watch::channel(false).0);
         }
         Ok(claimed)
@@ -500,6 +604,7 @@ fn reason(error: DispatchError) -> &'static str {
             "Workflow authorization unavailable · reconnecting automatically"
         }
         DispatchError::Denied => "Desktop dispatch not authorized · verify the project connection",
+        DispatchError::NotStarted => "Start was not confirmed. Waiting for the desktop receipt.",
     }
 }
 

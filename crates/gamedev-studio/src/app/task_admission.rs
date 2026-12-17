@@ -65,39 +65,42 @@ impl Owner {
     }
 }
 
-// Decode directly from the HTTP body. Unknown and duplicate keys, missing
-// fields, coerced integer strings and alternative TTLs are not grants.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Receipt {
-    admitted: bool,
-    id: String,
-    session: String,
-    generation: u64,
-    idea: String,
-    task: String,
-    attempt: u32,
-    version: String,
-    stamp: String,
-    feed: String,
-    scope: String,
-    ttl_ms: u64,
-}
-impl Receipt {
-    fn matches(&self, owner: &Owner, intent: &DispatchIntent) -> bool {
-        self.admitted
-            && self.ttl_ms == 15_000
-            && self.id == intent.id
-            && self.scope == owner.scope
-            && self.feed == owner.feed
-            && self.session == owner.session
-            && self.generation == owner.generation
-            && self.idea == intent.idea
-            && self.task == intent.task
-            && self.attempt == intent.attempt
-            && self.version == intent.version
-            && self.stamp == intent.stamp
+// Keep the response flat and reject duplicate fields even if their values
+// agree. A permissive JSON Value parser would keep only the final occurrence.
+fn reply(raw: &str) -> Option<Value> {
+    struct Fields;
+    impl<'de> serde::de::Visitor<'de> for Fields {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a flat task receipt")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut result = serde_json::Map::new();
+            while let Some((k, v)) = map.next_entry::<String, Value>()? {
+                if v.is_array() || v.is_object() || v.is_null() || result.insert(k, v).is_some() {
+                    return Err(serde::de::Error::custom("invalid task receipt"));
+                }
+            }
+            Ok(Value::Object(result))
+        }
     }
+    if raw.len() > 2048 {
+        return None;
+    }
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let fields = serde::Deserializer::deserialize_map(&mut de, Fields).ok()?;
+    de.end().ok()?;
+    Some(fields)
+}
+
+fn allowed(durable: bool, starts: bool, required: bool, intent: &DispatchIntent) -> bool {
+    durable == required
+        && durable == intent.durable.is_some()
+        && (starts
+            || intent
+                .durable
+                .as_ref()
+                .is_some_and(|d| d.settlement.is_some()))
 }
 
 fn admit(
@@ -120,8 +123,50 @@ fn admit(
         "v1/projects/{project}/desktop-requests/{}/{}",
         owner.scope, owner.feed
     );
-    let body = json!({"op":"admit-task","id":intent.id,"session":owner.session,"generation":owner.generation,
+    let mut body = json!({"op":"admit-task","id":intent.id,"session":owner.session,"generation":owner.generation,
         "idea":intent.idea,"task":intent.task,"attempt":intent.attempt,"version":intent.version,"stamp":intent.stamp});
+    let mut settlement = false;
+    let mut unstarted = false;
+    if let Some(durable) = &intent.durable {
+        if !hex(&durable.origin, 64)
+            || (!durable.previous.is_empty()
+                && (!uuid(&durable.previous) || durable.previous == intent.id))
+        {
+            return Err(DispatchError::Denied);
+        }
+        body["origin"] = json!(durable.origin);
+        body["previous"] = json!(durable.previous);
+        body["op"] = json!("start-task-v2");
+        if let Some(done) = &durable.settlement {
+            if !matches!(
+                done.outcome.as_str(),
+                "done" | "retryable" | "unstarted" | "cancelled"
+            ) || !hex(&done.result, 64)
+            {
+                return Err(DispatchError::Denied);
+            }
+            settlement = true;
+            unstarted = done.outcome == "unstarted";
+            body["op"] = json!("settle-task-v2");
+            body["outcome"] = json!(done.outcome);
+            body["result"] = json!(done.result);
+        }
+    }
+    // Exact echo, including an explicitly empty predecessor for first starts.
+    // The accepted and settled reply shapes are mutually exclusive.
+    let mut expected = body.clone();
+    expected
+        .as_object_mut()
+        .expect("task request object")
+        .remove("op");
+    expected["scope"] = json!(owner.scope);
+    expected["feed"] = json!(owner.feed);
+    if settlement {
+        expected["settled"] = json!(true);
+    } else {
+        expected["admitted"] = json!(true);
+        expected["ttlMs"] = json!(15000);
+    }
     if !current() {
         return Err(DispatchError::Unavailable);
     }
@@ -130,15 +175,62 @@ fn admit(
         Some(ureq::Error::StatusCode(400 | 401 | 403 | 404)) => DispatchError::Denied,
         _ => DispatchError::Unavailable,
     })?;
-    if raw.len() > 2048
-        || !serde_json::from_str::<Receipt>(&raw).is_ok_and(|r| r.matches(owner, intent))
-    {
-        return Err(DispatchError::Denied);
-    }
+    let received = reply(&raw).ok_or(DispatchError::Denied)?;
     if !current() {
         return Err(DispatchError::Unavailable);
     }
-    Ok(())
+    if received == expected {
+        return Ok(());
+    }
+    if unstarted {
+        // Only this exact, authenticated settlement is proof that the
+        // original nonce did not win and is fenced against a late start.
+        expected["advanced"] = json!(false);
+        if received == expected {
+            return Err(DispatchError::NotStarted);
+        }
+    }
+    Err(DispatchError::Denied)
+}
+
+// Ephemeral continuity only. A new adapter, login, target or owner must
+// never bootstrap from an inspect reply. The original pulse is required
+// before the first hold inspection. Only that exact held SID can extend it.
+#[derive(Clone)]
+struct DrainPin {
+    owner: Owner,
+    adapter: Uuid,
+    epoch: u64,
+    identity: (String, String),
+    target: String,
+    seen: Received,
+}
+impl DrainPin {
+    fn refresh(
+        &mut self,
+        now: Received,
+        owner: &Owner,
+        adapter: Uuid,
+        epoch: u64,
+        identity: &(String, String),
+        proof: &account::DispatchProof,
+    ) -> bool {
+        if !proof.durable
+            || !proof.draining
+            || proof.starts
+            || proof.scope != self.owner.scope
+            || proof.target != self.target
+            || !self.seen.valid(now, PULSE)
+            || owner != &self.owner
+            || self.adapter != adapter
+            || self.epoch != epoch
+            || &self.identity != identity
+        {
+            return false;
+        }
+        self.seen = now;
+        true
+    }
 }
 
 #[derive(Default, Clone)]
@@ -146,9 +238,16 @@ pub(super) struct Admission {
     proof: Option<account::DispatchProof>,
     // Remains pinned across a transient loss. A new generation needs a new adapter.
     pinned: Option<Owner>,
+    drain_pin: Option<DrainPin>,
     confirmed: Option<(Uuid, Received)>,
 }
 impl Admission {
+    pub(super) fn confirmed_durable(&self) -> bool {
+        self.confirmed.is_some() && self.proof.as_ref().is_some_and(|p| p.durable)
+    }
+    pub(super) fn needs_drain_recovery(&self) -> bool {
+        self.proof.as_ref().is_some_and(|p| p.draining) && !self.confirmed_durable()
+    }
     fn revoke(&mut self, studio: &Studio) {
         if self.confirmed.take().is_some() {
             studio.set_dispatch_authorizer(None);
@@ -157,20 +256,87 @@ impl Admission {
     pub(super) fn observed(&mut self, studio: &Studio, proof: Option<account::DispatchProof>) {
         if self.proof != proof {
             self.revoke(studio);
+            let leaving_hold = self.proof.as_ref().is_some_and(|p| p.draining)
+                && !proof.as_ref().is_some_and(|p| p.draining);
+            if leaving_hold
+                || !proof.as_ref().is_some_and(|p| {
+                    p.durable
+                        && self
+                            .drain_pin
+                            .as_ref()
+                            .is_some_and(|pin| p.target == pin.target && p.scope == pin.owner.scope)
+                })
+            {
+                self.drain_pin = None;
+            }
             self.proof = proof;
         }
     }
     pub(super) fn ended(&mut self, studio: &Studio) {
         self.revoke(studio);
         self.pinned = None;
+        self.drain_pin = None;
     }
     pub(super) fn expire(&mut self, studio: &Studio) {
+        if self
+            .drain_pin
+            .as_ref()
+            .is_some_and(|pin| !pin.seen.valid(Received::now(), PULSE))
+        {
+            self.drain_pin = None;
+            self.revoke(studio);
+        }
         if self
             .confirmed
             .is_some_and(|(_, at)| !at.valid(Received::now(), PULSE))
         {
             self.revoke(studio);
         }
+    }
+    fn held_pin(
+        &mut self,
+        now: Received,
+        adapter: Uuid,
+        expected: &(String, String),
+        epoch: u64,
+    ) -> Option<(Owner, account::DispatchProof)> {
+        let proof = self.proof.as_ref()?;
+        let owner = self.pinned.as_ref()?;
+        self.drain_pin
+            .as_mut()?
+            .refresh(now, owner, adapter, epoch, expected, proof)
+            .then(|| (owner.clone(), proof.clone()))
+    }
+    fn keep_on_missed_pulse(&self) -> bool {
+        self.confirmed.is_some()
+            && self.drain_pin.is_some()
+            && self
+                .proof
+                .as_ref()
+                .is_some_and(|p| p.draining && p.durable && !p.starts)
+    }
+    // Called only after a fresh, successful authenticated self-inspection
+    // on a still-open adapter. A normal owner pulse is never synthesized.
+    pub(super) fn refresh_drain(
+        &mut self,
+        studio: &Arc<Studio>,
+        state: &Connections,
+        adapter: Uuid,
+        expected: &(String, String),
+        epoch: u64,
+    ) -> bool {
+        if !self.proof.as_ref().is_some_and(|p| p.draining) {
+            return false;
+        }
+        let Some((owner, proof)) = self
+            .held_pin(Received::now(), adapter, expected, epoch)
+            .filter(|_| studio.requires_durable_dispatch_authorizer() && studio.session_ready())
+        else {
+            self.drain_pin = None;
+            self.revoke(studio);
+            return false;
+        };
+        self.confirm(studio, state, adapter, expected, epoch, owner, proof)
     }
     pub(super) fn pulse(
         &mut self,
@@ -184,22 +350,62 @@ impl Admission {
         if !studio.requires_dispatch_authorizer() {
             return true;
         }
+        // A rejected heartbeat during a hold must immediately fence starts.
+        // It cannot refresh a held lease. Only /studio self-inspect can.
+        if line == "MAGS_TASK_OWNER null" {
+            self.expire(studio);
+            if !self.keep_on_missed_pulse() {
+                self.revoke(studio);
+            }
+            return true;
+        }
         let Some(owner) = line.strip_prefix("MAGS_TASK_OWNER ").and_then(Owner::parse) else {
+            self.drain_pin = None;
             self.revoke(studio);
             return line != "MAGS_TASK_OWNER_CHANGED";
         };
         if self.pinned.as_ref().is_some_and(|old| old != &owner) {
+            self.drain_pin = None;
             self.revoke(studio);
             return false;
         }
         let Some(proof) = self.proof.clone() else {
             return true;
         };
-        if proof.scope != owner.scope {
+        if proof.scope != owner.scope
+            || proof.durable != studio.requires_durable_dispatch_authorizer()
+        {
             self.revoke(studio);
             return false;
         }
         self.expire(studio);
+        if proof.draining {
+            // A late pulse cannot establish, refresh or upgrade a held writer.
+            return true;
+        }
+        if proof.durable && proof.starts {
+            self.drain_pin = Some(DrainPin {
+                owner: owner.clone(),
+                adapter,
+                epoch,
+                identity: expected.clone(),
+                target: proof.target.clone(),
+                seen: Received::now(),
+            });
+        }
+        self.confirm(studio, state, adapter, expected, epoch, owner, proof)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn confirm(
+        &mut self,
+        studio: &Arc<Studio>,
+        state: &Connections,
+        adapter: Uuid,
+        expected: &(String, String),
+        epoch: u64,
+        owner: Owner,
+        proof: account::DispatchProof,
+    ) -> bool {
         if let Some((_, at)) = &mut self.confirmed {
             *at = Received::now();
             return true;
@@ -210,6 +416,7 @@ impl Admission {
         let weak = Arc::downgrade(studio);
         let connections = Arc::downgrade(state);
         let expected = expected.clone();
+        let settlement_only = proof.durable && !proof.starts;
         let callback: Arc<DispatchAuthorizer> = Arc::new(move |intent| {
             let started = Received::now();
             let weak = weak.clone();
@@ -229,6 +436,12 @@ impl Admission {
                             || studio.draining()
                             || !studio.session_ready()
                             || !studio.requires_dispatch_authorizer()
+                            || !allowed(
+                                proof.durable,
+                                proof.starts,
+                                studio.requires_durable_dispatch_authorizer(),
+                                &intent,
+                            )
                             || studio_core::config::account_migration_held(root)
                             || account::binding(root).as_ref() != Some(&expected)
                         {
@@ -255,7 +468,11 @@ impl Admission {
                 .unwrap_or(Err(DispatchError::Unavailable))
             })
         });
-        studio.set_dispatch_authorizer(Some(callback));
+        if settlement_only {
+            studio.set_settlement_authorizer(callback);
+        } else {
+            studio.set_dispatch_authorizer(Some(callback));
+        }
         true
     }
 }
@@ -264,6 +481,7 @@ impl Admission {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use studio_core::engine::{DispatchSettlement, DurableDispatch};
 
     const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
     fn pulse() -> Value {
@@ -279,6 +497,7 @@ mod tests {
             attempt: 2,
             version: "b".repeat(64),
             stamp: "c".repeat(64),
+            durable: None,
         };
         let receipt = json!({"admitted":true,"id":i.id,"idea":i.idea,"task":i.task,
             "session":owner.session,"generation":owner.generation,"attempt":i.attempt,
@@ -291,7 +510,14 @@ mod tests {
     /// before send. This path never uses a credential store or a socket.
     #[test]
     fn task_admission_service_wire() {
-        let Some(file) = std::env::var_os("MAGS_TEST_ADMISSION_WIRE") else {
+        service_wire("MAGS_TEST_ADMISSION_WIRE", false);
+    }
+    #[test]
+    fn task_admission_service_wire_v2() {
+        service_wire("MAGS_TEST_ADMISSION_WIRE_V2", true);
+    }
+    fn service_wire(variable: &str, durable: bool) {
+        let Some(file) = std::env::var_os(variable) else {
             return;
         };
         let doc: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
@@ -305,10 +531,17 @@ mod tests {
         assert_eq!(doc["status"], 200);
         assert_eq!(doc["denied"]["status"], 409);
         assert_ne!(doc["request"]["id"], doc["denied"]["request"]["id"]);
-        for (case, expected) in [
+        let mut cases = vec![
             (&doc, Ok(())),
             (&doc["denied"], Err(DispatchError::Conflict)),
-        ] {
+        ];
+        if durable {
+            assert_eq!(doc["settlement"]["status"], 200);
+            assert_eq!(doc["unstarted"]["status"], 200);
+            cases.push((&doc["settlement"], Ok(())));
+            cases.push((&doc["unstarted"], Err(DispatchError::NotStarted)));
+        }
+        for (case, expected) in cases {
             let req = &case["request"];
             let intent = DispatchIntent {
                 id: req["id"].as_str().unwrap().to_owned(),
@@ -317,6 +550,14 @@ mod tests {
                 attempt: req["attempt"].as_u64().unwrap().try_into().unwrap(),
                 version: req["version"].as_str().unwrap().to_owned(),
                 stamp: req["stamp"].as_str().unwrap().to_owned(),
+                durable: durable.then(|| DurableDispatch {
+                    origin: req["origin"].as_str().unwrap().to_owned(),
+                    previous: req["previous"].as_str().unwrap().to_owned(),
+                    settlement: req.get("outcome").map(|outcome| DispatchSettlement {
+                        outcome: outcome.as_str().unwrap().to_owned(),
+                        result: req["result"].as_str().unwrap().to_owned(),
+                    }),
+                }),
             };
             let raw = case["reply"].as_str().unwrap();
             let actual = admit(
@@ -345,7 +586,7 @@ mod tests {
                 },
             );
             assert_eq!(actual, expected);
-            if expected.is_err() {
+            if case["status"] == 409 {
                 // Even an intermediary replacing the error status with 200
                 // cannot turn the error body or a prior success into a grant.
                 for reply in [raw, doc["reply"].as_str().unwrap()] {
@@ -361,6 +602,262 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn durable_fixture(outcome: Option<&str>) -> (Owner, DispatchIntent, Value) {
+        let (owner, mut intent, mut receipt) = fixture();
+        let durable = DurableDispatch {
+            origin: "a".repeat(64),
+            previous: "00000000-0000-4000-8000-000000000010".into(),
+            settlement: outcome.map(|name| DispatchSettlement {
+                outcome: name.into(),
+                result: "d".repeat(64),
+            }),
+        };
+        receipt["origin"] = json!(durable.origin);
+        receipt["previous"] = json!(durable.previous);
+        if let Some(value) = &durable.settlement {
+            let row = receipt.as_object_mut().unwrap();
+            row.remove("admitted");
+            row.remove("ttlMs");
+            receipt["settled"] = json!(true);
+            receipt["outcome"] = json!(value.outcome);
+            receipt["result"] = json!(value.result);
+        }
+        intent.durable = Some(durable);
+        (owner, intent, receipt)
+    }
+
+    #[test]
+    fn task_admission_v2_binds_every_field_and_separates_settlement_from_launch() {
+        for outcome in [
+            None,
+            Some("done"),
+            Some("cancelled"),
+            Some("retryable"),
+            Some("unstarted"),
+        ] {
+            let (owner, intent, expected) = durable_fixture(outcome);
+            let submit = |wire: String| {
+                admit(
+                    PROJECT,
+                    &owner,
+                    &intent,
+                    || true,
+                    |_, body| {
+                        let mut sent = json!({"op":if outcome.is_some(){"settle-task-v2"}else{"start-task-v2"},
+                    "id":intent.id,"session":owner.session,"generation":owner.generation,
+                    "idea":intent.idea,"task":intent.task,"attempt":intent.attempt,"version":intent.version,
+                    "stamp":intent.stamp,"origin":"a".repeat(64),"previous":"00000000-0000-4000-8000-000000000010"});
+                        if let Some(done) = outcome {
+                            sent["outcome"] = json!(done);
+                            sent["result"] = json!("d".repeat(64));
+                        }
+                        assert_eq!(body, sent);
+                        Ok(wire)
+                    },
+                )
+            };
+            assert_eq!(submit(expected.to_string()), Ok(()));
+            for key in expected.as_object().unwrap().keys() {
+                let mut receipt = expected.clone();
+                receipt.as_object_mut().unwrap().remove(key);
+                assert_eq!(submit(receipt.to_string()), Err(DispatchError::Denied));
+                receipt[key] = json!("other");
+                assert_eq!(submit(receipt.to_string()), Err(DispatchError::Denied));
+            }
+            for value in [json!(null), json!(true), json!("false"), json!(0)] {
+                let mut receipt = expected.clone();
+                receipt["advanced"] = value;
+                assert_eq!(submit(receipt.to_string()), Err(DispatchError::Denied));
+            }
+            let mut fenced = expected.clone();
+            fenced["advanced"] = json!(false);
+            let error = if outcome == Some("unstarted") {
+                DispatchError::NotStarted
+            } else {
+                DispatchError::Denied
+            };
+            assert_eq!(submit(fenced.to_string()), Err(error));
+            for raw in [
+                fenced.to_string().replacen('{', r#"{"advanced":false,"#, 1),
+                expected.to_string().replacen('{', r#"{"previous":"","#, 1),
+                format!("{}{{}}", expected),
+                fixture().2.to_string(),
+            ] {
+                assert_eq!(submit(raw), Err(DispatchError::Denied));
+            }
+            assert_eq!(
+                admit(
+                    PROJECT,
+                    &owner,
+                    &intent,
+                    || true,
+                    |_, _| Err(ureq::Error::StatusCode(409).into())
+                ),
+                Err(DispatchError::Conflict)
+            );
+        }
+    }
+
+    #[test]
+    fn task_admission_v2_no_downgrade_and_only_settlements_during_hold() {
+        let (_, v1, _) = fixture();
+        let (owner, mut start, mut reply) = durable_fixture(None);
+        let (_, settle, _) = durable_fixture(Some("done"));
+        assert!(allowed(false, true, false, &v1));
+        assert!(!allowed(false, true, true, &v1));
+        assert!(!allowed(true, true, true, &v1));
+        assert!(!allowed(true, true, false, &start));
+        assert!(!allowed(true, false, true, &start));
+        assert!(allowed(true, true, true, &start));
+        assert!(allowed(true, false, true, &settle));
+        start.durable.as_mut().unwrap().previous.clear();
+        reply["previous"] = json!("");
+        assert_eq!(
+            admit(
+                PROJECT,
+                &owner,
+                &start,
+                || true,
+                |_, body| {
+                    assert_eq!(body["previous"], "");
+                    Ok(reply.to_string())
+                }
+            ),
+            Ok(())
+        );
+        let mut renewed = owner.clone();
+        renewed.generation += 1;
+        let (_, _, ack) = durable_fixture(Some("done"));
+        assert_eq!(
+            admit(
+                PROJECT,
+                &renewed,
+                &settle,
+                || true,
+                |_, _| Ok(ack.to_string())
+            ),
+            Err(DispatchError::Denied)
+        );
+        let mut invalid = settle.clone();
+        for (field, bad) in [
+            ("previous", start.id.clone()),
+            ("previous", "invalid".into()),
+            ("origin", "e".repeat(63)),
+            ("outcome", "started".into()),
+            ("result", "F".repeat(64)),
+        ] {
+            let proof = invalid.durable.as_mut().unwrap();
+            match field {
+                "previous" => proof.previous = bad,
+                "origin" => proof.origin = bad,
+                "outcome" => proof.settlement.as_mut().unwrap().outcome = bad,
+                _ => proof.settlement.as_mut().unwrap().result = bad,
+            }
+            assert_eq!(
+                admit(
+                    PROJECT,
+                    &owner,
+                    &invalid,
+                    || true,
+                    |_, _| panic!("invalid request")
+                ),
+                Err(DispatchError::Denied)
+            );
+            invalid = settle.clone();
+        }
+    }
+
+    #[test]
+    fn task_admission_held_writer_survives_missed_heartbeat_only_with_fresh_self_inspect() {
+        let now = Received::now();
+        let later = |s| {
+            Received(
+                now.0 + Duration::from_secs(s),
+                now.1 + Duration::from_secs(s),
+            )
+        };
+        let owner = Owner::parse(&pulse().to_string()).unwrap();
+        let held = account::test_hold_proof(&owner.scope);
+        let adapter = Uuid::new_v4();
+        let identity = ("account".to_owned(), PROJECT.to_owned());
+        let pin = DrainPin {
+            owner: owner.clone(),
+            adapter,
+            epoch: 3,
+            identity: identity.clone(),
+            target: held.target.clone(),
+            seen: now,
+        };
+        let live = Admission {
+            pinned: Some(owner.clone()),
+            proof: Some(held.clone()),
+            drain_pin: Some(pin),
+            confirmed: Some((Uuid::new_v4(), now)),
+        };
+        // Hold arrives first, then a failed heartbeat. The failure itself
+        // cannot refresh the hold or convert it into launch permission.
+        let mut a = live.clone();
+        assert!(a.keep_on_missed_pulse());
+        assert!(!a.needs_drain_recovery());
+        assert!(a.held_pin(later(60), adapter, &identity, 3).is_none());
+        // A failed heartbeat arrives before the held inspection: the prior
+        // callback is revoked. The original in-memory pin is still required.
+        let mut a = live.clone();
+        a.proof.as_mut().unwrap().draining = false;
+        a.proof.as_mut().unwrap().starts = true;
+        assert!(!a.keep_on_missed_pulse());
+        a.confirmed = None;
+        assert!(a.held_pin(later(1), adapter, &identity, 3).is_none());
+        a.proof = Some(held.clone());
+        for sec in [12, 24, 36, 48, 60, 72, 84, 96, 108, 120] {
+            let (same, proof) = a.held_pin(later(sec), adapter, &identity, 3).unwrap();
+            assert!(same == owner && proof.draining && !proof.starts);
+            let (_, start, _) = durable_fixture(None);
+            let (_, settle, _) = durable_fixture(Some("done"));
+            assert!(!allowed(proof.durable, proof.starts, true, &start));
+            assert!(allowed(proof.durable, proof.starts, true, &settle));
+        }
+        assert!(a.held_pin(later(180), adapter, &identity, 3).is_none());
+        let mut cold = Admission {
+            proof: Some(held.clone()),
+            ..Admission::default()
+        };
+        assert!(cold.held_pin(later(1), adapter, &identity, 3).is_none());
+        assert!(cold.needs_drain_recovery());
+        let mut cold = live.clone();
+        cold.drain_pin = None;
+        assert!(cold.held_pin(later(1), adapter, &identity, 3).is_none());
+
+        for change in 0..13 {
+            let mut a = live.clone();
+            let mut account = identity.clone();
+            let mut process = adapter;
+            let mut epoch = 3;
+            let mut tick = later(1);
+            let proof = a.proof.as_mut().unwrap();
+            let owner = a.pinned.as_mut().unwrap();
+            match change {
+                0 => owner.feed = Uuid::new_v4().to_string(),
+                1 => owner.session = Uuid::new_v4().to_string(),
+                2 => owner.generation += 1,
+                3 => owner.scope = "a".repeat(40),
+                4 => proof.target = Uuid::new_v4().to_string(),
+                5 => proof.scope = "b".repeat(40),
+                6 => proof.starts = true,
+                7 => proof.durable = false,
+                8 => process = Uuid::new_v4(),
+                9 => account.0 = "other".into(),
+                10 => account.1 = "other".into(),
+                11 => epoch += 1,
+                _ => tick = Received(now.0 + Duration::from_secs(20), now.1),
+            }
+            assert!(
+                a.held_pin(tick, process, &account, epoch).is_none(),
+                "change {change}"
+            );
         }
     }
 

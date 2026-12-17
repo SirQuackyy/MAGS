@@ -18,7 +18,7 @@ fn has(c: &Connection, k: &str) -> rusqlite::Result<bool> {
 fn held(c: &Connection, idea: &str, id: &str) -> rusqlite::Result<bool> {
     Ok(has(c, &key(idea, None))? || has(c, &key(idea, Some(id)))?)
 }
-fn revision(c: &Connection, idea: &str) -> rusqlite::Result<String> {
+pub(super) fn revision(c: &Connection, idea: &str) -> rusqlite::Result<String> {
     let state:String=c.query_row(
         "SELECT COALESCE(group_concat(s,'|'),'') FROM (SELECT task_id||'.'||status||'.'||attempts||'.'||updated_ms AS s FROM tasks WHERE idea_id=? ORDER BY task_id)",
         [idea],|r|r.get(0))?;
@@ -414,6 +414,9 @@ impl Db {
                 )? {
                 return Ok(false);
             }
+            if !durable::consume(&tx, self.durable_instance, idea, id, version, stamp, nonce, expected_binding, expected_attempt)? {
+                return Ok(false);
+            }
             let prior = Starts::load(&tx, idea, Some(stamp))?;
             if !Self::claim_row(&tx, idea, id, version, true, Some(expected_binding))? {
                 return Ok(false);
@@ -487,7 +490,8 @@ impl Db {
             AND (SELECT policy FROM scheduler_epoch WHERE singleton=1)=?8
             AND (SELECT schema_version FROM pragma_schema_version)=?9
             AND (?10=0 OR EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved'))
-            AND ((?11 IS NULL AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?12))
+            AND ((?11 IS NULL AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN (?12,'mags-durable-dispatch-v2'))
+                  AND NOT (SELECT required FROM dispatch_required_v2))
               OR EXISTS(SELECT 1 FROM meta WHERE key=?12 AND value=?11))
             AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?4,?5,'mags-cancelled:'||?1,'mags-deleted:'||?1,
                 'mags-drain:'||?1||'/'||?2,'discarded:'||?1,'service-drain-v2'))
@@ -582,6 +586,7 @@ impl Db {
                 .query_map([idea], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             tx.execute("UPDATE tasks SET status='cancelled',updated_ms=? WHERE idea_id=? AND status NOT IN ('done','failed','cancelled')",params![now_ms(),idea])?;
+            durable::cancelled(&tx, idea)?;
             tx.execute(
                 "UPDATE ideas SET gate='rejected',updated_ms=? WHERE id=?",
                 params![now_ms(), idea],
