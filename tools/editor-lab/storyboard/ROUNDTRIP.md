@@ -25,3 +25,22 @@ python3 -B tools/editor-lab/storyboard/roundtrip.py check "$lab" "$plan" --pid "
 ```
 
 Both live routes request four camera frames, including the two audio start times, then run only Pier.Timeline.Tests in EditMode. The assertions inspect imported clips, timing, lanes, signal assets, receiver and scene bindings independently of the build receipt. Match the saved scene and Timeline digests across the two runs. The framing check measures central neutral foreground coverage and contrast in the wide and close compositions. It rejects an empty sky/water shot and an unchanged wide composition. Inspect the camera frames visually and check the Console again. A successful run does not verify audible playback, camera blending, gameplay input, or editing an existing Timeline. Keep the clean opening and the reopen results separate.
+
+## Native camera draft through the attached Director
+
+Keep the original three-test readback lab intact. Use a fresh, closed copy named Lab of the verified, saved North Pier Timeline project with the matching bridge package and its original marker. The chain fixture expects Timeline 1.8.13, a native Mac development binary and Python 3.11 or later. The fixture images are the original approach and beacon renders.
+
+```sh
+python3 -B tools/editor-lab/story_camera.py "$approach" "$beacon" "$replay" --binary "$app"
+cargo run --locked --offline --release -q -p studio-core --example pier_camera \
+  < "$replay/Project/Design/cutscenes/pier-lights.toml" > "$camera_plan"
+python3 -B tools/editor-lab/storyboard/camera_chain.py prepare "$lab" "$replay" "$camera_plan"
+```
+
+Open only the marked clone on the saved North Pier scene. Verify the displayed project, arm64 Editor and correct PID. Record compilation and Console separately. The following check refuses a dirty or playing scene. It submits one EditMode test command, leaves an intent marker before submission and does not replay a lost acknowledgement.
+
+```sh
+python3 -B tools/editor-lab/storyboard/camera_chain.py run "$lab" "$replay" "$camera_plan" --pid "$pid"
+```
+
+Expected total is 44 attached EditMode cases, including the original three readback cases. The chain test checks the entire request and replaces only destination names and paths for its private rig. It inspects the clip and Director pose at 1.233 seconds and the 4.8-second Lamp.Dim signal. Separate synthetic controller tests exercise the transition. Check the saved scene and original playable digests again. Keep live Game timing, playback sound and Cinemachine rendering as separate evidence.
