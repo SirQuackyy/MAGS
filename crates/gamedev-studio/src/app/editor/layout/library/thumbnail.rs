@@ -194,6 +194,9 @@ impl Snapshot {
         if self.wide_assets && self.docked(Group::Assets) {
             text.push_str(" · Full-width Project and Console");
         }
+        if self.tool_assets && self.docked(Group::Assets) {
+            text.push_str(" · Project with tools");
+        }
         if floating > 0 {
             text.push_str(&format!(" · {floating} floating"));
         }
@@ -206,6 +209,9 @@ impl Snapshot {
             lines.push("Review opens full width when Scene is unavailable.".into());
         } else if self.mode == Mode::Studio && self.stacked && self.docked(Group::Hierarchy) {
             lines.push("Hierarchy and Tools use tabs below 580 px tall.".into());
+        }
+        if self.tool_assets {
+            lines.push("Show Project and Console below Scene and tools when the row fits and is docked.".into());
         }
         if self.wide_assets && !self.docked(Group::Assets) {
             lines.push("Project and Console return below all panels when docked.".into());

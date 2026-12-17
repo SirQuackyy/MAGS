@@ -322,7 +322,19 @@ impl StudioApp {
             (width * self.editor.split).clamp(155., 390.) + 5.
         };
         let placement = self.editor.layouts.tools[self.editor.mode as usize];
-        let geometry = placement.measure(width, height, rail);
+        let tool_row = if docked && !reviewing {
+            self.editor.tool_row_height(self.tab, width, height)
+        } else {
+            None
+        };
+        if main {
+            self.editor.dock.asset_row = tool_row.map(|_| self.tab);
+            if tool_row.is_none() {
+                self.editor.dock.asset_focus = false;
+            }
+        }
+        let tool_window_height = height - tool_row.map_or(0., |h| h + 5.);
+        let geometry = placement.measure(width, tool_window_height, rail);
         if docked && !changes {
             self.editor.dock.visit(self.tab);
             if reviewing && std::mem::take(&mut self.editor.search.to_review) {
@@ -361,7 +373,7 @@ impl StudioApp {
         let both_available = main
             && !reviewing
             && rail > 0.
-            && self.editor.both_available(self.tab, height);
+            && self.editor.both_available(self.tab, tool_window_height);
         let stacked = if main {
             self.editor.rail_setup(both_available, self.tab, w, &pane_focus, cx)
         } else {
@@ -1561,6 +1573,7 @@ impl StudioApp {
         } else {
             e.lower_page(
                 floating == Some(Group::Assets)
+                    || tool_row.is_some()
                     || (main
                         && self.tab == Tab::Home
                         && !e.detached(Group::Assets)
@@ -1609,6 +1622,16 @@ impl StudioApp {
                         !show_log && e.lower == Panel::Console,
                     ))
                     .child(div().flex_1())
+                    .when(tool_row.is_some() && e.lower == Panel::Project, |d| {
+                        d.child(dock_button(cx, "full-project", "Full Project", false, |s| {
+                            if s.editor.tool_row_visible(s.tab) {
+                                s.tab = Tab::Home;
+                                s.editor.dock.asset_focus = false;
+                                s.editor.panel = Panel::Project;
+                                s.editor.tool_detail = None;
+                            }
+                        }).tooltip(crate::app::perf::tip("Open the full Project for renaming, moves and Git LFS review")))
+                    })
                     .when(e.mode == Mode::Playtest, |d| {
                         d.child(control(
                             cx,
@@ -1718,8 +1741,8 @@ impl StudioApp {
                 .iter()
                 .skip(1)
                 .filter(|t| !placement.tabs.has(**t))
-                .take(if reviewing && geometry.tool_width < 550. { 0 }
-                    else if geometry.tool_width > 630. { 2 } else { 1 })
+                .take(if (reviewing || e.mode == Mode::Studio) && geometry.tool_width < 550. { 0 }
+                    else if geometry.tool_width > 695. { 2 } else { 1 })
             {
                 let title = routes::title(tab);
                 header = header.child(
@@ -1744,6 +1767,7 @@ impl StudioApp {
             header = header
                 .child(div().flex_1())
                 .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
+                .when(!reviewing, |d| d.children(e.tool_row_toggle(self.tab, width, height, cx)))
                 .when(width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,
@@ -1783,7 +1807,10 @@ impl StudioApp {
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|s, _, _, _| s.editor.dock.scene_focus = false),
+                        cx.listener(|s, _, _, _| {
+                            s.editor.dock.scene_focus = false;
+                            s.editor.dock.asset_focus = false;
+                        }),
                     )
                     .child(page),
             );
@@ -1875,7 +1902,7 @@ impl StudioApp {
                     .child(
                         camera
                             .h(px((geometry.scene_width * 0.5625 + if two_rows { 116. } else { 85. })
-                                .min((height - 255.).max(190.))))
+                                .min((tool_window_height - 255.).max(190.))))
                             .flex_none(),
                     )
                     .child(details);
@@ -1886,7 +1913,18 @@ impl StudioApp {
                     panes.child(scene).child(divider(cx, 3)).child(tool)
                 };
             }
-            panes
+            if let Some(h) = tool_row {
+                let lower = lower.h(px(h)).flex_none().overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                        s.editor.focus_tool_row(s.tab);
+                    }));
+                col().flex_1().min_h_0().gap_0()
+                    .child(panes)
+                    .child(divider(cx, 1))
+                    .child(lower)
+            } else {
+                panes
+            }
         } else if split {
             let dock_tree = !e.detached(Group::Hierarchy);
             let dock_inspector = !e.detached(Group::Inspector);
@@ -2018,7 +2056,11 @@ impl StudioApp {
             }
             match e.resizing {
                 Some(3) => e.layouts.tools[e.mode as usize].resize(false, ev.position.x.into(), width, rail),
-                Some(4) => e.layouts.tools[e.mode as usize].resize(true, ev.position.y.into(), height, 39.),
+                Some(4) => {
+                    let tool_height = height - e.tool_row_height(s.tab,width,height)
+                        .filter(|_|e.tool_row_visible(s.tab)).map_or(0., |h| h + 5.);
+                    e.layouts.tools[e.mode as usize].resize(true, ev.position.y.into(), tool_height, 39.);
+                }
                 Some(0) => {
                     let x = e.layouts.rail_x(s.tab, ev.position.x.into(), width);
                     e.split = (x / width).clamp(0.12, 0.34_f32.min(0.68 - e.right))
@@ -2029,8 +2071,8 @@ impl StudioApp {
                         .clamp(0.17, 0.38_f32.min(0.68 - e.split))
                 }
                 Some(1) => {
-                    e.bottom =
-                        ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55)
+                    let ratio = ((height - f32::from(ev.position.y) - 25.) / height).clamp(0.14, 0.55);
+                    e.bottom = e.tool_row_split(s.tab, width, height, ratio);
                 }
                 _ => {
                     if e.moving_handle()

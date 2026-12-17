@@ -43,6 +43,8 @@ pub(super) struct Layouts {
     // legacy layouts and reset without changing other presets.
     #[serde(default, rename = "wideAssets", skip_serializing_if = "is_centered")]
     wide_assets: bool,
+    #[serde(default, rename = "toolAssets", skip_serializing_if = "is_centered")]
+    tool_assets: bool,
     #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
     // Keep the original three-pane payload readable on older desktops.
@@ -88,6 +90,7 @@ impl Default for Layouts {
             swapped: [false; 3],
             stacked: [false; 3],
             wide_assets: false,
+            tool_assets: false,
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -228,6 +231,7 @@ impl Editor {
             self.layouts.stacked[mode as usize] = false;
             if mode == Mode::Studio {
                 self.layouts.wide_assets = false;
+                self.layouts.tool_assets = false;
             }
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }

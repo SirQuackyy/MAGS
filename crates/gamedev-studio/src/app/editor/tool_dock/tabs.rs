@@ -77,7 +77,7 @@ impl Tabs {
 impl Dock {
     fn owns_tab(&self, tab: Tab) -> bool {
         // Side-pane visibility is independent of actual GPUI text focus.
-        self.history.first() == Some(&tab) && self.moving.is_none() && !self.scene_focus
+        self.history.first() == Some(&tab) && self.moving.is_none() && !self.scene_focus && !self.asset_focus
     }
     fn adjacent_tool(&self, tabs: Tabs, tab: Tab, right: bool) -> Option<usize> {
         self.owns_tab(tab)

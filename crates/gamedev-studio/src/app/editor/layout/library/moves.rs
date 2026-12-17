@@ -2,6 +2,7 @@
 //! destination, so a stale event can never toggle a panel a second time.
 use super::*;
 mod assets;
+mod tool_assets;
 use gpui::FocusHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,6 +15,7 @@ pub(super) enum Move {
     TabPosition(Tab, usize),
     Stack(bool),
     WideAssets(bool),
+    ToolAssets(bool),
     DockAll,
     Undo,
 }
@@ -48,6 +50,9 @@ impl Move {
             moves.extend([Self::Tool(false), Self::Tool(true)]);
         } else {
             moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
+        }
+        if layouts.can_offer_tool_row(tab) {
+            moves.push(Self::ToolAssets(!layouts.tool_assets));
         }
         if current.tabs.has(tab) || current.tabs.can_add(tab) {
             moves.push(Self::KeepTab(tab, !current.tabs.has(tab)));
@@ -145,6 +150,8 @@ impl Move {
             ),
             Self::Stack(true) => ("Hierarchy + Tools", "Show both · 580 px or taller"),
             Self::Stack(false) => ("Hierarchy + Tools", "Use tabs"),
+            Self::ToolAssets(true) => ("Project + Console", "Below tools · 680 px or taller"),
+            Self::ToolAssets(false) => ("Project + Console", "Hide below tools"),
             Self::WideAssets(true) => ("Project and Console", "Full width below all panels"),
             Self::WideAssets(false) => ("Project and Console", "Below Scene only"),
             Self::DockAll => ("Dock all windows", "Main window"),
@@ -170,6 +177,11 @@ impl Move {
                 next.tools[i].leading = matches!(self, Self::LeadingTool(_));
             }
             Self::Stack(on) => next.stacked[i] = on,
+            Self::ToolAssets(on) => {
+                if next.active == Mode::Studio && next.placement(Mode::Studio, Group::Assets).is_none() {
+                    next.tool_assets = on;
+                }
+            }
             Self::WideAssets(on) => {
                 if prefs.can_span_assets(Tab::Home) {
                     next.wide_assets = on;
@@ -290,15 +302,20 @@ impl Menu {
             }
             return diagram;
         }
-        if matches!(target, Move::Tool(_) | Move::LeadingTool(_)) {
+        if matches!(target, Move::Tool(_) | Move::LeadingTool(_) | Move::ToolAssets(_)) {
             let mut group = div().flex().gap_1().flex_1();
             if after.tools[slot].below {
                 group = group.flex_col();
             }
-            if after.tools[slot].leading {
-                return diagram.child(group.child(tile("Tool", true)).child(tile("Scene", false)));
-            }
-            return diagram.child(group.child(tile("Scene", false)).child(tile("Tool", true)));
+            let group = if after.tools[slot].leading {
+                group.child(tile("Tool", true)).child(tile("Scene", false))
+            } else {
+                group.child(tile("Scene", false)).child(tile("Tool", true))
+            };
+            return diagram.flex_col().gap_1().child(group).when(
+                after.tool_assets && after.can_offer_tool_row(self.tab),
+                |d| d.child(tile("Project + Console", true)),
+            );
         }
         if after.active == Mode::Playtest {
             return diagram.child(tile("Playtest", false)).child(tile(

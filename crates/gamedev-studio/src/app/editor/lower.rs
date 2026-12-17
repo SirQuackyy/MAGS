@@ -191,7 +191,8 @@ impl Editor {
         .detach();
         cx.subscribe(&input, move |app, field, event: &InputEvent, cx| {
             let e = &mut app.editor;
-            if app.tab != Tab::Home || e.search.field.as_ref() != Some(&field) || e.lower != panel {
+            if (app.tab != Tab::Home && !e.tool_row_visible(app.tab))
+                || e.search.field.as_ref() != Some(&field) || e.lower != panel {
                 return;
             }
             let visible = e.lower_matches();

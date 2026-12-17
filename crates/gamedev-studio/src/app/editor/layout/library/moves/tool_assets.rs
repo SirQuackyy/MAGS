@@ -1,0 +1,317 @@
+//! Project and Console stay in their existing group. An opted-in Studio
+//! layout can keep the same group visible while opening a docked tool.
+use super::*;
+
+const MIN_HEIGHT: f32 = 680.;
+const MIN_WIDTH: f32 = 800.;
+const MIN_UPPER: f32 = 510.;
+
+fn height_for(width: f32, height: f32, ratio: f32) -> Option<f32> {
+    (width.is_finite()
+        && height.is_finite()
+        && ratio.is_finite()
+        && width >= MIN_WIDTH
+        && height >= MIN_HEIGHT)
+        .then(|| (height * ratio).clamp(146., height - MIN_UPPER - 5.))
+}
+
+impl Layouts {
+    pub(super) fn can_offer_tool_row(&self, tab: Tab) -> bool {
+        self.active == Mode::Studio
+            && !matches!(tab, Tab::Home | Tab::Review | Tab::Lane(_))
+            && self.placement(Mode::Studio, Group::Assets).is_none()
+    }
+
+    fn fresh_tool_row(&self, painted: &Self, tab: Tab) -> Option<Move> {
+        (self == painted && self.can_offer_tool_row(tab))
+            .then_some(Move::ToolAssets(!painted.tool_assets))
+    }
+}
+
+impl Editor {
+    fn has_tool_row_owner(&self, tab: Tab) -> bool {
+        self.enabled
+            && !self.legacy
+            && !self.maximized
+            && self.mode == Mode::Studio
+            && self.layouts.can_offer_tool_row(tab)
+            && !self.detached(Group::Assets)
+    }
+
+    pub(in crate::app::editor) fn tool_row_height(
+        &self,
+        tab: Tab,
+        width: f32,
+        height: f32,
+    ) -> Option<f32> {
+        if !self.layouts.tool_assets || !self.has_tool_row_owner(tab) {
+            return None;
+        }
+        height_for(width, height, self.bottom)
+    }
+
+    pub(in crate::app::editor) fn tool_row_split(
+        &self,
+        tab: Tab,
+        width: f32,
+        height: f32,
+        ratio: f32,
+    ) -> f32 {
+        if !self.tool_row_visible(tab) {
+            return ratio;
+        }
+        height_for(width, height, ratio).map_or(self.bottom, |h| (h / height).clamp(0.14, 0.55))
+    }
+
+    pub(in crate::app::editor) fn tool_row_visible(&self, tab: Tab) -> bool {
+        self.dock.asset_row == Some(tab)
+            && self.dock.history.first() == Some(&tab)
+            && self.has_tool_row_owner(tab)
+            && self.layouts.tool_assets
+    }
+
+    pub(in crate::app::editor) fn focus_tool_row(&mut self, tab: Tab) -> bool {
+        if !self.tool_row_visible(tab)
+            || self.capture
+            || self.drag.is_some()
+            || self.camera_drag.is_some()
+        {
+            return false;
+        }
+        self.dock.asset_focus = true;
+        self.dock.scene_focus = false;
+        self.panel = self.lower;
+        true
+    }
+
+    pub(in crate::app::editor) fn tool_row_focused(&self, tab: Tab) -> bool {
+        self.dock.asset_focus
+            && self.tool_row_visible(tab)
+            && !self.dock.scene_focus
+            && self.panel == self.lower
+            && !self.capture
+            && self.drag.is_none()
+            && self.camera_drag.is_none()
+            && self.resizing.is_none()
+    }
+
+    pub(in crate::app::editor) fn tool_row_command(&self, tab: Tab, cmd: Command) -> bool {
+        self.tool_row_focused(tab)
+            && matches!(
+                cmd,
+                Command::Find
+                    | Command::Cancel
+                    | Command::Row(_)
+                    | Command::Branch(_)
+                    | Command::PreviewPlayback
+                    | Command::OpenAsset
+                    | Command::SelectAllAssets
+            )
+    }
+
+    pub(in crate::app::editor) fn tool_row_toggle(
+        &self,
+        tab: Tab,
+        width: f32,
+        height: f32,
+        cx: &mut Context<StudioApp>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        if !self.has_tool_row_owner(tab) {
+            return None;
+        }
+        let visit = Arc::downgrade(&self.dock.visit_token);
+        let owner = Arc::downgrade(&self.keys);
+        let painted = self.layouts;
+        let on = painted.tool_assets;
+        let fits = height_for(width, height, self.bottom).is_some();
+        let (label, tip) = match (on, fits) {
+            (true, false) => (
+                "Row paused",
+                "Project and Console return at 800 × 680. Click to turn off.",
+            ),
+            (false, false) => (
+                "+ Project",
+                "Keep Project and Console under tools when the window reaches 800 × 680",
+            ),
+            (true, true) => (
+                "− Project",
+                "Hide the Project and Console row below Studio tools",
+            ),
+            (false, true) => (
+                "+ Project",
+                "Keep Project and Console below Scene and tools in this Studio layout",
+            ),
+        };
+        let button = div()
+            .id("tool-assets-toggle")
+            .px_2()
+            .h(px(24.))
+            .rounded_sm()
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(label)
+            .when(on, |d| d.bg(rgb(0x2858c9)))
+            .hover(|d| d.bg(rgb(0x404858)))
+            .tooltip(crate::app::perf::tip(tip))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if !s.move_window(w)
+                    || !s.editor_unobstructed()
+                    || cx.active_window() != Some(w.window_handle())
+                    || s.tab != tab
+                    || !s.editor.has_tool_row_owner(tab)
+                    || !visit.ptr_eq(&Arc::downgrade(&s.editor.dock.visit_token))
+                    || !owner.ptr_eq(&Arc::downgrade(&s.editor.keys))
+                    || s.editor.dock.moving.is_some()
+                {
+                    return;
+                }
+                let Some(choice) = s.editor.layouts.fresh_tool_row(&painted, tab) else {
+                    return;
+                };
+                w.focus(&s.pane_focus(w), cx);
+                let e = &mut s.editor;
+                e.dock.asset_focus = false;
+                e.layouts = choice.preview(painted, None);
+                e.save_layout();
+                e.library.remember(painted, e.layouts);
+                cx.notify();
+            }));
+        Some(button)
+    }
+}
+
+impl StudioApp {
+    // No new write routes. Mutating asset commands, their identity checks and
+    // confirmation UI remain on the full Project page.
+    pub(in crate::app::editor) fn tool_row_input(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        let e = &mut self.editor;
+        let project = e.lower == Panel::Project;
+        match cmd {
+            Command::Find => e.find_below(cx),
+            Command::Cancel if e.search.field.is_some() => e.search.clear(),
+            Command::Cancel if project => e.project.close_preview(cx),
+            Command::Row(_) | Command::Branch(_) | Command::SelectAllAssets if project => {
+                e.navigate_asset(cmd, cx)
+            }
+            Command::PreviewPlayback if project && e.project.has_transport() => e.project.play(cx),
+            Command::OpenAsset if project => {
+                if e.project.has_pointer() {
+                    self.tab = Tab::Home;
+                    self.open_project_pointer(cx);
+                } else if let Some(path) = e.project.selected().map(|p| p.to_owned()) {
+                    e.search.to_review = true;
+                    self.show_outputs(Some(path), cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tool_row_geometry_preserves_scene_and_tool_with_all_splitters() {
+        for width in [800., 960., 1280., 1920.] {
+            for height in [680., 720., 860., 1080., 1440.] {
+                for ratio in [0.14, 0.3, 0.55] {
+                    let lower = height_for(width, height, ratio).unwrap();
+                    let upper = height - lower - 5.;
+                    assert!(upper >= MIN_UPPER && lower >= 146.);
+                    for below in [false, true] {
+                        for fraction in [0.28, 0.68] {
+                            let p = tool_dock::Placement {
+                                below,
+                                lower_fraction: fraction,
+                                ..Default::default()
+                            };
+                            let g = p.measure(width, upper, width * 0.2 + 5.);
+                            assert!(g.camera_width() >= 240.);
+                            if g.below {
+                                assert!(upper - g.tool_height >= 284.99);
+                                assert!(g.tool_height >= 190.);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(height_for(799., 900., 0.3).is_none());
+        assert!(height_for(900., 679., 0.3).is_none());
+        assert!(height_for(900., f32::NAN, 0.3).is_none());
+        assert_eq!(height_for(1310., 860., 0.3), Some(258.));
+    }
+
+    #[test]
+    fn tool_row_saved_preview_preserves_asset_detach_and_other_presets() {
+        let old = Layouts::default();
+        let on = Move::ToolAssets(true);
+        assert!(Move::choices(old, Tab::Lighting, false).contains(&on));
+        for tab in [Tab::Review, Tab::Home] {
+            assert!(!Move::choices(old, tab, false).contains(&on));
+        }
+        let next = on.preview(old, None);
+        assert!(next.tool_assets && !old.tool_assets && !next.wide_assets);
+        assert!(next.fresh_tool_row(&old, Tab::Lighting).is_none());
+        assert_eq!(old.fresh_tool_row(&old, Tab::Lighting), Some(on));
+        let out = Move::Window(Group::Assets, true).preview(next, None);
+        assert!(!out.can_offer_tool_row(Tab::Lighting));
+        assert!(out.tool_assets);
+        assert!(!Move::choices(out, Tab::Lighting, false).contains(&Move::ToolAssets(false)));
+        let returned = Move::Window(Group::Assets, false).preview(out, None);
+        assert_eq!(returned, next);
+        let mut other = old;
+        other.active = Mode::Playtest;
+        assert_eq!(on.preview(other, None), other);
+        assert!(!Move::choices(other, Tab::Materials, false).contains(&on));
+        let prior = Snapshot::new("Before".into(), old);
+        assert_eq!(Move::Undo.preview(next, Some(&prior)), old);
+    }
+
+    #[test]
+    fn tool_row_round_trip_preserves_saved_order_undo_and_old_wire_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layouts.json");
+        let names = dir.path().join("named.json");
+        let mut old = Layouts::default();
+        for t in [Tab::Materials, Tab::Lighting, Tab::Vfx] {
+            assert!(old.tools[0].tabs.set(t, true));
+        }
+        assert!(serde_json::to_value(old)
+            .unwrap()
+            .get("toolAssets")
+            .is_none());
+        let mut next = Move::ToolAssets(true).preview(old, None);
+        next.write(&path, false).unwrap();
+        let saved = Layouts::load(&path);
+        assert_eq!(saved, next);
+        let shelf = Shelf {
+            rows: vec![Snapshot::new("Artist".into(), saved)],
+            ..Default::default()
+        };
+        Shelf::default().commit(&names, &shelf).unwrap();
+        let read = Shelf::load(&names).unwrap();
+        let mut restored = Layouts::default();
+        read.rows[0].apply(&mut restored);
+        assert!(restored.tool_assets && !restored.wide_assets);
+        assert!(restored.tools[0]
+            .tabs
+            .iter()
+            .eq([Tab::Materials, Tab::Lighting, Tab::Vfx]));
+        assert!(restored.can_offer_tool_row(Tab::Lighting));
+        let mut invalid = shelf.clone();
+        invalid.rows[0].mode = Mode::Review;
+        assert!(invalid.validate().is_err());
+        let mut active = saved;
+        active.active = Mode::Playtest;
+        let secondary = Snapshot::new("Test".into(), active);
+        assert!(!secondary.tool_assets);
+        secondary.apply(&mut restored);
+        assert!(restored.tool_assets);
+        assert!(!restored.can_offer_tool_row(Tab::Lighting));
+    }
+}

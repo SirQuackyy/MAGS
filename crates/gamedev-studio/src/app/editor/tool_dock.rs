@@ -129,6 +129,10 @@ pub(super) struct Dock {
     pub tree: bool,
     pub scene_focus: bool,
     pub expanded: bool,
+    // Owned only by the primary window. A tool page must never send lower
+    // panel keys to hidden or detached Project/Console content.
+    pub asset_row: Option<Tab>,
+    pub asset_focus: bool,
     pub(super) snap: Option<shell::snap::Pin>,
 }
 impl Dock {
@@ -137,6 +141,7 @@ impl Dock {
             return;
         }
         self.visit_token = std::sync::Arc::new(());
+        self.asset_focus = false;
         self.moving = None;
         self.history.retain(|old| *old != tab);
         self.history.insert(0, tab);
@@ -146,6 +151,7 @@ impl Dock {
     }
     pub(super) fn select_scene(&mut self) {
         self.scene_focus = true;
+        self.asset_focus = false;
         self.context = ContextTab::Inspector;
     }
 }

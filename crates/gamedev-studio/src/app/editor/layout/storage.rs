@@ -102,6 +102,7 @@ fn wire_shape<T: Preference>(prefs: &T) -> Result<Value> {
                 bail!("Invalid saved layout")
             };
             v.entry("wideAssets").or_insert(Value::Bool(false));
+            v.entry("toolAssets").or_insert(Value::Bool(false));
             v.entry("previews").or_insert_with(|| json!([null, null]));
         }
     } else if let Some(v) = shape.as_object_mut() {
@@ -109,6 +110,7 @@ fn wire_shape<T: Preference>(prefs: &T) -> Result<Value> {
             tools.iter_mut().for_each(tool);
         }
         v.entry("wideAssets").or_insert(Value::Bool(false));
+        v.entry("toolAssets").or_insert(Value::Bool(false));
         v.entry("previews")
             .or_insert_with(|| json!([[null, null], [null, null], [null, null]]));
     }

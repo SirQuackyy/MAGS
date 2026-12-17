@@ -586,6 +586,14 @@ impl StudioApp {
         {
             return;
         }
+        if self.editor.tool_row_command(self.tab, action.0) {
+            if self.editor.windows.main == Some(w.window_handle()) && self.focus.is_focused(w)
+                && w.is_window_active()
+            {
+                self.editor_command(action.0, cx);
+            }
+            return;
+        }
         if self.tab == Tab::Music && self.editor_visible() && self.music_ui.focus.is_focused(w)
             && matches!(action.0, Command::MusicMute | Command::MusicSolo | Command::MusicLayer(_)
                 | Command::PreviewPlayback | Command::Row(_) | Command::Branch(_) | Command::Cancel)
@@ -822,6 +830,17 @@ impl StudioApp {
         {
             return;
         }
+        if self.editor.tool_row_command(self.tab, cmd) {
+            if !ev.prefer_character_input && self.focus.is_focused(w) && w.is_window_active()
+                && self.editor.windows.main == Some(w.window_handle())
+            {
+                cx.stop_propagation();
+                if !ev.is_held || matches!(cmd, Command::Row(_) | Command::Branch(_)) {
+                    self.editor_action(&EditorAction(cmd), w, cx);
+                }
+            }
+            return;
+        }
         if self.tab == Tab::Workspace && !self.workspace_ui.browsing_repository()
             && matches!(cmd, Command::VerifyLocalLfs | Command::ReviewLfs | Command::FetchLfs
                 | Command::CompareConflict | Command::Row(_) | Command::Branch(_)) {
@@ -946,6 +965,14 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if cmd.tool_tab_command() {
             self.apply_tool_tab_command(cmd, cx);
+            return;
+        }
+        if self.editor.tool_row_command(self.tab, cmd) {
+            if self.editor_unobstructed() && self.editor.delete_review.is_none()
+                && !self.editor.components.field_open() && !self.build_picker_open()
+            {
+                self.tool_row_input(cmd, cx);
+            }
             return;
         }
         if self.tab == Tab::Workspace && !self.workspace_ui.browsing_repository()
@@ -1143,6 +1170,7 @@ impl StudioApp {
                 }
             }
             Page(t) => {
+                e.dock.asset_focus = false;
                 e.leave_build_picker();
                 e.dock.scene_focus = false;
                 e.dock.tree = false;
@@ -1159,8 +1187,10 @@ impl StudioApp {
                 self.tab = Tab::Home;
             }
             Command::Panel(p) => {
-                e.tool_detail = None;
-                self.tab = Tab::Home;
+                if !matches!(p, Panel::Project | Panel::Console) || !e.focus_tool_row(self.tab) {
+                    e.tool_detail = None;
+                    self.tab = Tab::Home;
+                }
                 e.legacy = false;
                 e.panel = p;
                 if matches!(p, Panel::Project | Panel::Console) {
@@ -1190,7 +1220,9 @@ impl StudioApp {
                 e.panel = Panel::Game;
             }
             Command::Console => {
-                self.tab = Tab::Home;
+                if !e.focus_tool_row(self.tab) {
+                    self.tab = Tab::Home;
+                }
                 e.journal.browsing = true;
                 e.maximized = false;
                 e.panel = Panel::Console;
@@ -1300,8 +1332,10 @@ impl StudioApp {
             Command::Refresh => e.object("snapshot", json!({})),
             Command::FocusGame if playing => e.object("focusGame", json!({})),
             Command::Find | Command::FindBelow
-                if self.tab == Tab::Home && (cmd == Command::FindBelow || e.panel == e.lower) =>
+                if (self.tab == Tab::Home || e.tool_row_visible(self.tab))
+                    && (cmd == Command::FindBelow || e.panel == e.lower) =>
             {
+                e.focus_tool_row(self.tab);
                 e.journal.browsing = true;
                 e.panel = e.lower;
                 e.find_below(cx);
