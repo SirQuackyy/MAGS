@@ -26,6 +26,23 @@ pub(super) struct Run {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) deferred: usize,
 }
+/// Unity's compiler and ILPP children may keep an inherited log descriptor
+/// after the editor exits. Preserve the complete live stream for diagnosis,
+/// but bind proof to exactly the bytes the verifier read at successful exit.
+fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
+    use std::fs::OpenOptions;
+    let text=fs::read_to_string(stream)?;
+    ensure!(!text.trim().is_empty() && !text.contains("error CS")
+        && !text.contains("Scripts have compiler errors"),
+        "Compiler failure or missing log in {}",stream.display());
+    let mut f=OpenOptions::new().create_new(true).write(true).open(archived)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    let digest=crate::phone_assets::digest(&text);
+    ensure!(review::sha256_file(archived)?==digest, "Changed archived log");
+    Ok(digest)
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -497,10 +514,11 @@ impl Studio {
                 "verification",
                 format!("{id} · {stage} running on {}", &head[..10]),
             );
+            let stream = logs.join(format!("{stage}.runner.log"));
             let log = logs.join(format!("{stage}.log"));
             let xml = logs.join(format!("{stage}.xml"));
             ensure!(
-                !xml.try_exists()? && !log.try_exists()?,
+                !xml.try_exists()? && !log.try_exists()? && !stream.try_exists()?,
                 "Existing results cannot authorize a new run"
             );
             let mut cmd = tokio::process::Command::new(&exe);
@@ -512,7 +530,7 @@ impl Studio {
                 .args(["-batchmode", "-nographics", "-projectPath"])
                 .arg(dir.path())
                 .arg("-logFile")
-                .arg(&log);
+                .arg(&stream);
             if key == "compile" {
                 cmd.arg("-quit");
             } else {
@@ -524,7 +542,7 @@ impl Studio {
                 cmd = tokio::process::Command::new(&exe);
                 cmd.current_dir(dir.path())
                     .args(["--exact", "engine::verification::tests::fixture_process"])
-                    .env("MAGS_FIXTURE_LOG", &log)
+                    .env("MAGS_FIXTURE_LOG", &stream)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
             let status = cmd.status().await?;
@@ -535,16 +553,9 @@ impl Studio {
                     .and_then(suite_issue)
                     .map(|reason| format!(" {reason}"))
                     .unwrap_or_default();
-                bail!("{stage} failed ({status}).{issue} See {}", log.display());
+                bail!("{stage} failed ({status}).{issue} See {}", stream.display());
             }
-            let text = fs::read_to_string(&log)?;
-            ensure!(
-                !text.trim().is_empty()
-                    && !text.contains("error CS")
-                    && !text.contains("Scripts have compiler errors"),
-                "Compiler failure or missing log in {}",
-                log.display()
-            );
+            let sealed_log=seal_log(&stream,&log)?;
             let (result, xml, deferred) = if key == "compile" {
                 (
                     required.compile_summary(),
@@ -596,7 +607,7 @@ impl Studio {
                     .and_then(|s| s.to_str())
                     .context("Invalid verification directory")?
                     .to_owned(),
-                log: review::sha256_file(&log)?,
+                log: sealed_log,
                 xml,
             });
         }
@@ -675,6 +686,24 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_compiler_shutdown_does_not_replace_or_modify_verified_bytes()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let source=dir.path().join("EditMode.runner.log");
+        let archive=dir.path().join("EditMode.log");
+        fs::write(&source,"Editor passed\n")?;
+        let mut child=fs::OpenOptions::new().append(true).open(&source)?;
+        let digest=seal_log(&source,&archive)?;
+        writeln!(child,"VB/C# compiler server shut down successfully.")?;
+        assert_eq!(review::sha256_file(&archive)?,digest);
+        assert_ne!(review::sha256_file(&source)?,digest);
+        assert!(seal_log(&source,&archive).is_err());
+        fs::write(&archive,"changed")?;
+        assert_ne!(review::sha256_file(&archive)?,digest);
+        fs::write(&source,"error CS1234: build failed")?;
+        assert!(seal_log(&source,&dir.path().join("failed.log")).is_err());
+        Ok(())
+    }
     #[test]
     fn verification_exports_only_pinned_test_inputs_and_detects_drift() -> Result<()> {
         let repo = crate::worktree::tests::init_repo();
