@@ -253,11 +253,11 @@ impl StudioApp {
         let height = f32::from(w.viewport_size().height);
         let changes = main && self.diff_review.as_ref().is_some_and(|r| !r.full_width);
         let reviewing = main && (changes || self.tab == Tab::Review);
-        let review_beside_scene = changes || reviewing
-            && (self.editor.connected
-                || self.editor.picture.is_some()
-                || self.editor.still.is_some()
-                || self.editor.cached.is_some());
+        let review_beside_scene = changes || reviewing && self.editor.review_with_scene();
+        if reviewing && !review_beside_scene {
+            // A disappearing automatic Scene must not own hidden shortcuts.
+            self.editor.dock.scene_focus = false;
+        }
         let docked = changes || main && self.tab != Tab::Home && (!reviewing || review_beside_scene);
         let rail = if review_beside_scene
             || (docked && self.editor.dock.expanded)
@@ -464,6 +464,7 @@ impl StudioApp {
                 ))
                 .child(div().flex_1())
                 .when(width > 940., |d| d.child(label("Preview before import")))
+                .child(e.review_size_control(false, cx))
                 .child(control(
                     cx,
                     "exit-preview",
@@ -1123,6 +1124,13 @@ impl StudioApp {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             );
+            #[cfg(debug_assertions)]
+            if reviewing && e.lab.is_some() && std::env::var_os("MAGS_CHECK_REVIEW_SCENE").is_some() {
+                let hits = e.lab_targets.clone();
+                viewport = viewport.child(canvas(|_, _, _| {}, move |bounds, _, _, _| {
+                    hits.borrow_mut().insert("review-saved-scene", bounds);
+                }).absolute().top_0().left_0().size_full());
+            }
             shot.label()
         } else if let Some(frame) = &e.picture {
             let age = now().saturating_sub(frame.capture);
@@ -1599,7 +1607,8 @@ impl StudioApp {
                 .history
                 .iter()
                 .skip(1)
-                .take(if geometry.tool_width > 630. { 2 } else { 1 })
+                .take(if reviewing && geometry.tool_width < 550. { 0 }
+                    else if geometry.tool_width > 630. { 2 } else { 1 })
             {
                 let title = routes::title(tab);
                 header = header.child(
@@ -1623,6 +1632,7 @@ impl StudioApp {
             }
             header = header
                 .child(div().flex_1())
+                .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
                 .when(width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,

@@ -14,6 +14,7 @@ mod comparison;
 mod file_report;
 mod index;
 mod probe;
+mod presentation;
 mod repeat;
 mod texels;
 #[cfg(debug_assertions)]
@@ -485,6 +486,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
 pub(super) struct Browser {
     pub(super) root: Option<PathBuf>,
     pub(super) previous: Option<Tab>,
+    presentation: presentation::Presentation,
     files: Vec<Item>,
     chosen: Option<Item>,
     loading: bool,
@@ -1431,7 +1433,9 @@ impl StudioApp {
                 left + right + 2.
             })
         .max(128.);
-        let h = (height - 37. - 31. - 44. - 36. - 33.).max(64.);
+        // The lower dock can shrink to 190 points including its 31-point
+        // header. Keep its pin/copy footer visible at that minimum.
+        let h = (height - 37. - 31. - 44. - 36. - 33.).max(40.);
         let entry = b.chosen.as_ref();
         let filtered = b
             .files

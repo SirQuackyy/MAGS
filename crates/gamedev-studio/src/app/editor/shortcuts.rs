@@ -508,6 +508,15 @@ impl StudioApp {
         {
             return;
         }
+        if action.0 == Command::Maximize && self.tab == Tab::Review && self.editor_visible()
+            && self.editor.windows.main != Some(w.window_handle())
+        {
+            // A detached window owns its zoom. It must not reflow Review in the main window.
+            if self.editor.windows.panes.iter().flatten().any(|p| p.handle == w.window_handle()) {
+                w.zoom_window();
+            }
+            return;
+        }
         if action.0 == Command::SelectAllAssets && !self.project_owns_window(w) {
             return;
         }
@@ -794,6 +803,12 @@ impl StudioApp {
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
         if self.build_picker_command(cmd) {
             self.navigate_build_picker(cmd, cx);
+            return;
+        }
+        if cmd == Command::Maximize && self.tab == Tab::Review && self.editor_visible()
+            && !self.editor.dock.scene_focus
+        {
+            self.resize_review(cx);
             return;
         }
         if matches!(cmd, Command::NewScene | Command::OpenScene) {

@@ -142,6 +142,7 @@ impl Editor {
         self.bottom = r.bottom;
         self.right = r.right;
         self.maximized = false;
+        self.outputs.restore_presentation();
         self.release();
         self.save_layout();
     }
