@@ -278,6 +278,7 @@ impl Seed {
     }
 }
 
+#[cfg(test)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "Requires a sealed disposable lab, signed 6000.5.10f1-arm64 and loopback-only isolation"]
 async fn quick_edit_unity_compiler_recovery() -> Result<()> {

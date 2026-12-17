@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Explicit, local desktop validation only. No effect in release builds.
+quick-compile-lab = []
+
 [dependencies]
 tempfile.workspace = true
 # Match an open index lock to its pathname on Unix and Windows. Already used by walkdir.

@@ -484,7 +484,7 @@ impl CodexAppServer {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "quick-compile-lab")))]
 pub(crate) mod fake {
     //! Minimal scripted app-server for tests.
     use super::*;

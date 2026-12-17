@@ -49,6 +49,8 @@ mod slots;
 mod project_graph;
 mod verification;
 pub use verification::QuickCompileHistory;
+#[cfg(all(not(test), debug_assertions, feature = "quick-compile-lab"))]
+pub use verification::{start_active_quick_review, ActiveQuickReview};
 mod manifest;
 mod planning;
 mod pause;

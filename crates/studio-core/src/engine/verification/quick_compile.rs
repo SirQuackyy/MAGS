@@ -1,10 +1,15 @@
 //! Opt-in, provider-free Quick Edit integration probe. Only the Codex replies
 //! are scripted in the native case. The isolated Roslyn case also substitutes
 //! the Editor. Each compiler independently checks the exported Git candidate.
-mod native;
+#[cfg(not(test))]
+mod active;
+#[cfg(test)]
 mod archive;
+mod native;
 use super::*;
 use crate::codex::client::fake::{pair, FakeServer};
+#[cfg(not(test))]
+pub use active::{start_active_quick_review, ActiveQuickReview};
 use tokio::time::timeout;
 
 pub(super) const MARKER: &str = "ProjectSettings/MagsQuickCompile.test";
@@ -99,6 +104,7 @@ async fn compile(root: &Path) -> Result<Value> {
 // Called only by the existing cfg(test) fixture process inside the verifier's
 // clean export. Preserve diagnostics in the log even when the process exits 0,
 // exercising the verifier's compiler-error check independently of exit status.
+#[cfg(test)]
 pub(super) fn compile_export(log: &Path) -> Result<()> {
     ensure!(log.file_name().is_some_and(|n| n == "Compile.log"));
     let result = tokio::runtime::Builder::new_current_thread()
@@ -149,18 +155,34 @@ async fn finish(fake: &mut FakeServer, id: &str, text: &str) {
         .await;
 }
 
+#[cfg(not(test))]
+type Finish<'a> = &'a mut active::Builder;
+
+#[cfg(test)]
 enum Finish<'a> {
     Apply,
     Discard,
     Archive(&'a archive::Output),
 }
 
+#[cfg(test)]
 async fn exercise(apply: bool, seed: Option<&native::Seed>) -> Result<()> {
-    run(if apply { Finish::Apply } else { Finish::Discard }, seed).await
+    run(
+        if apply {
+            Finish::Apply
+        } else {
+            Finish::Discard
+        },
+        seed,
+    )
+    .await
 }
 
 async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()> {
+    #[cfg(test)]
     let project = crate::worktree::tests::init_repo();
+    #[cfg(not(test))]
+    let project = finish_mode.project()?;
     let root = project.path().canonicalize()?;
     fs::write(
         root.join(".gitignore"),
@@ -202,7 +224,7 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
         handle.abort();
     }
     let (client, mut fake) = pair();
-    studio.inject_server(client).await;
+    *studio.server.lock().await = Some(client);
     let id = studio
         .clone()
         .quick_edit("Set the speed constant in A.cs to 7".into())
@@ -347,82 +369,114 @@ async fn run(finish_mode: Finish<'_>, seed: Option<&native::Seed>) -> Result<()>
     assert!(badge.results_sha256.is_none());
     let (bound, history) = studio.checked_merge_review(&id)?;
     assert_eq!(bound, shown);
-    assert_eq!(history, Some(QuickCompileHistory::Rejected {
-        head: broken_head.clone(),
-        diagnostic: "CS0103".into(),
-        log_sha256: review::sha256_file(&broken)?,
-    }));
-    if let Finish::Archive(output) = finish_mode {
-        let seed = seed.context("Archive requires a native Editor")?;
-        let log = archives.join(&shown.head).join(&record.archive).join("Compile.log");
+    assert_eq!(
+        history,
+        Some(QuickCompileHistory::Rejected {
+            head: broken_head.clone(),
+            diagnostic: "CS0103".into(),
+            log_sha256: review::sha256_file(&broken)?,
+        })
+    );
+    #[cfg(not(test))]
+    {
+        let seed = seed.context("An active review requires a sealed Editor seed")?;
+        let log = archives
+            .join(&shown.head)
+            .join(&record.archive)
+            .join("Compile.log");
+        seed.confirm(&fs::read(&log)?, false)?;
+        ensure!(record.editor == native::EDITOR && review::sha256_file(&log)? == record.log);
+        // The app receives the same still-open Studio. The executable hash,
+        // completed task, checkout ownership and checked receipt stay intact.
+        finish_mode.ready(
+            project,
+            studio,
+            id,
+            shown,
+            history.context("No rejected compile")?,
+            visible,
+        )
+    }
+    #[cfg(test)]
+    {
+        if let Finish::Archive(output) = finish_mode {
+            let seed = seed.context("Archive requires a native Editor")?;
+            let log = archives
+                .join(&shown.head)
+                .join(&record.archive)
+                .join("Compile.log");
+            let original = fs::read(&log)?;
+            assert_eq!(record.editor, native::EDITOR);
+            seed.confirm(&original, false)?;
+            ensure!(review::sha256_file(&log)? == record.log);
+            output.publish(&studio, &id, &shown, &visible, &broken_head, &proof.tree)?;
+            studio.shutdown().await;
+            return Ok(());
+        }
+        if seed.is_none() {
+            // Historical evidence is neither a grant nor a gate. Damaging just
+            // that old log hides its code and digest, but not the current check.
+            let bytes = fs::read(&broken)?;
+            fs::write(&broken, "error CS9999: history changed")?;
+            assert_eq!(
+                studio.checked_merge_review(&id)?,
+                (shown.clone(), Some(QuickCompileHistory::Unavailable))
+            );
+            fs::write(&broken, bytes)?;
+            assert_eq!(studio.checked_merge_review(&id)?, (shown.clone(), history));
+        }
+        let apply = matches!(finish_mode, Finish::Apply);
+        let mut replaced = shown.clone();
+        replaced.checks[0].log_sha256 = "0".repeat(64);
+        assert!(studio.merge_reviewed_target(&id, &replaced).is_err());
+        assert_eq!(studio.checked_merge_target(&id)?, shown);
+        let log = archives
+            .join(&shown.head)
+            .join(&record.archive)
+            .join("Compile.log");
         let original = fs::read(&log)?;
-        assert_eq!(record.editor, native::EDITOR);
-        seed.confirm(&original, false)?;
-        ensure!(review::sha256_file(&log)? == record.log);
-        output.publish(&studio, &id, &shown, &visible, &broken_head, &proof.tree)?;
-        studio.shutdown().await;
-        return Ok(());
-    }
-    if seed.is_none() {
-        // Historical evidence is neither a grant nor a gate. Damaging just
-        // that old log hides its code and digest, but not the current check.
-        let bytes = fs::read(&broken)?;
-        fs::write(&broken, "error CS9999: history changed")?;
-        assert_eq!(studio.checked_merge_review(&id)?,
-                   (shown.clone(), Some(QuickCompileHistory::Unavailable)));
-        fs::write(&broken, bytes)?;
-        assert_eq!(studio.checked_merge_review(&id)?, (shown.clone(), history));
-    }
-    let apply = matches!(finish_mode, Finish::Apply);
-    let mut replaced = shown.clone();
-    replaced.checks[0].log_sha256 = "0".repeat(64);
-    assert!(studio.merge_reviewed_target(&id, &replaced).is_err());
-    assert_eq!(studio.checked_merge_target(&id)?, shown);
-    let log = archives
-        .join(&shown.head)
-        .join(&record.archive)
-        .join("Compile.log");
-    let original = fs::read(&log)?;
-    if let Some(seed) = seed {
-        assert_eq!(record.editor, native::EDITOR);
-        seed.confirm(&original, false)?;
-    } else {
-        assert_eq!(serde_json::from_slice::<Value>(&original)?, good);
-    }
-    assert_eq!(review::sha256_file(&log)?, record.log);
-    assert!(studio.verify_tool(&id, &proof.runs, &broken_head).is_err());
-    fs::write(&log, fs::read(&broken)?)?;
-    assert!(studio.merge_reviewed_target(&id, &shown).is_err());
-    assert_eq!(repo.head()?.peel_to_commit()?.id().to_string(), base);
-    fs::write(&log, original)?;
-    assert_eq!(studio.checked_merge_target(&id)?, shown);
-    if apply {
-        studio.merge_reviewed_target(&id, &shown)?;
-        let merged = repo.head()?.peel_to_commit()?;
-        assert_eq!(merged.parent_count(), 2);
-        assert_eq!(merged.parent_id(0)?.to_string(), base);
-        assert_eq!(merged.parent_id(1)?.to_string(), shown.head);
-        assert_eq!(fs::read_to_string(root.join(SOURCE))?, CORRECTED);
-    } else {
-        assert!(studio
-            .discard_reviewed_quick(&id, &base, &broken_head)
-            .is_err());
-        studio.discard_reviewed_quick(&id, &base, &shown.head)?;
-        assert!(!role.exists());
-        assert_eq!(studio.db.idea(&id)?.unwrap().gate, GateState::Rejected);
+        if let Some(seed) = seed {
+            assert_eq!(record.editor, native::EDITOR);
+            seed.confirm(&original, false)?;
+        } else {
+            assert_eq!(serde_json::from_slice::<Value>(&original)?, good);
+        }
+        assert_eq!(review::sha256_file(&log)?, record.log);
+        assert!(studio.verify_tool(&id, &proof.runs, &broken_head).is_err());
+        fs::write(&log, fs::read(&broken)?)?;
+        assert!(studio.merge_reviewed_target(&id, &shown).is_err());
         assert_eq!(repo.head()?.peel_to_commit()?.id().to_string(), base);
-        assert_eq!(fs::read_to_string(root.join(SOURCE))?, "class A {}\n");
-    }
-    eprintln!(
-        "MAGS_QUICK_COMPILE {}",
-        json!({"decision":if apply {"Apply"} else {"Discard"},
+        fs::write(&log, original)?;
+        assert_eq!(studio.checked_merge_target(&id)?, shown);
+        if apply {
+            studio.merge_reviewed_target(&id, &shown)?;
+            let merged = repo.head()?.peel_to_commit()?;
+            assert_eq!(merged.parent_count(), 2);
+            assert_eq!(merged.parent_id(0)?.to_string(), base);
+            assert_eq!(merged.parent_id(1)?.to_string(), shown.head);
+            assert_eq!(fs::read_to_string(root.join(SOURCE))?, CORRECTED);
+        } else {
+            assert!(studio
+                .discard_reviewed_quick(&id, &base, &broken_head)
+                .is_err());
+            studio.discard_reviewed_quick(&id, &base, &shown.head)?;
+            assert!(!role.exists());
+            assert_eq!(studio.db.idea(&id)?.unwrap().gate, GateState::Rejected);
+            assert_eq!(repo.head()?.peel_to_commit()?.id().to_string(), base);
+            assert_eq!(fs::read_to_string(root.join(SOURCE))?, "class A {}\n");
+        }
+        eprintln!(
+            "MAGS_QUICK_COMPILE {}",
+            json!({"decision":if apply {"Apply"} else {"Discard"},
         "base":base,"failed":broken_head,"head":shown.head,"blob":blob.id().to_string(),
         "log":record.log,"roslyn":good,"failure":bad,"staleProofRefused":true})
-    );
-    studio.shutdown().await;
-    Ok(())
+        );
+        studio.shutdown().await;
+        Ok(())
+    }
 }
 
+#[cfg(test)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "Opt-in local Unity DotNetSdk Roslyn probe. No Editor, providers or real project."]
 async fn quick_edit_compiler_recovery_and_both_decisions() -> Result<()> {

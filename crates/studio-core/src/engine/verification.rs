@@ -499,8 +499,10 @@ impl Studio {
         Ok(())
     }
 }
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "quick-compile-lab")))]
 mod quick_compile;
+#[cfg(all(not(test), debug_assertions, feature = "quick-compile-lab"))]
+pub use quick_compile::{start_active_quick_review, ActiveQuickReview};
 #[cfg(test)]
 mod tests {
     use super::*;
