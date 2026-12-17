@@ -2,7 +2,7 @@
 //! local branch and tracking ref are checked on both sides of decoding.
 //! No fetch, local index lookup, filters, worktree access or write.
 use super::super::{compare::compare_objects, CompareError, Comparison, Conflict, Stage};
-use super::{BranchPreview, TransferFile};
+use super::{risk, BranchPreview, TransferFile, TransferRisk};
 use git2::{BranchType, Oid, Repository};
 use std::path::Path;
 use CompareError::*;
@@ -65,6 +65,31 @@ impl BranchPreview {
         head: &str,
         index: usize,
     ) -> Result<(Conflict, Comparison), CompareError> {
+        self.read(root, branch, head, index, |_, _| ())
+            .map(|(target, preview, ())| (target, preview))
+    }
+
+    /// In addition to committed content, check only local status for the
+    /// chosen path and its possible Unity companion. Recheck both refs
+    /// around the whole operation. No working bytes are used for previews.
+    pub fn compare_with_risk(
+        &self,
+        root: &Path,
+        branch: &str,
+        head: &str,
+        index: usize,
+    ) -> Result<(Conflict, Comparison, TransferRisk), CompareError> {
+        self.read(root, branch, head, index, risk::inspect)
+    }
+
+    fn read<T>(
+        &self,
+        root: &Path,
+        branch: &str,
+        head: &str,
+        index: usize,
+        inspect: impl FnOnce(&Repository, &str) -> T,
+    ) -> Result<(Conflict, Comparison, T), CompareError> {
         let file = self.files.get(index).ok_or(Stale)?;
         let tracked_ref = self.tracked_ref.as_deref().ok_or(Unsupported)?;
         if !file.can_compare() || branch.is_empty() || tracked_ref.is_empty() {
@@ -118,8 +143,9 @@ impl BranchPreview {
             return Err(Stale);
         }
         let data = compare_objects(&repo, &target)?;
+        let local_status = inspect(&repo, &file.path);
         verify()?;
-        Ok((target, data))
+        Ok((target, data, local_status))
     }
 }
 
@@ -194,6 +220,12 @@ mod tests {
                 );
             }
         }
+        let (_, _, risk) = plan
+            .compare_with_risk(root, "level", &ours.to_string(), 0)
+            .unwrap();
+        assert_eq!(risk.file, super::super::LocalRisk::StagedAndWorking);
+        assert_eq!(risk.companion, None);
+        assert!(!risk.operation);
         assert!(matches!(read(2), Err(Stale)));
         assert!(matches!(
             plan.compare(root, "wrong", &ours.to_string(), 0),
@@ -205,6 +237,10 @@ mod tests {
         ));
         local.set_upstream(Some("origin/other")).unwrap();
         assert!(matches!(read(0), Err(Stale)));
+        assert!(matches!(
+            plan.compare_with_risk(root, "level", &ours.to_string(), 0),
+            Err(Stale)
+        ));
         local.set_upstream(Some("origin/level")).unwrap();
         repo.reference("refs/remotes/origin/level", base, true, "fixture")
             .unwrap();
