@@ -116,7 +116,11 @@ impl Target {
     }
 }
 
-async fn acknowledgement(test: &mut Replay, cx: &mut AsyncApp, op: &str) -> Result<Value> {
+pub(super) async fn acknowledgement(
+    test: &mut Replay,
+    cx: &mut AsyncApp,
+    op: &str,
+) -> Result<Value> {
     test.observe(cx, |s| {
         ensure!(
             s.editor.busy && s.editor.components.pending == (op != "undo"),
@@ -140,7 +144,14 @@ async fn acknowledgement(test: &mut Replay, cx: &mut AsyncApp, op: &str) -> Resu
                     .is_some_and(|(now, before)| now > before)
                     && v["treeRevision"] == test.tree
                     && e.panel == Panel::Inspector
-                    && v["selection"]["prefab"] == true
+                    && match test.source_name {
+                        "Pier Lantern" => v["selection"]["prefab"] == true,
+                        "Bell" =>
+                            toggle::marked(&test.root)
+                                && matches!(op, "toggle" | "undo")
+                                && v["selection"]["prefab"] == false,
+                        _ => false,
+                    }
                     && v["selection"]["dirty"] == v["dirty"]
                     && !c.pending
                     && c.confirm.is_none()
@@ -156,7 +167,7 @@ async fn acknowledgement(test: &mut Replay, cx: &mut AsyncApp, op: &str) -> Resu
                         && c.stamp == v["inspectorStamp"]
                         && !c.stamp.is_null()
                         && c.notice
-                            == if op == "set" {
+                            == if matches!(op, "set" | "toggle") {
                                 "Applied in Unity · Undo available"
                             } else {
                                 "Reverted to prefab · Undo in Unity"

@@ -7,6 +7,7 @@ mod find;
 mod nested;
 mod prefab;
 mod revert;
+mod toggle;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WeakEntity,
@@ -25,6 +26,7 @@ fn marked(root: &Path) -> bool {
         && (std::env::var_os("MAGS_COMPONENT_NESTED").is_none() || nested::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_PREFAB").is_none() || prefab::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_REVERT").is_none() || revert::marked(root))
+        && (std::env::var_os("MAGS_COMPONENT_TOGGLE").is_none() || toggle::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -468,7 +470,9 @@ impl Replay {
             let mut hold_visible = false;
             let clicked = cx.update_window(self.window, |_, w, cx| -> Result<bool> {
                 ensure!(w.is_window_active(), "test window inactive");
-                if std::env::var_os("MAGS_COMPONENT_REVERT").is_some() {
+                if std::env::var_os("MAGS_COMPONENT_REVERT").is_some()
+                    || std::env::var_os("MAGS_COMPONENT_TOGGLE").is_some()
+                {
                     ensure!(
                         cx.active_window() == Some(self.window)
                             && w.pending_input().is_none()
@@ -477,7 +481,7 @@ impl Replay {
                                 .app
                                 .upgrade()
                                 .is_some_and(|app| app.read(cx).focus.is_focused(w)),
-                        "lost focus before prefab input"
+                        "lost focus before Inspector input"
                     );
                 }
                 let screen = w.viewport_size();
@@ -792,7 +796,19 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
     let nested = std::env::var_os("MAGS_COMPONENT_NESTED").is_some();
     let prefab = std::env::var_os("MAGS_COMPONENT_PREFAB").is_some();
     let revert = std::env::var_os("MAGS_COMPONENT_REVERT").is_some();
-    let source_name = if revert {
+    let toggle = std::env::var_os("MAGS_COMPONENT_TOGGLE").is_some();
+    let source_name = if toggle {
+        ensure!(
+            !write
+                && !keys
+                && !prefab
+                && !revert
+                && !nested
+                && find.is_none()
+                && toggle::marked(&root)
+        );
+        "Bell"
+    } else if revert {
         ensure!(write && !prefab && !keys && !nested && find.is_none() && revert::marked(&root));
         "Pier Lantern"
     } else if prefab {
@@ -927,6 +943,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if toggle {
+        return toggle::run(&mut test, cx).await;
+    }
     if revert {
         return revert::run(&mut test, cx).await;
     }
