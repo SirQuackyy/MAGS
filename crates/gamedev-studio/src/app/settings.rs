@@ -8,6 +8,8 @@ mod cloud_preferences;
 mod cloud_submission;
 #[path = "job_review.rs"]
 mod job_review;
+#[path = "manual_sync.rs"]
+mod manual_sync;
 #[path = "workspace_status.rs"]
 mod workspace_status;
 use super::StudioApp;
@@ -20,6 +22,7 @@ use studio_core::events::Level;
 struct Connection {
     report_owner: Option<std::sync::Weak<studio_core::engine::Studio>>,
     reports: workspace_status::Reports,
+    manual: manual_sync::Ledger,
     conflicting: bool,
     message: String,
     phone: String,
@@ -289,6 +292,10 @@ impl StudioApp {
     }
 
     fn start_bound_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>, review: Option<std::sync::Arc<job_review::Review>>) {
+        self.start_checked_session(root, action, argument, automatic, repeat, review, None);
+    }
+
+    fn start_checked_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>, review: Option<std::sync::Arc<job_review::Review>>, sync_scope: Option<&manual_sync::Scope>) {
         let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
         if review.as_ref().is_some_and(|r| !r.owns(&studio)) { return; }
         let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
@@ -385,9 +392,26 @@ impl StudioApp {
         }
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
+        let sync_scene = if action=="sync" { self.manual_sync_scene(&root) } else { None };
+        let mut once = None;
         let mut report = {
             let mut map = state.lock().unwrap();
             let view = map.entry(root.clone()).or_default();
+            if action == "sync" {
+                if !view.reports_for(&studio) { return; }
+                if view.manual.pending() {return;}
+                if !sync_scope.is_some_and(|scope|scope.matches(view)) {
+                    view.message = "Checkpoint context changed. Check the selected folder again.".into();
+                    return;
+                }
+                if let Some((issue,true)) = sync_scene {
+                    view.message = issue.into();
+                    return;
+                }
+                view.pending_pair=None;
+                let Some(request) = view.reserve_sync() else { return; };
+                once = Some(request);
+            }
             if action == "phone-test" {
                 view.phone.clear();
                 view.phone_at=None;
@@ -411,6 +435,12 @@ impl StudioApp {
                     // No adapter has started. The existing never_started path
                     // releases this exact local claim without any retry.
                     anyhow::ensure!(valid, "Cloud context changed before submission.");
+                }
+                if let Some(request) = &once {
+                    let valid = retry_session(&studio,b.studio()).is_some()
+                        && state.lock().unwrap().get(&root).is_some_and(|v|
+                            v.reports_for(&studio) && v.reports.current(&report) && request.ready(v));
+                    anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
                 }
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
@@ -441,6 +471,11 @@ impl StudioApp {
                 let mut sync_failures = crate::backend::preferences::Values::new();
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 while let Some(line) = lines.next_line().await? {
+                    if let Some(request) = &mut once {
+                        request.observe(&line);
+                        // A later conflict or failed exit overrides the acknowledgement.
+                        if line == "MAGS_SYNCED" { continue; }
+                    }
                     if matches!(line.as_str(), "MAGS_LOCKED" | "MAGS_UNPAIRED" | "MAGS_MISMATCH" |
                         "MAGS_FIRST_PAIR" | "MAGS_SIGNIN_FAILED" | "MAGS_NO_REMOTE" | "MAGS_INVALID_PAIR") {
                         needs_user = true;
@@ -679,6 +714,13 @@ impl StudioApp {
                 }
                 Ok(())
             }.await;
+            if let Some(request) = once {
+                let message = state.lock().unwrap().get_mut(&root).and_then(|entry| {
+                    let current = entry.reports_for(&studio) && entry.reports.current(&report);
+                    request.finish(entry, current, started, result.is_ok())
+                });
+                if let Some((level,line))=message { b.log(level,"sync",line); }
+            }
             if let Some(ticket) = submission {
                 let safe_failure = !started && ticket.never_started(&studio.db).is_ok();
                 let counts = cloud_submission::counts(&studio.db).ok();
@@ -701,7 +743,7 @@ impl StudioApp {
                     if action=="watch" || action=="stop" || watching {entry.connected=false;}
                     if !reported_error { match action {
                         "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
-                        "submit" => {},
+                        "submit" | "sync" => {},
                         "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
                         _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
                     }}
@@ -787,11 +829,18 @@ impl StudioApp {
         }
         let view = self.settings.connections.lock().unwrap().get(&root).filter(|v|v.reports_for(&studio)).cloned().unwrap_or_default();
         let live = view.queue_live(&studio);
+        let sync_scope_at_render=manual_sync::Scope::new(&view);
         let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
             let path = root.clone();
             let action_owner=studio.clone();
+            let sync_scope=(verb=="sync").then(||sync_scope_at_render.clone());
             button(id, label, if verb == "watch" { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                 if retry_session(&action_owner,this.backend.studio()).is_none() {return}
+                if let Some(scope)=&sync_scope {
+                    this.start_checked_session(&path,"sync",None,false,None,None,Some(scope));
+                    cx.notify();
+                    return;
+                }
                 let name = this.settings.workspace.read(cx).text.trim().to_string();
                 let arg = if verb.starts_with("pair-") || (verb == "verify" && !name.is_empty()) {
                     if !valid_workspace(&name) {
@@ -862,6 +911,7 @@ impl StudioApp {
             }
             panel.child(row).child(div().text_xs().text_color(rgb(MUTED)).child("Shared with Companion for this workspace. Running jobs continue."))
         } else { panel };
+        let sync_scene=self.manual_sync_scene(&root);
         let import_root = root.clone();
         let import_owner = studio.clone();
         let export_root = root.clone();
@@ -903,8 +953,13 @@ impl StudioApp {
                 .child(action("sync-local","Pair local first","pair-local",cx))
                 .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
                 .child(action("sync-start","Reconnect","watch",cx))
-                .child(action("sync-once","Sync once","sync",cx))
+                .child(if view.manual.pending() || sync_scene.is_some_and(|(_,block)|block) {
+                    div().id("sync-once-disabled").text_sm().text_color(rgb(MUTED))
+                        .child(if view.manual.pending() { "Syncing…" } else { "Sync once paused" })
+                } else { action("sync-once","Sync once","sync",cx) })
                 .child(action("sync-stop","Disconnect","stop",cx)))
+            .children(view.manual.line())
+            .when_some(sync_scene, |p,(message,block)|p.child(div().text_xs().text_color(rgb(if block {WARN} else {MUTED})).child(message)))
             .when_some(view.pending_pair.clone(), |panel, (verb, name)| {
                 let folder = root.clone();
                 let cancel_folder = root.clone();
