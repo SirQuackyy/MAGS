@@ -38,7 +38,7 @@ pub(super) async fn cleanup(backend: &Backend, a: &Fixture, b: &Fixture) {
 
 // These are the same two disposable Studios used by the native Chat fixture.
 // The senders below are the channels Engines normally supplies to Studio::open.
-async fn activate(backend: &Arc<Backend>, f: &Fixture, new: bool) -> Result<Option<EventTx>> {
+pub(super) async fn activate(backend: &Arc<Backend>, f: &Fixture, new: bool) -> Result<Option<EventTx>> {
     check_root(&f.owner.paths.root, false)?;
     ensure!(backend.config().projects.is_empty());
     let b = backend.clone();

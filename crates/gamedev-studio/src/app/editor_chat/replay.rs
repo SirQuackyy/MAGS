@@ -4,6 +4,7 @@
 use super::*;
 mod events;
 mod projects;
+mod restore;
 use crate::app::{editor::shortcuts::Command, nav::meta};
 use anyhow::{ensure, Context as _, Result};
 use gpui::{
@@ -514,6 +515,9 @@ async fn run(
         w.activate_window();
     })?;
     let lab = Lab { this, hub, window };
+    if std::env::var_os("MAGS_THREAD_RESTORE").is_some(){
+        return restore::run(&lab,cx,a,b,hold).await;
+    }
     lab.switch(cx, None, a, true).await?;
     let first = lab.observe(cx, a, "alpha-start", "primary", "", false)?;
     lab.edit(cx, a, &first, "First unsent").await?;
