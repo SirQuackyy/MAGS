@@ -92,9 +92,11 @@ impl Studio {
         })?;
         let mut active = HashSet::new();
         let mut accepted = HashMap::new();
+        let mut registration = HashMap::new();
         for (id,status,assets,task) in rows {
             if active.contains(&id) {continue;}
             if status != "running" {
+                if *registration.entry(id.clone()).or_insert_with(|| !matches!(self.db.registration_required(&id), Ok(false))) {continue;}
                 if self.budget.blocks_idea(&id) || self.input_wait(&id,&task).is_some() {continue;}
                 let needs:Vec<String>=serde_json::from_str(&assets)?;
                 if !needs.is_empty() {

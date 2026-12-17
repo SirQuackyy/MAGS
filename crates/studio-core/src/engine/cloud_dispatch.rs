@@ -8,6 +8,10 @@ use std::time::Instant;
 use uuid::Uuid;
 #[path = "durable_dispatch.rs"]
 mod durable;
+#[path = "workflow_registration.rs"]
+mod registration;
+pub use registration::{RegistrationPolicy, WorkflowRegistration, WorkflowRegistrar};
+pub(super) use registration::RegistrationWait;
 use durable::{DURABLE, Preparation};
 pub use durable::{DispatchSettlement, DurableDispatch};
 
@@ -67,6 +71,7 @@ pub(super) struct Control {
     enrollment: Enrollment,
     callback: Option<Arc<DispatchAuthorizer>>,
     settlement_only: bool,
+    registration: registration::RegistrationChannel,
     generation: watch::Sender<()>,
     waits: HashMap<(String, String), (Instant, &'static str)>,
     durable: bool,
@@ -131,6 +136,7 @@ impl Control {
             enrollment,
             callback: None,
             settlement_only: false,
+            registration: Default::default(),
             generation: watch::channel(()).0,
             waits: HashMap::new(),
             durable,
@@ -147,6 +153,7 @@ impl Control {
 
     fn block(&mut self) {
         self.invalidate();
+        self.registration.reset();
         self.callback = None;
         self.settlement_only = false;
         self.enrollment = Enrollment::Invalid;
@@ -248,6 +255,7 @@ impl Studio {
     pub fn set_dispatch_authorizer(&self, callback: Option<Arc<DispatchAuthorizer>>) {
         let mut state = self.dispatch_control.write();
         state.invalidate();
+        state.registration.reset();
         state.settlement_only = false;
         state.callback = callback.filter(|_| matches!(state.enrollment, Enrollment::Required(_)));
         drop(state);
@@ -258,6 +266,7 @@ impl Studio {
     pub fn set_settlement_authorizer(&self, callback: Arc<DispatchAuthorizer>) {
         let mut state = self.dispatch_control.write();
         state.invalidate();
+        state.registration.reset();
         state.settlement_only = true;
         state.callback = if state.durable && matches!(state.enrollment, Enrollment::Required(_)) {
             Some(callback)
@@ -364,6 +373,7 @@ impl Studio {
     pub fn use_local_session(&self) {
         let mut state = self.dispatch_control.write();
         state.invalidate();
+        state.registration.reset();
         state.callback = None;
         if matches!(state.enrollment, Enrollment::Legacy)
             && matches!(binding(&self.paths.root), Ok(None))
@@ -458,6 +468,9 @@ impl Studio {
         task: &str,
         shape: &str,
     ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit, Version, Proof)>> {
+        // A stale nomination must not even allocate a start nonce for an
+        // unregistered workflow. The durable transaction checks again.
+        if self.db.registration_required(idea)? { return Ok(None); }
         // Establish the approved local plan before spending a cloud start.
         // The SQLite claim checks the same binding again after the RPC.
         self.execution_plan(idea)?;

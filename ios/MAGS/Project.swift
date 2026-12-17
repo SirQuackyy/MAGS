@@ -863,9 +863,14 @@ struct ReviewIndex {
 struct TaskRecovery: Equatable {
     let title:String
     let message:String
+    static let registrationPending="Approved · waiting to register with the service. Reconnect the original desktop and verify project access."
+    static let registrationReview="Workflow registration needs review. Check the original desktop’s approval and project history."
+    var isRegistration:Bool {message==Self.registrationPending || message==Self.registrationReview}
     init?(_ reason:String?) {
         guard let reason,reason.utf8.count<=260 else {return nil}
         switch reason {
+        case Self.registrationPending:title="Approved · waiting for registration"
+        case Self.registrationReview:title="Registration needs review"
         case "Waiting for task registration. Verify the approved workflow on the original desktop.":
             title="Waiting for registration"
         case "A start was already accepted. Check the original desktop for progress.":
@@ -978,10 +983,22 @@ struct LiveRun: Decodable, Identifiable {
     }
     var acceptsRecovery:Bool {
         source.hasPrefix("mac-") && ["approved","pending","ready","queued","running",
+            "waiting for registration","registration needs review",
             "waiting for an agent","waiting for dependencies","waiting for codex"].contains(state.lowercased())
+    }
+    // The compact inventory can arrive before any task detail, or retain
+    // only this state when a large workflow is outside the detail window.
+    var registrationHold:TaskRecovery? {
+        guard source.hasPrefix("mac-"),id.hasPrefix(source+"/idea-") else{return nil}
+        switch state.lowercased() {
+        case "waiting for registration":return TaskRecovery(TaskRecovery.registrationPending)
+        case "registration needs review":return TaskRecovery(TaskRecovery.registrationReview)
+        default:return nil
+        }
     }
     var recovery:TaskRecovery? {
         guard acceptsRecovery else {return nil}
+        if let registrationHold {return registrationHold}
         if hasWaitProjection || waitReason != nil {return TaskRecovery(waitReason)}
         return nodes?.lazy.compactMap(\.recovery).first
     }
@@ -1161,6 +1178,13 @@ struct DesktopProgress: Identifiable {
                 let mergeTransition=["checking merge","merge blocked","ready to merge","merged","reverted","discarded"].contains(row.state)
                 if prior.row.stamp>row.stamp {continue}
                 if prior.row.stamp==row.stamp && !mergeTransition {
+                    if row.active,prior.row.recovery?.isRegistration==true {
+                        // A real worker start can share the approval millisecond.
+                        var started=row
+                        started.nodes=LiveRun.withoutHolds(row.nodes ?? prior.row.nodes ?? [])
+                        byID[row.id]=DesktopProgress(feed:feed,row:started)
+                        continue
+                    }
                     if row.pauseLabel != nil && prior.row.acceptsRecovery {
                         // A pause-only heartbeat can share the last task stamp.
                         var held=row
@@ -1249,7 +1273,8 @@ struct DesktopActivity: Decodable, Identifiable {
         func displaying(_ live:LiveRun?,feed:String) -> (run:Self,hold:TaskRecovery?) {
             guard let live,live.id=="mac-"+feed+"/"+id,live.source=="mac-"+feed,
                   live.stamp>=updated,gate=="approved",manualPause != true,!failed,!allDone,
-                  live.hasWaitProjection || live.pauseLabel != nil || live.stamp>updated else {return (self,recovery)}
+                  live.hasWaitProjection || live.registrationHold != nil || live.pauseLabel != nil || live.stamp>updated ||
+                  (live.active && recovery?.isRegistration==true) else {return (self,recovery)}
             var copy=self
             if live.stamp>updated || live.recovery != recovery {
                 for i in tasks.indices where tasks[i].recovery != nil {
@@ -1846,6 +1871,7 @@ struct DesktopDevice: Decodable, Identifiable {
             switch state {
             case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
+                if op=="approve" {return "Desktop approved the plan. Check Workflows for registration and task progress."}
                 if verified == true {return op=="merge" ? "Merged · desktop verified the saved commit." : "\(action) · verified by the desktop."}
                 if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the workflow for the result."}
                 switch op {
@@ -1857,7 +1883,6 @@ struct DesktopDevice: Decodable, Identifiable {
                 case "asset-accept": return "Mac imported the asset on the agent’s branch"
                 case "asset-reject": return "Mac rejected the asset"
                 case "asset-send-back": return "Mac received the revision request"
-                case "approve": return "Mac started the approved workflow"
                 case "revise": return "Mac received your feedback and started revising"
                 case "reject": return "Mac rejected this plan"
                 case "allow-tool": return "Mac allowed this tool call once"

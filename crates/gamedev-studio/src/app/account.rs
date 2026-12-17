@@ -10,6 +10,8 @@ use std::{
 
 use uuid::Uuid;
 
+#[path = "registration_inspect.rs"]
+mod registration;
 #[path = "account_recovery.rs"]
 pub mod recovery;
 
@@ -312,7 +314,8 @@ pub(super) fn build_post(path: &str, auth: String, body: Value)
 fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<String> {
     let auth = format!("Bearer {}", access.token);
     let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
-        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2")));
+        Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2")));
+    let inspect = body.as_ref().is_some_and(|v| v["op"] == "inspect");
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
         Some(v) => {
             let (post, text) = build_post(path, auth, v);
@@ -321,6 +324,13 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
         None => agent().get(format!("{API}/{path}")).header("Authorization", auth).call(),
     }, reject_access)?;
     ensure!(r.status() == 200);
+    if inspect {
+        use std::io::Read;
+        let mut raw = String::new();
+        r.body_mut().as_reader().take(8_388_609).read_to_string(&mut raw)?;
+        ensure!(raw.len() <= 8_388_608, "Oversize desktop inspection");
+        return Ok(raw);
+    }
     if path.ends_with("/comparison") {
         use std::io::Read;
         let mut raw = String::new();
@@ -1041,10 +1051,19 @@ where F:FnMut(u64)->Result<Value> {
     Ok(result)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RegistrationProof {
+    pub(super) account: String,
+    pub(super) project: String,
+    pub(super) binding: String,
+    pub(super) policy: Option<studio_core::engine::RegistrationPolicy>,
+}
+
 /// Fingerprint of the exact grant used by the verified project inspection.
 /// No access or refresh token is retained in the UI or scheduler callback.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct DispatchProof {
+    pub(super) registration: Option<RegistrationProof>,
     lease: LeaseId,
     pub(super) scope: String,
     pub(super) durable: bool,
@@ -1068,14 +1087,16 @@ fn task_proof(me: &Value, project: &str, target: &str, state: &Value, lease: &Le
     if rows.next().is_some() || row["status"] != "READY" || !super::valid_workspace(name) {
         return None;
     }
-    Some(DispatchProof { lease: lease.clone(), scope: primary_scope(name),
+    let scope = primary_scope(name);
+    let registration = registration::proof(me, row, target, state, &scope, std::time::SystemTime::now());
+    Some(DispatchProof { lease: lease.clone(), scope, registration,
         target: target.to_owned(), draining,
         durable: state["taskAdmission"] == "v2", starts: state["taskAdmissionReady"] == true })
 }
 
 #[cfg(test)]
 pub(super) fn test_hold_proof(scope: &str) -> DispatchProof {
-    DispatchProof {lease: LeaseId::new("fixture", 3), scope: scope.into(),
+    DispatchProof {lease: LeaseId::new("fixture", 3), scope: scope.into(), registration: None,
         target: "00000000-0000-4000-8000-0000000000dd".into(),
         durable: true, starts: false, draining: true}
 }
@@ -1195,7 +1216,10 @@ pub(super) fn sync(
     let path = format!("projects/{p}/studio");
     let target=me["devices"].as_array().and_then(|ds|ds.iter().find(|d|d["current"]==true))
         .and_then(|d|d["id"].as_str()).context("unregistered desktop")?;
-    let state = call(&token, &path, Some(inspect_request(target)))?;
+    let state = registration::inspect(target, |request| {
+        session()?;
+        call_text(&token, &path, Some(request))
+    })?;
     ensure!(state["projectId"] == p);
     session()?;
     // The session host serializes enrollment with explicit unlink. Check

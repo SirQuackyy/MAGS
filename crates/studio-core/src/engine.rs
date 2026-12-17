@@ -45,6 +45,7 @@ mod task_inputs;
 mod diagnosis;
 mod dispatch;
 mod cloud_dispatch;
+pub use cloud_dispatch::{RegistrationPolicy, WorkflowRegistration, WorkflowRegistrar};
 pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent, DispatchSettlement, DurableDispatch};
 mod parallel_tasks;
 mod evidence;
@@ -98,6 +99,11 @@ mod admission_gate;
 mod reliability;
 mod ownership;
 pub use ownership::ProjectLease;
+
+enum QuickIntake {
+    Prompt { queued: Option<i64> },
+    Derived,
+}
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
@@ -1030,13 +1036,13 @@ impl Studio {
         }
         if c.kind == TaskKind::QuickEdit {
             let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
-            return self.start_quick_edit(&body, source).map(Some);
+            return self.start_prompt_edit(&body, source, queued).map(Some);
         }
         if c.kind == TaskKind::Ideation {
             self.ideate(&prompt).await?;
             return Ok(None);
         }
-        let idea = self.db.create_linked_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued)?.context("Workflow creation failed")?;
+        let idea = self.db.create_intake_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued,"desktop")?.context("Workflow creation failed")?;
         if queued.is_none() && source.is_none() {self.enroll_direct(&idea)?;}
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
         if let Err(err)=self.clone().plan(&idea, &c).await {
@@ -1103,11 +1109,16 @@ impl Studio {
             return r; // `remember: …` → decision log (returns the ADR id)
         }
         let body = router::strip_quick_prefix(&prompt).unwrap_or(prompt);
-        self.start_quick_edit(&body, None)
+        self.start_prompt_edit(&body, None, None)
     }
 
     fn start_quick_edit(self: &Arc<Self>, prompt: &str, source: Option<String>) -> Result<String> {
-        self.start_quick_edit_opts(prompt, source, None,None)
+        self.start_quick_edit_opts(prompt, source, None, None)
+    }
+
+    fn start_prompt_edit(self: &Arc<Self>, prompt: &str, source: Option<String>, queued: Option<i64>) -> Result<String> {
+        anyhow::ensure!(!prompt.trim().is_empty(), "Describe the change to make.");
+        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, None, None, QuickIntake::Prompt { queued })
     }
 
     /// `model`: pin this Quick Edit to a model/effort (an A/B arm; never auto-merged).
@@ -1115,18 +1126,21 @@ impl Studio {
         if prompt.trim().is_empty() {
             bail!("describe the tweak (e.g. \"increase PlayerController.jumpHeight to 7\")");
         }
-        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model,base)
+        self.start_quick_task_opts(blueprint::quick_edit_blueprint(prompt), prompt, source, model,base, QuickIntake::Derived)
     }
 
     /// Start a one-task blueprint on the Quick Edit fast path (no Tier-1 gate; the result is a
     /// diff you Apply or Discard). Used by Quick Edit and by side jobs such as playtest
     /// regression tests (a QA & Telemetry task). Must run inside the tokio runtime.
     pub fn start_quick_task(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>) -> Result<String> {
-        self.start_quick_task_opts(bp, prompt, source, None,None)
+        self.start_quick_task_opts(bp, prompt, source, None,None, QuickIntake::Derived)
     }
 
     /// [`Self::start_quick_task`] with an optional pinned model/effort (an A/B arm).
-    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>, model: Option<&crate::models::ModelChoice>,base:Option<git2::Oid>) -> Result<String> {
+    // Only a direct prompt or a previously recorded backlog intake may register.
+    // A/B arms and derived QA or dependency jobs retain their original identity.
+    fn start_quick_task_opts(self: &Arc<Self>, bp: blueprint::FeatureBlueprint, prompt: &str, source: Option<String>,
+        model: Option<&crate::models::ModelChoice>, base:Option<git2::Oid>, prompt_intake: QuickIntake) -> Result<String> {
         if !crate::bootstrap::bundle_committed(&self.paths.root) {
             bail!("the studio bundle is not committed yet — the Quick Edit worktree is checked out from HEAD and would miss .gamedev-agent/ and the Unity bridge. Click \"Commit studio bundle\" first.");
         }
@@ -1135,7 +1149,11 @@ impl Studio {
             self.log(Level::Warn, "quick-edit", format!("{dirty} uncommitted change(s) are NOT visible to the agent (it works from your last commit) — use Save point first if the tweak depends on them"));
         }
         let who = bp.tasks.first().map(|t| t.role.display_name()).unwrap_or("Unity Systems");
-        let idea = self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?;
+        let idea = match prompt_intake {
+            QuickIntake::Prompt { queued } => self.db.create_intake_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(),
+                source.as_deref(), None, queued, "quick")?.context("Quick Edit request changed")?,
+            QuickIntake::Derived => self.db.create_idea(&title_from(prompt), prompt, TaskKind::QuickEdit.label(), source.as_deref())?,
+        };
         self.db.meta_set(&format!("quick-edit:{idea}"), "1")?;
         if let Some(m) = model {
             crate::models::prepare_arm(&self.db, &idea, m)?;
@@ -1143,16 +1161,16 @@ impl Studio {
         self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: bp.title.clone() });
         self.db.set_blueprint(&idea, &bp)?;
         let nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
-        self.db.upsert_tasks(&idea, &nodes)?;
         if let Some(base)=base{
             let repo=git2::Repository::open(&self.paths.root)?;
             repo.branch(&worktree::integration_branch(&idea),&repo.find_commit(base)?,false)?;
         }else{self.worktrees.ensure_integration_branch(&idea)?;}
         self.bind_plan(&idea,&bp)?;
-        self.set_gate(&idea, GateState::Approved)?;
+        self.db.approve_quick(&idea, &bp, &nodes)?;
+        self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
         self.emit(StudioEvent::BlueprintReady { idea: idea.clone(), blueprint: Box::new(bp) });
         self.emit(StudioEvent::Dag { idea: idea.clone(), nodes });
-        self.log(Level::Info, "quick-edit", format!("{idea}: {who} is on it (no blueprint gate)"));
+        self.log(Level::Info, "quick-edit", format!("{idea} queued for {who} (no blueprint gate)"));
         tokio::spawn(self.clone().execute(idea.clone()));
         Ok(idea)
     }
@@ -1296,6 +1314,16 @@ impl Studio {
     }
 
     // -------------------------------------------------------------- backlog
+
+    /// Only an explicit, new user action can mint an intake. Imports, reminders
+    /// and automated producers may replay and must not create a new identity.
+    pub fn enqueue_manual(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
+        anyhow::ensure!(!prompt.trim().is_empty(), "empty backlog item");
+        let id = self.db.backlog_add_intake(prompt.trim(), labels, refs, priority)?;
+        self.emit(StudioEvent::BacklogChanged);
+        self.wake.notify_waiters();
+        Ok(id)
+    }
 
     pub fn enqueue(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
         if prompt.trim().is_empty() {
@@ -1935,6 +1963,7 @@ impl Studio {
         let mut warned_deadlock = false;
         let mut emitted = None;
         let mut read_failures = 0_u32;
+        let mut registration = cloud_dispatch::RegistrationWait::default();
         let mut terminal = None;
         let (done,total) = loop {
             if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
@@ -1968,11 +1997,20 @@ impl Studio {
             }
             // A workflow hold also fences a last-second automatic merge.
             if view.held {
+                registration=cloud_dispatch::RegistrationWait::default();
                 self.admission.lock().withdraw(&idea);
                 tokio::select! {
                     _ = self.wake.notified() => {}
                     _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                 }
+                continue;
+            }
+            // One execution loop per workflow. Release the graph snapshot
+            // and any nominations before waiting for the account service.
+            if !matches!(self.db.registration_required(&idea), Ok(false)) {
+                self.admission.lock().withdraw(&idea);
+                drop(view);
+                self.await_registration(&idea, &mut registration).await;
                 continue;
             }
             if dag.is_finished() {

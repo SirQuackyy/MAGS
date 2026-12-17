@@ -1592,8 +1592,8 @@ struct DesktopReview: View {
                 Label("Checking the current plan. If the draft changed, return to Review and open its latest version.",systemImage:"arrow.triangle.2.circlepath")
                     .foregroundStyle(.orange)
             } else if let device, device.online {
-                if !device.ready { ProgressView("Waiting for the Mac to confirm its previous request…") }
-                Button("Approve and run on Mac") { choice = .approve }.buttonStyle(EditorButton(primary:true))
+                if !device.ready { ProgressView("Waiting for the desktop to confirm its previous request…") }
+                Button("Approve plan on desktop") { choice = .approve }.buttonStyle(EditorButton(primary:true))
                     .disabled(sending || !device.ready || !feedback.isEmpty)
                 if device.supportsReview {
                     DisclosureGroup("Request changes or reject") {
@@ -1608,19 +1608,19 @@ struct DesktopReview: View {
                         Button("Reject plan",role:.destructive) { choice = .reject }.disabled(sending || !device.ready || !validNote)
                     }
                 } else {
-                    Text("Update MAGS and reconnect the Mac to request revisions here.").font(.caption).foregroundStyle(.secondary)
+                    Text("Update MAGS and reconnect the desktop to request revisions here.").font(.caption).foregroundStyle(.secondary)
                 }
-            } else { Text("Reconnect this Mac to approve the plan.").foregroundStyle(.secondary) }
+            } else { Text("Reconnect this desktop to approve the plan.").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.orange) }
         }
-        .confirmationDialog(choice == .approve ? "Approve and run on the Mac?" : choice == .revise ? "Send feedback to the Mac?" : "Reject this plan?",
+        .confirmationDialog(choice == .approve ? "Approve this plan?" : choice == .revise ? "Send feedback to the desktop?" : "Reject this plan?",
             isPresented:Binding(get:{choice != nil},set:{if !$0 { choice=nil }}),titleVisibility:.visible,presenting:choice) { action in
-            Button(action == .approve ? "Approve and run" : action == .revise ? "Request revision" : "Reject plan",role:action == .reject ? .destructive : nil) {
+            Button(action == .approve ? "Approve plan" : action == .revise ? "Request revision" : "Reject plan",role:action == .reject ? .destructive : nil) {
                 Task { await decide(action) }
             }
         } message: { action in
-            Text(action == .approve ? "This starts work in the Mac’s project branches using its last local commit. Uncommitted edits aren’t included. Merge review stays separate." :
-                action == .revise ? "The Mac will revise the blueprint and wait for your approval again." : "The Mac will close this blueprint without starting its tasks.")
+            Text(action == .approve ? "Tasks can start after any required service registration and dependency checks. Work uses the desktop’s last commit. Uncommitted edits aren’t included. Merge review stays separate." :
+                action == .revise ? "The desktop will revise the blueprint and wait for approval again." : "The desktop will close this blueprint without starting its tasks.")
         }
     }
     private func pretty(_ text:String)->String {

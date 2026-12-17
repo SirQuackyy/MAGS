@@ -159,6 +159,10 @@ impl Drop for Authority {
 }
 impl Authority {
     fn start(path: &Path) -> Result<(Arc<Mutex<Self>>, String)> {
+        let (bridge, owner, _) = Self::open_bridge(path, false)?;
+        Ok((bridge, owner))
+    }
+    fn open_bridge(path: &Path, registration: bool) -> Result<(Arc<Mutex<Self>>, String, Value)> {
         anyhow::ensure!(
             path.is_absolute()
                 && path.file_name().and_then(|s| s.to_str()) == Some("durable-authority-stdio.mjs")
@@ -167,6 +171,7 @@ impl Authority {
             .arg("--disable-warning=ExperimentalWarning")
             .arg(path)
             .arg("--offline")
+            .args(registration.then_some("--registration"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -184,7 +189,7 @@ impl Authority {
             hello["account"].as_str().unwrap(),
             hello["project"].as_str().unwrap()
         );
-        Ok((Arc::new(Mutex::new(bridge)), owner))
+        Ok((Arc::new(Mutex::new(bridge)), owner, hello))
     }
     fn receive(&mut self) -> Result<Value> {
         let mut line = String::new();
@@ -834,3 +839,7 @@ async fn only_fresh_approval_after_a_verified_check_can_follow_a_denial() -> Res
     assert!(s.claim_dispatch(&idea, "candidate", &version, proof)?);
     Ok(())
 }
+
+
+#[path = "workflow_registration_tests.rs"]
+mod workflow_registration_tests;

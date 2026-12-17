@@ -47,6 +47,9 @@ pub(crate) fn version_digest(v: &scheduler::Version) -> String {
 }
 
 fn origin(c: &Connection, idea: &str, task: &str) -> Result<String> {
+    if registration::reserved(idea) {
+        return registration::origin(c, idea, task);
+    }
     let (seq, created): (i64, i64) = c
         .query_row(
             "SELECT seq,created_ms FROM ideas WHERE id=?1",
@@ -65,7 +68,7 @@ fn marker(c: &Connection) -> rusqlite::Result<Option<String>> {
     })
     .optional()
 }
-fn bound(c: &Connection, binding: &str) -> rusqlite::Result<bool> {
+pub(super) fn bound(c: &Connection, binding: &str) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT COUNT(*)=2 AND length(?3)>0 AND EXISTS(
         SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict' AND binding=?3)
@@ -85,7 +88,7 @@ pub(super) fn configure(c: &Connection) -> rusqlite::Result<()> {
     }
     Ok(())
 }
-fn sync_writes(c: &Connection) -> rusqlite::Result<()> {
+pub(super) fn sync_writes(c: &Connection) -> rusqlite::Result<()> {
     if c.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0))? < 2 {
         c.pragma_update(None, "synchronous", "FULL")?;
     }
@@ -383,6 +386,7 @@ impl Db {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         check(bound(&tx, binding)?, OWNER)?;
         check(intent.durable.is_none() && valid_id(&intent.id), INVALID)?;
+        registration::require_start(&tx, &intent.idea, &intent.task, binding)?;
         let raw = latest(&tx, &intent.idea, &intent.task)?;
         let denied = raw.as_ref().filter(|e| e.phase == "denied");
         check(
@@ -508,7 +512,7 @@ pub(super) fn consume(
     attempt: u32,
 ) -> Result<bool> {
     let Some(current) = marker(c)? else {
-        return Ok(!required(c)?
+        return Ok(!registration::reserved(idea) && !required(c)?
             && !c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM dispatch_journal_v2
             WHERE nonce=?1)",
@@ -519,6 +523,7 @@ pub(super) fn consume(
     if current != binding || !bound(c, binding)? {
         return Ok(false);
     }
+    registration::require_start(c, idea, task, binding)?;
     let Some(mut e) = head(c, idea, task)? else {
         return Ok(false);
     };
@@ -534,6 +539,9 @@ pub(super) fn consume(
         return Ok(false);
     }
     e.advance(c, "claimed")?;
+    if registration::reserved(idea) {
+        c.execute("INSERT INTO workflow_permit_v2 VALUES(1,?1)", [nonce])?;
+    }
     c.execute("INSERT INTO dispatch_permit_v2 VALUES(1,?1)", [nonce])?;
     Ok(true)
 }
@@ -629,6 +637,7 @@ pub(crate) fn record_unlink(c: &Connection, binding: &str) -> rusqlite::Result<(
            WHERE binding=?1 AND mode='strict'",[binding])?!=1 {
         return Err(rusqlite::Error::InvalidQuery)
     }
+    c.execute("DELETE FROM workflow_policy_v2 WHERE binding=?1", [binding])?;
     Ok(())
 }
 

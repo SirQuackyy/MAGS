@@ -6,6 +6,7 @@ mod lane;
 pub(crate) mod publication;
 mod pause;
 pub(crate) mod durable;
+pub(crate) mod registration;
 pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;
@@ -381,6 +382,7 @@ impl Db {
         durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        conn.execute_batch(include_str!("db/registration.sql"))?;
         Self::with_scheduler_readers(conn, path)
     }
 
@@ -434,6 +436,7 @@ impl Db {
         durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        conn.execute_batch(include_str!("db/registration.sql"))?;
         Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
@@ -493,8 +496,15 @@ impl Db {
 
     pub(crate) fn create_linked_idea(&self, title: &str, prompt: &str, kind: &str,
             source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>) -> Result<Option<String>> {
+        self.create_intake_idea(title, prompt, kind, source, ticket, backlog, "legacy")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_intake_idea(&self, title: &str, prompt: &str, kind: &str,
+            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>, class: &str) -> Result<Option<String>> {
         let slug = slugify(title, 32);
         let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(key) = ticket {
             if tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')", [key])? == 0 {
@@ -502,12 +512,14 @@ impl Db {
             }
         }
         let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
-        let id = format!("idea-{seq:04}-{slug}");
         let now = now_ms();
-        tx.execute(
+        let class = if source.is_none() && ticket.is_none() { class } else { "legacy" };
+        let (id,existing) = registration::allocate(&tx, class, backlog, seq, now, prompt, kind)?
+            .unwrap_or_else(|| (format!("idea-{seq:04}-{slug}"), false));
+        if !existing { tx.execute(
             "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
             params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
-        )?;
+        )?; }
         if let Some(n) = backlog {
             anyhow::ensure!(tx.execute("UPDATE backlog SET idea_id=?2,note='Preparing blueprint' WHERE id=?1 AND status='running' AND idea_id IS NULL",params![n,id])?==1,"Planning request changed");
         }
@@ -612,13 +624,29 @@ impl Db {
     // Approve exactly the blueprint reviewed on the phone. Gate, revision,
     // idempotency receipt and new DAG all change in one write transaction.
     pub(crate) fn save_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>) -> Result<()> {
+        self.install_tasks(idea, nodes, approval, None)
+    }
+
+    pub(crate) fn approve_quick(&self, idea: &str, bp:&FeatureBlueprint, nodes:&[TaskNode]) -> Result<()> {
+        self.install_tasks(idea, nodes, None, Some(bp))
+    }
+
+    fn install_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>, quick:Option<&FeatureBlueprint>) -> Result<()> {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
+        if registration::reserved(idea) { durable::sync_writes(&conn)?; }
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if registration::reserved(idea) {
+            anyhow::ensure!(approval.is_some() || quick.is_some(), "Use the original workflow approval to install this plan");
+            anyhow::ensure!((1..=48).contains(&nodes.len())
+                && nodes.iter().map(|n|&n.id).collect::<std::collections::BTreeSet<_>>().len()==nodes.len(),
+                "Approval needs one complete workflow with unique tasks");
+            registration::pristine(&tx, idea)?;
+        }
         // Upsert installs a DAG. It must never substitute for publication
         // of a modern completed task, including on a partially restored DB.
         if let Some(done) = nodes.iter().find(|n| n.status == TaskStatus::Done) {
-            anyhow::ensure!(approval.is_none(), "Newly approved tasks cannot already be complete");
+            anyhow::ensure!(approval.is_none() && quick.is_none(), "Newly approved tasks cannot already be complete");
             crate::engine::manifest::check_completion(&tx, idea, &done.id, None)?;
         }
         if let Some((ticket, expected)) = approval {
@@ -629,6 +657,16 @@ impl Db {
             anyhow::ensure!(tx.execute("UPDATE ideas SET gate='approved',updated_ms=?2 WHERE id=?1 AND gate='awaiting-approval'
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1))", params![idea, now_ms()])?==1,"Workflow changed or is held");
+        }
+        if let Some(bp) = quick {
+            anyhow::ensure!(nodes.len()==1 && nodes[0].status==TaskStatus::Pending && nodes[0].attempts==0
+                && bp.to_dag()?.nodes().eq(nodes.iter()), "Quick Edit plan changed");
+            anyhow::ensure!(tx.execute("UPDATE ideas SET gate='approved',updated_ms=?3 WHERE id=?1 AND gate='drafting'
+                AND blueprint=?2 AND EXISTS(SELECT 1 FROM meta WHERE key='quick-edit:'||?1 AND value='1')
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1))",
+                params![idea,serde_json::to_string(bp)?,now_ms()])?==1,"Quick Edit changed or is held");
+            anyhow::ensure!(crate::engine::manifest::is_bound(&tx, idea)?, "Quick Edit plan missing");
         }
         for n in nodes {
             tx.execute(
@@ -650,6 +688,9 @@ impl Db {
                     now_ms()
                 ],
             )?;
+        }
+        if registration::reserved(idea) {
+            registration::seal(&tx, idea, if quick.is_some() { "quick" } else { "reviewed" })?;
         }
         tx.commit()?;
         Ok(())
@@ -1112,14 +1153,26 @@ impl Db {
 
     /// Append a request to the end of the backlog.
     pub fn backlog_add(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
-        self.with(|c| {
-            let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
-            c.execute(
+        self.add_backlog_row(prompt,labels,refs,priority,false)
+    }
+
+    pub(crate) fn backlog_add_intake(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
+        self.add_backlog_row(prompt,labels,refs,priority,true)
+    }
+
+    fn add_backlog_row(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64, intake: bool) -> Result<i64> {
+        let mut conn = self.conn.lock();
+        if intake { durable::sync_writes(&conn)?; }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let pos: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
+        tx.execute(
                 "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
-                params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
+                params![pos, prompt, serde_json::to_string(labels)?, serde_json::to_string(refs)?, priority.clamp(1, 5), now_ms()],
             )?;
-            Ok(c.last_insert_rowid())
-        })
+        let id = tx.last_insert_rowid();
+        if intake { registration::queue(&tx, "backlog", id)?; }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Every backlog item in queue order.

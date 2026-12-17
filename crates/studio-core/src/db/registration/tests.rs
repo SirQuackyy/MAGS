@@ -1,0 +1,380 @@
+use super::*;
+use crate::{autopilot::BacklogProposal, engine::DispatchIntent};
+
+const OWNER: &str = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+const MARKER: &str = "mags-durable-dispatch-v2";
+const BINDING: &str = "mags-authorized-dispatch-v1";
+
+fn policy() -> RegistrationPolicy {
+    RegistrationPolicy {
+        policy: "a".repeat(64),
+        binding: "b".repeat(64),
+        scope: "c".repeat(40),
+        sources: ["backlog", "desktop", "gdd", "quick"]
+            .map(str::to_owned)
+            .to_vec(),
+        approvals: ["quick", "reviewed"].map(str::to_owned).to_vec(),
+        max_tasks: 48,
+        expires: now_ms() / 1000 + 3600,
+    }
+}
+fn activate(db: &Db) -> Result<()> {
+    db.meta_set(BINDING, OWNER)?;
+    db.meta_set(MARKER, OWNER)?;
+    db.cache_registration_policy(OWNER, Some(&policy()))
+}
+fn create(db: &Db, quick: bool) -> Result<String> {
+    let kind = if quick { "quick" } else { "desktop" };
+    db.create_intake_idea("T", "Add fruit", kind, None, None, None, kind)?
+        .context("missing workflow")
+}
+fn card(db: &Db, id: &str, quick: bool) -> Result<(FeatureBlueprint, Vec<TaskNode>)> {
+    let mut bp = crate::blueprint::quick_edit_blueprint("Add fruit");
+    bp.tasks[0].id = "build".into();
+    if !quick {
+        let mut n = bp.tasks[0].clone();
+        n.id = "test".into();
+        n.deps.push("build".into());
+        bp.tasks.push(n);
+        db.set_gate(id, GateState::AwaitingApproval)?;
+    } else {
+        db.meta_set(&format!("quick-edit:{id}"), "1")?;
+    }
+    db.set_blueprint(id, &bp)?;
+    let data = db.idea(id)?.context("missing workflow")?;
+    // Same canonical field order as engine/manifest.rs::Plan.
+    #[derive(Serialize)]
+    struct Plan {
+        base: String,
+        revision: String,
+        fallbacks: std::collections::BTreeMap<String, String>,
+    }
+    let plan = Plan {
+        base: "1".repeat(40),
+        revision: hash(&bp)?,
+        fallbacks: Default::default(),
+    };
+    let witness = hash(("plan-copy-v2", id, data.seq, data.created_ms, &plan))?;
+    db.meta_set(&format!("plan-v1:{id}"), &encode(&plan)?)?;
+    db.meta_set(
+        &format!("plan-copy-v2:{id}"),
+        &format!(r#"{{"plan":{},"checksum":"{}"}}"#, encode(&plan)?, witness),
+    )?;
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO decision_v2 VALUES(?1,'plan','execution-v1','bound-plan',?2,1)",
+            params![id, witness],
+        )
+    })?;
+    let nodes = bp.to_dag()?.nodes().cloned().collect();
+    Ok((bp, nodes))
+}
+fn waiting(db: &Db, quick: bool) -> Result<WorkflowRegistration> {
+    let id = create(db, quick)?;
+    let (bp, nodes) = card(db, &id, quick)?;
+    if quick {
+        db.approve_quick(&id, &bp, &nodes)?;
+    } else {
+        db.save_tasks(&id, &nodes, Some((&format!("approve:{id}"), &hash(&bp)?)))?;
+    }
+    db.pending_registration(&id)?
+        .context("registration missing")
+}
+fn intent(db: &Db, id: &str) -> Result<DispatchIntent> {
+    let view = db.scheduler_view(id)?;
+    Ok(DispatchIntent {
+        id: Uuid::new_v4().to_string(),
+        idea: id.to_owned(),
+        task: "build".into(),
+        attempt: 0,
+        stamp: db.dispatch_stamp(id)?,
+        version: durable::version_digest(&view.version),
+        durable: None,
+    })
+}
+fn reserve(db: &Db, i: &DispatchIntent) -> Result<bool> {
+    let view = db.scheduler_view(&i.idea)?;
+    db.reserve_authorized(
+        &i.idea,
+        &i.task,
+        &view.version,
+        &i.stamp,
+        &i.id,
+        OWNER,
+        0,
+        || true,
+    )
+}
+
+#[test]
+fn registration_reopen_replays_only_original_approval_and_binds_both_claims() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("db");
+    let db = Db::open(&file)?;
+    activate(&db)?;
+    let r = waiting(&db, false)?;
+    let id = &r.idea;
+    assert!(reserved(id));
+    assert_eq!(r.tasks, "build,test");
+    assert!(db.registration_required(id)?);
+    assert!(
+        db.prepare_durable_dispatch(&mut intent(&db, id)?, OWNER)
+            .is_err()
+    );
+    assert!(!db.with(|c| c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dispatch_journal_v2)",
+        [],
+        |r| r.get::<_, bool>(0)
+    ))?);
+    let copy = Db::open(&file)?;
+    assert_eq!(copy.pending_registration(id)?.unwrap(), r);
+    let mut changed = r.clone();
+    changed.inputs = "f".repeat(64);
+    assert!(!copy.confirm_registration(OWNER, &changed)?);
+    assert!(!copy.confirm_registration("another/account", &r)?);
+    copy.change_pause(id, Some("test"), true, None)?;
+    assert!(db.confirm_registration(OWNER, &r).is_err());
+    assert!(registration_held(&db.pending_registration(id).unwrap_err()));
+    copy.change_pause(id, Some("test"), false, None)?;
+    db.meta_set("service-drain-v2", "1")?;
+    assert!(copy.confirm_registration(OWNER, &r).is_err());
+    db.meta_delete("service-drain-v2")?;
+    copy.cache_registration_policy(OWNER, None)?;
+    assert_eq!(db.pending_registration(id)?.unwrap(), r);
+    assert!(copy.confirm_registration(OWNER, &r)?);
+    assert!(db.confirm_registration(OWNER, &r)?);
+    assert!(!db.registration_required(id)?);
+    let mut start = intent(&db, id)?;
+    db.prepare_durable_dispatch(&mut start, OWNER)?;
+    assert_eq!(
+        start.durable.as_ref().unwrap().origin,
+        hash(("mags-registered-origin-v1", &r.manifest, "build"))?
+    );
+    let key = format!("plan-copy-v2:{id}");
+    let backup = db.meta_get(&key)?.unwrap();
+    copy.meta_delete(&key)?;
+    assert!(reserve(&db, &start).is_err());
+    copy.meta_set(&key, &backup)?;
+    assert!(reserve(&db, &start)?);
+    assert!(!reserve(&db, &start)?);
+    assert!(copy.with(|c| c.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM workflow_permit_v2)",
+        [],
+        |r| r.get::<_, bool>(0)
+    ))?);
+    assert!(
+        copy.with(|c| c.execute("DELETE FROM tasks WHERE idea_id=?1", [id]))
+            .is_err()
+    );
+    assert!(
+        copy.with(|c| c.execute("UPDATE tasks SET role='other' WHERE idea_id=?1", [id]))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn registration_portable_receipt_fixture() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    activate(&db)?;
+    let r = waiting(&db, false)?;
+    assert!(db.confirm_registration(OWNER, &r)?);
+    let Some(target) = std::env::var_os("MAGS_TEST_REGISTRATION_DB") else {
+        return Ok(());
+    };
+    let file = PathBuf::from(target);
+    ensure!(file.is_absolute(), "Use a private absolute output path");
+    let tmp = tempfile::NamedTempFile::new_in(file.parent().context("Missing parent")?)?;
+    db.with(|c| c.execute("VACUUM INTO ?1", [tmp.path().to_str().unwrap()]))?;
+    tmp.persist_noclobber(&file)?;
+    Ok(())
+}
+
+#[test]
+fn registration_approval_rolls_back_partial_dag_and_preserves_cancelled_intake() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    activate(&db)?;
+    let id = create(&db, false)?;
+    db.record_thread(
+        "plan",
+        Some(&id),
+        None,
+        Role::Orchestrator,
+        Path::new("."),
+        None,
+    )?;
+    db.record_thread(
+        "critique",
+        Some(&id),
+        None,
+        Role::QaTelemetry,
+        Path::new("."),
+        None,
+    )?;
+    let (bp, nodes) = card(&db, &id, false)?;
+    let revision = hash(&bp)?;
+    let cmd = Some(("review-one", revision.as_str()));
+    assert!(db.save_tasks(&id, &nodes[..1], cmd).is_err());
+    let mut duplicate = nodes.clone();
+    duplicate.push(nodes[0].clone());
+    assert!(db.save_tasks(&id, &duplicate, cmd).is_err());
+    assert!(db.tasks(&id)?.is_empty() && db.meta_get("review-one")?.is_none());
+    assert_eq!(db.idea(&id)?.unwrap().gate, GateState::AwaitingApproval);
+    assert!(db.upsert_tasks(&id, &nodes).is_err());
+    db.save_tasks(&id, &nodes, cmd)?;
+    let first = db.pending_registration(&id)?.unwrap();
+    assert!(db.end_workflow(&id, false, None)?.is_some());
+    assert!(db.confirm_registration(OWNER, &first).is_err());
+    assert!(db.pending_registration(&id).is_err());
+    assert!(db.end_workflow(&id, true, None)?.is_some());
+    assert!(Stored::read(&db.conn.lock(), &id)?.request == first);
+    assert!(
+        db.with(|c| c.execute("DELETE FROM workflow_intake_v2 WHERE idea=?1", [&id]))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn registration_quick_intake_is_unique_and_reserved_ids_cannot_run_detached() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    activate(&db)?;
+    let one = waiting(&db, true)?;
+    let two = waiting(&db, true)?;
+    assert_ne!(one.birth, two.birth);
+    assert_eq!(
+        (one.source.as_str(), one.approval.as_str()),
+        ("quick", "quick")
+    );
+    assert!(db.confirm_registration(OWNER, &one)?);
+    db.with(|c| {
+        durable::record_unlink(c, OWNER)?;
+        c.execute(
+            "DELETE FROM meta WHERE key IN (?1,?2)",
+            params![MARKER, BINDING],
+        )
+    })?;
+    assert!(db.registration_required(&one.idea)?);
+    assert!(
+        db.with(|c| c.execute(
+            "UPDATE tasks SET status='running' WHERE idea_id=?1",
+            [&one.idea]
+        ))
+        .is_err()
+    );
+    assert!(!reserved(&create(&db, false)?));
+    assert!(db.pending_registration(&two.idea).is_err());
+    Ok(())
+}
+
+#[test]
+fn registration_gdd_preserves_final_edges_and_retries_only_original_draft() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    let old = db.backlog_add_intake("queued", &[], &[], 1)?;
+    activate(&db)?;
+    assert!(db.claim_backlog(old)?);
+    assert!(!reserved(
+        &db.create_intake_idea("T", "queued", "feature", None, None, Some(old), "desktop")?
+            .unwrap()
+    ));
+    let item = |key: &str, deps: Vec<String>| BacklogProposal {
+        key: key.into(),
+        depends_on: deps,
+        title: key.into(),
+        prompt: "request".into(),
+        kind: "code-only".into(),
+        priority: 1,
+        scope_estimate: serde_json::Value::Null,
+    };
+    let ids = db.enqueue_group(&[
+        item("first", vec![]),
+        item("next", vec!["first/build".into()]),
+    ])?;
+    let n = ids[1];
+    let row = db.backlog_item(n)?.unwrap();
+    assert!(
+        row.prompt
+            .ends_with(&format!("Depends on: #{}/build", ids[0]))
+    );
+    let birth = Intake::get(&db.conn.lock(), None, Some(n))?.unwrap().birth;
+    assert!(db.claim_backlog(n)?);
+    let start =
+        || db.create_intake_idea("T", &row.prompt, "feature", None, None, Some(n), "desktop");
+    let id = start()?.unwrap();
+    assert!(id.ends_with(&birth));
+    db.with(|c| {
+        c.execute(
+            "UPDATE backlog SET idea_id=NULL,status='queued' WHERE id=?1",
+            [n],
+        )
+    })?;
+    assert!(db.claim_backlog(n)?);
+    assert_eq!(start()?.unwrap(), id);
+    db.backlog_set_status(n, BacklogStatus::Failed, None, None)?;
+    assert!(db.backlog_remove(n)?);
+    assert!(db.with(|c| c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_removed_backlog_v2 WHERE birth=?1)",
+        [&birth],
+        |r| r.get::<_, bool>(0)
+    ))?);
+    assert!(start().is_err());
+    let manual = db.backlog_add_intake("manual", &[], &[], 2)?;
+    db.with(|c| {
+        c.execute(
+            "UPDATE backlog SET prompt='replacement' WHERE id=?1",
+            [manual],
+        )
+    })?;
+    assert!(db.claim_backlog(manual)?);
+    assert!(
+        db.create_intake_idea(
+            "T",
+            "replacement",
+            "feature",
+            None,
+            None,
+            Some(manual),
+            "desktop"
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn registration_refuses_imports_expired_cache_and_previous_phone_tickets() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    let p = policy();
+    assert!(db.cache_registration_policy(OWNER, Some(&p)).is_err());
+    activate(&db)?;
+    let id = db
+        .create_intake_idea(
+            "T",
+            "request",
+            "feature",
+            Some("issue:317"),
+            None,
+            None,
+            "desktop",
+        )?
+        .unwrap();
+    assert!(!reserved(&id));
+    let phone = || {
+        db.create_intake_idea(
+            "T",
+            "request",
+            "feature",
+            None,
+            Some("mags-desktop-run:1"),
+            None,
+            "desktop",
+        )
+    };
+    assert!(!reserved(&phone()?.unwrap()));
+    assert!(phone()?.is_none());
+    let mut p = p;
+    p.expires = 1;
+    db.cache_registration_policy(OWNER, Some(&p))?;
+    assert!(!reserved(&create(&db, false)?));
+    Ok(())
+}

@@ -55,6 +55,7 @@ import Foundation
             precondition(TaskRecovery(message+" /private/example")==nil)
         }
         try recoveryWire()
+        try registrationWire()
         for size in [201,1001] {try checkWindows(scope,size)}
         if CommandLine.arguments.count==2 {try checkWire(CommandLine.arguments[1])}
         print("Timeline recovery, ordering, two-desktop reconnect and 201/1001-workflow paging passed")
@@ -62,6 +63,50 @@ import Foundation
 }
 
 extension TimelineContract {
+    static func registrationWire()throws {
+        let feed=UUID().uuidString.lowercased()
+        let state=LiveRun(id:"mac-"+feed+"/idea-0001-n"+String(repeating:"0",count:32),title:"Approval",
+                          state:"waiting for registration",source:"mac-"+feed,stamp:1,nodes:nil)
+        precondition(!state.active && state.recovery?.isRegistration==true)
+        precondition(WorkflowVisibility.current.label(state)=="Approved · waiting for registration")
+        precondition(WorkflowVisibility.offline.label(state)=="Last seen waiting for registration")
+        for text in [TaskRecovery.registrationPending,TaskRecovery.registrationReview] {
+            precondition(TaskRecovery(text+" /private/data")==nil)
+        }
+        for checked in [false,true] {
+            let receipt=DesktopDevice.Receipt(id:UUID().uuidString,op:"approve",state:"started",verified:checked)
+            precondition(receipt.message.contains("approved") && !receipt.message.contains("started"))
+        }
+        guard let file=ProcessInfo.processInfo.environment["MAGS_TEST_REGISTRATION_FEED_WIRE"] else{return}
+        let raw=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:file))) as! [String:Any]
+        let scope=raw["scope"] as! String
+        let checkpoint=try JSONDecoder().decode(DesktopActivity.self,from:JSONSerialization.data(withJSONObject:raw["before"]!))
+        let detail=try JSONDecoder().decode(LivePage.self,from:JSONSerialization.data(withJSONObject:raw["detail"]!))
+        let run=checkpoint.items[0]
+        precondition(run.gate=="approved" && !run.canRetry && run.stateLabel=="Approved · waiting for registration")
+        precondition(run.displayTitle=="Co-op rescue" && run.tasks.allSatisfy{$0.recovery?.isRegistration==true})
+        precondition(detail.runs[0].recovery==run.recovery && detail.runs[0].nodes?.allSatisfy{$0.recovery==run.recovery}==true)
+        var window=LiveWorkflowWindow()
+        for key in ["waiting","review","registered","started"] {
+            let index=try LiveIndex.parse(raw[key] as! [String:Any],scope:scope)
+            try window.receive(index)
+            let live=window.runs[0]
+            let progress=DesktopProgress.rows([checkpoint],live:[live])[0]
+            let view=run.displaying(live,feed:checkpoint.feed)
+            precondition(live.stamp==run.updated && progress.running==(key=="started"))
+            switch key {
+            case "waiting":precondition(view.hold==run.recovery && view.hold==progress.row.recovery)
+            case "review":
+                precondition(view.hold?.message==TaskRecovery.registrationReview)
+                precondition(progress.row.recovery==view.hold)
+            default:
+                precondition(view.hold==nil && view.run.tasks.allSatisfy{$0.recovery==nil})
+                precondition(progress.row.recovery==nil && progress.row.nodes?.allSatisfy{$0.recovery==nil}==true)
+            }
+        }
+        print("Approved, waiting, review, registered and started desktop states passed through both Companion feeds")
+    }
+
     // Set MAGS_TEST_RECOVERY_WIRE to the same temporary file when running
     // node --test integration/task-recovery-feed.test.mjs and this contract.
     static func recoveryWire()throws {

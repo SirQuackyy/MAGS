@@ -76,7 +76,7 @@ enum WorkflowVisibility:Equatable {
     func label(_ row:LiveRun)->String {
         if self == .current,!row.active,let recovery=row.recovery {return recovery.title}
         let title=row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
-        if self != .current && row.active {return "Last seen "+title.lowercased()}
+        if self != .current && (row.active || row.registrationHold != nil) {return "Last seen "+title.lowercased()}
         return title.prefix(1).uppercased()+String(title.dropFirst())
     }
 }

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 use studio_core::engine::{DispatchAuthorizer, DispatchError, DispatchIntent, Studio};
 use uuid::Uuid;
 
+#[path = "workflow_registration.rs"]
+mod registration;
+
 const PULSE: Duration = Duration::from_secs(60);
 const GRANT: Duration = Duration::from_secs(15);
 const MAX_GENERATION: u64 = (1 << 53) - 1;
@@ -56,7 +59,7 @@ impl Owner {
         if raw.len() > 384 {
             return None;
         }
-        let value: Self = serde_json::from_str(raw).ok()?;
+        let value: Self = serde_json::from_value(reply(raw)?).ok()?;
         (hex(&value.scope, 40)
             && uuid(&value.feed)
             && uuid(&value.session)
@@ -285,6 +288,8 @@ pub(super) struct Admission {
     pinned: Option<Owner>,
     drain_pin: Option<DrainPin>,
     confirmed: Option<(Uuid, Received)>,
+    registration_retry: bool,
+    registration_cache: registration::Cache,
 }
 impl Admission {
     pub(super) fn confirmed_durable(&self) -> bool {
@@ -294,6 +299,7 @@ impl Admission {
         self.proof.as_ref().is_some_and(|p| p.draining) && !self.confirmed_durable()
     }
     fn revoke(&mut self, studio: &Studio) {
+        self.registration_retry = false;
         if self.confirmed.take().is_some() {
             studio.set_dispatch_authorizer(None);
         }
@@ -301,6 +307,8 @@ impl Admission {
     pub(super) fn observed(&mut self, studio: &Studio, proof: Option<account::DispatchProof>) {
         if self.proof != proof {
             self.revoke(studio);
+            self.registration_cache
+                .observe(proof.as_ref(), || studio.set_workflow_registrar(None, None));
             let leaving_hold = self.proof.as_ref().is_some_and(|p| p.draining)
                 && !proof.as_ref().is_some_and(|p| p.draining);
             if leaving_hold
@@ -451,73 +459,105 @@ impl Admission {
         owner: Owner,
         proof: account::DispatchProof,
     ) -> bool {
-        if let Some((_, at)) = &mut self.confirmed {
+        let (id, first) = if let Some((id, at)) = &mut self.confirmed {
             *at = Received::now();
-            return true;
-        }
-        let id = Uuid::new_v4();
-        self.pinned = Some(owner.clone());
-        self.confirmed = Some((id, Received::now()));
+            if !self.registration_retry {
+                return true;
+            }
+            (*id, false)
+        } else {
+            let id = Uuid::new_v4();
+            self.pinned = Some(owner.clone());
+            self.confirmed = Some((id, Received::now()));
+            (id, true)
+        };
         let weak = Arc::downgrade(studio);
         let connections = Arc::downgrade(state);
-        let expected = expected.clone();
-        let settlement_only = proof.durable && !proof.starts;
-        let callback: Arc<DispatchAuthorizer> = Arc::new(move |intent| {
-            let started = Received::now();
-            let weak = weak.clone();
-            let connections = connections.clone();
-            let expected = expected.clone();
+        let identity = expected.clone();
+        let verified = proof.clone();
+        let writer = owner.clone();
+        // The two transports share the exact same owner and epoch check.
+        // Registration never accepts a settlement-only or legacy proof.
+        let live = Arc::new(move |started: Received, intent: Option<&DispatchIntent>| {
+            let (Some(studio), Some(state)) = (weak.upgrade(), connections.upgrade()) else {
+                return false;
+            };
+            let root = &studio.paths.root;
+            let durable = studio.requires_durable_dispatch_authorizer();
+            let permitted = match intent {
+                Some(task) => allowed(verified.durable, verified.starts, durable, task),
+                None => {
+                    durable
+                        && verified.durable
+                        && verified.starts
+                        && !verified.draining
+                        && verified.registration.is_some()
+                }
+            };
+            if !permitted
+                || epoch != account::epoch()
+                || studio.draining()
+                || !studio.session_ready()
+                || !studio.requires_dispatch_authorizer()
+                || studio_core::config::account_migration_held(root)
+                || account::binding(root).as_ref() != Some(&identity)
+            {
+                return false;
+            }
+            let Ok(map) = state.lock() else {
+                return false;
+            };
+            let now = Received::now();
+            started.valid(now, GRANT)
+                && map.get(root).is_some_and(|v| {
+                    v.owns_adapter(adapter, epoch, &identity)
+                        && v.last_tick
+                            .is_some_and(|t| !crate::worker::needs_recheck(t, now.1))
+                        && v.admission.proof.as_ref() == Some(&verified)
+                        && v.admission.pinned.as_ref() == Some(&writer)
+                        && v.admission
+                            .confirmed
+                            .is_some_and(|(active, at)| active == id && at.valid(now, PULSE))
+                })
+        });
+        if first {
+            let settlement_only = proof.durable && !proof.starts;
+            let live = live.clone();
+            let project = expected.1.clone();
             let owner = owner.clone();
             let proof = proof.clone();
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    let current = || {
-                        let (Some(studio), Some(state)) = (weak.upgrade(), connections.upgrade())
-                        else {
-                            return false;
-                        };
-                        let root = &studio.paths.root;
-                        if epoch != account::epoch()
-                            || studio.draining()
-                            || !studio.session_ready()
-                            || !studio.requires_dispatch_authorizer()
-                            || !allowed(
-                                proof.durable,
-                                proof.starts,
-                                studio.requires_durable_dispatch_authorizer(),
-                                &intent,
-                            )
-                            || studio_core::config::account_migration_held(root)
-                            || account::binding(root).as_ref() != Some(&expected)
-                        {
-                            return false;
-                        }
-                        let Ok(map) = state.lock() else { return false };
-                        let now = Received::now();
-                        started.valid(now, GRANT)
-                            && map.get(root).is_some_and(|v| {
-                                v.owns_adapter(adapter, epoch, &expected)
-                                    && v.last_tick
-                                        .is_some_and(|t| !crate::worker::needs_recheck(t, now.1))
-                                    && v.admission.proof.as_ref() == Some(&proof)
-                                    && v.admission.confirmed.is_some_and(|(active, at)| {
-                                        active == id && at.valid(now, PULSE)
-                                    })
-                            })
-                    };
-                    admit(&expected.1, &owner, &intent, current, |path, body| {
-                        account::admit_task(&proof, path, body, current)
+            let callback: Arc<DispatchAuthorizer> = Arc::new(move |intent| {
+                let started = Received::now();
+                let live = live.clone();
+                let project = project.clone();
+                let owner = owner.clone();
+                let proof = proof.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let current = || live(started, Some(&intent));
+                        admit(&project, &owner, &intent, current, |path, body| {
+                            account::admit_task(&proof, path, body, current)
+                        })
                     })
+                    .await
+                    .unwrap_or(Err(DispatchError::Unavailable))
                 })
-                .await
-                .unwrap_or(Err(DispatchError::Unavailable))
-            })
-        });
-        if settlement_only {
-            studio.set_settlement_authorizer(callback);
-        } else {
-            studio.set_dispatch_authorizer(Some(callback));
+            });
+            if settlement_only {
+                studio.set_settlement_authorizer(callback);
+            } else {
+                studio.set_dispatch_authorizer(Some(callback));
+            }
         }
+        // Installation failure must not strand independent private v2 jobs.
+        // Retry only the local callback installation on the next good pulse.
+        self.registration_retry = proof.durable
+            && proof.starts
+            && !proof.draining
+            && registration::install(studio, expected, owner, proof, move |started| {
+                live(started, None)
+            })
+            .is_err();
         true
     }
 }
@@ -1116,6 +1156,8 @@ mod tests {
             proof: Some(held.clone()),
             drain_pin: Some(pin),
             confirmed: Some((Uuid::new_v4(), now)),
+            registration_retry: false,
+            registration_cache: Default::default(),
         };
         // Hold arrives first, then a failed heartbeat. The failure itself
         // cannot refresh the hold or convert it into launch permission.
