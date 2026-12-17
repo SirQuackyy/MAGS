@@ -368,7 +368,16 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        conn.execute_batch(SCHEMA)?;
+        // Only the very first upgrade can attest the incoming schema.
+        // Commit its narrowly scoped card origins and DDL together.
+        if conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='dispatch_journal_v2')", [], |r| r.get::<_,bool>(0))? {
+            let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+            crate::engine::manifest::capture_legacy_cards(&tx)?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        } else {
+            conn.execute_batch(SCHEMA)?;
+        }
         durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
