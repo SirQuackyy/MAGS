@@ -96,7 +96,7 @@ impl Review {
         })
     }
 
-    fn current(&self, e: &Editor) -> bool {
+    pub(super) fn current(&self, e: &Editor) -> bool {
         Arc::ptr_eq(&self.owner, &e.keys)
             && self.snapshot == e.tree.snapshot
             && Instant::now() < self.expires

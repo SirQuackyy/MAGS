@@ -1,5 +1,7 @@
 //! Native GPUI hit tests for two same-named prefab instances. No OS input,
-//! actual editing, batch fallback, retry or automatic activation.
+//! batch fallback, retry or automatic activation. The optional Light edit
+//! requires its own one-use authorization in a disposable clone.
+mod edit;
 use super::*;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Modifiers, MouseDownEvent, MouseMoveEvent,
@@ -63,6 +65,9 @@ struct Lab {
 
 impl Lab {
     fn valid(&self, s: &StudioApp) -> bool {
+        self.valid_state(s, false)
+    }
+    fn valid_state(&self, s: &StudioApp, dirty: bool) -> bool {
         let e = &s.editor;
         let mut twins = e.rows.iter().filter(|r| {
             r["name"] == QUERY && r["scene"] == SCENE && r["depth"] == 1 && r["prefab"] == true
@@ -80,7 +85,7 @@ impl Lab {
             && e.state["epoch"].as_str() == self.session.epoch.as_deref()
             && e.state["activeScene"] == SCENE
             && e.state["playing"] == false
-            && e.state["dirty"] == false
+            && e.state["dirty"] == dirty
             && e.state["groupSelection"] == 1
             && !e.tree.limited
             && e.tree_revision == self.tree
@@ -131,6 +136,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         second,
         tree,
     };
+    let write = edit::enabled(&lab)?;
     let start = Instant::now();
     let (window, owner) = loop {
         wait(cx, 130).await;
@@ -151,7 +157,8 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         }
     };
     let mut revision = 0;
-    for (step, target, group, modifiers) in [
+    let mut original = Value::Null;
+    let mut steps = vec![
         ("anchor", "search-tree", false, Modifiers::default()),
         ("find", "", false, Modifiers::default()),
         (
@@ -181,9 +188,33 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 ..Default::default()
             },
         ),
-        ("added", "inspector-second", true, Modifiers::default()),
-        ("restored", "", false, Modifiers::default()),
-    ] {
+        (
+            "added",
+            if write {
+                "group-lights-off"
+            } else {
+                "inspector-second"
+            },
+            true,
+            Modifiers::default(),
+        ),
+    ];
+    if write {
+        steps.extend([
+            ("review", "group-lights-cancel", true, Modifiers::default()),
+            ("cancelled", "group-lights-off", true, Modifiers::default()),
+            (
+                "review-again",
+                "group-lights-apply",
+                true,
+                Modifiers::default(),
+            ),
+            ("disabled", "", true, Modifiers::default()),
+            ("undone", "inspector-second", true, Modifiers::default()),
+        ]);
+    }
+    steps.push(("restored", "", false, Modifiers::default()));
+    for (step, target, group, modifiers) in steps {
         let start = Instant::now();
         loop {
             ensure!(
@@ -209,8 +240,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
             wait(cx, 160).await;
             let ready=app.update(cx,|s,cx|->Result<_>{
                 let e=&s.editor;
-                ensure!(lab.valid(s) && e.windows.main==Some(window) && Arc::ptr_eq(&e.keys,&owner),"lab changed at {step}");
                 if e.busy{return Ok(None);}
+                ensure!(lab.valid_state(s,step=="disabled") && e.windows.main==Some(window) &&
+                    Arc::ptr_eq(&e.keys,&owner),"lab changed at {step}");
                 let field=e.tree.search.clone();
                 let query=field.as_ref().map(|f|f.read(cx).text.as_str());
                 let expected=match step {"anchor"=>None,"find"=>Some(""),_=>Some(QUERY)};
@@ -224,8 +256,12 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                     e.state["selectionGroup"].is_null() && selected["id"]==lab.second
                 },"unexpected selection at {step}");
                 let current=e.state["revision"].as_u64().ok_or_else(||anyhow::anyhow!("missing revision"))?;
-                ensure!(if matches!(step,"find"|"filtered"){current==revision}else{current>revision},"unexpected revision at {step}");
+                ensure!(if matches!(step,"find"|"filtered"|"review"|"cancelled"|"review-again"){current==revision}else{current>revision},"unexpected revision at {step}");
                 ensure!(current==painted,"selection changed during paint at {step}");
+                if write && group && step!="range" {
+                    if step=="added" && original.is_null() {original=e.state["selectionGroup"].clone();}
+                    edit::verify(e,&lab,step,&original)?;
+                }
                 let hits=e.lab_targets.borrow();
                 let summary=hits.get("group-summary").is_some_and(|b|b.size.width>px(30.) && b.size.height>px(5.));
                 let single=hits.get("single-object-title").is_some_and(|b|b.size.width>px(30.) && b.size.height>px(5.));
@@ -240,13 +276,15 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 let hit=hits.get(target).copied();
                 if !target.is_empty() && hit.is_none() {
                     if target=="inspector-second" {e.components.scroll.scroll_to_bottom();cx.notify();}
+                    if target.starts_with("group-lights-") {e.components.scroll.scroll_to_top_of_item(0);cx.notify();}
                     return Ok(None);
                 }
                 if let Some(hit)=hit {
                     if target.starts_with("tree-") {
                         ensure!(e.tree.scroll.bounds().contains(&hit.center()),"Hierarchy target outside pane");
-                    } else if target.starts_with("inspector-") && !e.components.scroll.bounds().contains(&hit.center()) {
-                        e.components.scroll.scroll_to_bottom();
+                    } else if !target.starts_with("tree-") && !e.components.scroll.bounds().contains(&hit.center()) {
+                        if hit.center().y<e.components.scroll.bounds().origin.y {e.components.scroll.scroll_to_top_of_item(0);}
+                        else {e.components.scroll.scroll_to_bottom();}
                         cx.notify();
                         return Ok(None);
                     }
@@ -254,6 +292,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 let report=json!({"step":step,"revision":current,"tree":lab.tree,"query":query,
                     "dirty":e.state["dirty"],"selection":selected,"group":e.state["selectionGroup"],"summary":summary,"single":single,"paintRevision":painted,
                     "position":group.then(||(0..3).map(|i|number(rows,"position",Some(i))).collect::<Vec<_>>()),
+                    "review":e.tree.light_review.as_ref().is_some_and(|r|r.current(e)),
                     "light":group.then(||number(rows,"light",None))});
                 Ok(Some((current,report,hit,field)))
             })??;
@@ -266,12 +305,19 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 ensure!(step == "anchor", "window inactive at {step}");
                 continue;
             }
-            if step == "range" && hold > 0 {
-                println!("MAGS_GROUP_PREVIEW {hold}");
+            if matches!(step, "range" | "review-again") && hold > 0 {
+                if step == "range" {
+                    println!("MAGS_GROUP_PREVIEW {hold}");
+                } else {
+                    println!("MAGS_GROUP_LIGHT_PREVIEW {hold}");
+                }
                 wait(cx, hold).await;
                 app.update(cx, |s, cx| -> Result<()> {
                     ensure_ready(s, &lab, window, &owner, current)?;
                     let e = &s.editor;
+                    if step == "review-again" {
+                        edit::verify(e, &lab, step, &original)?;
+                    }
                     ensure!(
                         e.tree
                             .search
@@ -307,6 +353,22 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                     println!("MAGS_GROUP_TEXT filter");
                     return Ok(());
                 }
+                if step == "disabled" {
+                    let source = app.upgrade().ok_or_else(|| anyhow::anyhow!("lost app"))?;
+                    let s = source.read(cx);
+                    ensure!(
+                        s.editor.panel == Panel::Inspector
+                            && s.focus.is_focused(w)
+                            && !w.modifiers().modified()
+                            && !s.editor.busy
+                            && s.editor.state["revision"] == current
+                            && s.editor_unobstructed()
+                    );
+                    edit::verify(&s.editor, &lab, step, &original)?;
+                    println!("MAGS_GROUP_LIGHT_KEY ctrl-z");
+                    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+                    return Ok(());
+                }
                 let hit = hit.ok_or_else(|| anyhow::anyhow!("missing click target"))?;
                 let at = hit.center();
                 let size = w.viewport_size();
@@ -317,6 +379,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                         && at.y < size.height
                         && hit.size.height >= px(8.)
                 );
+                if target == "group-lights-apply" {
+                    edit::issue(&lab)?;
+                }
                 println!(
                     "MAGS_GROUP_CLICK {target} shift={} ctrl={} cmd={}",
                     modifiers.shift, modifiers.control, modifiers.platform
