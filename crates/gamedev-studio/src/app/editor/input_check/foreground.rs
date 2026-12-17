@@ -80,6 +80,42 @@ fn baseline(root: &Path) -> Result<()> {
     Ok(())
 }
 
+// The viewport acknowledges camera navigation and mesh previews in the same
+// field. Only accept timestamps produced synchronously by our own Y grip.
+thread_local! { static SAMPLE: Cell<Option<u64>> = const { Cell::new(None) }; }
+
+pub(in crate::app::editor) fn observe_proposal(field: u8, axis: usize, stamp: u64) {
+    let expected = SAMPLE.take() == Some(0) && field == 2 && axis == 1 && stamp != 0;
+    SAMPLE.set(expected.then_some(stamp));
+}
+
+#[derive(Default)]
+struct PreviewTrace {
+    sent: Vec<u64>,
+    last: u64,
+}
+
+impl PreviewTrace {
+    fn record(&mut self, stamp: u64) -> Result<()> {
+        ensure!(
+            stamp > self.sent.last().copied().unwrap_or(0) && self.sent.len() < 50,
+            "missing, duplicate or reversed proposal"
+        );
+        self.sent.push(stamp);
+        Ok(())
+    }
+
+    fn confirm(&mut self, ack: Option<u64>) -> Result<()> {
+        let stamp = ack.ok_or_else(|| anyhow::anyhow!("missing viewport acknowledgement"))?;
+        ensure!(
+            stamp >= self.last && (stamp == 0 || self.sent.binary_search(&stamp).is_ok()),
+            "unowned or regressing viewport acknowledgement"
+        );
+        self.last = stamp;
+        Ok(())
+    }
+}
+
 struct Lab {
     root: PathBuf,
     session: EditorSession,
@@ -87,6 +123,7 @@ struct Lab {
     pane: FocusHandle,
     owner: Arc<AtomicU8>,
     stream: u64,
+    preview: std::cell::RefCell<PreviewTrace>,
 }
 
 impl Lab {
@@ -117,11 +154,14 @@ impl Lab {
                 && e.snap_steps(2).is_none()
                 && e.panel == Panel::Scene
                 && e.tool == 2
-                && e.picture.as_ref().is_some_and(|p| p.stream == self.stream
-                    && p.camera_ack == Some(0)
-                    && now().saturating_sub(p.capture) < 500),
+                && e.picture.as_ref().is_some_and(
+                    |p| p.stream == self.stream && now().saturating_sub(p.capture) < 500
+                ),
             "lost live Scene"
         );
+        self.preview
+            .borrow_mut()
+            .confirm(e.picture.as_ref().and_then(|p| p.camera_ack))?;
         ensure!(
             state["epoch"].as_str() == self.session.epoch.as_deref()
                 && state["activeScene"] == SCENE
@@ -300,6 +340,7 @@ async fn replay(
         pane,
         owner,
         stream,
+        preview: Default::default(),
     };
     let start = Instant::now();
     while !cx.update_window(window, |_, w, _| {
@@ -492,9 +533,15 @@ async fn drag(
     };
     for i in 1..=50 {
         let p = offset(length * i as f32 / 50.);
+        let mut proposal = None;
         lab.dispatch(cx, None, |w, cx| {
+            SAMPLE.set(Some(0));
             w.dispatch_event(motion(p, true), cx);
+            proposal = SAMPLE.take();
         })?;
+        lab.preview
+            .borrow_mut()
+            .record(proposal.ok_or_else(|| anyhow::anyhow!("unowned transform sample"))?)?;
         let (ready, value, _, _) = this.update(cx, |s, _| grip(s))??;
         ensure!(
             ready && (value - i as f64 / 2.).abs() < 0.001,
@@ -506,6 +553,11 @@ async fn drag(
     }
     let (ready, value, preview, _) = this.update(cx, |s, _| grip(s))??;
     ensure!(ready && preview && (value - 25.).abs() < 0.001 && !lab.session.validate()?.is_playing);
+    let ack = lab.preview.borrow().last;
+    ensure!(
+        ack != 0 && lab.preview.borrow().sent.len() == 50,
+        "no Unity preview receipt"
+    );
     baseline(&lab.root)?;
     lab.dispatch(cx, Some(("commit", revision)), |w, cx| {
         w.dispatch_event(
@@ -520,7 +572,47 @@ async fn drag(
     })?;
     println!(
         "MAGS_FOREGROUND_RELEASE {}",
-        json!({"active":true,"moves":50,"axis":1,"value":value,"preview":preview,"revision":revision})
+        json!({"active":true,"moves":50,"axis":1,"value":value,"preview":preview,"revision":revision,"previewAck":ack})
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_ack_must_be_a_monotonic_subset_of_this_grip() {
+        let mut trace = PreviewTrace::default();
+        assert!(trace.confirm(None).is_err());
+        assert!(trace.confirm(Some(15)).is_err());
+        trace.confirm(Some(0)).unwrap();
+        for stamp in [10, 20, 30] {
+            trace.record(stamp).unwrap();
+        }
+        assert!(trace.record(30).is_err());
+        assert!(trace.record(29).is_err());
+        trace.confirm(Some(20)).unwrap();
+        trace.confirm(Some(20)).unwrap();
+        for stamp in [0, 10, 21, 31] {
+            assert!(trace.confirm(Some(stamp)).is_err());
+        }
+        trace.confirm(Some(30)).unwrap();
+    }
+
+    #[test]
+    fn preview_observer_requires_one_synchronous_y_rotation() {
+        observe_proposal(2, 1, 100);
+        assert_eq!(SAMPLE.take(), None);
+        for (field, axis) in [(1, 1), (2, 2), (3, 1)] {
+            SAMPLE.set(Some(0));
+            observe_proposal(field, axis, 100);
+            assert_eq!(SAMPLE.take(), None);
+        }
+        SAMPLE.set(Some(0));
+        observe_proposal(2, 1, 100);
+        assert_eq!(SAMPLE.get(), Some(100));
+        observe_proposal(2, 1, 101);
+        assert_eq!(SAMPLE.take(), None);
+    }
 }

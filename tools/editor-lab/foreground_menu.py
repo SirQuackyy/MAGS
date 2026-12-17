@@ -217,6 +217,7 @@ class Trace:
     def __init__(self):
         self.states, self.events, self.receipts = [], [], []
         self.moves, self.stream, self.ring, self.release = 0, None, None, None
+        self.proposals = []
 
     def check_stream(self, row, *, initial=False):
         # Camera generation zero is the first authenticated GPUI connection.
@@ -246,9 +247,15 @@ class Trace:
         elif line.startswith("MAGS_PROPOSAL "):
             need(self.events == ["ready", "ring", "begin"] and re.fullmatch(r"MAGS_PROPOSAL 2 1 \d+", line),
                  "Wrong or unowned drag proposal")
+            stamp = int(line.rsplit(" ", 1)[1])
+            need(0 < stamp < 2**64 and (not self.proposals or self.proposals[-1] < stamp),
+                 "Repeated or regressing proposal")
+            self.proposals.append(stamp)
             self.moves += 1
         elif line.startswith("MAGS_FOREGROUND_RELEASE "):
             self.release = row = json.loads(line.split(" ", 1)[1])
+            need(type(row.get("previewAck")) is int and row["previewAck"] in self.proposals,
+                 "Missing or foreign preview acknowledgement")
             need(row["active"] is True and row["preview"] is True and row["moves"] == self.moves == 50
                  and row["revision"] == self.states[0]["revision"] and row["axis"] == 1
                  and abs(row["value"] - 25) < .001, "Unexpected release or missing displacement")

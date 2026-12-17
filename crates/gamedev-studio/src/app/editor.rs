@@ -947,6 +947,10 @@ impl Editor {
         if let Ok(mut slot) = self.activity.proposal.lock() {
             *slot = Some((frame.stream, edit));
             d.preview_since.get_or_insert(sent_ms);
+            #[cfg(debug_assertions)]
+            if self.lab.is_some() {
+                input_check::foreground::observe_proposal(field, d.axis, sent_ms);
+            }
         }
         if self.lab.is_some() {
             println!("MAGS_PROPOSAL {field} {} {sent_ms}", d.axis);

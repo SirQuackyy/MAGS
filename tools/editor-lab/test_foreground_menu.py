@@ -22,7 +22,7 @@ def events(stream=71):
     return [event(0), record("MAGS_FOREGROUND_RING", seq=14, age=80, axis=1, stream=stream, projection=2, x=420, y=305),
             'MAGS_RECEIPT "begin" ok=true ms=4',
             *[f"MAGS_PROPOSAL 2 1 {120+i}" for i in range(50)],
-            record("MAGS_FOREGROUND_RELEASE", moves=50, axis=1, active=True, value=25., preview=True, revision=20),
+            record("MAGS_FOREGROUND_RELEASE", moves=50, axis=1, active=True, value=25., preview=True, revision=20, previewAck=168),
             'MAGS_RECEIPT "commit" ok=true ms=32', event(1), event(2), event(3),
             'MAGS_RECEIPT "save" ok=true ms=90', event(4)]
 
@@ -43,6 +43,14 @@ def scalar_pair(angle, owner=664965552):
 
 
 class ForegroundTests(unittest.TestCase):
+    def test_preview_acknowledgement_must_match_a_unique_proposal(self):
+        for invalid in ('null', 'true', '0', '119', '168.0', '170'):
+            with self.subTest(ack=invalid), self.assertRaises(ValueError):
+                verify([v.replace('"previewAck": 168', '"previewAck": ' + invalid) for v in events()])
+        for bad in ('0', '120', '119', str(2**64)):
+            with self.subTest(stamp=bad), self.assertRaises(ValueError):
+                verify([v.replace('MAGS_PROPOSAL 2 1 121', 'MAGS_PROPOSAL 2 1 ' + bad) for v in events()])
+
     def test_all_real_receipts_required(self):
         lines = events()
         self.assertEqual([r["action"] for r in verify(lines)["receipts"]], ["begin", "commit", "save"])
