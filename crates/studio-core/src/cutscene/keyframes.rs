@@ -9,6 +9,10 @@ pub const MAX_CAMERA_KEYS: usize = 256;
 pub(super) fn validate_keys(shot: &Shot) -> Result<()> {
     let keys = &shot.camera_keys;
     if keys.is_empty() {
+        ensure!(
+            shot.camera_interpolation == CameraInterpolation::Auto,
+            "camera_interpolation requires authored camera_keys. Use Auto for procedural camera motion."
+        );
         return Ok(());
     }
     ensure!(
@@ -186,6 +190,7 @@ struct Source {
 struct ShotSource {
     id: Spanned<String>,
     camera_keys: Option<Spanned<Vec<CameraKey>>>,
+    camera_interpolation: Option<Spanned<String>>,
     triggers: Option<Spanned<Vec<Spanned<TriggerSource>>>>,
 }
 
@@ -212,7 +217,10 @@ fn inline(keys: &[CameraKey]) -> String {
 }
 
 pub(super) fn to_source(s: &CutsceneScript) -> Result<String> {
-    if s.shots.iter().all(|shot| shot.camera_keys.is_empty()) {
+    if s.shots
+        .iter()
+        .all(|shot| shot.camera_keys.is_empty() && shot.camera_interpolation.is_auto())
+    {
         return Ok(toml::to_string_pretty(s)?);
     }
     let mut without = s.clone();
@@ -268,26 +276,89 @@ fn patch_array(
                 && uncommented(old, r.start, targets),
             "Edit commented or nested {field} tables in the script to preserve their formatting."
         );
+        if field == "camera_keys" && value == "[]" && remove_plain_line(text, field, &range) {
+            return Ok(());
+        }
         text.replace_range(range, &value);
     } else if value != "[]" {
-        let at = start + shot.id.span().start;
-        let prefix = text.get(..at).context("Missing shot id.")?;
-        let line = prefix.rfind('\n').map_or(start, |p| p + 1);
-        let indent = &prefix[line..];
-        let indent = &indent[..indent.len() - indent.trim_start_matches([' ', '\t']).len()];
-        let eol = if text[start..].contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        text.insert_str(line, &format!("{indent}{field} = {value}{eol}"));
+        insert_field(text, start, shot, field, &value)?;
     }
     Ok(())
 }
 
-/// Edit a draft only. The desktop checks the original path, revision and
-/// file bytes under its document lock before an explicit save.
+fn insert_field(
+    text: &mut String,
+    start: usize,
+    shot: &ShotSource,
+    field: &str,
+    value: &str,
+) -> Result<()> {
+    let at = start + shot.id.span().start;
+    let prefix = text.get(..at).context("Missing shot id.")?;
+    let line = prefix.rfind('\n').map_or(start, |p| p + 1);
+    let indent = &prefix[line..];
+    let indent = &indent[..indent.len() - indent.trim_start_matches([' ', '\t']).len()];
+    let eol = if text[start..].contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    text.insert_str(line, &format!("{indent}{field} = {value}{eol}"));
+    Ok(())
+}
+
+// Undo an insertion without leaving an empty field. If the author added a
+// comment, custom spacing or used a quoted name, retain the line and reset
+// only the value token. Never consume a following table or Markdown fence.
+fn remove_plain_line(text: &mut String, field: &str, value: &std::ops::Range<usize>) -> bool {
+    let line = text[..value.start].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = text[line..value.start].trim_start_matches([' ', '\t']);
+    let suffix = &text[value.end..];
+    if prefix != format!("{field} = ") || text[value.clone()].contains('\n') {
+        return false;
+    }
+    let eol = if suffix.starts_with("\r\n") {
+        2
+    } else if suffix.starts_with('\n') {
+        1
+    } else {
+        return false;
+    };
+    text.replace_range(line..value.end + eol, "");
+    true
+}
+
+fn shot_source(text: &str, index: usize, id: &str) -> Result<(usize, ShotSource)> {
+    let body = extract_toml_block(text).unwrap_or(text);
+    let spans: Source = toml::from_str(body)?;
+    let start = body.as_ptr() as usize - text.as_ptr() as usize;
+    let span = spans.shot.into_iter().nth(index).context("Missing shot.")?;
+    ensure!(span.id.get_ref() == id, "Shot identity changed.");
+    Ok((start, span))
+}
+
+/// Preserve interpolation on key edits. Clearing keys restores the procedural preset.
 pub fn patch_camera_keys(text: &str, index: usize, keys: &[CameraKey]) -> Result<String> {
+    patch_motion(text, index, keys, None)
+}
+
+/// Stage keys and their position interpolation in a single local draft. The
+/// desktop checks path, revision and original bytes under its lock on save.
+pub fn patch_camera_motion(
+    text: &str,
+    index: usize,
+    keys: &[CameraKey],
+    interpolation: CameraInterpolation,
+) -> Result<String> {
+    patch_motion(text, index, keys, Some(interpolation))
+}
+
+fn patch_motion(
+    text: &str,
+    index: usize,
+    keys: &[CameraKey],
+    interpolation: Option<CameraInterpolation>,
+) -> Result<String> {
     ensure!(
         keys.len() <= MAX_CAMERA_KEYS,
         "At most {MAX_CAMERA_KEYS} camera keys per shot."
@@ -297,22 +368,42 @@ pub fn patch_camera_keys(text: &str, index: usize, keys: &[CameraKey]) -> Result
         .shots
         .get_mut(index)
         .context("Camera shot no longer exists.")?;
-    if shot.camera_keys == keys {
+    let mode = interpolation.unwrap_or(if keys.is_empty() {
+        CameraInterpolation::Auto
+    } else {
+        shot.camera_interpolation
+    });
+    let keys_changed = shot.camera_keys != keys;
+    let mode_changed = shot.camera_interpolation != mode;
+    shot.camera_keys = keys.to_vec();
+    shot.camera_interpolation = mode;
+    validate_keys(shot)?;
+    if !keys_changed && !mode_changed {
         return Ok(text.to_owned());
     }
-    shot.camera_keys = keys.to_vec();
-    validate_keys(shot)?;
     plan(&expected, "preview")?;
-    let body = extract_toml_block(text).unwrap_or(text);
-    let spans: Source = toml::from_str(body)?;
-    let start = body.as_ptr() as usize - text.as_ptr() as usize;
-    let span = spans.shot.get(index).context("Missing shot.")?;
-    ensure!(
-        span.id.get_ref() == &expected.shots[index].id,
-        "Shot identity changed."
-    );
+    let id = &expected.shots[index].id;
     let mut draft = text.to_owned();
-    patch(&mut draft, start, span, keys)?;
+    if keys_changed {
+        let (start, span) = shot_source(&draft, index, id)?;
+        patch(&mut draft, start, &span, keys)?;
+    }
+    if mode_changed {
+        // Read fresh spans after a possible insertion or removal. Only the
+        // complete draft is validated, so neither half can escape on failure.
+        let (start, span) = shot_source(&draft, index, id)?;
+        let field = "camera_interpolation";
+        let value = format!("\"{}\"", mode.name());
+        if let Some(old) = &span.camera_interpolation {
+            let r = old.span();
+            let range = start + r.start..start + r.end;
+            if !mode.is_auto() || !remove_plain_line(&mut draft, field, &range) {
+                draft.replace_range(range, &value);
+            }
+        } else {
+            insert_field(&mut draft, start, &span, field, &value)?;
+        }
+    }
     ensure!(
         parse(&draft)? == expected,
         "Camera edit affected other script fields."

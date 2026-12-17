@@ -384,3 +384,120 @@ fn changing_one_nested_timestamp_replaces_only_its_number() -> Result<()> {
     assert!(edited.contains("    at  =  1.875  \r\n"));
     Ok(())
 }
+
+#[test]
+fn auto_reproduces_the_legacy_plan_bytes_and_accepts_missing_fields() -> Result<()> {
+    const LEGACY: &str = concat!(
+        r#"{"version":1,"name":"demo","title":"demo","scene":null,"duration":1.0,"letterbox":0.0,"#,
+        r#""assetDir":"Assets/_Project/Cutscenes/demo","timelinePath":"Assets/_Project/Cutscenes/demo/demo.playable","#,
+        r#""signalsDir":"Assets/_Project/Cutscenes/demo/Signals","rootName":"Cutscene_demo","#,
+        r#""shots":[{"id":"a","index":0,"start":0.0,"end":1.0,"clipStart":0.0,"blendIn":0.0,"#,
+        r#""camera":{"preset":"medium","fov":40.0,"space":"subject","subject":"Lamp","lookAt":null,"#,
+        r#""lookHeight":1.4,"lookForward":false,"follow":false,"keys":[{"t":0.0,"offset":[0.0,1.6,3.5]},"#,
+        r#"{"t":1.0,"offset":[0.0,1.6,3.5]}]},"description":""}],"fadeKeys":[],"audio":[],"#,
+        r#""animations":[],"signals":[],"warnings":[]}"#
+    );
+    let decoded: CutscenePlan = serde_json::from_str(LEGACY)?;
+    assert_eq!(
+        decoded.shots[0].camera_interpolation,
+        CameraInterpolation::Auto
+    );
+    let source = "[[shot]]\nid = 'a'\nduration = 1.0\nsubject = 'Lamp'\n";
+    for suffix in ["", "camera_interpolation = 'auto'\n"] {
+        let script = parse(&format!("{source}{suffix}"))?;
+        assert!(!to_toml(&script)?.contains("camera_interpolation"));
+        let p = plan(&script, "demo")?;
+        assert_eq!(p, decoded);
+        assert_eq!(serde_json::to_string(&p)?, LEGACY);
+    }
+    Ok(())
+}
+
+#[test]
+fn camera_interpolation_is_shot_local_and_does_not_change_projection_or_cues() -> Result<()> {
+    use CameraInterpolation::{Auto, Hold, Linear};
+    let keys = [key(0.25, 0.125), key(1.5, -3.25)];
+    let auto = patch_camera_keys(TEXT, 1, &keys)?;
+    let reference = plan(&parse(&auto)?, "demo")?;
+    let mut text = TEXT.to_owned();
+    for mode in [Linear, Hold] {
+        text = patch_camera_motion(&text, 1, &keys, mode)?;
+        let script = parse(&text)?;
+        assert_eq!(parse(&to_toml(&script)?)?, script);
+        let mut p = plan(&script, "demo")?;
+        let wire = serde_json::to_value(&p)?;
+        assert!(wire["shots"][0].get("cameraInterpolation").is_none());
+        assert_eq!(wire["shots"][1]["cameraInterpolation"], mode.name());
+        assert!(wire["shots"][1]["camera"]
+            .get("cameraInterpolation")
+            .is_none());
+        assert_eq!(serde_json::from_value::<CutscenePlan>(wire)?, p);
+        assert_eq!(p.shots[1].camera_interpolation, mode);
+        p.shots[1].camera_interpolation = Auto;
+        assert_eq!(p, reference);
+        assert_eq!(patch_camera_motion(&text, 1, &keys, mode)?, text);
+        assert_eq!(patch_camera_motion(&text, 1, &keys, Auto)?, auto);
+        let changed = patch_camera_keys(&text, 1, &[key(1., 4.)])?;
+        assert_eq!(parse(&changed)?.shots[1].camera_interpolation, mode);
+        assert_eq!(patch_camera_keys(&changed, 1, &[])?, TEXT);
+    }
+    Ok(())
+}
+
+#[test]
+fn interpolation_and_keys_reset_together_without_disturbing_the_document() -> Result<()> {
+    use CameraInterpolation::{Auto, Hold, Linear};
+    let text = format!("前書き\n\u{60}\u{60}\u{60}toml\n{TEXT}\u{60}\u{60}\u{60}\n後記")
+        .replace("id = 'b'", "  id = 'b'")
+        .replace('\n', "\r\n");
+    let first = [key(0.125, 1.0), key(0.75, 2.5)];
+    let draft = patch_camera_motion(&text, 1, &first, Linear)?;
+    assert!(draft.contains("\r\n  camera_interpolation = \"linear\"\r\n  id = 'b'"));
+    assert!(!draft.replace("\r\n", "").contains('\n'));
+    let replacement = [key(1. / 30., 0.000000125)];
+    let changed = patch_camera_motion(&draft, 1, &replacement, Hold)?;
+    assert_eq!(parse(&changed)?.shots[1].camera_keys, replacement);
+    assert_eq!(patch_camera_motion(&changed, 1, &[], Auto)?, text);
+    Ok(())
+}
+
+#[test]
+fn changing_only_interpolation_preserves_annotated_keys_and_field_comments() -> Result<()> {
+    use CameraInterpolation::{Auto, Hold, Linear};
+    let text = TEXT.replace(
+        "id = 'b'",
+        "camera_interpolation  =  'linear' # director's note\ncamera_keys = [ # mark\n{t=0.25,offset=[1.0,2.0,3.0]}]\nid = 'b'",
+    );
+    let script = parse(&text)?;
+    let keys = &script.shots[1].camera_keys;
+    assert_eq!(patch_camera_motion(&text, 1, keys, Linear)?, text);
+    let held = patch_camera_motion(&text, 1, keys, Hold)?;
+    assert_eq!(held, text.replace("'linear'", "\"hold\""));
+    let auto = patch_camera_motion(&held, 1, keys, Auto)?;
+    assert_eq!(auto, text.replace("'linear'", "\"auto\""));
+    assert!(patch_camera_motion(&held, 1, &[], Auto).is_err());
+    assert!(patch_camera_motion(&held, 1, &[key(0., 1.)], Linear).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_interpolation_never_builds_or_partially_updates_camera_keys() -> Result<()> {
+    use CameraInterpolation::{Hold, Linear};
+    let bad = TEXT.replace("id = 'b'", "camera_interpolation = 'hold'\nid = 'b'");
+    assert!(parse(&bad.replace("'hold'", "'smooth'")).is_err());
+    let s = parse(&bad)?;
+    assert!(plan(&s, "demo")
+        .unwrap_err()
+        .to_string()
+        .contains("camera_keys"));
+    assert!(to_toml(&s).is_err());
+    assert!(patch_camera_motion(&bad, 1, &[], Hold).is_err());
+    let tracking = TEXT.replace("dolly-in", "tracking");
+    for mode in [Linear, Hold] {
+        assert!(patch_camera_motion(TEXT, 0, &[], mode).is_err());
+        assert!(patch_camera_motion(&tracking, 0, &[key(0., 1.)], mode).is_err());
+        assert!(patch_camera_motion(TEXT, 0, &[key(2., 1.)], mode).is_err());
+        assert!(patch_camera_motion(TEXT, 2, &[key(0., 1.)], mode).is_err());
+    }
+    Ok(())
+}

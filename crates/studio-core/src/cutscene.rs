@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod keyframes;
-pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_shot_triggers, MAX_CAMERA_KEYS};
+pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_camera_motion, patch_shot_triggers, MAX_CAMERA_KEYS};
 
 pub const SCRIPTS_DIR: &str = "Design/cutscenes";
 pub const ASSETS_ROOT: &str = "Assets/_Project/Cutscenes";
@@ -39,6 +39,30 @@ pub const MAX_LINES_PER_SHOT: usize = 50;
 pub const MAX_LETTERBOX: f64 = 0.25;
 
 // ------------------------------------------------------------------ script
+
+/// Position curves only. Auto leaves the original bridge tangent selection intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraInterpolation {
+    #[default]
+    Auto,
+    Linear,
+    Hold,
+}
+
+impl CameraInterpolation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Linear => "linear",
+            Self::Hold => "hold",
+        }
+    }
+
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -204,6 +228,9 @@ pub struct Shot {
     /// Optional subject-local or world-space camera keys, timed from the shot's cut.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub camera_keys: Vec<CameraKey>,
+    /// Linear and Hold require authored camera keys.
+    #[serde(skip_serializing_if = "CameraInterpolation::is_auto")]
+    pub camera_interpolation: CameraInterpolation,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -486,6 +513,8 @@ pub struct ShotPlan {
     pub clip_start: f64,
     pub blend_in: f64,
     pub camera: CameraPlan,
+    #[serde(default, skip_serializing_if = "CameraInterpolation::is_auto")]
+    pub camera_interpolation: CameraInterpolation,
     pub description: String,
 }
 
@@ -680,6 +709,7 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
                 follow: shot.camera == CameraPreset::Tracking,
                 keys,
             },
+            camera_interpolation: shot.camera_interpolation,
             description: shot.description.clone(),
         });
         t = end;
@@ -887,6 +917,9 @@ impl Studio {
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — the cutscene is built in the Editor");
+        }
+        if plan.shots.iter().any(|shot| shot.camera_interpolation != CameraInterpolation::Auto) {
+            bridge.require_camera_interpolation()?;
         }
         let opts = CallOptions { timeout: Duration::from_secs(180), role: "studio".into(), allow_batch: false };
         let r = bridge.call("cutscene_build", json!({ "plan": plan, "save": true }), &opts).await?.into_result()?;
