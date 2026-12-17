@@ -689,6 +689,21 @@ to 64. The camera move and shot bindings are checked before evaluation.
 An evaluated camera mismatch rejects the request. The reader checks the
 frame count, order, requested shot, time and any frame error.
 
+With Cinemachine 3, a verified sample checks both clips in an overlap.
+Each camera and move must resolve to its own generated rig. The output
+must be the local main camera or the output generated for that scene.
+A solo camera, redirected Brain, physical output or lens-mode override
+requires inspection in Unity. The bridge checks both active cameras
+and the incoming weight after evaluation. At the cut it expects only
+the incoming camera. The manual update restores the timing override
+even if a Cinemachine callback fails. Plain cameras use hard cuts.
+
+On a verified rebuild, a surviving SetTrigger listener with a conflicting
+target, argument or signal type blocks replacement before the old rig is
+removed. `triggersWired` counts distinct verified signal assets with an
+enabled link. Compatible retained links count once even when several cues
+reuse them.
+
 An attached Editor can advertise `cutscene_animator` in `ping.commands`.
 This read requires desktop role `studio`, the main stage and idle Edit Mode.
 The desktop sends the session epoch and one exact hierarchy path. A
@@ -702,10 +717,17 @@ references. A transition may also depend on exit time or other conditions.
 ```
 
 ```json
-{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","epoch":"<session>","controller":"Beacon","triggers":[{"name":"LightUp","transitions":["Idle → Lit"]},{"name":"Unused","transitions":[]}],"truncated":false}
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","epoch":"<session>","actorKey":"<64 hex characters>","controllerChain":["<64 hex characters>"],"controller":"Beacon","triggers":[{"name":"LightUp","transitions":["Idle → Lit"]},{"name":"Unused","transitions":[]}],"truncated":false}
 ```
 
-The picker checks the snapshot again when selecting a parameter. It
+The picker checks the snapshot again when selecting a parameter.
+`actorKey` identifies the scene instance, actor and Animator in this
+Editor session. `controllerChain` runs from the assigned runtime controller
+through any overrides to the base controller. Both use opaque lowercase
+SHA-256 values scoped to the session. They are equality checks, never
+saved cross-session IDs. Replacing an actor or controller with an identically
+named one invalidates a pending choice. A bridge without these fields
+supports manual entry. Update the package to use a checked selection. The picker
 discards stale results on field edits, scene or session changes, and
 interrupted reads. The response is bounded to 64 Trigger parameters,
 eight transition labels each, and 128 labels total. A partial response
