@@ -24,12 +24,29 @@ class CompilerSeed(unittest.TestCase):
                     'Library/ScriptAssemblies/Assembly-CSharp.dll']:
             target = self.lab / key
             target.parent.mkdir(parents=True,exist_ok=True)
-            target.write_bytes(b'offline test placeholder')
+            if key == seed.PACKAGE_META:
+                target.write_bytes(seed.IMPORT_HEADER + b'a' * 32 + seed.IMPORT_BODY)
+            else:
+                target.write_bytes(b'offline test placeholder')
         (self.lab / seed.LOCK).write_text('{"dependencies":{}}')
         (self.root / 'bootstrap.log').write_text(
             f'{seed.VERSION}\n{seed.EDITOR}\n{self.lab}\n-batchmode -nographics -quit\n'
             'Csc Library/Bee/artifacts/test/Assembly-CSharp.dll\n')
         (self.root / 'bootstrap.exit').write_text('0\n')
+
+    def test_only_the_generated_package_importer_is_allowed(self):
+        self.populate()
+        meta = self.lab / seed.PACKAGE_META
+        value = meta.read_bytes()
+        self.assertEqual(seed.inputs(self.root)[seed.PACKAGE_META], seed.digest(value))
+        for wrong in [value + b'property', value.replace(b'PackageManifestImporter', b'DefaultImporter'),
+                      value.replace(b'a' * 32, b'x' * 32), value.replace(b'a' * 32, b'a' * 31)]:
+            meta.write_bytes(wrong)
+            with self.assertRaises(ValueError):
+                seed.inputs(self.root)
+        meta.unlink()
+        with self.assertRaises(ValueError):
+            seed.inputs(self.root)
 
     def test_seed_must_be_new_and_cannot_be_a_nested_project(self):
         with self.assertRaises(FileExistsError):

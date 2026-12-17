@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import stat
 import subprocess
 
@@ -23,7 +24,11 @@ SEED = {
     'ProjectSettings/ProjectVersion.txt': f'm_EditorVersion: 6000.5.10f1\nm_EditorVersionWithRevision: {VERSION}\n'.encode(),
     'ProjectSettings/MagsQuickCompile.test': TAG,
 }
-METAS = {'Assets/_Project.meta', 'Assets/_Project/Scripts.meta', CODE + '.meta'}
+PACKAGE_META = BRIDGE + '.meta'
+IMPORT_HEADER = b'fileFormatVersion: 2\nguid: '
+IMPORT_BODY = (b'\nPackageManifestImporter:\n  externalObjects: {}\n  userData: \n'
+               b'  assetBundleName: \n  assetBundleVariant: \n')
+METAS = {PACKAGE_META,'Assets/_Project.meta', 'Assets/_Project/Scripts.meta', CODE + '.meta'}
 LOCK = 'Packages/packages-lock.json'
 SETTINGS = set('''AudioManager ClusterInputManager DynamicsManager EditorBuildSettings EditorSettings
 GraphicsSettings InputManager MemorySettings MultiplayerManager NavMeshAreas PackageManagerSettings
@@ -112,6 +117,9 @@ def inputs(path):
             require(name in SEED or name in OPTIONAL or name in METAS, 'Unexpected project input')
             data = read(child)
             require(data and (name not in SEED or data == SEED[name]), 'Changed fixed fixture input')
+            if name == PACKAGE_META:
+                require(re.fullmatch(re.escape(IMPORT_HEADER) + b'[0-9a-f]{32}' + re.escape(IMPORT_BODY), data),
+                        'Unexpected embedded package importer')
             if name == LOCK:
                 deps = json.loads(data)['dependencies']
                 require(isinstance(deps, dict), 'Invalid package lock')

@@ -12,7 +12,7 @@ From the repository root, run the following in Bash on the local test Mac. Pytho
 set -eu
 umask 077
 S="$PWD/tools/editor-lab/quick_compile"
-P="$(mktemp -d)"
+P="$(mktemp -d /private/tmp/mq.XXXXXXXX)"
 P="$(cd "$P" && pwd -P)"
 Q="$P/QuickCompile"
 APP=/Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app
@@ -23,7 +23,7 @@ mkdir "$P/home" "$P/tmp"
 echo "Local lab at $Q"
 ```
 
-The preparation script never launches an Editor. The next explicit command bootstraps only the new marked Lab so the Editor can author its own default settings and importers. Use this **once** per fresh lab. A blocked activation or import is a failed precondition. Keep the original evidence, and do not relax the network profile or remove input checks.
+Keep this temporary path short so the Unity build process can open its local socket. The preparation script never launches an Editor. The next explicit command bootstraps only the new marked Lab so the Editor can author its own default settings and importers. Use this **once** per fresh lab. A blocked activation or import is a failed precondition. Keep the original evidence, and do not relax the network profile or remove input checks.
 
 ```bash
 test -f "$Q/Lab/.mags-disposable"

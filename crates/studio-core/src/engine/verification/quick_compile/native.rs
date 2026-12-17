@@ -8,6 +8,7 @@ const EXE: &str = "/Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app/Co
 pub(super) const EDITOR: &str = "0befd8a598b51a3ffa4c8cdc3162e6477c6c73c658b4e4a1c924632ffbb4de82";
 const VERSION: &str = "6000.5.10f1 (3bd4f66ad299)";
 const BRIDGE: &str = "Packages/com.studio.agentbridge/package.json";
+const PACKAGE_META: &str = "Packages/com.studio.agentbridge/package.json.meta";
 const LOCK: &str = "Packages/packages-lock.json";
 
 #[derive(Deserialize)]
@@ -55,6 +56,15 @@ fn expected(name: &str, data: &[u8]) -> Result<()> {
         "Assets/_Project.meta"|"Assets/_Project/Scripts.meta"|"Assets/_Project/Scripts/A.cs.meta" => (),
         "Packages/manifest.json" => ensure!(text=="{\"dependencies\":{}}\n"),
         BRIDGE => ensure!(text=="{\"name\":\"com.studio.agentbridge\",\"version\":\"0.0.1\",\"displayName\":\"Inert compile fixture\"}\n"),
+        PACKAGE_META => {
+            let guid = text.strip_prefix("fileFormatVersion: 2\nguid: ")
+                .and_then(|v| v.strip_suffix(concat!(
+                    "\nPackageManifestImporter:\n  externalObjects: {}\n  userData: \n",
+                    "  assetBundleName: \n  assetBundleVariant: \n"
+                ))).context("Unexpected embedded package importer")?;
+            ensure!(guid.len() == 32 && guid.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
+                "Invalid package importer identity");
+        }
         LOCK => {
             let lock:Value=serde_json::from_str(text)?;
             for (name,item) in lock["dependencies"].as_object().context("Missing dependency list")? {
@@ -179,6 +189,7 @@ impl Seed {
             SOURCE,
             MARKER,
             BRIDGE,
+            PACKAGE_META,
             "Packages/manifest.json",
             "ProjectSettings/ProjectSettings.asset",
             "ProjectSettings/ProjectVersion.txt",
