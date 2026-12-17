@@ -96,6 +96,7 @@ impl Studio {
         let this = self.clone();
         let id = row.id.clone();
         let class = router::classify(&row.prompt, &[]);
+        let Some(_claim) = self.draining.enter() else { return };
         if !self.autopilot.lock().revising.insert(id.clone()){return;}
         let key=id.clone();let owner=self.clone();
         let slot=crate::engine::slots::on_exit(move||{

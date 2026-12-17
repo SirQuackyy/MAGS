@@ -174,7 +174,7 @@ impl Db {
     }
     fn snapshot(&self, idea: &str, shadow: bool) -> Result<View> {
         let mut cache = self.scheduler.lock();
-        let mut conn = self.conn.lock();
+        let mut conn = self.snapshot_reader.as_ref().unwrap_or(&self.conn).lock();
         let tx = conn.transaction()?;
         let (shape,cursor,policy,samples,schema):(String,i64,i64,i64,i64)=tx.query_row(
             "SELECT coalesce(v.shape,''),coalesce(v.cursor,0),e.policy,e.samples,(SELECT schema_version FROM pragma_schema_version)

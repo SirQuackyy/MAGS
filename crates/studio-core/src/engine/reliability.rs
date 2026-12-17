@@ -4,23 +4,27 @@ use super::*;
 use std::sync::atomic::Ordering;
 impl Studio {
     pub fn draining(&self) -> bool {
-        self.draining.load(Ordering::Acquire)
+        self.draining.closed()
+    }
+    pub(super) fn reserve_execution(&self, idea: &str) -> bool {
+        let Some(_claim) = self.draining.enter() else { return false };
+        self.executing.lock().insert(idea.to_owned())
     }
     pub fn start_drain(&self) -> Result<()> {
         anyhow::ensure!(
-            !self.draining.swap(true, Ordering::AcqRel),
+            self.draining.close(),
             "A transfer is already pending"
         );
         if let Err(e) = self.db.meta_set("service-drain-v2", &crate::db::now_ms().to_string()) {
-            self.draining.store(false, Ordering::Release);
+            self.draining.reopen();
             return Err(e);
         }
         self.wake.notify_waiters();
         Ok(())
     }
     pub fn abort_drain(self: &Arc<Self>) {
-        self.draining.store(false, Ordering::Release);
         let _ = self.db.meta_delete("service-drain-v2");
+        self.draining.reopen();
         // Schedulers that exited on the admission barrier can reattach to
         // pending work. Never reinterpret a still-live turn as a crash.
         for idea in self.db.ideas().unwrap_or_default() {
@@ -40,7 +44,7 @@ impl Studio {
         self.wake.notify_waiters();
     }
     pub fn drained(&self) -> bool {
-        if !self.draining()
+        if !self.draining.settled()
             || self.running_count() != 0
             || !self.executing.lock().is_empty()
             || !self.runners.active().is_empty()
@@ -237,7 +241,7 @@ impl Studio {
             let nodes = tasks.into_iter().map(|(node,_,_)| node).collect::<Vec<_>>();
             let clean = gitops::tracked_changes(&self.paths.root)?.is_empty();
             if !autopilot::should_auto_merge(&nodes,&policy,clean)
-                || !self.executing.lock().insert(id.clone()) { continue; }
+                || !self.reserve_execution(&id) { continue; }
             let _slot = self.executing_reservation(&id);
             if !self.can_automate()?.auto_merge_to_main || self.db.manually_paused(&id,None)? {
                 return Ok(false);
@@ -283,7 +287,7 @@ impl Studio {
             let receipt = planning::digest(&(&view.binding, pin, heads))?;
             let key = format!("repair-poll-v1:{id}");
             if self.db.meta_get(&key)?.as_ref()==Some(&receipt)
-                || !self.executing.lock().insert(id.clone()) { continue; }
+                || !self.reserve_execution(&id) { continue; }
             let _slot = self.executing_reservation(&id);
             if !self.can_automate()?.auto_resolve_conflicts || self.db.manually_paused(&id,None)? {
                 return Ok(());

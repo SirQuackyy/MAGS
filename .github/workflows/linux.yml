@@ -23,6 +23,10 @@ jobs:
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
+      - name: Explore host transfers and compare dependency graphs
+        env:
+          PROPTEST_CASES: 1024
+        run: cargo test --locked --manifest-path tools/scheduler-checks/Cargo.toml
       - name: Test
         shell: bash
         run: |

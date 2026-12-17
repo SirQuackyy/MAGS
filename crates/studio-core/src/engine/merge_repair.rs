@@ -671,7 +671,7 @@ impl Studio {
         let prior = self.repair_view(&id)?;
         if prior.digest() != revision
             || matches!(prior.stage.as_str(), "working" | "checking")
-            || !self.executing.lock().insert(id.clone())
+            || !self.reserve_execution(&id)
         {
             if let Some(k) = ticket {
                 self.db.meta_set(&k, "stale")?;

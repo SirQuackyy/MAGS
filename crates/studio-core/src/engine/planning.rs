@@ -175,6 +175,7 @@ impl Studio {
     // Resume the original idea, preserving its queue key, references and
     // dependency edges. Never submit another copy of the user's request.
     fn retry_planner(self:&Arc<Self>,item:&BacklogItem, id:&str)->Result<()> {
+        let Some(_claim) = self.draining.enter() else { return Ok(()) };
         if self.can_automate().is_err() || self.capacity_waiting() || self.budget.blocks_idea(id)
             || self.ensure_open_workflow(id).is_err() || self.autopilot.lock().submitting.contains(&item.id)
             || !self.db.claim_plan_retry(item,id)? {return Ok(());}

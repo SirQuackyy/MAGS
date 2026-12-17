@@ -261,7 +261,7 @@ impl Studio {
                             .ok()
                             .flatten()
                             .is_some()
-                        && self.executing.lock().insert(id.clone())
+                        && self.reserve_execution(&id)
                     {
                         let _slot=self.executing_reservation(&id);
                         self.clone().resolve_new_block(&id).await;

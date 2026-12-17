@@ -2,6 +2,7 @@
 //! process: ideas, DAG task state, retry counters, threads, checkpoints,
 //! Tier-2 review items, pitches and telemetry.
 
+mod lane;
 mod pause;
 pub(crate) mod scheduler;
 mod resource_wait;
@@ -123,7 +124,8 @@ CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 
 #[derive(Clone)]
 pub struct Db {
-    conn: Arc<Mutex<Connection>>,
+    conn: Arc<lane::Lane>,
+    snapshot_reader: Option<Arc<lane::Lane>>,
     pub(crate) retrieval: Arc<crate::coordination::knowledge::Cache>,
     pub(crate) scheduler: Arc<Mutex<scheduler::Cache>>,
     path: PathBuf,
@@ -306,7 +308,14 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
+        // Use one independent, read-only WAL snapshot for scheduling. The
+        // actual claim still compares all generations on the writer. If the
+        // OS cannot open a reader, fall back to the same serialized lane.
+        let snapshot_reader = if path.is_file() {
+            lane::Lane::reader(path).ok().map(Arc::new)
+        } else { None };
+        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader,
+            retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
     }
 
     /// Inspect a project owned by another process without provisioning,
@@ -318,7 +327,8 @@ impl Db {
         conn.pragma_update(None, "query_only", "ON")?;
         conn.pragma_update(None, "trusted_schema", "OFF")?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: Arc::new(lane::Lane::new(conn)),
+            snapshot_reader: None,
             retrieval: Arc::default(),
             scheduler: Arc::default(),
             path: path.to_path_buf(),
@@ -330,7 +340,7 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
+        Ok(Self { conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
     pub fn path(&self) -> &Path {

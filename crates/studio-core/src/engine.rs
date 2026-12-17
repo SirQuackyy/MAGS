@@ -91,6 +91,8 @@ pub mod agent_review;
 /// Localization visual QA (screens × locales capture, issues → review items / quick tasks).
 pub mod l10n_qa;
 
+use std::sync::atomic as gate_atomic;
+mod admission_gate;
 mod reliability;
 mod ownership;
 pub use ownership::ProjectLease;
@@ -117,7 +119,7 @@ impl AdmissionSession {
 
 pub struct Studio {
     _project_lease: ProjectLease,
-    draining: std::sync::atomic::AtomicBool,
+    draining: admission_gate::AdmissionGate,
     session_ready: RwLock<AdmissionSession>,
     storage_low: std::sync::atomic::AtomicBool,
     shutting_down: std::sync::atomic::AtomicBool,
@@ -1574,6 +1576,7 @@ impl Studio {
     }
 
     fn launch_backlog_item(self: &Arc<Self>, item: BacklogItem, planning:bool) ->Result<()> {
+        let Some(_claim) = self.draining.enter() else { return Ok(()) };
         if !self.db.claim_backlog(item.id)? {return Ok(())}
         {
             let mut st = self.autopilot.lock();
@@ -1909,7 +1912,7 @@ impl Studio {
 
     /// DAG scheduler for one approved idea.
     pub async fn execute(self: Arc<Self>, idea: String) {
-        if !self.executing.lock().insert(idea.clone()) {
+        if !self.reserve_execution(&idea) {
             return;
         }
         let _execution=self.executing_reservation(&idea);
@@ -2659,7 +2662,7 @@ impl Studio {
             || self.db.meta_get(&format!("discarded:{idea}"))?.is_some() {
             bail!("Merge checks require an approved, completed, unmerged workflow");
         }
-        if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
+        if !self.reserve_execution(idea) { bail!("Workflow already executing"); }
         let _execution=self.executing_reservation(idea);
         let result = async {
             let marker=format!("merge-recheck:{idea}");

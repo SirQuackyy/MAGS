@@ -18,12 +18,23 @@ import UniformTypeIdentifiers
         UITableView.appearance().backgroundColor = background
         UITableViewCell.appearance().backgroundColor = panel
     }
+    @ViewBuilder private var entry:some View {
+        if let studio=account.workspace,account.owner != nil {
+            ActiveWorkspace(studio:studio).id(ObjectIdentifier(studio))
+        } else { Welcome() }
+    }
     var body:some Scene {
         WindowGroup {
             Group {
-                if let studio=account.workspace,account.owner != nil {
-                    ActiveWorkspace(studio:studio).id(ObjectIdentifier(studio))
-                } else { Welcome() }
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--verify-offline") {
+                    NavigationStack { LevelLab() }.environmentObject(Studio())
+                } else {
+                    entry
+                }
+                #else
+                entry
+                #endif
             }
             .environmentObject(account).environmentObject(alerts)
             .preferredColorScheme(.dark).tint(.linkBlue)
