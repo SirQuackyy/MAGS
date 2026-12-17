@@ -42,10 +42,15 @@ def bounds(step, distance=False):
     return None, None, None
 
 
-def keys(start, end, *, clip=False, balanced=False):
+def keys(start, end, *, clip=False, balanced=False, source=None):
     # This independent fixture has one interior key, an uneven distance into
     # the move. Both hold keys are part of Unity's clip only.
     ratio = math.sqrt(27) / (math.sqrt(27) + math.sqrt(108)) if balanced else 1.125123 / 2.4
+    if source is not None and not balanced:
+        # A second edit starts with the exact draft left by Apply and Redo.
+        # Reusing the original shot ratio loses the previous edit's rounding.
+        first, interior, last = (k["t"] for k in source)
+        ratio = (interior - first) / (last - first)
     middle = start + ratio * (end - start)
     offsets = [[1., 2., 3.], [4., 5., 6.], [10., 11., 12.]]
     values = [{"t": t, "offset": v} for t, v in zip((start, middle, end), offsets)]
@@ -87,10 +92,10 @@ def expected(step, stale, *, distance=False):
              else COLLISION if step in ("block", "end") else None)
     proposal = (float(start), float(end)) if fields else None
     enabled = not (marked or stale or error or (proposal == current and (not paced or moved))) if fields else None
-    preview = keys(*proposal, balanced=paced) if enabled else None
     draft = keys(*current, balanced=distance and moved) if active else None
+    preview = keys(*proposal, balanced=paced, source=draft) if enabled else None
     path = {"all": False if fields else None, "mode": "linear", "slot": hits.get(step),
-            "keys": preview, "projected": keys(*proposal, clip=True, balanced=paced) if enabled else None}
+            "keys": preview, "projected": keys(*proposal, clip=True, balanced=paced, source=draft) if enabled else None}
     timing = {"open": bool(fields), "selected": selected if enabled else None,
               "cursor": preview[selected]["t"] if enabled else None,
               "scriptKeys": keys(0., 2.4, clip=True) if active else None}

@@ -23,6 +23,16 @@ def trace(*, distance=False):
 
 
 class RetimeTests(unittest.TestCase):
+    def test_second_edit_uses_applied_draft_and_rejects_a_single_bit_of_drift(self):
+        rows = trace()
+        timing.verify(rows)
+        by_name = {row["before"]: row for row in rows}
+        self.assertEqual(by_name["cancel"]["path"]["keys"][1]["t"], 0.7563217499999999)
+        self.assertEqual(by_name["race"]["timing"]["cursor"], 0.7696017187499999)
+        by_name["cancel"]["path"]["keys"][1]["t"] = 0.75632175
+        with self.assertRaises(ValueError):
+            timing.verify(rows)
+
     def test_precise_preview_two_boundary_holds_undo_redo_and_cancel(self):
         events = trace()
         timing.verify(events)
