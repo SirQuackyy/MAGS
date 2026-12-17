@@ -196,6 +196,13 @@ impl History {
         Some([side(2)?, side(3)?])
     }
     #[cfg(debug_assertions)]
+    pub(super) fn selected_proof(&self) -> Option<(&str, &str, &str)> {
+        let v = &self.copies().get(self.version)?.data;
+        v.preview.as_ref().ok()?;
+        Some((&v.identity.role, &v.identity.blob, &v.identity.sha256))
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn verified_pair(&self) -> Option<[&str; 2]> {
         let pair = self.pair()?;
         pair.iter()
