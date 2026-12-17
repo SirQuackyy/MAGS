@@ -1,0 +1,69 @@
+# Attached Animator lookup fixture
+
+Use a fresh, closed copy of the built North Pier Timeline lab named `Lab`.
+The copy needs the original `.mags-disposable`, `.mags-timeline-issued`,
+North Pier scene, saved Timeline and media. Include the matching bridge
+package from the checkout. Omit Library and Temp when copying. Use an
+independent copy with no Git checkout, linked paths or hard-linked files.
+Never use the original lab or a game project.
+
+## Prepare and launch once
+
+Set `lab` to the canonical absolute path of the fresh copy. From the MAGS
+checkout, run the following with Python 3.11 or newer. Use an installed,
+activated local Unity Editor. The log destination must be new.
+
+```sh
+fixture=tools/editor-lab/storyboard/actor_fixture
+unity=/Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app/Contents/MacOS/Unity
+ticket=$(python3 -B "$fixture/check.py" prepare "$lab") || exit 1
+"$unity" -projectPath "$lab" -logFile "$lab/.mags-actor-fixture/editor.log" \
+    -executeMethod MagsActorFixture.BuildFixture -magsActorTicket "$ticket" &
+pid=$!
+```
+
+Preparation installs only `Assets/Editor/MagsActorFixture.cs` and writes
+`.mags-actor-fixture/prepared.json`. It does not send any bridge requests.
+Unity imports and compiles the Editor script and bridge. Check compilation
+and Console separately. The entry point requires the matching ticket, an
+idle interactive Editor and one clean startup or North Pier scene. Before
+creating anything it records `.mags-actor-fixture/issued`. It creates the
+new folder `Assets/MagsActorFixture`, writes `Beacon.controller` and
+`Beacon.unity`, reopens the saved scene, inspects its binding and records
+`ready.json`. It leaves the Editor attached to that scene.
+
+Wait for `MAGS_ACTOR_FIXTURE_READY` and a fresh idle heartbeat. Verify the
+actual Unity PID. If the process forwarded the project to another Editor,
+do not substitute that Editor or resubmit the request.
+
+```sh
+python3 -B "$fixture/check.py" verify "$lab" --pid "$pid"
+```
+
+Verification checks local receipts, saved assets, original file digests
+and a fresh heartbeat. It does not prove that the bridge returned the data.
+Use the attached desktop's normal Editor session to request
+`cutscene_animator` with the arguments below. The session adds its own
+`editorEpoch`.
+
+```json
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity"}
+```
+
+The result must echo the target, scene path and current epoch, with
+`controller` equal to `Beacon`, `truncated` false and exactly these two triggers.
+
+```json
+[{"name":"LightUp","transitions":["Idle → Lit"]},{"name":"Unused","transitions":[]}]
+```
+
+The Bool named `Powered` must stay out of the list. Re-run the read-only
+verification after the probe. Record the before and after digests. No
+transition is fired by this fixture. If preparation or launch is interrupted,
+preserve its evidence and use a fresh disposable copy for a new run.
+
+Offline checks use opaque temporary files and no Unity process.
+
+```sh
+python3 -B tools/editor-lab/storyboard/actor_fixture/test_check.py -v
+```
