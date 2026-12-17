@@ -38,6 +38,7 @@ const STEPS: &[&str] = &[
     "text-tab",
     "unmark",
     "cancel-field",
+    "back-tab",
     "refocus",
     "confirm",
     "confirm-next",
@@ -63,7 +64,7 @@ impl StudioApp {
 async fn run(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
     let fixture = template(Template::Action, "Keyboard only");
     let start = Instant::now();
-    let (window, root, mix, field) = loop {
+    let (window, root, mix) = loop {
         cx.background_executor()
             .timer(Duration::from_millis(100))
             .await;
@@ -79,7 +80,7 @@ async fn run(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Res
             ui.cue = Some("explore".into());
             ui.sel = Sel::Project;
             cx.notify();
-            Some((window, app.focus.clone(), ui.focus.clone(), ui.text.clone()))
+            Some((window, app.focus.clone(), ui.focus.clone()))
         })? {
             break setup;
         }
@@ -120,6 +121,7 @@ async fn run(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Res
                     && ui.busy.is_none()
             })?;
             ensure!(ready, "fixture changed before {step}");
+            let field = this.update(cx, |app, _| app.music_ui.text.clone())?;
             let finished = cx.update_window(window, |_, w, cx| -> Result<bool> {
                 ensure!(w.is_window_active(), "lost focus at {step}");
                 let focused = mix.is_focused(w);
@@ -192,7 +194,7 @@ async fn run(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Res
                             "held-space" => "space",
                             "ime-escape" | "cancel-field" => "escape",
                             "text-tab" => "tab",
-                            "leave" => "shift-tab",
+                            "back-tab" | "leave" => "shift-tab",
                             other => other,
                         };
                         let keystroke = Keystroke::parse(chord).unwrap();
@@ -238,7 +240,7 @@ async fn run(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Res
                 };
                 let lanes = ui.lanes.iter().map(|(name,lane)| (name.as_str(), [lane.mute, lane.solo]))
                     .collect::<std::collections::BTreeMap<_,_>>();
-                let text = field.read(cx);
+                let text = ui.text.read(cx);
                 println!("MAGS_MUSIC_KEYS {}",serde_json::json!({
                     "after":step, "layer":layer, "lanes":lanes,
                     "intensity":(ui.intensity * 100.).round() as i32,

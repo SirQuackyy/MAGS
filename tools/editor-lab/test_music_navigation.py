@@ -39,10 +39,10 @@ def observations():
         elif step == "unmark":
             row["marked"] = False
         elif step == "cancel-field":
-            row["editing"] = False
+            row.update(editing=False, field=False, focus=True, text="")
         elif step in ("confirm", "dismiss"):
             row["confirm"] = not row["confirm"]
-        elif step == "leave":
+        elif step in ("back-tab", "leave"):
             row["focus"] = False
         rows.append(copy.deepcopy(row))
     return rows
@@ -73,8 +73,7 @@ class MusicNavigation(unittest.TestCase):
         source = driver.read_text().split("const STEPS: &[&str] = &[", 1)[1].split("];", 1)[0]
         self.assertEqual(re.findall(r'"([^"]+)"', source), lab.STEPS)
         rows = observations()
-        self.assertEqual(len(lab.verify(trace(rows))), 38)
-        rows[lab.STEPS.index("cancel-field")]["field"] = False
+        self.assertEqual(len(lab.verify(trace(rows))), 39)
         self.assertEqual(lab.verify(trace(rows)), rows)
 
     def test_negative_receipts(self):
@@ -85,7 +84,9 @@ class MusicNavigation(unittest.TestCase):
             ("space", dict(pending=True)), ("late-space", dict(pending=False)),
             ("ime-escape", dict(pending=False)), ("escape", dict(pending=True)),
             ("compose", dict(text="m")), ("text-tab", dict(marked=False)),
-            ("confirm-next", dict(layer="percussion")), ("outside", dict(focus=True)),
+            ("cancel-field", dict(field=True)), ("cancel-field", dict(focus=False)),
+            ("cancel-field", dict(text="音")), ("back-tab", dict(focus=True)),
+            ("refocus", dict(tabs=0)), ("confirm-next", dict(layer="percussion")), ("outside", dict(focus=True)),
             ("done", dict(player=True)), ("done", dict(pending=0)),
         ]:
             with self.subTest(step=step), self.assertRaises(ValueError):
