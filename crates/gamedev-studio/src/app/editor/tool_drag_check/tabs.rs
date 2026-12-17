@@ -129,7 +129,13 @@ impl Session<'_> {
                         drag,
                     )?;
                     let measured = if edge == "tabs" { "start" } else { step };
-                    self.owner.sample(s, w, &mut gesture, measured)
+                    let (mut row, pos) = self.owner.sample(s, w, &mut gesture, measured)?;
+                    if cycle::enabled(self.phase) {
+                        let mut map = s.editor.lab_targets.borrow_mut();
+                        row["vfx"] = json!(["layout-open-vfx", "layout-forget-vfx"]
+                            .map(|k| map.remove(k).map(rect)));
+                    }
+                    Ok((row, pos))
                 })??;
                 let hit = match step {
                     "switch-lighting" => Some(0),
@@ -155,12 +161,6 @@ impl Session<'_> {
                 } else {
                     Value::Null
                 };
-                if cycle::enabled(self.phase) {
-                    let mut map = s.editor.lab_targets.borrow_mut();
-                    row["vfx"] =
-                        json!(["layout-open-vfx", "layout-forget-vfx"]
-                            .map(|k| map.remove(k).map(rect)));
-                }
                 row["step"] = json!(step);
                 row["phase"] = json!(self.phase);
                 row["visit"] = json!(self.visit.number);
