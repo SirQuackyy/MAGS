@@ -1614,3 +1614,11 @@ The tested source was `4e5b3d5e4c2bd1645d1015f3910fdd35ff533ff8`. Saved tool tab
 - M23 · The locked offline desktop suite passed 1,029 tests. The signed local test payload was built after reclaiming unused local test copies and old branch build products. No Unity peer was connected during these native layout tests. See impact54/studio100bp-desktop.log, impact54/studio100bp-link2.log and pass100/bp-local-cache-retirement.jsonl.
 
 This covers two dock strips and a single active tool route. Arbitrary pane trees, simultaneous independent tool bodies, termination during every preference write, and physical multi-monitor recovery remain open. The checklist count remains 121 of 175.
+
+## 2026-12-17 · Keyboard dock transfer and interrupted-layout recovery
+
+Native source `72bde35064faec8f2389f08efa3e4e72c1ea59c4` passed the Manage Layouts keyboard path. The preview showed Lighting moving to Context and Materials staying in Tool. Escape preserved both the existing layout and its saved revision. Applying the choice transferred Lighting, a fresh process reopened both groups unchanged, and applying the prior named layout restored the original arrangement. The fixture stayed unchanged. See pass100/tab-cross-keys-br/result.json and pass100/tab-cross-keys-br/drag.png-small.png. The first replay stopped at a test comparison between expanded floating-point JSON and the canonical on-disk representation. No layout was written. The final test compares the persisted wire representation.
+
+Desktop test source `a73ae8dec82ac59eeeacee9ac88dae2e7c6ce5dd` passed all 1,030 locked offline tests. The recovery matrix starts a new writer for each of 24 publication points across first save, update and repair. A parent terminates only its disposable child while the child holds the layout lock. The macOS test verifies SIGKILL, reopens the correct old or new primary, verifies the backup's matching tool groups, and preserves damaged bytes before explicit repair. Related tests passed for external changes to the primary file and backup. See impact54/studio100bs-desktop.log and pass100/br-bs-verified.json.
+
+The 24 cases cover process termination in the layout writer. Physical display disconnect, power loss, arbitrary pane trees and simultaneous independent tool bodies remain open. Checklist status remains 121 of 175 groups.
