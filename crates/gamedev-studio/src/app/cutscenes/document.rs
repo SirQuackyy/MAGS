@@ -323,23 +323,68 @@ pub(super) fn create(root: &Path, template: &str) -> Result<String> {
     anyhow::bail!("No unused cutscene file name remains.")
 }
 
-pub(super) fn compose(root: &Path, frames: &[PathBuf]) -> Result<tempfile::TempPath> {
+/// Keep the individual renders with the sheet. Unity's mailbox is transient
+/// and may clean up its own PNGs while the designer is comparing shots.
+pub(super) struct CameraReview {
+    _dir: tempfile::TempDir,
+    pub sheet: PathBuf,
+    pub frames: Vec<PathBuf>,
+}
+
+impl CameraReview {
+    pub fn files(&self, expected: &Path, index: usize) -> Option<Vec<PathBuf>> {
+        if self.sheet != expected || index >= self.frames.len() || !self.sheet.is_file() {
+            return None;
+        }
+        let mut files = self.frames.clone();
+        files.push(self.sheet.clone());
+        Some(files)
+    }
+}
+
+pub(super) fn compose(root: &Path, frames: &[PathBuf]) -> Result<CameraReview> {
+    ensure!(
+        (1..=cutscene::MAX_SHOTS).contains(&frames.len()),
+        "Invalid camera sample count."
+    );
     let owner = root.canonicalize()?;
     let shots = owner.join("Library/AgentBridge/shots");
-    for path in frames {
+    let parent = folder(&owner, Path::new(".gamedev-studio/cutscenes"))?;
+    let dir = tempfile::Builder::new()
+        .prefix("contact-")
+        .tempdir_in(parent)?;
+    let mut copies = Vec::with_capacity(frames.len());
+    for (index, path) in frames.iter().enumerate() {
         ensure!(
-            path.is_file() && path.canonicalize()?.parent() == Some(shots.as_path()),
+            path.is_file()
+                && !path.is_symlink()
+                && path.canonicalize()?.parent() == Some(shots.as_path()),
             "Camera frame is not from this project's AgentBridge."
         );
+        let copy = dir.path().join(format!("Shot-{:02}.png", index + 1));
+        std::fs::copy(path, &copy)?;
+        copies.push(copy);
     }
-    let dir = folder(&owner, Path::new(".gamedev-studio/cutscenes"))?;
-    let output = tempfile::Builder::new()
-        .prefix("contact-")
-        .suffix(".png")
-        .tempfile_in(dir)?
-        .into_temp_path();
-    studio_media::contact_sheet::compose(frames, 4, 1600, &output)?;
-    Ok(output)
+    let sheet = dir.path().join("Contact-sheet.png");
+    studio_media::contact_sheet::compose_verified(&copies, 4, 1600, &sheet)?;
+    Ok(CameraReview {
+        _dir: dir,
+        sheet,
+        frames: copies,
+    })
+}
+
+impl CutsceneUi {
+    pub(super) fn retire_preview(&mut self, action: Action) {
+        // Retire prior results before dispatch. Even an unsuccessful build
+        // can have changed the scene if its reply was lost.
+        if matches!(action, Action::Build | Action::Contact) {
+            self.sheet = None;
+        }
+        if matches!(action, Action::Build) {
+            self.last_build = None;
+        }
+    }
 }
 
 pub(super) fn board_target(root: &Path, path: &Path) -> Result<PathBuf> {
@@ -466,6 +511,49 @@ mod tests {
         .unwrap();
         assert!(entry.checked_script("cutscene-1").is_err());
         assert!(entry.reviewed("cutscene-1").is_err());
+    }
+
+    #[test]
+    fn camera_review_uses_ordered_copies_and_retires_stale_results() {
+        let d = tempfile::tempdir().unwrap();
+        let shots = d.path().join("Library/AgentBridge/shots");
+        fs::create_dir_all(&shots).unwrap();
+        let files = [shots.join("a.png"), shots.join("b.png")];
+        for (i, file) in files.iter().enumerate() {
+            image::RgbImage::from_pixel(64, 36, image::Rgb([i as u8, 16, 255]))
+                .save(file)
+                .unwrap();
+        }
+        let review = compose(d.path(), &files).unwrap();
+        let sheet = review.sheet.clone();
+        let ordered = review.files(&sheet, 1).unwrap();
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[2], sheet);
+        assert!(review.files(&files[0], 0).is_none());
+        assert!(review.files(&sheet, 2).is_none());
+        fs::write(&files[1], b"retired").unwrap();
+        assert_eq!(
+            image::open(&ordered[1])
+                .unwrap()
+                .to_rgb8()
+                .get_pixel(0, 0)
+                .0,
+            [1, 16, 255]
+        );
+        assert!(compose(d.path(), &files).is_err());
+        let mut ui = CutsceneUi {
+            sheet: Some(review),
+            last_build: Some(Value::Bool(true)),
+            ..Default::default()
+        };
+        ui.retire_preview(Action::Storyboard);
+        assert!(sheet.is_file());
+        ui.retire_preview(Action::Contact);
+        assert!(ui.sheet.is_none() && ui.last_build.is_some());
+        assert!(ordered.iter().all(|p| !p.exists()));
+        assert_eq!(fs::read(&files[1]).unwrap(), b"retired");
+        ui.retire_preview(Action::Build);
+        assert!(ui.last_build.is_none());
     }
 
     #[test]

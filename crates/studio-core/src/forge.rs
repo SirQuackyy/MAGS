@@ -285,6 +285,32 @@ pub fn record_bridge_paths(db: &crate::db::Db, idea: &str, role: Role, paths: &[
     Ok(set.len() - before)
 }
 
+/// Restrict the cutscene merge exception to the reviewed generated folder
+/// and the single scene Unity actually saved, even in a shared Scenes folder.
+pub fn record_cutscene_build(
+    db: &crate::db::Db,
+    idea: &str,
+    role: Role,
+    plan: &crate::cutscene::CutscenePlan,
+    saved_scene: Option<&str>,
+) -> anyhow::Result<()> {
+    let key = bridge_key(idea, role);
+    let mut set: std::collections::BTreeSet<String> =
+        db.meta_get(&key)?.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_default();
+    let directory = &plan.asset_dir;
+    anyhow::ensure!(directory == &format!("Assets/_Project/Cutscenes/{}", plan.name)
+        && !matches!(plan.name.as_str(), "" | "." | "..") && !plan.name.contains(['/', '\\']),
+        "Unexpected cutscene output folder.");
+    set.insert(directory.clone());
+    if let Some(path) = saved_scene {
+        anyhow::ensure!(path.starts_with("Assets/") && path.ends_with(".unity") && !path.contains('\\')
+            && path.split('/').all(|c| !matches!(c, "" | "." | "..")), "Unexpected saved scene path.");
+        set.insert(path.into());
+    }
+    db.meta_set(&key, &serde_json::to_string(&set)?)?;
+    Ok(())
+}
+
 /// Paths recorded by [`record_bridge_paths`].
 pub fn bridge_paths(db: &crate::db::Db, idea: &str, role: Role) -> Vec<String> {
     db.meta_get(&bridge_key(idea, role)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
@@ -375,6 +401,27 @@ mod tests {
         assert_eq!(i[0].labels, vec!["feature"]);
         let gl = r#"[{"iid":3,"title":"Fix save","description":null,"labels":["bug"],"web_url":"https://gitlab.com/o/r/-/issues/3"}]"#;
         assert_eq!(parse_glab_issues(gl).unwrap()[0].number, 3);
+    }
+
+    #[test]
+    fn cutscene_build_protects_sibling_scenes_and_skips_unsaved_scenes() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let role = Role::AnimationRigging;
+        let sc = crate::cutscene::parse("[[shot]]\nid='close'\nduration=2.0\n").unwrap();
+        let plan = crate::cutscene::plan(&sc, "pier").unwrap();
+        let idea = "idea-0002-cut";
+        let guard = crate::guard::WriteGuard::new(role, Some(idea));
+        let scene = "Assets/SharedScenes/Intro.unity";
+        record_cutscene_build(&db, idea, role, &plan, None).unwrap();
+        assert_eq!(bridge_paths(&db, idea, role), vec![plan.asset_dir.clone()]);
+        record_cutscene_build(&db, idea, role, &plan, Some(scene)).unwrap();
+        let paths = bridge_paths(&db, idea, role);
+        for file in [scene, &format!("{scene}.meta"), &plan.timeline_path] {
+            assert!(gate_allows(&guard, idea, &paths, file));
+        }
+        assert!(!gate_allows(&guard, idea, &paths, "Assets/SharedScenes/Other.unity"));
+        assert!(record_cutscene_build(&db, idea, role, &plan, Some("Assets/../Other.unity")).is_err());
+        assert_eq!(paths, bridge_paths(&db, idea, role));
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub struct CutsceneUi {
     loaded_ms: i64,
     busy: Option<&'static str>,
     last_build: Option<Value>,
-    sheet: Option<tempfile::TempPath>,
+    sheet: Option<document::CameraReview>,
 }
 
 impl CutsceneUi {
@@ -216,6 +216,7 @@ impl StudioApp {
             self.cutscene_ui.message = Some("Save your script changes first.".into());
             return;
         }
+        self.cutscene_ui.retire_preview(action);
         let source = revision.clone();
         let backend = Arc::downgrade(&self.backend);
         let studio = Arc::downgrade(&s);
@@ -356,6 +357,17 @@ impl StudioApp {
                                     )))
                                     .min_w_0()
                                     .when(!shot.description.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(shot.description.clone())))
+                                    .when_some(ui.sheet.as_ref().filter(|r| self.editor_visible() && i < r.frames.len()), |d, review| {
+                                        let snapshot = review.sheet.clone();
+                                        let source = revision.clone();
+                                        d.child(button(("inspect-unity-frame", i), format!("Inspect Unity frame {:02}", i + 1), ACCENT)
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                if app.cutscene_action(&source).is_none() || !source.matches_disk() { return; }
+                                                if let Some(files) = app.cutscene_ui.sheet.as_ref().and_then(|r| r.files(&snapshot, i)) {
+                                                    app.inspect_tool_files_at(files, Some(i), cx);
+                                                }
+                                            })))
+                                    })
                                     .when_some(links.as_ref(), |d, links| d.child(links.card(i, &shot.id, ui, cx))),
                             ),
                     );
@@ -420,13 +432,13 @@ impl StudioApp {
                     detail = detail.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {w}")));
                 }
             }
-            if let Some(sheet) = ui.sheet.as_ref().filter(|p| p.is_file()).map(|p| p.to_path_buf()) {
+            if let Some(sheet) = ui.sheet.as_ref().filter(|r| r.sheet.is_file()).map(|r| r.sheet.clone()) {
                 let sheet_source = revision.clone();
-                detail = detail.child(section("CONTACT SHEET (camera renders only)")).child(img(sheet.clone()).w(px(530.)))
-                    .when(self.editor_visible(),|d|d.child(button("inspect-shots","Inspect camera renders",ACCENT)
+                detail = detail.child(section("UNITY CAMERA RENDERS · SAVED SCRIPT")).child(img(sheet.clone()).w(px(530.)))
+                    .when(self.editor_visible(),|d|d.child(button("inspect-shots","Inspect full contact sheet",ACCENT)
                         .on_click(cx.listener(move|s,_,_,cx| {
                             if s.cutscene_action(&sheet_source).is_some() && sheet_source.matches_disk()
-                                && s.cutscene_ui.sheet.as_deref() == Some(sheet.as_path()) {
+                                && s.cutscene_ui.sheet.as_ref().is_some_and(|r| r.sheet == sheet) {
                                 s.inspect_tool_files(vec![sheet.clone()],cx);
                             }
                         }))));

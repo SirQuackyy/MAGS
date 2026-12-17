@@ -170,12 +170,10 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let save = a.get("save").and_then(Value::as_bool).unwrap_or(true);
             let r = source.build_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), save).await?;
             if let Some(idea) = ctx.idea.as_deref() {
-                // the timeline, signal assets and the scene the bridge wrote for this role
-                let mut paths = cutscene::written_paths(source.plan(), scene.as_deref().or(r["scene"].as_str()));
-                if let Some(created) = r["assets"].as_array() {
-                    paths.extend(created.iter().filter_map(|v| v.as_str().map(String::from)));
-                }
-                studio_core::forge::record_bridge_paths(&ctx.db, idea, ctx.role, &paths)?;
+                // Use only the reviewed output tree and the exact saved scene.
+                // A reported path cannot add an unrelated directory to a role.
+                let saved_scene = if save && r["saved"] == true { r["scene"].as_str() } else { None };
+                studio_core::forge::record_cutscene_build(&ctx.db, idea, ctx.role, source.plan(), saved_scene)?;
             }
             Ok(r)
         }
@@ -187,9 +185,18 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let mut r = source.preview_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), count, w, h).await?;
             let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
             if !frames.is_empty() {
-                let out = ctx.previews_dir("cutscenes").join(format!("{}.png", heatmap::sanitize(&source.plan().name)));
-                let o = out.clone();
-                let l = tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&frames, 4, 1920, &o)).await??;
+                let dir = ctx.previews_dir("cutscenes");
+                let (dir, rel) = studio_core::guard::resolve_in_root(&ctx.project, &dir.to_string_lossy())?;
+                if !rel.starts_with(".gamedev-studio/previews/") || !rel.ends_with("/cutscenes") {
+                    bail!("Choose a local cutscene preview folder.");
+                }
+                // Independent requests never replace another review's contact sheet.
+                let (out, l) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    std::fs::create_dir_all(&dir)?;
+                    let file = tempfile::Builder::new().prefix("camera-").suffix(".png").tempfile_in(&dir)?.into_temp_path();
+                    let layout = studio_media::contact_sheet::compose_verified(&frames, 4, 1920, &file)?;
+                    Ok((file.keep()?, layout))
+                }).await??;
                 r["sheet"] = json!(out.to_string_lossy().replace('\\', "/"));
                 r["sheetLayout"] = serde_json::to_value(l)?;
             }
