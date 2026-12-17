@@ -25,6 +25,10 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
     const string Ownership = "Pier.Timeline.Playback.Owner";
     const string Triggered = "Triggered", Control = "Control";
     const double Marker = .5, Duration = 1.25;
+    // Allow Timeline tick rounding, not a late frame. A stalled Editor cannot
+    // demonstrate prompt delivery even when the next evaluation fires a signal.
+    const double TickTolerance = .0000001, FrameTolerance = .0001, MaxStep = .100;
+    const int MaxTransitionFrames = 3;
     Scene loaded;
 
     static bool Local(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
@@ -241,9 +245,28 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
     {
         public string ticket, take;
         public int links, deliveries, frames, deliveredFrame, transitionFrame = -1;
-        public double marker, deliveredTime, maximumTime;
+        public int previousFrame = -1, crossingFrame = -1;
+        public double marker, deliveredTime, maximumTime, previousTime, crossingTime, deliveredDelta;
         public float lampHeight, otherHeight;
         public bool dimmed, otherIdle;
+
+        // Coroutine polling may run before or after the director's update.
+        // Observe both the poll and the notification, freezing the first
+        // crossing even if the reaction is delayed until a subsequent update.
+        public void Observe(double time)
+        {
+            if (crossingFrame >= 0) return;
+            if (time < marker - TickTolerance)
+            {
+                previousFrame = Time.frameCount;
+                previousTime = time;
+            }
+            else
+            {
+                crossingFrame = Time.frameCount;
+                crossingTime = time;
+            }
+        }
     }
 
     static bool State(Animator actor, string name) =>
@@ -274,7 +297,7 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         Assert.That(director.GetGenericBinding(track), Is.EqualTo(receiver));
         var marker = track.GetMarkers().OfType<SignalEmitter>().Single();
         Assert.That(AssetDatabase.GetAssetPath(marker.asset), Is.EqualTo(folder + "/Signals/Lamp.Dim.signal"));
-        Assert.That(marker.time, Is.EqualTo(Marker).Within(.0001));
+        Assert.That(marker.time, Is.EqualTo(Marker).Within(TickTolerance));
         var reaction = receiver.GetReaction(marker.asset);
         bool trigger = take == Triggered;
         if (trigger)
@@ -298,6 +321,8 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             obs.deliveries++;
             obs.deliveredFrame = Time.frameCount;
             obs.deliveredTime = director.time;
+            obs.deliveredDelta = Time.deltaTime;
+            obs.Observe(obs.deliveredTime);
         });
         yield return null;
         yield return null;
@@ -310,6 +335,7 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         {
             yield return null;
             obs.frames++;
+            obs.Observe(director.time);
             obs.maximumTime = Math.Max(obs.maximumTime, director.time);
             Assert.That(Time.realtimeSinceStartupAsDouble, Is.LessThan(timeout), "Director stalled.");
             Assert.That(State(other, "Idle"), "The unbound lamp moved.");
@@ -322,15 +348,29 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         yield return null;
         Assert.That(obs.deliveries, Is.EqualTo(1));
         Assert.That(obs.deliveredFrame, Is.GreaterThan(start));
-        Assert.That(obs.deliveredTime, Is.InRange(Marker - .001, Duration + .001));
-        Assert.That(obs.maximumTime, Is.GreaterThan(Marker));
+        var timing = $"previous {obs.previousTime:R} @ {obs.previousFrame}, " +
+            $"crossing {obs.crossingTime:R} @ {obs.crossingFrame}, " +
+            $"delivery {obs.deliveredTime:R} @ {obs.deliveredFrame}, delta {obs.deliveredDelta:R}";
+        Assert.That(obs.previousFrame > start && obs.previousFrame <= obs.crossingFrame &&
+            obs.crossingFrame - obs.previousFrame <= 1 && obs.crossingFrame == obs.deliveredFrame &&
+            obs.previousTime >= 0 && obs.previousTime < obs.marker - TickTolerance &&
+            obs.crossingTime >= obs.marker - TickTolerance &&
+            Math.Abs(obs.deliveredTime - obs.crossingTime) <= TickTolerance,
+            "Expected delivery on the first marker crossing. " + timing);
+        Assert.That(obs.deliveredDelta > 0 && obs.deliveredDelta <= MaxStep &&
+            obs.crossingTime - obs.previousTime <= obs.deliveredDelta + FrameTolerance,
+            "Marker crossing exceeded one bounded game frame. " + timing);
+        Assert.That(obs.maximumTime > Marker && obs.maximumTime >= obs.deliveredTime - TickTolerance &&
+            obs.maximumTime <= Duration + .001, timing);
         obs.dimmed = State(lamp, "Dimmed");
         obs.otherIdle = State(other, "Idle");
         obs.lampHeight = Height(lamp);
         obs.otherHeight = Height(other);
         Assert.That(obs.dimmed, Is.EqualTo(trigger));
         Assert.That(obs.otherIdle);
-        Assert.That(trigger ? obs.transitionFrame >= obs.deliveredFrame : obs.transitionFrame == -1);
+        Assert.That(trigger ? obs.transitionFrame >= obs.deliveredFrame &&
+            obs.transitionFrame - obs.deliveredFrame <= MaxTransitionFrames : obs.transitionFrame == -1,
+            $"Unexpected Animator transition on frame {obs.transitionFrame}. " + timing);
         Assert.That(obs.lampHeight, Is.EqualTo(trigger ? 1.5f : .25f).Within(.0001f));
         Assert.That(obs.otherHeight, Is.EqualTo(.25f).Within(.0001f));
         WriteOnce(take + ".json", JsonUtility.ToJson(obs));

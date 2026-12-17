@@ -12,7 +12,8 @@ def observed(ticket, take):
     trigger = take == "Triggered"
     return dict(ticket=ticket, take=take, links=int(trigger), deliveries=1, frames=76,
                 deliveredFrame=32, transitionFrame=33 if trigger else -1, marker=.5,
-                deliveredTime=.503, maximumTime=1.24, lampHeight=1.5 if trigger else .25,
+                previousFrame=31, previousTime=.487, crossingFrame=32, crossingTime=.503,
+                deliveredTime=.503, deliveredDelta=.016, maximumTime=1.24, lampHeight=1.5 if trigger else .25,
                 otherHeight=.25, dimmed=trigger, otherIdle=True)
 
 
@@ -143,6 +144,48 @@ class Playback(unittest.TestCase):
                 row[key] = bad
                 with self.subTest(take=take, key=key), self.assertRaises(RuntimeError):
                     playback.verify_case(row, "id", take)
+
+    def test_first_crossing_requires_adjacent_samples_and_one_bounded_game_frame(self):
+        for take in ("Triggered", "Control"):
+            good = observed("id", take)
+            # A pre-evaluation poll and the signal itself may share a Unity frame.
+            playback.verify_case(dict(good, previousFrame=32), "id", take)
+            playback.verify_case(dict(good, crossingTime=.5, deliveredTime=.5), "id", take)
+            for change in [
+                dict(marker=.49995), dict(previousFrame=30), dict(previousFrame=33), dict(previousFrame=True),
+                dict(previousTime=.5), dict(previousTime=float("nan")), dict(previousTime=.44),
+                dict(crossingFrame=31), dict(crossingTime=.499, deliveredTime=.499),
+                dict(deliveredFrame=33), dict(deliveredTime=.504),
+                dict(deliveredDelta=0), dict(deliveredDelta=.101), dict(deliveredDelta=float("inf")),
+                dict(deliveredTime=.601, crossingTime=.601, deliveredDelta=.114),
+                dict(maximumTime=.501),
+            ]:
+                with self.subTest(take=take, change=change), self.assertRaises(RuntimeError):
+                    playback.verify_case(dict(good, **change), "id", take)
+            del good["previousTime"]
+            with self.assertRaisesRegex(RuntimeError, "previousTime"):
+                playback.verify_case(good, "id", take)
+        linked = observed("id", "Triggered")
+        playback.verify_case(dict(linked, transitionFrame=35), "id", "Triggered")
+        with self.assertRaisesRegex(RuntimeError, "state transition"):
+            playback.verify_case(dict(linked, transitionFrame=36), "id", "Triggered")
+
+    def test_late_receipt_cannot_pass_despite_clean_runner_and_correct_final_pose(self):
+        playback.prepare(self.root)
+
+        def delayed(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "run_tests":
+                path = self.evidence / "Triggered.json"
+                row = json.loads(path.read_text())
+                row.update(deliveredFrame=33, deliveredTime=.519, transitionFrame=35)
+                path.write_text(json.dumps(row))
+            return result
+
+        with patch.object(playback, "call", delayed), self.assertRaisesRegex(RuntimeError, "first marker crossing"):
+            playback.run(self.root, 51)
+        self.assertFalse((self.evidence / "result.json").exists())
+        self.assertEqual(self.calls.count("run_tests"), 1)
 
     def test_missing_control_and_leftovers_cannot_be_verified(self):
         playback.prepare(self.root)

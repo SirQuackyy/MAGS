@@ -18,6 +18,8 @@ STAMP = ".mags-timeline-issued"
 SCENE = "Assets/North Pier.unity"
 TIMELINE = "Assets/_Project/Cutscenes/MagsPierCues/MagsPierCues.playable"
 ASSEMBLY = "Pier.Timeline.Playback.Tests"
+TICK_TOLERANCE, FRAME_TOLERANCE, MAX_STEP = 1e-7, .0001, .100
+MAX_TRANSITION_FRAMES = 3
 TESTS = (ASSEMBLY + ".asmdef", "TimelinePlaybackTests.cs")
 DEST = "Assets/MagsTimelinePlaybackTests"
 EVIDENCE = "Library/MagsTimelinePlayback"
@@ -109,20 +111,31 @@ def verify_case(row, ticket, take):
     triggered = take == "Triggered"
     need(take in ("Triggered", "Control") and row["ticket"] == ticket and row["take"] == take,
          "Wrong case or playback session")
-    for key in ("links", "deliveries", "frames", "deliveredFrame", "transitionFrame"):
-        need(type(row[key]) is int, f"Invalid {key} in {take}")
-    for key in ("marker", "deliveredTime", "maximumTime", "lampHeight", "otherHeight"):
-        need(type(row[key]) in (int, float) and math.isfinite(row[key]), f"Invalid {key} in {take}")
+    for key in ("links", "deliveries", "frames", "previousFrame", "crossingFrame",
+                "deliveredFrame", "transitionFrame"):
+        need(type(row.get(key)) is int, f"Invalid {key} in {take}")
+    for key in ("marker", "previousTime", "crossingTime", "deliveredDelta", "deliveredTime",
+                "maximumTime", "lampHeight", "otherHeight"):
+        need(type(row.get(key)) in (int, float) and math.isfinite(row[key]), f"Invalid {key} in {take}")
     need(row["links"] == int(triggered) and row["deliveries"] == 1 and row["frames"] >= 2
-         and row["deliveredFrame"] > 0 and abs(row["marker"] - .5) < .0001
-         and .499 <= row["deliveredTime"] <= 1.251 and .5 < row["maximumTime"] <= 1.251,
+         and row["deliveredFrame"] > 0 and abs(row["marker"] - .5) <= TICK_TOLERANCE
+         and .5 < row["maximumTime"] <= 1.251
+         and row["maximumTime"] >= row["deliveredTime"] - TICK_TOLERANCE,
          f"Missing or late signal in {take}")
+    need(row["previousFrame"] > 0 and 0 <= row["crossingFrame"] - row["previousFrame"] <= 1
+         and row["deliveredFrame"] == row["crossingFrame"]
+         and 0 <= row["previousTime"] < row["marker"] - TICK_TOLERANCE <= row["crossingTime"]
+         and abs(row["deliveredTime"] - row["crossingTime"]) <= TICK_TOLERANCE,
+         f"Signal missed the first marker crossing in {take}")
+    need(0 < row["deliveredDelta"] <= MAX_STEP
+         and row["crossingTime"] - row["previousTime"] <= row["deliveredDelta"] + FRAME_TOLERANCE,
+         f"Marker crossing exceeded one bounded game frame in {take}")
     need(row["dimmed"] is triggered and row["otherIdle"] is True
          and abs(row["lampHeight"] - (1.5 if triggered else .25)) < .0001
          and abs(row["otherHeight"] - .25) < .0001, f"Wrong lamp moved in {take}")
     transition = row["transitionFrame"]
-    need(transition >= row["deliveredFrame"] if triggered else transition == -1,
-         f"Premature or unexpected state transition in {take}")
+    need(0 <= transition - row["deliveredFrame"] <= MAX_TRANSITION_FRAMES if triggered else transition == -1,
+         f"Premature, late or unexpected state transition in {take}")
 
 
 def run(root, pid):
