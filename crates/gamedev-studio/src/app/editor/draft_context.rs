@@ -75,9 +75,14 @@ impl Diagnostics {
                 _ => {}
             }
         }
+        let revision: String = sha
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         Some(Self {
             epoch,
-            summary: json!({"consoleSample":lines.len(),"errors":errors,"warnings":warnings,"revision":format!("{:x}",sha.finalize())}),
+            summary: json!({"consoleSample":lines.len(),"errors":errors,"warnings":warnings,"revision":revision}),
         })
     }
 }
@@ -229,6 +234,7 @@ mod tests {
         ];
         let d = Diagnostics::snapshot(&json!("hidden"), &lines).unwrap();
         assert_eq!(d.summary["errors"], 1);
+        assert_eq!(d.summary["revision"].as_str().unwrap().len(), 64);
         assert_eq!(d.summary["warnings"], 1);
         let text = d.summary.to_string();
         for s in ["private", "secret", "hidden", "normal"] {
