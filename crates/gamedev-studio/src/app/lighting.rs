@@ -48,6 +48,8 @@ pub struct LightingUi {
     pub busy: Option<String>,
     pub outcome: Option<ApplyOutcome>,
     result_wipe: trial::Trial,
+    #[cfg(debug_assertions)]
+    comparison_sample: Option<comparison::Comparison>,
     pub probe_spacing: f32,
     pub bake_mode: BakeMode,
     pub bake_quality: BakeQuality,
@@ -79,6 +81,10 @@ fn release_operation(
 impl LightingUi {
     fn clear_comparison(&mut self, cx: &mut Context<StudioApp>) {
         self.result_wipe.discard(cx);
+        #[cfg(debug_assertions)]
+        if let Some(sample) = self.comparison_sample.take() {
+            sample.discard(cx);
+        }
         if let Some(previous) = self.outcome.take().and_then(|o| o.comparison) {
             previous.discard(cx);
         }
@@ -100,6 +106,8 @@ impl LightingUi {
             busy: None,
             outcome: None,
             result_wipe: trial::Trial::default(),
+            #[cfg(debug_assertions)]
+            comparison_sample: None,
             probe_spacing: 4.0,
             bake_mode: BakeMode::Mixed,
             bake_quality: BakeQuality::Draft,
@@ -522,6 +530,12 @@ impl StudioApp {
 
         // ---- results
         let mut results = div().flex().flex_col().gap_1();
+        let has_results = ui.outcome.is_some();
+        #[cfg(debug_assertions)]
+        let has_results = if let Some(sample) = &ui.comparison_sample {
+            results = results.child(self.preset_comparison(sample, "North Pier · Offline capture replay", cx));
+            true
+        } else { has_results };
         if let Some(o) = &ui.outcome {
             if let Some(pair) = &o.comparison {
                 results = results.child(self.preset_comparison(pair, &o.summary, cx));
@@ -564,7 +578,7 @@ impl StudioApp {
                 .when_some(ui.status.clone(), |d, (ok, s)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(s))))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Before and after")
-                .child(if ui.outcome.is_some() { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Choose a URP base camera in Unity or use Main Camera. Applying and saving captures both the preset result and a 0 EV comparison when supported.").into_any_element() }),
+                .child(if has_results { results.into_any_element() } else { div().text_xs().text_color(rgb(MUTED)).child("Choose a URP base camera in Unity or use Main Camera. Applying and saving captures both the preset result and a 0 EV comparison when supported.").into_any_element() }),
                 sections.panel("Probes and baking")
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Light probes light moving objects; reflection probes give shiny surfaces their surroundings. Baking stores lighting in lightmaps: Mixed bakes bounce light and keeps the sun realtime. Mark level geometry Static first."))
                 .child(probe_row)
