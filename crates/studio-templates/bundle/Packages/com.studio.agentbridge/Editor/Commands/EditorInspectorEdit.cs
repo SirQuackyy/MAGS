@@ -17,6 +17,37 @@ namespace Studio.AgentBridge
         const HideFlags Protected=HideFlags.NotEditable|HideFlags.HideInInspector|HideFlags.DontSaveInEditor;
         static bool applying;
 
+        // Unity's native eye and picking locks are independent of serialized
+        // hideFlags. Check each ancestor even when a lock was applied without
+        // descendants. Neither a status read nor an edit changes visibility.
+        internal static string HierarchyIssue(GameObject go)
+        {
+            if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go))
+                return "Select a loaded scene object.";
+            // The public writer rejects preview and prefab stages separately.
+            if (EditorSceneManager.IsPreviewScene(go.scene)) return "";
+            const string unavailable="Check this object's visibility in Unity.";
+            try
+            {
+                var visibility=SceneVisibilityManager.instance;
+                if (visibility==null) return unavailable;
+                int depth=0;
+                for (var t=go.transform;t;t=t.parent)
+                {
+                    if (++depth>65) return "Edit this deep hierarchy in Unity.";
+                    var node=t.gameObject;
+                    if (((node.hideFlags|t.hideFlags)&(Protected|HideFlags.HideInHierarchy))!=0)
+                        return "Unity protects this object or a parent.";
+                    if (visibility.IsHidden(node)) return "Show this object and its parents in Unity to edit.";
+                    if (visibility.IsPickingDisabled(node)) return "Enable picking for this object and its parents in Unity to edit.";
+                }
+                return "";
+            }
+            // A failed lock read must never enable a write or disconnect the
+            // rest of the session, including the user's Scene preview.
+            catch (Exception) { return unavailable; }
+        }
+
         static string ObjectIssue(GameObject go)
         {
             if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go) ||
@@ -26,7 +57,7 @@ namespace Studio.AgentBridge
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 return "Wait for Unity to be idle in the main stage in Edit Mode.";
-            return "";
+            return HierarchyIssue(go);
         }
 
         internal static string ComponentIssue(Component c)
