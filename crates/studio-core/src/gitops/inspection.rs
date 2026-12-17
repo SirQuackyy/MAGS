@@ -6,6 +6,8 @@ pub use compare::recovery;
 pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};
 mod details;
 mod transfer;
+mod origin;
+pub use origin::{OriginIssue, OriginReview, OriginSnapshot};
 pub use transfer::{BranchPreview, BranchRisk, LocalRisk, TransferFile, TransferRisk};
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};
@@ -114,6 +116,14 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
     if browse {
         let mut details = Details::read(&repo, result.head.as_deref());
         details.transfer = transfer;
+        if result.upstream.is_some() {
+            details.origin = origin::prepare(&repo).filter(|plan| {
+                Some(&plan.branch) == result.branch.as_ref() && Some(&plan.local) == result.head.as_ref()
+                    && details.transfer.as_ref().map_or_else(
+                        || result.upstream == Some((0, 0)) && plan.cached == plan.local,
+                        |delta| delta.upstream == plan.cached)
+            });
+        }
         result.details = Some(details);
     }
     if let Ok(index) = repo.index() {
