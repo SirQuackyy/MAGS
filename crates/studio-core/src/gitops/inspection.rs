@@ -7,6 +7,8 @@ mod compare;
 pub use compare::recovery;
 pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};
 mod details;
+mod snapshot;
+pub use snapshot::{inspect_workspace_checked, WorkspaceIssue};
 mod transfer;
 mod origin;
 pub use origin::{OriginChange, OriginIssue, OriginReview, OriginSnapshot};
@@ -67,21 +69,23 @@ fn selectable_pointer_path(raw: &[u8], flags: u16) -> Option<String> {
 }
 
 pub fn inspect(root: &Path) -> Option<RepositoryStatus> {
-    inspect_root(root, false)
+    let root = root.canonicalize().ok()?;
+    let repo = open(&root)?;
+    Some(read(&repo, false))
 }
 
 /// Called only on a worker while browsing Workspace. No speculative scans
 /// of the worktree during Scene manipulation or while another tool is open.
 pub fn inspect_workspace(root: &Path) -> Option<RepositoryStatus> {
-    inspect_root(root, true)
+    inspect_workspace_checked(root).ok()
 }
 
-fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
-    let root = root.canonicalize().ok()?;
-    let repo = Repository::open(&root).ok()?;
-    if repo.workdir()?.canonicalize().ok()? != root {
-        return None;
-    }
+fn open(root: &Path) -> Option<Repository> {
+    let repo = Repository::open(root).ok()?;
+    (repo.workdir()?.canonicalize().ok()? == root).then_some(repo)
+}
+
+fn read(repo: &Repository, browse: bool) -> RepositoryStatus {
     let mut result = RepositoryStatus::default();
     let mut transfer = None;
     if let Ok(head) = repo.head() {
@@ -98,7 +102,7 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
                 let tracked = upstream.get().target()?;
                 let counts = repo.graph_ahead_behind(local, tracked).ok()?;
                 if browse && local != tracked {
-                    transfer = transfer::preview(&repo, local, tracked).map(|mut plan| {
+                    transfer = transfer::preview(repo, local, tracked).map(|mut plan| {
                         plan.tracked_ref = std::str::from_utf8(upstream.get().name_bytes())
                             .ok()
                             .filter(|name| details::label(name.as_bytes()) == *name)
@@ -118,19 +122,19 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
         });
     }
     if browse {
-        let mut details = Details::read(&repo, result.head.as_deref());
+        let mut details = Details::read(repo, result.head.as_deref());
         // Only the full Workspace view inspects push configuration. An equal
         // upstream, or no upstream at all, does not establish where a push goes.
         details.push_scope = result
             .branch
             .as_deref()
-            .and_then(|branch| transfer::push_scope(&repo, branch));
+            .and_then(|branch| transfer::push_scope(repo, branch));
         if let Some(plan) = transfer.as_mut() {
             plan.push_scope = details.push_scope.clone();
         }
         details.transfer = transfer;
         if result.upstream.is_some() {
-            details.origin = origin::prepare(&repo).filter(|plan| {
+            details.origin = origin::prepare(repo).filter(|plan| {
                 Some(&plan.branch) == result.branch.as_ref() && Some(&plan.local) == result.head.as_ref()
                     && details.transfer.as_ref().map_or_else(
                         || result.upstream == Some((0, 0)) && plan.cached == plan.local,
@@ -176,7 +180,7 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
             result.pointers = Some(count);
         }
     }
-    Some(result)
+    result
 }
 
 #[cfg(test)]
