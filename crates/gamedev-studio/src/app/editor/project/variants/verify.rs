@@ -2,6 +2,8 @@
 //! approve a review, start an Editor or replay an uncertain import.
 use super::*;
 use studio_core::review::ImportReceipt;
+mod intent;
+pub(super) use intent::Intent;
 
 fn describe(path: &Path, reply: &Value) -> Result<String> {
     let kind = reply["type"].as_str().unwrap_or("Unknown");
@@ -112,7 +114,7 @@ impl StudioApp {
         .then(|| e.state["epoch"].as_str().map(str::to_owned))
         .flatten()
     }
-    pub(super) fn check_import(&mut self, repair: bool, cx: &mut Context<Self>) {
+    pub(super) fn check_import(&mut self, shown: &Intent, cx: &mut Context<Self>) {
         let Some(epoch) = self.forge_epoch() else {
             return;
         };
@@ -145,7 +147,7 @@ impl StudioApp {
         else {
             return;
         };
-        let fix = if repair {
+        let fix = if shown.repair() {
             let Some(hash) = v
                 .unity
                 .as_ref()
@@ -158,21 +160,47 @@ impl StudioApp {
         } else {
             None
         };
+        if v.decision.pending.is_some()
+            || !shown.matches(
+                &v.decision.controls,
+                &self.editor.dock.visit_token,
+                &epoch,
+                r,
+                fix.as_deref(),
+            )
+        {
+            return;
+        }
+        let receipt = r.clone();
+        let visit = Arc::downgrade(&self.editor.dock.visit_token);
+        // Retire both buttons before handing work to the runtime. A queued
+        // second click stays stale even after the first operation finishes.
+        v.decision = Decision::default();
         let key = Arc::new(());
         v.busy = Some(key.clone());
         v.unity = None;
-        let task = self
-            .backend
-            .rt
-            .spawn(inspect(root, epoch.clone(), r.clone(), fix));
+        let task =
+            self.backend
+                .rt
+                .spawn(inspect(root.clone(), epoch.clone(), receipt.clone(), fix));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
+                let attached = s.tab == Tab::Forge
+                    && visit.ptr_eq(&Arc::downgrade(&s.editor.dock.visit_token))
+                    && s.output_root().as_ref() == Some(&root)
+                    && s.forge_epoch().as_ref() == Some(&epoch);
                 let v = &mut s.editor.variants;
                 if !v.is_current(&key) {
                     return;
                 }
                 v.busy = None;
+                if !attached || v.history.current_receipt.as_ref() != Some(&receipt) {
+                    v.unity = None;
+                    v.notice = Some("Import check lost its original context. Inspect Unity before trying again.".into());
+                    cx.notify();
+                    return;
+                }
                 v.unity = Some(match result {
                     Ok(Ok(check)) => check,
                     _ => Check {
@@ -209,27 +237,35 @@ mod tests {
                 .unwrap()
                 .contains("did not load")
         );
-        assert!(describe(
-            model,
-            &json!({"type":"Texture2D","usable":true,"width":12,"height":23})
-        )
-        .is_err());
-        assert!(describe(
-            model,
-            &json!({"type":"GameObject","usable":true,"meshes":0})
-        )
-        .is_err());
-        assert!(describe(
-            model,
-            &json!({"type":"GameObject","usable":true,"meshes":2})
-        )
-        .unwrap()
-        .contains("2 mesh"));
-        assert!(describe(
-            Path::new("take.wav"),
-            &json!({"type":"AudioClip","usable":true,"rate":48000,"channels":2,"samples":96000})
-        )
-        .unwrap()
-        .contains("2.00 s"));
+        assert!(
+            describe(
+                model,
+                &json!({"type":"Texture2D","usable":true,"width":12,"height":23})
+            )
+            .is_err()
+        );
+        assert!(
+            describe(
+                model,
+                &json!({"type":"GameObject","usable":true,"meshes":0})
+            )
+            .is_err()
+        );
+        assert!(
+            describe(
+                model,
+                &json!({"type":"GameObject","usable":true,"meshes":2})
+            )
+            .unwrap()
+            .contains("2 mesh")
+        );
+        assert!(
+            describe(
+                Path::new("take.wav"),
+                &json!({"type":"AudioClip","usable":true,"rate":48000,"channels":2,"samples":96000})
+            )
+            .unwrap()
+            .contains("2.00 s")
+        );
     }
 }

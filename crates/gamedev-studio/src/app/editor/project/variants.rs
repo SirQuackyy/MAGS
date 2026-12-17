@@ -1111,23 +1111,28 @@ impl StudioApp {
                 _=>"Local commit · Unity import unverified.",
             };
             status = status.child(label(text.to_owned()).text_xs().flex_1());
-            if epoch.is_some() && selected.bytes <= 16 * 1024 * 1024 {
-                if v.unity
-                    .as_ref()
-                    .is_some_and(|c| Some(&c.epoch) == epoch.as_ref() && c.fix.is_some())
-                {
+            if let (Some(epoch), Some(receipt)) = (
+                epoch.as_deref().filter(|_| selected.bytes <= 16 * 1024 * 1024),
+                v.history.current_receipt.as_ref().filter(|r| r.sha256 == selected.sha),
+            ) {
+                let intent = |fix| verify::Intent::new(
+                    &v.decision.controls, &self.editor.dock.visit_token, epoch, receipt, fix,
+                );
+                if let Some(hash) = v.unity.as_ref().filter(|c| c.epoch == epoch).and_then(|c| c.fix.clone()) {
+                    let repair = intent(Some(hash));
                     status = status.child(
                         button("fix-sprite", "Set 2D sprite", WARN)
-                            .on_click(cx.listener(|s, _, _, cx| s.check_import(true, cx))),
+                            .on_click(cx.listener(move |s, _, _, cx| s.check_import(&repair, cx))),
                     );
                 }
+                let reimport = intent(None);
                 status = status.child(
                     measure(
                         self,
                         "verify",
                         button("verify-unity", "Reimport & check", ACCENT),
                     )
-                    .on_click(cx.listener(|s, _, _, cx| s.check_import(false, cx))),
+                    .on_click(cx.listener(move |s, _, _, cx| s.check_import(&reimport, cx))),
                 );
             }
             panel = panel.child(status);
