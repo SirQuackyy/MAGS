@@ -66,6 +66,12 @@ def run(args):
             data = src.read_bytes()
             need(hashlib.sha256(data).hexdigest() == manifest["hashes"][filename], "Scene fixture changed")
             (pair / filename).write_bytes(data)
+        if manifest.get("compound") is True:
+            # Pin both complete object IDs and the reviewed gesture before
+            # starting the local merge fixture. A matching suffix is insufficient.
+            from compound_review import validated_pair
+            need(validated_pair(evidence, (pair / "after.unity").read_bytes()) == manifest,
+                 "Compound evidence changed before launch")
     if args.still:
         shots = lab / "Library/AgentBridge/shots"
         shots.mkdir(parents=True)
