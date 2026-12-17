@@ -58,6 +58,29 @@ namespace Studio.AgentBridge
             }
         }
 
+        static string CleanImporterHash(string path)
+        {
+            CheckLocal(path+".meta");
+            var importer=AssetImporter.GetAtPath(path);
+            if (!importer || EditorUtility.IsDirty(importer))
+                throw new CliException("Save pending import settings in Unity before moving the asset.");
+            return Hash(path+".meta");
+        }
+
+        // MoveAsset can run user callbacks. The original plan alone cannot
+        // certify the importer Unity retained after the move.
+        static string VerifiedMoveImporter(string from,string to,string expected)
+        {
+            var old=ProjectPaths.Full(from);
+            if (File.Exists(old) || Directory.Exists(old) || File.Exists(old+".meta") || Directory.Exists(old+".meta"))
+                throw new CliException("Move unconfirmed. Inspect the original asset and its metadata in Unity.");
+            CheckLocal(to);
+            var actual=CleanImporterHash(to);
+            if (actual!=expected)
+                throw new CliException("The moved importer changed. Inspect the asset in Unity.");
+            return actual;
+        }
+
         static JObject Plan(string source, string dest)
         {
             CheckParts(source);
@@ -88,7 +111,7 @@ namespace Studio.AgentBridge
                 throw new CliException("Unity cannot move the asset to that location.");
             return new JObject {
                 ["source"]=source, ["destination"]=dest, ["guid"]=guid,
-                ["sha256"]=Hash(source), ["importer"]=Hash(source+".meta"),
+                ["sha256"]=Hash(source), ["importer"]=CleanImporterHash(source),
                 ["dependencies"]=AssetDatabase.GetAssetDependencyHash(source).ToString(),
                 ["folder"]=folder=="Assets" ? "Assets" : GuidAt(folder), ["epoch"]=Bridge.Epoch
             };
@@ -322,18 +345,20 @@ namespace Studio.AgentBridge
             var nativeRename=Path.GetFileNameWithoutExtension(from)!=Path.GetFileNameWithoutExtension(to)
                 && new[]{".mat",".anim",".controller",".prefab"}.Contains(Path.GetExtension(from).ToLowerInvariant());
             var before=nativeRename ? Properties(source) : null;
-            if (Hash(from)!=(string)approved["sha256"]) throw new CliException("Source changed.");
+            if (Hash(from)!=(string)approved["sha256"] || CleanImporterHash(from)!=(string)approved["importer"])
+                throw new CliException("Source or importer changed.");
             var error=AssetDatabase.MoveAsset(from,to);
             if (!string.IsNullOrEmpty(error)) throw new CliException("Move rejected. Refresh Project and inspect Unity.");
             revision++;
             var moved=AssetDatabase.LoadMainAssetAtPath(to);
+            var metadata=VerifiedMoveImporter(from,to,(string)approved["importer"]);
             var digest=Hash(to);
             if (!moved || GuidAt(to)!=id || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(moved,out string current,out long after) ||
-                current!=id || after!=fileId || File.Exists(ProjectPaths.Full(from)) ||
+                current!=id || after!=fileId ||
                 (digest!=(string)approved["sha256"] && (!nativeRename ||
                     moved.name!=Path.GetFileNameWithoutExtension(to) || !JToken.DeepEquals(before,Properties(moved)))))
                 throw new CliException("Move needs verification. Refresh Project and inspect Unity.");
-            return new JObject {["guid"]=id, ["path"]=to, ["sha256"]=digest, ["epoch"]=Bridge.Epoch};
+            return new JObject {["guid"]=id, ["path"]=to, ["sha256"]=digest, ["importer"]=metadata, ["epoch"]=Bridge.Epoch};
         }
 
         static JObject Properties(UnityEngine.Object asset)

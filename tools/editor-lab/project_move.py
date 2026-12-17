@@ -91,6 +91,7 @@ def run(args):
     prefab_guid = re.search(r"^guid: ([a-f0-9]{32})$", (project / (PREFAB + ".meta")).read_text(), re.M)[
         1
     ]
+    retained_importer = sha(PREFAB + ".meta")
     for old, new in ((PREFAB, other), (other, PREFAB)):
         plan = objects("assetPlan", source=old, destination=new, guid=prefab_guid, sha256=before[1])
         moved = objects("assetMove", **plan)
@@ -98,6 +99,9 @@ def run(args):
             moved["path"] == new
             and moved["guid"] == prefab_guid
             and moved["sha256"] == sha(new) == before[1]
+            and plan["plan"]["importer"] == retained_importer == sha(new + ".meta")
+            and moved.get("importer", retained_importer) == retained_importer
+            and not (project / old).exists() and not (project / (old + ".meta")).exists()
             and snapshot() == ids
             and sha(SCENE) == before[0],
             "Prefab or scene mismatch",

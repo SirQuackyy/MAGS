@@ -77,6 +77,43 @@ fn source_hash(root: &Path, path: &Path) -> Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect())
 }
+fn metadata_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".meta");
+    name.into()
+}
+
+// Older receipt-v2 bridges omit the returned importer. Always check the
+// actual retained metadata against the original plan, even on those bridges.
+fn verify_moved_asset(
+    root: &Path,
+    from: &Path,
+    dest: &Path,
+    id: &str,
+    epoch: &str,
+    importer: &str,
+    done: &Value,
+) -> Result<()> {
+    ensure!(
+        done["path"] == wire(dest) && done["guid"] == id && done["epoch"] == epoch,
+        "Unverified move result."
+    );
+    for item in [from.to_owned(), metadata_path(from)] {
+        ensure!(
+            matches!(root.join(item).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "Original asset or metadata still present. Inspect Unity."
+        );
+    }
+    ensure!(
+        settings::identity(root, dest).as_deref() == Some(id)
+            && done["sha256"] == source_hash(root, dest)?
+            && done.get("importer").is_none_or(|v| v == importer)
+            && source_hash(root, &metadata_path(dest))? == importer,
+        "The moved asset or importer changed. Verify in Unity."
+    );
+    Ok(())
+}
+
 async fn session(root: &Path, epoch: &str) -> Result<EditorSession> {
     let s = EditorSession::attach(root).await?;
     ensure!(
@@ -500,19 +537,21 @@ impl StudioApp {
             let s=session(&root,&epoch).await?;
             let from=from.as_path();
             ensure!(peek::stamp(&root,from).as_ref()==Some(&stamp) && settings::identity(&root,from).as_ref()==Some(&id),"Asset changed. Refresh Project.");
+            let sha = source_hash(&root,from)?;
+            let importer = source_hash(&root,&metadata_path(from))?;
             let result=if let Some(mut confirmed)=plan {
-                ensure!(confirmed["plan"]["destination"]==wire(&dest) && confirmed["plan"]["guid"]==id,"Review changed.");
+                let r=&confirmed["plan"];
+                ensure!(r["source"]==wire(from) && r["destination"]==wire(&dest) && r["guid"]==id
+                    && r["epoch"]==epoch && r["sha256"]==sha && r["importer"]==importer,
+                    "Review changed. Inspect the asset and importer in Unity.");
                 confirmed["action"]=json!("assetMove");
                 let done=s.request("editor_objects",confirmed).await?;
-                ensure!(done["path"]==wire(&dest) && done["guid"]==id && done["epoch"]==epoch,"Unverified result.");
-                ensure!(settings::identity(&root,&dest).as_ref()==Some(&id)
-                    && done["sha256"] == source_hash(&root,&dest)?, "The moved asset changed. Verify in Unity.");
+                verify_moved_asset(&root,from,&dest,&id,&epoch,&importer,&done)?;
                 done
             } else {
-                let sha = source_hash(&root,from)?;
                 let reply=s.request("editor_objects",json!({"action":"assetPlan","source":wire(from),"destination":wire(&dest),"guid":id,"sha256":sha})).await?;
                 let r=&reply["plan"];
-                ensure!(r["epoch"]==epoch && r["guid"]==id && r["source"]==wire(from) && r["destination"]==wire(&dest) && r["sha256"]==sha && reply["token"].as_str().is_some_and(|v|!v.is_empty()),"Unity returned different move details.");
+                ensure!(r["epoch"]==epoch && r["guid"]==id && r["source"]==wire(from) && r["destination"]==wire(&dest) && r["sha256"]==sha && r["importer"]==importer && reply["token"].as_str().is_some_and(|v|!v.is_empty()),"Unity returned different move details.");
                 reply
             };
             Ok::<_,anyhow::Error>(result)
@@ -579,6 +618,39 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_receipt_checks_retained_importer_and_vacated_source_even_on_an_older_bridge() {
+        use std::fs;
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path();
+        fs::write(root.join(".mags-disposable"), b"").unwrap();
+        fs::create_dir(root.join("Assets")).unwrap();
+        let from = Path::new("Assets/Amber.png");
+        let dest = Path::new("Assets/Glow.png");
+        let guid = "0123456789abcdef0123456789abcdef";
+        let metadata = format!("guid: {guid}\nopaque importer fixture A\n");
+        fs::write(root.join(dest), b"disposable preview bytes").unwrap();
+        fs::write(root.join(metadata_path(dest)), &metadata).unwrap();
+        let digest = source_hash(root, &metadata_path(dest)).unwrap();
+        let mut done = json!({"path":wire(dest),"epoch":"test","guid":guid,
+            "sha256":source_hash(root, dest).unwrap()});
+        let verify = |receipt: &Value| verify_moved_asset(root, from, dest, guid, "test", &digest, receipt);
+        assert!(verify(&done).is_ok());
+        done["importer"] = json!("different");
+        assert!(verify(&done).is_err());
+        done["importer"] = json!(digest);
+        assert!(verify(&done).is_ok());
+        fs::write(root.join(metadata_path(dest)), metadata.replace("fixture A", "fixture B")).unwrap();
+        assert_eq!(settings::identity(root, dest).as_deref(), Some(guid));
+        assert!(verify(&done).is_err());
+        done.as_object_mut().unwrap().remove("importer");
+        assert!(verify(&done).is_err());
+        fs::write(root.join(metadata_path(dest)), &metadata).unwrap();
+        assert!(verify(&done).is_ok());
+        fs::write(root.join(metadata_path(from)), &metadata).unwrap();
+        assert!(verify(&done).is_err());
+    }
+
     #[test]
     fn move_input_requires_an_existing_asset_type_below_assets() {
         let f = Path::new("Assets/Amber.mat");
