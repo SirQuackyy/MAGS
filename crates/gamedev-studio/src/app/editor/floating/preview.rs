@@ -3,6 +3,9 @@
 use super::*;
 use gpui::{AnyElement, Div, ObjectFit};
 
+pub(super) const HEADER: f32 = 32.;
+const FOOTER: f32 = 25.;
+
 fn describe_scene(connected: bool, captured: u64, stamp: u64, seq: u64) -> (&'static str, String) {
     match stamp.checked_sub(captured) {
         _ if !connected => ("Scene · offline", format!("Last frame · #{seq}")),
@@ -61,8 +64,36 @@ fn view(group: Group, e: &Editor, stamp: u64) -> (&'static str, String, Option<A
     )
 }
 
-pub(super) fn monitor(group: Group, e: &Editor, focus: FocusHandle) -> Div {
-    let (title, detail, image) = view(group, e, now());
+pub(super) fn monitor(
+    group: Group,
+    e: &Editor,
+    focus: FocusHandle,
+    lens: &mut lens::Lens,
+    w: &Window,
+) -> Div {
+    let time = now();
+    let (title, detail, image) = view(group, e, time);
+    let geometry = |stream, image: &Arc<RenderImage>| {
+        let size = image.size(0);
+        (stream, [size.width.0 as f32, size.height.0 as f32])
+    };
+    let key = if group == GamePreview {
+        e.game_monitor(time)
+            .frame
+            .map(|f| geometry(f.stream, &f.image))
+    } else if e.still.is_some() {
+        None
+    } else if let Some(still) = &e.cached {
+        Some(geometry(u64::MAX, &still.image))
+    } else {
+        e.picture.as_ref().map(|f| geometry(f.stream, &f.image))
+    };
+    let size = w.viewport_size();
+    lens.bind(
+        &e.keys,
+        key,
+        [size.width.into(), f32::from(size.height) - HEADER - FOOTER],
+    );
     #[cfg(all(debug_assertions, target_os = "macos"))]
     let stamp = e.preview_probe(group, title, &detail, image.is_some());
     let body = match image {
@@ -86,41 +117,55 @@ pub(super) fn monitor(group: Group, e: &Editor, focus: FocusHandle) -> Div {
             .bg(rgb(0x12151a))
             .text_color(rgb(0xe4e9f3))
             .child(
-                shell::row()
-                    .flex_none()
-                    .px_2()
-                    .h(px(32.))
-                    .bg(rgb(0x242930))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .child(
-                        div()
-                            .id("close-preview")
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .hover(|s| s.bg(rgb(0x3156a0)))
-                            .child("Close  Esc")
-                            .on_click(|_, w, _| w.remove_window()),
-                    ),
+                lens.controls(
+                    shell::row()
+                        .flex_none()
+                        .px_2()
+                        .h(px(HEADER))
+                        .bg(rgb(0x242930))
+                        .child(div().flex_1().min_w_0().truncate().child(title)),
+                )
+                .child(
+                    div()
+                        .id("close-preview")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .hover(|s| s.bg(rgb(0x3156a0)))
+                        .child("Close  Esc")
+                        .on_click(|_, w, _| w.remove_window()),
+                ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .child(body),
+                lens.viewport(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .min_h_0()
+                        .items_center()
+                        .justify_center(),
+                    body,
+                ),
             )
             .child(
                 shell::row()
                     .flex_none()
                     .px_2()
                     .gap_2()
-                    .h(px(25.))
+                    .h(px(FOOTER))
                     .bg(rgb(0x202329))
-                    .child(div().text_color(rgb(0x92baff)).child("View only"))
+                    .child(
+                        div()
+                            .text_color(rgb(0x92baff))
+                            .child(if lens.value().zoom > 1. {
+                                "View only · Drag to pan"
+                            } else if key.is_some() {
+                                "View only · Scroll to zoom"
+                            } else {
+                                "View only"
+                            }),
+                    )
                     .child(div().min_w_0().flex_1().truncate().child(detail)),
             )
             .on_key_down(|ev: &KeyDownEvent, w, cx| {
