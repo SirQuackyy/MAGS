@@ -302,6 +302,11 @@ pub fn command() -> Result<bool> {
     let Some(action) = args.next() else {
         return Ok(false);
     };
+    #[cfg(target_os = "macos")]
+    if matches!(action.to_str(), Some("--mags-runner" | "--mags-host" |
+        "--mags-worker" | "--mags-preflight" | "--mags-account-connect")) {
+        crate::keychain::unattended()?;
+    }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if action == "--mags-runner" || action == "--mags-host" {
         ensure!(args.next().is_none());
@@ -641,6 +646,7 @@ fn supervise(inherited: bool) -> Result<bool> {
         },
     )?;
     let mut children = HashMap::<PathBuf, std::process::Child>::new();
+    let mut waiting = false;
     loop {
         children.retain(|_, child| matches!(child.try_wait(), Ok(None)));
         if let Ok(cfg) = StudioConfig::load(&config) {
@@ -660,7 +666,16 @@ fn supervise(inherited: bool) -> Result<bool> {
             if !inherited && roots.is_empty() && children.is_empty() {
                 return Ok(true);
             }
-            if let Ok(eligible) = SessionHost::inventory(&roots) {
+            let inventory=SessionHost::inventory(&roots);
+            if waiting != inventory.is_err() {
+                waiting = inventory.is_err();
+                if waiting {
+                    tracing::warn!("Runner account unavailable. Retrying silently. Use Resume session in MAGS to authorize this desktop.");
+                } else {
+                    tracing::info!("Runner account access restored");
+                }
+            }
+            if let Ok(eligible)=inventory {
                 for root in children.keys().filter(|r| !eligible.contains(r)) {
                     let _ = request_return(root);
                 }

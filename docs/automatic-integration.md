@@ -22,4 +22,6 @@ Open Workflows and select the workflow. Inspect the current task in Graph, Timel
 
 ## Signing a local Mac build
 
-Use the same trusted Apple development identity across local installations by setting `MAGS_LOCAL_SIGN_IDENTITY` for `tools/macos/bundle.sh`. Development machines without a signing identity can use ad-hoc signing. A new identity or changed ad-hoc binary may require another Keychain decision on that Mac. Keep the password in macOS. Do not copy a login token into a workspace or a launch agent.
+Local packaging automatically selects a single valid Apple Development identity and checks the signature against the existing app. If several identities are available, set `MAGS_LOCAL_SIGN_IDENTITY` to the matching one. The installer checks the designated requirement before opening an update. A new Mac without an identity can use ad-hoc builds, but changing ad-hoc binaries can cause new Keychain prompts.
+
+The background runner retries account discovery every 18 seconds. An inaccessible Keychain returns an error without opening a dialog. Automatic reconnects also stay silent. On an older installation, use **Settings → MAGS account → Resume session** once on the Mac to authorize the new signer. Only an explicit account action can request a Keychain decision. Keep all credentials in macOS.

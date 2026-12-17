@@ -7,6 +7,8 @@
 mod app;
 mod backend;
 mod worker;
+#[cfg(target_os = "macos")]
+mod keychain;
 mod preview;
 mod state;
 mod tray;

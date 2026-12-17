@@ -328,6 +328,7 @@ fn projects(me: &Value) -> Result<Vec<Project>> {
 }
 pub enum Action {
     Login(Login),
+    Unlock,
     Resume,
     Logout,
     Create(String, String, String),
@@ -347,6 +348,12 @@ static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static ACCESS: std::sync::Mutex<Option<(String, String, Instant)>> = std::sync::Mutex::new(None);
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
+    authorize_account(flow, logout, false)
+}
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn authorize_account(flow: Option<Login>, logout: bool, _interactive: bool) -> Result<(String, String)> {
+    #[cfg(target_os = "macos")]
+    let _silent = if _interactive { None } else { Some(crate::keychain::SilentAccess::begin()?) };
     // The UI and independent project workers share one rotating Keychain
     // session. Hold an OS lock across the complete read, refresh and replace.
     let dir=studio_core::config::studio_config_dir().context("configuration unavailable")?;
@@ -447,12 +454,13 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn perform(action: Action) -> Result<Overview> {
     let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+    let interactive = matches!(&action, Action::Login(_) | Action::Unlock | Action::Logout);
     let logout = matches!(&action, Action::Logout);
     let (flow, op) = match action {
         Action::Login(flow) => (Some(flow), Action::Resume),
         other => (None, other),
     };
-    let (token, _) = authorize(flow, logout)?;
+    let (token, _) = authorize_account(flow, logout, interactive)?;
     let access = token.as_str();
     if logout {
         call(access, "logout", Some(json!({})))?;

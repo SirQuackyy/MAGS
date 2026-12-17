@@ -1,5 +1,5 @@
 #!/bin/bash
-# Wrap the release binaries into "MAGS.app" (ad-hoc signed, not notarized).
+# Wrap the release binaries into "MAGS.app" (local Apple identity when available, not notarized).
 #   tools/macos/bundle.sh <dir with gamedev-studio + gamedev-studio-mcp> <output dir>
 set -euo pipefail
 BIN="${1:?bin dir}"
@@ -49,12 +49,7 @@ cp "$ROOT/ios/MAGS/ToolLibrary.html" "$ROOT/ios/MAGS/Repository.html" "$ROOT/ios
 mkdir -p "$APP/Contents/Resources/AssetViewer"
 cp "$ROOT/ios/MAGS/AssetViewer/"* "$APP/Contents/Resources/AssetViewer/"
 codesign --force --deep --sign - "$APP"
-# Locally installed runners can opt into a stable Apple signing identity.
-# The ad-hoc designated requirement changes every time the binary changes.
-# CI distribution signing remains a separate step in sign.sh.
-if [[ -n "${MAGS_LOCAL_SIGN_IDENTITY:-}" ]]; then
-    codesign --force --sign "$MAGS_LOCAL_SIGN_IDENTITY" --identifier dev.gamedev-studio.app "$APP"
-fi
+bash "$ROOT/tools/macos/sign-local.sh" "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
 # The hosted Mac can be a VM without Metal. Distinguish that condition
