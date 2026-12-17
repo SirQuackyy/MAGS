@@ -23,6 +23,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod keyframes;
+pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_shot_triggers, MAX_CAMERA_KEYS};
+
 pub const SCRIPTS_DIR: &str = "Design/cutscenes";
 pub const ASSETS_ROOT: &str = "Assets/_Project/Cutscenes";
 pub const PLAN_VERSION: u32 = 1;
@@ -198,6 +201,9 @@ pub struct Shot {
     pub animations: Vec<ShotAnimation>,
     pub signals: Vec<ShotSignal>,
     pub triggers: Vec<ShotTrigger>,
+    /// Optional subject-local or world-space camera keys, timed from the shot's cut.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub camera_keys: Vec<CameraKey>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -234,7 +240,7 @@ fn extract_toml_block(md: &str) -> Option<&str> {
 }
 
 pub fn to_toml(s: &CutsceneScript) -> Result<String> {
-    Ok(toml::to_string_pretty(s)?)
+    keyframes::to_source(s)
 }
 
 pub fn valid_name(s: &str) -> bool {
@@ -353,6 +359,9 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
                 e.push(format!("{w}: orbit_degrees must be 1..720"));
             }
         }
+        if let Err(reason) = keyframes::validate_keys(shot) {
+            e.push(format!("{w}: {reason}"));
+        }
         let b = shot.blend.unwrap_or(s.default_blend);
         if shot.blend.is_some_and(|v| !v.is_finite() || v < 0.0) {
             e.push(format!("{w}: blend must be ≥ 0"));
@@ -429,9 +438,9 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
 // ------------------------------------------------------------------ plan
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CameraKey {
-    /// Seconds from the shot clip's start (blend-in included).
+    /// Seconds from the cut in a script or from the start of the clip (including blend-in) in a plan.
     pub t: f64,
     /// Camera position: subject-local offset (`space = subject`) or world position.
     pub offset: [f64; 3],
@@ -643,10 +652,7 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
         let end = t + shot.duration;
         let clip_start = (start - blend).max(0.0);
         let space = if shot.subject.is_some() { "subject" } else { "world" };
-        let keys = match (&shot.subject, shot.position) {
-            (None, Some(pos)) => vec![CameraKey { t: 0.0, offset: pos }, CameraKey { t: round3(end - clip_start), offset: pos }],
-            _ => camera_keys(shot.camera, shot.offset, shot.orbit_degrees, end - clip_start),
-        };
+        let keys = keyframes::planned(shot, start - clip_start, end - clip_start);
         let look_forward = shot.camera == CameraPreset::OverShoulder && shot.look_at.is_none();
         shots.push(ShotPlan {
             id: shot.id.clone(),
