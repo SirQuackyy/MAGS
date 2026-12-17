@@ -1,0 +1,139 @@
+"""Offline checks only. Opaque scratch files, no Unity process or UI."""
+import io
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+import camera_attached as driver
+from storyboard.actor_fixture import check as actor
+from storyboard.camera_fixture import check as fixture
+
+
+class CameraFixture(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve() / "Lab"
+        for rel in (*actor.INPUTS, *fixture.PACKAGE):
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if rel in (*actor.PACKAGE, *fixture.PACKAGE):
+                shutil.copyfile(actor.BUNDLE / rel, path)
+            elif rel == ".mags-disposable":
+                path.touch()
+            elif rel == ".mags-timeline-issued":
+                path.write_text(actor.PLAN)
+            else:
+                path.write_bytes(b"original")
+
+    def test_closed_independent_clone_and_exclusive_destinations(self):
+        for rel in [".git", "Temp/UnityLockfile", fixture.DOCUMENT, fixture.RECORD, fixture.SCENE,
+                    fixture.FOLDER, fixture.FOLDER + ".meta", fixture.INSTALL, fixture.INSTALL + ".meta"]:
+            path = self.root / rel
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("keep")
+            with self.assertRaises(RuntimeError):
+                fixture.prepare(self.root)
+            self.assertEqual(path.read_text(), "keep")
+            path.unlink()
+        (self.root/fixture.FOLDER).symlink_to(self.root.parent)
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root)
+        self.assertFalse((self.root/fixture.RECORD).exists())
+
+    def test_plan_and_ticket_are_bound_to_the_fixture_and_editor(self):
+        ticket = fixture.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root)
+        record = self.root / fixture.RECORD
+        plan = json.loads(fixture.request())["planSha256"]
+        code = (self.root/fixture.INSTALL).read_text()
+        for token in (plan, actor.encoded_hash(fixture.request())):
+            self.assertIn(token,code)
+        (record/"issued").write_text(ticket)
+        for rel in (fixture.SCENE,fixture.TIMELINE,fixture.TIMELINE + ".meta"):
+            path = self.root/rel
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("built")
+        heartbeat = self.root/"Library/AgentBridge/heartbeat.json"
+        heartbeat.parent.mkdir(parents=True)
+        heartbeat.write_text(json.dumps(dict(pid=87,protocol=1,unityVersion="6000.5.10f1",projectPath=str(self.root),
+                                              utcMs=time.time_ns() // 1_000_000, isCompiling=False,
+                                              isPlaying=False,isUpdating=False,busyJobId=None)))
+        digest = fixture.digest(self.root/fixture.TIMELINE)
+        result = dict(ticket=ticket, pid=87, plan=plan, sceneHash=digest,timelineHash=digest,timelineMeta=digest,
+                      firstX=1,clean=True,artistTrack=True)
+        (record/"ready.json").write_text(json.dumps(result))
+        self.assertEqual(fixture.verify(self.root,87), result)
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root,88)
+        (record/"advance").write_text(ticket)
+        result.update(firstX=3)
+        (record/"changed.json").write_text(json.dumps(result))
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root,87,True)
+        (self.root/fixture.TIMELINE).write_text("adjusted")
+        result.update(timelineHash=fixture.digest(self.root/fixture.TIMELINE))
+        (record/"changed.json").write_text(json.dumps(result))
+        self.assertEqual(fixture.verify(self.root,87,True), result)
+        (self.root/fixture.TIMELINE).write_text("drift")
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.root,87,True)
+
+
+class CameraTrace(unittest.TestCase):
+    @staticmethod
+    def trace():
+        lines = ["untrusted /secret/place"]
+        for step, action in driver.STEPS:
+            hit = dict(step=step, key=action) if isinstance(action,str) else dict(
+                step=step, slot=action, x=50, y=40, viewport=[0,0,100,80])
+            lines.append("MAGS_CAMERA_READ_INPUT " + json.dumps(hit))
+            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps(driver.expected(step, "a"*64, "b"*64)))
+        return "\n".join([*lines, "MAGS_CAMERA_READ_DONE", ""])
+
+    def run_trace(self, trace, early=False):
+        advanced = []
+        saved = []
+        log = io.StringIO()
+        def stream():
+            for row in trace.splitlines():
+                if 'READ_INPUT {"step": "reject"' in row:
+                    self.assertEqual(advanced,[True])
+                if 'READ_INPUT {"step": "save"' in row:
+                    saved.append(True)
+                yield row
+        def advance():
+            self.assertFalse(saved)
+            self.assertIn('"step": "blocked-save"', log.getvalue())
+            advanced.append(True)
+        result = driver.verify(stream(), log, advance, lambda:driver.SAVED if early or saved else fixture.SOURCE)
+        self.assertNotIn("secret",log.getvalue())
+        self.assertEqual(saved,[True])
+        return result
+
+    def test_thirteen_states_one_import_and_no_save_in_comparison(self):
+        result = self.run_trace(self.trace())
+        self.assertEqual((result["observations"], result["clicks"], result["observedSaves"]), (13,9,1))
+        self.assertTrue(result["staleRefused"])
+
+    def test_refuses_stale_receipts_changed_poses_and_fabricated_success(self):
+        for old, new in [
+            ('"x": 50', '"x": 1'), ('"x": 50', '"x": true'), ('"x": 50', '"x": NaN'),
+            ('"selected": 1', '"selected": 0'), ('"stale": true','"stale": false'),
+            ('"redo": 1', '"redo": 0'), ('"undo": 1', '"undo": 2'), ('"step": "next"', '"step": "redo"'),
+            ('"key": "ctrl-s"', '"key": "ctrl-z"'), ("b"*64, "a"*64),
+            ('3.0, 3.0, 10.0','1.0, 3.0, 10.0'), ('"disk": "saved"', '"disk": "original"'),
+            ("MAGS_CAMERA_READ_DONE", ""), ("MAGS_CAMERA_READ_DONE","MAGS_CAMERA_READ_DONE\nMAGS_EXTRA"),
+        ]:
+            with self.subTest(old=old), self.assertRaises(driver.Refusal):
+                self.run_trace(self.trace().replace(old,new,1))
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(self.trace(),early=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

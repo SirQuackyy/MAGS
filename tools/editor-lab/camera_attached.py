@@ -1,0 +1,188 @@
+"""Drive one GPUI comparison against the opt-in MagsCameraFixture Editor."""
+import argparse
+import hashlib
+import json
+import math
+import mmap
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+
+from animator_attached import Refusal, need, unique_object
+from storyboard.camera_fixture import check as fixture
+
+STEPS = (("open", 8), ("compare", 3), ("blocked-save", "ctrl-s"), ("reject", 4), ("back", 2),
+         ("refresh", 3), ("next", 3), ("accept", 4), ("undo", "ctrl-z"), ("redo", "ctrl-shift-z"),
+         ("save", 19), ("reopen", 8), ("close", "escape"))
+SAVED = fixture.SOURCE.replace(b'id = "pier"',
+    b'camera_keys = [{ t = 0.0, offset = [3.0, 3.0, 10.0] }, { t = 2.0, offset = [2.0, 4.0, 11.0] }]\nid = "pier"')
+
+
+def keys(first):
+    a, b = ([0., 2.5, 10.], [0., 2.5, 10.]) if first == 0 else ([float(first), 3., 10.], [2., 4., 11.])
+    return [dict(t=0., offset=a), dict(t=2., offset=b)]
+
+
+def expected(step, before, after):
+    old = step in ("compare", "blocked-save", "reject")
+    new = step in ("refresh", "next")
+    applied = step in ("accept", "redo")
+    saved = step in ("save", "reopen", "close")
+    closed = step in ("save", "close")
+    return dict(step=step, keys=None if closed else keys(3 if applied or saved else 0),
+                review=keys(1) if old else keys(3) if new else None,
+                selected=0 if old or step == "refresh" else 1 if step == "next" else None,
+                source=before if old else after if new or applied else None,
+                undo=None if closed else int(applied), redo=None if closed else int(step == "undo"),
+                stale=step == "reject", disk="saved" if saved else "original", plan=keys(3 if applied or saved else 0))
+
+
+def verify(output, log, advance, disk):
+    events = (s.rstrip("\r\n") for s in output if s.startswith("MAGS_"))
+    def event(tag, step):
+        header, _, body = next(events, "").partition(" ")
+        need(header == "MAGS_CAMERA_READ_" + tag, f"Expected {tag} at {step}")
+        try:
+            row = json.loads(body, object_pairs_hook=unique_object)
+        except (ValueError, TypeError):
+            raise Refusal(f"Invalid receipt at {step}") from None
+        need(type(row) is dict and row.get("step") == step, f"Out-of-order receipt at {step}")
+        return row
+    before = after = None
+    for step, action in STEPS:
+        click = event("INPUT", step)
+        if isinstance(action, str):
+            need(click == dict(step=step, key=action), f"Wrong keyboard input at {step}")
+        else:
+            need(set(click) == {"step", "slot", "x", "y", "viewport"} and type(click["slot"]) is int
+                 and click["slot"] == action and type(click["viewport"]) is list and len(click["viewport"]) == 4,
+                 f"Wrong camera control at {step}")
+            left, top, right, bottom = click["viewport"]
+            x, y = click["x"], click["y"]
+            need(all(type(v) in (int, float) and math.isfinite(v) for v in (x,y,left,top,right,bottom))
+                 and x > 0 and y > 0 and left+4 < x < right-4 and top+4 < y < bottom-4, f"Missed target at {step}")
+        print("MAGS_CAMERA_READ_INPUT", json.dumps(click), file=log, flush=True)
+        row = event("STATE", step)
+        if step in ("compare", "refresh"):
+            revision = row.get("source")
+            need(type(revision) is str and re.fullmatch("[0-9a-f]{64}", revision), f"No Unity revision at {step}")
+            if step == "compare":
+                before = revision
+            else:
+                after = revision
+                need(before != after, "A changed playable reused the first receipt")
+        wanted = expected(step, before, after)
+        need(json.dumps(row, sort_keys=True) == json.dumps(wanted, sort_keys=True),
+             f"Wrong key, draft, history or receipt at {step}")
+        need(disk() == (SAVED if wanted["disk"] == "saved" else fixture.SOURCE),
+             f"Wrong script contents at {step}")
+        print("MAGS_CAMERA_READ_STATE", json.dumps(row), file=log, flush=True)
+        if step == "blocked-save":
+            advance()
+    need(next(events, "") == "MAGS_CAMERA_READ_DONE" and next(events, None) is None,
+         "Unexpected activity or missing completion")
+    print("MAGS_CAMERA_READ_DONE", file=log)
+    return dict(observations=len(STEPS), clicks=sum(type(a) is int for _,a in STEPS),
+                firstRevision=before, acceptedRevision=after, staleRefused=True, observedSaves=1)
+
+
+def fingerprint(root):
+    result = {}
+    for folder in ("Assets", "Design"):
+        base = fixture.checked(root, folder)
+        for file in base.rglob("*"):
+            need(not file.is_symlink(), "Linked source entry")
+            rel = file.relative_to(root).as_posix()
+            if rel in (fixture.TIMELINE, fixture.TIMELINE + ".meta", fixture.DOCUMENT):
+                continue
+            if file.is_dir():
+                result[rel] = None
+            else:
+                st = file.stat()
+                result[rel] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, fixture.digest(file))
+    return result
+
+
+def run(lab, pid, binary, out, preview_seconds):
+    need(sys.platform == "darwin" and not lab.is_symlink() and not os.path.lexists(out), "Expected a new Mac lab run")
+    lab, binary = lab.resolve(strict=True), binary.resolve(strict=True)
+    out = out.parent.resolve(strict=True) / out.name
+    need(not out.is_relative_to(lab) and not binary.is_relative_to(lab) and binary.is_file()
+         and os.access(binary, os.X_OK), "Keep the development app and results outside the project")
+    with binary.open("rb") as f:
+        need(f.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"), "Expected a Mac binary")
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for marker in (b"MAGS_CAMERA_READ_DONE", b"MAGS_CAMERA_READ_BLOCKED", b"MAGS_CAMERA_READ_PID",
+                           b"MAGS_CAMERA_READ_STATE", b"story-camera-read"):
+                need(data.find(marker) >= 0, "Missing guarded readback replay")
+            binary_sha = hashlib.sha256(data).hexdigest()
+    first = fixture.verify(lab,pid)
+    need(not os.path.lexists(lab / ".mags-workspace.json"), "Unexpected workspace")
+    folder = fixture.checked(lab, ".gamedev-studio")
+    if folder.exists():
+        need(folder.is_dir(), "Unexpected Studio storage")
+        for p in folder.rglob("*"):
+            need(not p.is_symlink() and (p.is_dir() or (p.is_file() and p.stat().st_nlink == 1)), "Linked Studio state")
+    originals = fingerprint(lab)
+    work = fixture.checked(lab,fixture.RECORD)
+    out.mkdir(mode=0o700)
+    env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(out),
+               XDG_CONFIG_HOME=str(out/"prefs"), XDG_DATA_HOME=str(out/"data"),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0",
+               MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_EDITOR_START="storyboard",
+               MAGS_CHECK_INPUT="story-camera-read", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
+               MAGS_CAMERA_READ_PID=str(pid), MAGS_CAMERA_PREVIEW_SECONDS=str(preview_seconds))
+    def disk():
+        p = fixture.checked(lab, fixture.DOCUMENT)
+        need(p.is_file() and p.stat().st_nlink == 1 and p.stat().st_size <= 4096, "Wrong source file")
+        return p.read_bytes()
+    def advance():
+        need(fixture.digest(fixture.checked(lab, fixture.TIMELINE)) == first["timelineHash"]
+             and disk() == fixture.SOURCE, "Fixture drift before injection")
+        pending = fixture.fresh(work, "advance.tmp")
+        with pending.open("x") as f:
+            f.write(first["ticket"])
+        os.link(pending, fixture.fresh(work,"advance"))
+        pending.unlink()
+    with fixture.fresh(work,"replay").open("x") as intent:
+        intent.write(first["ticket"])
+    log_path = out / "input.log"
+    with log_path.open("x") as log, subprocess.Popen([binary], cwd=out, env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as child:
+        timer = threading.Timer(100, child.kill)
+        timer.start()
+        try:
+            result = verify(child.stdout, log, advance, disk)
+            need(child.wait() == 0, "Desktop did not exit successfully")
+        finally:
+            timer.cancel()
+            if child.poll() is None:
+                child.kill()
+    final = fixture.verify(lab,pid,changed=True)
+    need(fingerprint(lab) == originals and disk() == SAVED and
+         (lab/".gamedev-studio/studio.db").is_file(), "Unrelated asset, script or Studio state changed")
+    result.update(scope="Attached Unity camera XYZ into a reviewed Mac GPUI draft", pid=pid,
+                  initialPlayable=first["timelineHash"], editedPlayable=final["timelineHash"],
+                  scene=final["sceneHash"], script=fixture.digest(lab/fixture.DOCUMENT), binary=binary_sha,
+                  inputLog=fixture.digest(log_path), otherSourcesUnchanged=True, artistTrackPreserved=True)
+    with (out/"verified.json").open("x") as stream:
+        json.dump(result, stream, indent=2)
+    return result
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for key in ("lab", "binary", "out"):
+        p.add_argument("--"+key, type=Path, required=True)
+    p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--preview-seconds", type=int, choices=range(7), default=0)
+    try:
+        print(json.dumps(run(**vars(p.parse_args()))))
+    except Refusal as error:
+        sys.exit(str(error))
+    except (RuntimeError, ValueError, TypeError, OSError, KeyError, OverflowError):
+        sys.exit("Could not verify the disposable camera readback fixture.")

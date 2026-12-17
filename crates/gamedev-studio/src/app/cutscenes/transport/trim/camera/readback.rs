@@ -1,5 +1,7 @@
 //! The first click only shows a comparison. Accepting and explicitly saving
 //! each obtain a fresh receipt. Neither operation writes to the Unity project.
+#[cfg(debug_assertions)]
+mod replay;
 use super::*;
 use anyhow::Context as _;
 use cutscene::CameraValues;
@@ -103,6 +105,8 @@ impl Transport {
     ) -> impl IntoElement {
         let token = c.revision.clone();
         button("camera-read-unity", "Read Unity XYZ", LILAC)
+            .relative()
+            .child(self.target(3))
             .when(enabled, |b| {
                 b.on_click(cx.listener(move |s, _, w, cx| {
                     s.camera_read_click(&token, Act::ReadUnity(false), w, cx);
@@ -155,6 +159,13 @@ impl Transport {
                     label,
                     if id == "apply" { OK } else { MUTED },
                 )
+                .relative()
+                .child(self.target(match id {
+                    "apply" => 4,
+                    "back" => 2,
+                    "next" => 3,
+                    _ => 1,
+                }))
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |s, _, w, cx| {
                         s.camera_read_click(&token, act, w, cx);

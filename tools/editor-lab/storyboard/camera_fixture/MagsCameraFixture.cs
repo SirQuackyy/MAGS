@@ -1,0 +1,236 @@
+#if UNITY_EDITOR
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using UnityEditor;
+using UnityEngine.Timeline;
+using UnityEngine.Playables;
+using System.Reflection;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+// Installed only by camera_fixture/check.py in a closed, marked clone. No
+// InitializeOnLoad, menu item, bridge command, or automatic retry.
+public static class MagsCameraFixture
+{
+    const string Plan = "8fb41ac13cd3deb62ba0f5674e7efe05e10761c28bf56c04a5386b3da6c423e4";
+    const string North = "Assets/North Pier.unity";
+    const string Timeline = "Assets/_Project/Cutscenes/MagsPierCues/MagsPierCues.playable";
+    const string Bridge = "Packages/com.studio.agentbridge/Editor/";
+    const string Record = ".mags-camera-fixture";
+    const string Script = "Assets/Editor/MagsCameraFixture.cs";
+    const string Folder = "Assets/_Project/Cutscenes/MagsCameraImport";
+    const string ScenePath = "Assets/MagsCameraImport.unity";
+    const string Playable = Folder + "/MagsCameraImport.playable";
+    const string Document = "Design/cutscenes/MagsCameraImport.toml";
+    const string DigestPlan = "f584ebbeac3ff6d55b93497a523f2ce63caf9582418c23b508317f859e9efd31";
+    const string Request = "960ad1c06c344702df0e6940865a5ed536b0e6318de2f5532300ad5b4c3a8fa2";
+    static readonly string[] Inputs = {
+        ".mags-disposable", ".mags-timeline-issued", "Assets/Editor/PierLab.cs", North, North + ".meta",
+        Timeline, Timeline + ".meta", "Design/cutscenes/MagsPierCues.toml", "Assets/MagsPierCues/Bell.wav",
+        "Assets/MagsPierCues/Reply.wav", Bridge + "Commands/CutsceneAnimator.cs",
+        Bridge + "Commands/CutsceneCommands.cs", Bridge + "Core/Bridge.cs",
+        Bridge + "Commands/CutsceneCameraRead.cs", Bridge + "Commands/CutsceneProvenance.cs"
+    };
+
+    [Serializable]
+    sealed class Intent
+    {
+        public string ticket = null, rootHash = null, script = null, request = null, document = null;
+        public string[] hashes = null;
+    }
+
+    [Serializable]
+    sealed class Receipt
+    {
+        public string ticket, sceneHash, timelineHash, timelineMeta, plan;
+        public int pid, firstX;
+        public bool clean, artistTrack;
+    }
+
+    static void Need(bool ok, string why)
+    {
+        if (!ok) throw new InvalidOperationException("MAGS Camera fixture: " + why);
+    }
+
+    static void Local(string path)
+    {
+        for (string current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            Need((File.GetAttributes(current) & FileAttributes.ReparsePoint) == 0, "linked path");
+    }
+
+    static void Absent(string path)
+    {
+        string parent = Path.GetDirectoryName(path);
+        Need(!Directory.EnumerateFileSystemEntries(string.IsNullOrEmpty(parent) ? "." : parent)
+            .Any(p => string.Equals(Path.GetFileName(p), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)),
+            "existing destination or previous attempt");
+    }
+
+    static string Digest(Stream source)
+    {
+        using var hash = SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(source)).Replace("-", "").ToLowerInvariant();
+    }
+
+    static string Hash(string path)
+    {
+        Local(path);
+        using var file = File.OpenRead(path);
+        return Digest(file);
+    }
+
+    static void Create(string path, string text)
+    {
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var bytes = Encoding.UTF8.GetBytes(text);
+        file.Write(bytes, 0, bytes.Length);
+        file.Flush(true);
+    }
+
+    static void CheckInputs(Intent intent)
+    {
+        Need(intent.hashes != null && Inputs.Select(Hash).SequenceEqual(intent.hashes) &&
+            Hash(Script) == intent.script && Hash(Record + "/request.json") == Request &&
+            intent.request == Request && Hash(Document) == intent.document && File.ReadAllText(".mags-timeline-issued") == Plan,
+            "changed fixture inputs or bridge");
+    }
+
+    public static void BuildFixture()
+    {
+        string root = new DirectoryInfo(Application.dataPath).Parent.FullName.Replace('\\', '/');
+        var argv = Environment.GetCommandLineArgs();
+        int flag = Array.IndexOf(argv, "-magsCameraTicket");
+        Need(flag > 0 && flag < argv.Length - 1 && flag == Array.LastIndexOf(argv, "-magsCameraTicket") &&
+            Guid.TryParseExact(argv[flag + 1], "N", out _) && !Application.isBatchMode &&
+            !argv.Any(a => string.Equals(a, "-quit", StringComparison.OrdinalIgnoreCase)) &&
+            Application.unityVersion == "6000.5.10f1" && new DirectoryInfo(root).Name == "Lab" &&
+            Path.GetFullPath(".").TrimEnd('/', '\\').Replace('\\', '/') == root, "wrong launch or lab identity");
+        Absent(".git");
+        Local(Record + "/prepared.json");
+        Need(new FileInfo(Record + "/prepared.json").Length <= 16384, "oversized ticket");
+        var intent = JsonUtility.FromJson<Intent>(File.ReadAllText(Record + "/prepared.json"));
+        using var identity = new MemoryStream(Encoding.UTF8.GetBytes(root));
+        Need(intent != null && intent.ticket == argv[flag + 1] && intent.rootHash == Digest(identity),
+            "ticket belongs to another clone");
+        CheckInputs(intent);
+        Absent(Record + "/issued");
+        Absent(Record + "/ready.json");
+        Absent(Record + "/advance");
+        Absent(Record + "/changed.json");
+        Absent(ScenePath);
+        Absent(ScenePath + ".meta");
+        Local("Assets/_Project/Cutscenes");
+        Absent(Folder);
+        Absent(Folder + ".meta");
+        Need(!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling &&
+            !EditorApplication.isUpdating && StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()),
+            "open the idle main stage");
+        var previous = SceneManager.GetActiveScene();
+        Need(SceneManager.sceneCount == 1 && previous.IsValid() && previous.isLoaded && !previous.isDirty &&
+            !EditorSceneManager.IsPreviewScene(previous) && (string.IsNullOrEmpty(previous.path) || previous.path == North),
+            "expected only a clean startup or North Pier scene");
+
+        // Persist intent before the first asset creation. A partial result is
+        // evidence to inspect, never an excuse to overwrite or replay.
+        Create(Record + "/issued", intent.ticket);
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        var output = new GameObject("Output", typeof(Camera));
+        output.tag = "MainCamera";
+        new GameObject("Lantern").transform.position = new Vector3(4, 1, -2);
+        Need(EditorSceneManager.SaveScene(scene, ScenePath) && !scene.isDirty, "cannot save fixture scene");
+        var command = AppDomain.CurrentDomain.GetAssemblies().Select(a =>
+            a.GetType("Studio.AgentBridge.CutsceneCommands")).Single(t => t != null);
+        var build = command.GetMethod("BuildVerified", BindingFlags.Public | BindingFlags.Static);
+        var parse = build.GetParameters().Single().ParameterType.GetMethod("Parse", new[] { typeof(string) });
+        var args = parse.Invoke(null, new object[] { File.ReadAllText(Record + "/request.json") });
+        var result = build.Invoke(null, new[] { args });
+        string Field(string key) => result.GetType().GetProperty("Item", new[] { typeof(string) })
+            .GetValue(result, new object[] { key }).ToString();
+        Need(Field("timeline") == Playable && Field("planSha256") == DigestPlan &&
+            bool.Parse(Field("planVerified")) && bool.Parse(Field("saved")), "wrong or unverified build");
+        var first = Change(intent, false);
+        Create(Record + "/ready.json", JsonUtility.ToJson(first));
+        Debug.Log("MAGS_CAMERA_FIXTURE_READY");
+
+        // Accept exactly one explicit race injection from the native replay,
+        // only against the untouched fresh fixture. No poll survives a reload.
+        double deadline = EditorApplication.timeSinceStartup + 1800;
+        void Advance()
+        {
+            if (EditorApplication.timeSinceStartup > deadline)
+            {
+                EditorApplication.update -= Advance;
+                return;
+            }
+            if (!File.Exists(Record + "/advance")) return;
+            EditorApplication.update -= Advance;
+            Local(Record + "/advance");
+            Local(Record + "/replay");
+            Need(File.ReadAllText(Record + "/advance") == intent.ticket &&
+                File.ReadAllText(Record + "/replay") == intent.ticket &&
+                Hash(Playable) == first.timelineHash && Hash(Playable + ".meta") == first.timelineMeta &&
+                Hash(ScenePath) == first.sceneHash, "wrong request or modified fixture");
+            Absent(Record + "/changed.json");
+            var next = Change(intent, true);
+            Create(Record + "/changed.json", JsonUtility.ToJson(next));
+            Debug.Log("MAGS_CAMERA_FIXTURE_CHANGED");
+        }
+        EditorApplication.update += Advance;
+    }
+
+    static Receipt Change(Intent intent, bool second)
+    {
+        CheckInputs(intent);
+        var scene = SceneManager.GetActiveScene();
+        Need(!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isUpdating &&
+            !EditorApplication.isCompiling && !AnimationMode.InAnimationMode() &&
+            scene.isLoaded && !scene.isDirty && scene.path == ScenePath && SceneManager.sceneCount == 1,
+            "expected only our clean active camera scene");
+        var director = scene.GetRootGameObjects().Single(g => g.name == "Cutscene_MagsCameraImport")
+            .GetComponent<PlayableDirector>();
+        Local(Playable);
+        Local(Playable + ".meta");
+        var timeline = AssetDatabase.LoadAssetAtPath<TimelineAsset>(Playable);
+        Need(director && director.playableAsset == timeline && !EditorUtility.IsDirty(timeline) &&
+            !AssetDatabase.LoadAllAssetsAtPath(Playable).Any(a => !a || EditorUtility.IsDirty(a)),
+            "modified or wrong camera source");
+        var move = timeline.GetOutputTracks().OfType<AnimationTrack>().Single(t => t.name == "Move pier");
+        var clip = ((AnimationPlayableAsset)move.GetClips().Single().asset).clip;
+        Need(clip && clip.name == "Camera_pier" && AssetDatabase.GetAssetPath(clip) == Playable,
+            "wrong clip identity");
+        string meta = Hash(Playable + ".meta");
+        if (!second)
+        {
+            var other = timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+            var custom = other.CreateDefaultClip();
+            custom.start = .25;
+            custom.duration = .8;
+            EditorUtility.SetDirty(other);
+        }
+        void Axis(string axis, float a, float b) => AnimationUtility.SetEditorCurve(clip,
+            EditorCurveBinding.FloatCurve("Rig", typeof(Transform), "m_LocalPosition." + axis),
+            AnimationCurve.Linear(0, a, 2, b));
+        Axis("x", second ? 7 : 5, 6);
+        if (!second)
+        {
+            Axis("y", 4, 5);
+            Axis("z", 8, 9);
+        }
+        EditorUtility.SetDirty(clip);
+        EditorUtility.SetDirty(timeline);
+        AssetDatabase.SaveAssetIfDirty(timeline);
+        var lane = timeline.GetRootTracks().Single(t => t.name == "Artist lane").GetClips().Single();
+        Need(!scene.isDirty && !EditorUtility.IsDirty(clip) && !EditorUtility.IsDirty(timeline) &&
+            Hash(Playable + ".meta") == meta && Math.Abs(lane.start - .25) < 1e-6 &&
+            Math.Abs(lane.duration - .8) < 1e-6, "artist track, scene, save or metadata mismatch");
+        CheckInputs(intent);
+        return new Receipt { ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
+            firstX = second ? 3 : 1, clean = true, artistTrack = true, sceneHash = Hash(ScenePath),
+            timelineHash = Hash(Playable), timelineMeta = meta, plan = DigestPlan };
+    }
+}
+#endif

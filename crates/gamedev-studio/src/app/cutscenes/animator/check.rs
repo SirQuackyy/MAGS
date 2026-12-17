@@ -61,6 +61,10 @@ fn enabled() -> bool {
 // Never turn a missed click into a provider request or a saved script. Both
 // are failures, including when the fixture markers have disappeared.
 pub(in crate::app::cutscenes) fn reject_dispatch(kind: &str) -> bool {
+    if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-camera-read") {
+        eprintln!("MAGS_CAMERA_READ_BLOCKED {kind}");
+        return true;
+    }
     if enabled() && kind == "animator-inspection" && live_pid().is_some_and(|pid| {
         std::env::var_os("MAGS_EDITOR_LAB").is_some_and(|path| {
             let root=Path::new(&path);

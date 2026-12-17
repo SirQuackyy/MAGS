@@ -244,6 +244,10 @@ impl Transport {
             }
         };
         ensure!(plan == **p, STALE);
+        #[cfg(debug_assertions)]
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("story-camera-read") {
+            Self::verify_camera_lab_save(root, rel, d.base(), &text, proof)?;
+        }
         source::save(root, rel, d.base(), &text)?;
         self.draft = None;
         self.saved = Some(text.into());
