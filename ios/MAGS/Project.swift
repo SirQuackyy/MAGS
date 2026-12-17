@@ -1,6 +1,17 @@
 import Foundation
 import CryptoKit
 
+func unityIssue(_ reason:String?) -> String? {
+    switch reason {
+    case "unity-compile":return "Unity found compilation errors. Review the compiler diagnostics before running tests."
+    case "unity-tests":return "Unity reported failing tests. Review the failed cases before merging."
+    case "unity-evidence":return "The test report was incomplete. Check for missing, skipped or inconclusive tests."
+    case "unity-interrupted":return "The assigned Unity Editor stopped reporting progress. Check the worker before resuming."
+    case "unity-execution":return "The Unity worker could not complete verification. Check the installed Editor, license and project version."
+    default:return nil
+    }
+}
+
 extension Data {
     var digest: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
     var web64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
@@ -233,6 +244,7 @@ struct Job: Codable, Identifiable, Equatable {
             }
         }
         guard needsAttention else {return nil}
+        if let issue = unityIssue(reason) {return issue}
         switch reason {
         case "input":return "The worker couldn’t verify the submitted request. Refresh available tools and check its inputs."
         case "checkout":return "The worker couldn’t open the requested revision. Check the project files and sync status before submitting again."
@@ -854,6 +866,72 @@ struct LiveRun: Decodable, Identifiable {
     let id,title,state,source:String
     let stamp:Int64
     let nodes:[LiveNode]?
+    var active:Bool { ["running","checking merge"].contains(state.lowercased()) }
+}
+
+// A list page carries its own observed time and full source totals. A legacy
+// page still renders, but it cannot establish that no work is running.
+struct LiveIndex: Decodable {
+    struct Source: Decodable {
+        let source:String
+        let running,total:Int
+        let observed:Int64?
+        let session:String?
+    }
+    struct Cursor: Codable,Equatable {
+        let scope,revision,id:String
+        let stamp:Int64
+        let active:Int
+        var query:[String:Any] { ["scope":scope,"revision":revision,"id":id,"stamp":stamp,"active":active] }
+    }
+    let runs:[LiveRun]
+    let total:Int?
+    let sources:[Source]?
+    let revision:String?
+    let observed:Int64?
+    let hasMore,reset:Bool?
+    let next:Cursor?
+
+    static func parse(_ response:[String:Any],scope:String,after:Cursor?=nil) throws -> LiveIndex {
+        let page=try JSONDecoder().decode(LiveIndex.self,from:JSONSerialization.data(withJSONObject:response))
+        if page.reset==true { throw Issue.stale }
+        guard page.runs.count<=250,Set(page.runs.map(\.id)).count==page.runs.count,
+              page.runs.allSatisfy({$0.id.hasPrefix($0.source+"/") && $0.id.count<=330 && $0.stamp>0}) else {throw Issue.invalid}
+        if page.revision==nil && page.total==nil && page.sources==nil && page.next==nil && after==nil {return page}
+        guard let revision=page.revision,revision=="0" || revision.matches("[a-f0-9]{32}"),
+              let observed=page.observed, observed>0,let sources=page.sources,sources.count<=10000,
+              Set(sources.map(\.source)).count==sources.count,let total=page.total,
+              sources.allSatisfy({(0...10000000).contains($0.total) && (0...$0.total).contains($0.running)}),
+              sources.reduce(0,{$0+$1.total})==total,total>=page.runs.count,
+              page.hasMore==(page.next != nil) else {throw Issue.invalid}
+        let ids=Set(sources.map(\.source))
+        guard page.runs.allSatisfy({ids.contains($0.source)}) else {throw Issue.invalid}
+        if let after {
+            guard after.scope==scope,after.revision==revision else {throw Issue.stale}
+        } else {
+            let running=sources.reduce(0,{$0+$1.running})
+            guard page.runs.count==min(250,total),page.runs.filter({$0.active}).count==min(250,running),
+                  page.hasMore==(total>250) else {throw Issue.invalid}
+        }
+        if let cursor=page.next {
+            guard let row=page.runs.last,page.runs.count==250,cursor.scope==scope,
+                  cursor.revision==revision,cursor.id==row.id,cursor.stamp==row.stamp,
+                  cursor.active==(row.active ? 1:0),cursor != after else {throw Issue.invalid}
+        }
+        return page
+    }
+
+    func active(devices:[DesktopDevice],elapsed:TimeInterval) -> Int? {
+        guard let observed,let sources,elapsed>=0,elapsed<75 else{return nil}
+        let inventory=Dictionary(uniqueKeysWithValues:sources.map{($0.source,$0)})
+        var count=0
+        for device in devices where device.online {
+            guard let session=device.session,let row=inventory["mac-"+device.feed],row.session==session,
+                  let at=row.observed,at>0,at<=observed,Double(observed-at)/1000+elapsed<75 else{return nil}
+            count+=row.running
+        }
+        return count
+    }
 }
 
 // The live stream and file checkpoint may reach the phone in either order.
@@ -862,7 +940,7 @@ struct DesktopProgress: Identifiable {
     let feed:String
     let row:LiveRun
     var id:String { row.id }
-    var running:Bool { ["running","checking merge"].contains(row.state.lowercased()) }
+    var running:Bool { row.active }
     static func activeCount(_ rows:[DesktopProgress],online:Set<String>)->Int {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
@@ -885,10 +963,12 @@ struct DesktopProgress: Identifiable {
             let feed=String(row.source.dropFirst(4))
             guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
             if let prior=byID[row.id] {
-                let state=row.state.replacingOccurrences(of:"-",with:" ").lowercased()
-                if prior.row.stamp>=row.stamp {continue}
+                // Merge checks can change independently of the latest task
+                // timestamp. The fresh typed status wins a tie on that channel.
+                let mergeTransition=["checking merge","merge blocked","ready to merge","merged","reverted","discarded"].contains(row.state)
+                if prior.row.stamp>row.stamp || (prior.row.stamp==row.stamp && !mergeTransition) {continue}
                 // A recorded merge is final even if an old running sample was replayed.
-                if prior.row.state=="merged" && state=="running" {continue}
+                if prior.row.state=="merged" && row.active {continue}
                 // A list update omits task details. Preserve the last graph
                 // until the detail response for this same Mac and run arrives.
                 if row.nodes?.isEmpty != false {
@@ -1146,12 +1226,27 @@ struct MergeCheck:Decodable,Identifiable {
         }
     }
     enum State:String,Decodable {case passed,blocked,warning,unavailable,skipped}
+    struct Stage:Decodable,Identifiable {
+        let name:String
+        let state:State
+        let deferred:Int
+        var id:String {name}
+        var valid:Bool {
+            ["Compile","EditMode","PlayMode"].contains(name) &&
+            ((state == .warning && (1...1_000_000).contains(deferred)) ||
+             ((state == .passed || state == .blocked) && deferred==0))
+        }
+    }
     let gate:Gate
     let state:State
     let count:Int
+    var stages:[Stage]? = nil
     var id:String {gate.rawValue}
     static func valid(_ rows:[Self],ready:Bool)->Bool {
-        guard (1...16).contains(rows.count),Set(rows.map(\.id)).count==rows.count,
+        let stages=rows.flatMap{$0.stages ?? []}
+        guard stages.count<=3,Set(stages.map(\.name)).count==stages.count,
+              stages.allSatisfy({$0.valid && (!ready || $0.state != .blocked)}),
+              (1...16).contains(rows.count),Set(rows.map(\.id)).count==rows.count,
               rows.allSatisfy({ row in
                   switch row.state {
                   case .warning,.blocked:return (1...1_000_000).contains(row.count)
@@ -1189,7 +1284,7 @@ struct MergeSnapshot:Decodable,Identifiable {
         case "hooks":return "This project requires Git hooks. Complete the merge on the owning desktop."
         case "operation":return "Finish the current Git operation on the desktop, then refresh."
         case "size":return "The change set exceeds the mobile review limit or has no changes. Inspect the project diff on the desktop."
-        case "paused":return "Resume the workflow or clear the blocking check to continue."
+        case "paused":return "Resume the run or clear the blocking check to continue."
         default:return "This change includes restricted content or an unsupported Git operation. Review the files on the owning desktop."
         }
     }
@@ -1397,7 +1492,9 @@ struct Pickup:Decodable {
 }
 
 struct DesktopDevice: Decodable, Identifiable {
+    var messageVersion:Int? = nil
     var pauseVersion:Int? = nil
+    var stepContractVersion:Int? = nil
     static let workflowOps=["pause-workflow","resume-workflow","pause-task","resume-task","cancel-workflow","delete-workflow"]
     struct Transfer:Decodable {let source,id:String}
     var desktopFirst:Bool? = nil
@@ -1460,11 +1557,12 @@ struct DesktopDevice: Decodable, Identifiable {
         var valid:Bool {
             UUID(uuidString:id)?.uuidString.lowercased()==id &&
             ["queued","started","stale","failed","expired"].contains(state) &&
-            (op=="start" || RepairOffer.ops.contains(op) || DesktopDecision(rawValue:op) != nil || DesktopDevice.workflowOps.contains(op)) &&
+            (op=="start" || op=="message-task" || RepairOffer.ops.contains(op) || DesktopDecision(rawValue:op) != nil || DesktopDevice.workflowOps.contains(op)) &&
             (created.map { $0>0 && $0<32503680000000 } ?? true)
         }
         var action:String {
             switch op {
+            case "message-task":return "Message agent"
             case "pause-workflow":return "Pause workflow"
             case "resume-workflow":return "Resume workflow"
             case "pause-task":return "Pause task"
@@ -1491,11 +1589,19 @@ struct DesktopDevice: Decodable, Identifiable {
             }
         }
         var message:String {
+            if op=="message-task" {
+                switch state {
+                case "started":return "Delivered to the running task"
+                case "queued":return "Waiting for the Mac to confirm delivery"
+                case "stale":return "This task changed. Open its latest activity before sending."
+                default:return "Delivery wasn’t confirmed. Check activity before trying again."
+                }
+            }
             switch state {
             case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
                 if verified == true {return op=="merge" ? "Merged · desktop verified the saved commit." : "\(action) · verified by the desktop."}
-                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the workflow for the result."}
+                if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the run for the result."}
                 switch op {
                 case "pause-task","pause-workflow":return "Pause accepted. Active workers are saving their progress."
                 case "resume-task","resume-workflow":return "Resumed. Ready tasks will run as capacity allows."
@@ -1505,7 +1611,7 @@ struct DesktopDevice: Decodable, Identifiable {
                 case "asset-accept": return "Mac imported the asset on the agent’s branch"
                 case "asset-reject": return "Mac rejected the asset"
                 case "asset-send-back": return "Mac received the revision request"
-                case "approve": return "Mac started the approved workflow"
+                case "approve": return "Mac started the approved run"
                 case "revise": return "Mac received your feedback and started revising"
                 case "reject": return "Mac rejected this plan"
                 case "allow-tool": return "Mac allowed this tool call once"
@@ -1513,10 +1619,10 @@ struct DesktopDevice: Decodable, Identifiable {
                 default: return "Mac started planning"
                 }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
-            case "expired": return "No confirmation received. Check workflows before resending."
+            case "expired": return "No confirmation received. Check Runs before resending."
             default:
                 if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
-                if DesktopDevice.workflowOps.contains(op) {return "The workflow changed. Refresh before trying again."}
+                if DesktopDevice.workflowOps.contains(op) {return "The run changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
                 return op.hasSuffix("-tool") ? "This tool request changed or was already answered." : "The plan changed. Open the latest copy to review it."
             }
@@ -1828,7 +1934,7 @@ struct DecisionIdentity {
     }
     @MainActor func reserve(_ id:UUID,action:DesktopDecision,on device:DesktopDevice)->Bool {
         guard scope.isRef,digest.isDigest,device.feed==feed,device.ready,
-              kind=="merge" ? action == .merge : kind=="plan" && [.approve,.revise,.reject].contains(action),
+              kind=="merge" ? action == .merge : kind=="asset" ? [.importAsset,.reviseAsset,.rejectAsset].contains(action) : kind=="plan" && [.approve,.revise,.reject].contains(action),
               !pending(on:device) else{return false}
         defaults.set(id.uuidString.lowercased()+"/"+action.rawValue,forKey:key)
         return true
@@ -1841,7 +1947,7 @@ struct StudioPanel:Identifiable {
     let id,group,selection,canvas,inspector:String
     let next,tools:[String]
     var title:String {
-        let names=["anim-2d":"2D Animation","ui-flow":"UI Flow","game-ci":"Game CI","enemy-ai":"Enemy AI",
+        let names=["workflows":"Runs","anim-2d":"2D Animation","ui-flow":"UI Flow","game-ci":"Game CI","enemy-ai":"Enemy AI",
                    "forge":"Asset Forge","vfx":"VFX","devlog":"Devlog","review":"Asset Review",
                    "code-health":"Code Health","playtests":"Playtests","store-kit":"StoreKit"]
         return names[id] ?? id.replacingOccurrences(of:"-",with:" ").capitalized
@@ -2030,7 +2136,7 @@ struct RepairDetail:Decodable {
     }
     var explanation:String{
         if agent=="desktop" {return "The desktop preserved both versions. Resolve the issue below before rechecking."}
-        if integrationConflict && task=="project-base" {return "The current project and the completed workflow changed the same files. The agent prepares a combined version in the integration checkout."}
+        if integrationConflict && task=="project-base" {return "The current project and the completed run changed the same files. The agent prepares a combined version in the integration checkout."}
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
@@ -2188,4 +2294,10 @@ struct DeviceInbox {
         try data.write(to:url,options:.atomic)
         #endif
     }
+}
+
+struct ChangeComment:Decodable,Identifiable {
+    let id:UUID
+    let body:String
+    let created:Int64
 }

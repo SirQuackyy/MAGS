@@ -8,6 +8,10 @@ struct ArtifactModel:UIViewRepresentable {
     let catalog:JobArtifacts
     let files:ArtifactFiles
     var audio = false
+    var thumbnailOnly=false
+    var light=false
+    var angle=0
+    var onPreview:(([UIImage],Int)->Void)?=nil
     func makeCoordinator()->Source { Source(self) }
     func makeUIView(context:Context)->WKWebView {
         let config=WKWebViewConfiguration()
@@ -19,16 +23,21 @@ struct ArtifactModel:UIViewRepresentable {
         view.load(URLRequest(url:context.coordinator.entry))
         return view
     }
-    func updateUIView(_ view:WKWebView,context:Context){}
+    func updateUIView(_ view:WKWebView,context:Context){
+        guard !audio,context.coordinator.angle != angle else{return}
+        context.coordinator.angle=angle
+        view.callAsyncJavaScript("window.magsAngle?.(angle,light)",arguments:["angle":angle,"light":light],in:nil,in:.page,completionHandler:nil)
+    }
     static func dismantleUIView(_ view:WKWebView,coordinator:Source){view.stopLoading();coordinator.stop()}
 
     @MainActor final class Source:NSObject,WKURLSchemeHandler,WKNavigationDelegate {
         var entry:URL {URL(string:"mags-artifact://preview/viewer/"+(model.audio ? "media.html" : "index.html"))!}
         let model:ArtifactModel
+        var angle=0
         let primary:String
         var active:[ObjectIdentifier:Task<Void,Never>]=[:]
         init(_ model:ArtifactModel){
-            self.model=model
+            self.model=model;angle=model.angle
             if case .project(let e)=model.item.source {primary=e.path} else {primary=model.url.lastPathComponent}
         }
         func stop(){for task in active.values{task.cancel()};active.removeAll()}
@@ -38,9 +47,37 @@ struct ArtifactModel:UIViewRepresentable {
         func webView(_ view:WKWebView,didFinish navigation:WKNavigation!){
             guard view.url==entry else {return}
             let method=model.audio ? "showMedia":"showModel"
-            view.callAsyncJavaScript("await window[method](path)",arguments:["path":primary,"method":method],in:nil,in:.page){ outcome in
-                if case .failure=outcome {
-                    view.evaluateJavaScript("document.getElementById('status').textContent='Interactive preview could not start. Open File details or share the original.';document.body.dataset.ready='error';")
+            let script="""
+            if (small) {
+                // The loader wires up its controls even for a single still.
+                // Keep those elements mounted until rendering has finished.
+                for (const element of document.querySelectorAll('footer,#note')) {
+                    element.style.display = 'none';
+                }
+            }
+            await window[method](path);
+            if (!preview || !window.magsThumbnail) return [];
+            const captures=[window.magsThumbnail(0,light)];
+            if (!small) captures.push(window.magsThumbnail(1,light));
+            window.magsAngle(angle,light);
+            return captures;
+            """
+            let args:[String:Any]=["path":primary,"method":method,"small":model.thumbnailOnly,
+                "preview":model.onPreview != nil,"light":model.light,"angle":angle]
+            view.callAsyncJavaScript(script,arguments:args,in:nil,in:.page){[weak self,weak view] outcome in
+                guard let self,let view else{return}
+                switch outcome {
+                case .failure:
+                    view.evaluateJavaScript("document.getElementById('status').textContent='Interactive preview unavailable. Open File details to inspect the original.';document.body.dataset.ready='error';")
+                    self.model.onPreview?([],0)
+                case .success(let result):
+                    let rows=result as? [[String:Any]] ?? []
+                    let images=rows.compactMap{row -> UIImage? in
+                        guard let value=row["image"] as? String,value.hasPrefix("data:image/jpeg;base64,"),
+                              let bytes=Data(base64Encoded:String(value.dropFirst(23))) else {return nil}
+                        return UIImage(data:bytes)
+                    }
+                    self.model.onPreview?(images,rows.first?["triangles"] as? Int ?? 0)
                 }
             }
         }

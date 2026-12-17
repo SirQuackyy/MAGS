@@ -2,6 +2,8 @@
 
 Use **Sign in** or **Create account** in Companion, then select or create a project. No pairing file is required. See [account setup](../docs/aws-accounts.md) and [computers, workflow graphs and output](../docs/cloud-sync.md) for build 70.
 
+Sign in directly on each device. Open **Computers** to see your account’s desktops and their availability.
+
 ## Historical release notes
 
 ## Companion 48 on engine-redesign

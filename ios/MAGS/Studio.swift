@@ -87,6 +87,9 @@ import SwiftUI
     var reviewCount:Int { reviewSummary.total }
     @Published private(set) var liveDesktop:[LiveRun]?
     @Published private(set) var liveDelayed=false
+    @Published private(set) var liveFailure:String?
+    @Published private(set) var liveChecked:Date?
+    @Published private(set) var liveIndex:LiveIndex?
     private var liveProbe=UUID()
     var desktopProgress:[DesktopProgress] {
         DesktopProgress.rows(verifiedReviews?.desktop ?? [],live:liveDesktop ?? [])
@@ -94,8 +97,22 @@ import SwiftUI
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
     var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
-    var activeDesktopCount:Int { DesktopProgress.activeCount(runningDesktops,online:onlineFeeds) }
+    var confirmedDesktopCount:Int? {
+        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex,
+              (0..<75).contains(Date().timeIntervalSince(deviceCheck)),
+              let active=liveIndex.active(devices:devices,elapsed:Date().timeIntervalSince(liveChecked)) else{return nil}
+        // A newer checkpoint may already contain a transition absent from
+        // the live snapshot. Avoid an exact zero until the channels converge.
+        if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
+        return active
+    }
+    var activeDesktopCount:Int { confirmedDesktopCount ?? DesktopProgress.activeCount(runningDesktops,online:onlineFeeds) }
     var runningTotal:Int { activeDesktopCount + cloudRunning }
+    var runningBadge:String {
+        let value=runningTotal
+        if value>99 {return "99+"}
+        return String(value)+(confirmedDesktopCount==nil ? "+":"")
+    }
     func desktopName(_ id:String)->String {
         devices.first{$0.id==id}?.name ?? "Desktop · "+String(id.prefix(4)).uppercased()
     }
@@ -108,13 +125,23 @@ import SwiftUI
         liveProbe=probe
         do {
             let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
-            guard let runs=raw["runs"] as? [[String:Any]],runs.count<=250 else {throw Issue.invalid}
-            let rows=try JSONDecoder().decode([LiveRun].self,from:JSONSerialization.data(withJSONObject:runs))
+            let page=try LiveIndex.parse(raw,scope:scope)
             guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
-            liveDesktop=rows.filter{$0.source.hasPrefix("mac-")}
+            liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
+            liveIndex=page
+            liveChecked=Date()
             liveDelayed=false
+            liveFailure=nil
         } catch {
-            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {liveDelayed=true;reportLimit(error)}
+            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {
+                liveDelayed=true
+                switch error {
+                case Issue.account, Issue.server(401): liveFailure="Sign in to refresh desktop status"
+                case Issue.server(403): liveFailure="Desktop access unavailable"
+                default: liveFailure="Desktop sync unavailable"
+                }
+                reportLimit(error)
+            }
         }
     }
     func monitorWorkflows() async {
@@ -130,6 +157,9 @@ import SwiftUI
         repairRequests.removeAll()
         liveProbe=UUID()
         liveDesktop=nil
+        liveIndex=nil
+        liveChecked=nil
+        liveFailure=nil
         liveDelayed=false
         deviceProbe=UUID()
         devices=[]
@@ -162,7 +192,7 @@ import SwiftUI
             refreshHistory(result,current,stamp)
             return result
         } catch {
-            if indexGeneration==stamp { reviewError="Some workflow decisions couldn’t be loaded. Pull down to retry." }
+            if indexGeneration==stamp { reviewError="Some run details couldn’t be loaded. Pull down to retry." }
             throw error
         }
     }
@@ -276,6 +306,7 @@ import SwiftUI
             let rows=try await client().desktops(in:base)
             guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
             devices=rows
+            reconcileRequests(rows)
             deviceCheck=Date()
             deviceError=false
         } catch {
@@ -366,10 +397,56 @@ import SwiftUI
     }
 
     private var accountToken:(() async throws -> String)?
-    private var journal:Journal?
+    @Published private(set) var requests:[RequestRecord]=[]
+    @Published private(set) var requestError:String?
+    private var journal:Journal? {
+        didSet {
+            requests=[];requestError=nil
+            if let journal {
+                do {requests=try DeliveryLedger(journal).read()}
+                catch {requestError="Couldn’t read saved request receipts. Unlock this iPhone and try again."}
+            }
+        }
+    }
+    func remember(_ request:AgentRequest,on mac:DesktopDevice) throws {
+        guard let journal,request.workspace.scope==space?.scope else {throw Issue.stale}
+        let ledger=DeliveryLedger(journal)
+        var list=try ledger.read()
+        let next=RequestRecord(request,mac:mac)
+        if let prior=list.first(where:{$0.id==next.id}) {
+            guard prior.scope==next.scope,prior.feed==next.feed,prior.fingerprint==next.fingerprint,prior.state==nil else{throw Issue.conflict}
+            return
+        }
+        if list.contains(where:{$0.uncertain && $0.scope==next.scope && $0.feed==next.feed && $0.fingerprint==next.fingerprint}) {
+            throw Issue.conflict
+        }
+        list.insert(next,at:0)
+        list=list.enumerated().compactMap { $0.offset < 60 || $0.element.uncertain ? $0.element:nil }
+        try ledger.save(list)
+        requests=list;requestError=nil
+    }
+    func reconcileRequests(_ devices:[DesktopDevice],explicit:(String,DesktopDevice.Receipt)?=nil) {
+        guard let journal else{return}
+        var next=requests
+        for i in next.indices where next[i].uncertain && next[i].scope==space?.scope {
+            if let explicit,explicit.0==next[i].feed {next[i].reconcile([explicit.1])}
+            let feed=next[i].feed
+            if let device=devices.first(where:{$0.feed==feed && $0.validHistory}) {next[i].reconcile(device.history)}
+        }
+        guard next != requests else{return}
+        do {try DeliveryLedger(journal).save(next);requests=next;requestError=nil}
+        catch {requestError="Couldn’t save receipts. Check the Mac before trying again."}
+    }
+    func clearRequest(_ id:String) throws {
+        guard let journal else {throw Issue.stale}
+        let next=requests.filter{$0.id != id || $0.scope != space?.scope}
+        try DeliveryLedger(journal).save(next)
+        requests=next
+    }
     func deviceInbox(_ scope:String)->DeviceInbox? {
         journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
     }
+    var projectJournalURL:URL? {journal?.file}
     var savedResults:SavedResults? { journal.map { SavedResults(journal:$0) } }
     @Published var savedVersion=0
     func clearSaved() {
@@ -534,6 +611,9 @@ import SwiftUI
 
     #endif
     func client() async throws -> Transport {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorStudy.enabled {return SimulatorStudy.transport()}
+        #endif
         #if COMPANION_TEST
         if let testTransport { return testTransport }
         #endif
@@ -756,3 +836,23 @@ import SwiftUI
           catch { if !Task.isCancelled { reportLimit(error);note=error.localizedDescription } }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension Studio {
+    static func studyWorkspace()->Studio {
+        let result=Studio()
+        let mac=SimulatorStudy.mac,session=SimulatorStudy.session
+        result.workspaceName="Heartjack";result.profile=SimulatorStudy.profile
+        result.space=SimulatorStudy.space
+        let list=[SimulatorStudy.run(),SimulatorStudy.run(plan:true),SimulatorStudy.readyToMerge()]
+        let activity=DesktopActivity(v:1,feed:mac,items:list)
+        result.reviewIndex=ReviewIndex(scope:SimulatorStudy.space.scope,entries:[],cloud:[],desktop:[activity])
+        result.devices=[DesktopDevice(messageVersion:1,pauseVersion:1,merges:.init(items:[SimulatorStudy.mergeOffer],local:0),assets:.init(items:[SimulatorStudy.asset],local:0),reviewVersion:2,tool:nil,feed:mac,label:"Studio Mac",session:session,online:true,age:1,last:nil)]
+        result.last=Date();result.deviceCheck=Date();result.liveChecked=Date()
+        result.liveDesktop=result.desktopProgress.map(\.row)
+        let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
+        result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:3,sources:[source],revision:nil,observed:SimulatorStudy.time,hasMore:false,reset:false,next:nil)
+        return result
+    }
+}
+#endif

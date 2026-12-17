@@ -30,7 +30,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Companion.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         MARKETING_VERSION: "0.6.0"
-        CURRENT_PROJECT_VERSION: "76"
+        CURRENT_PROJECT_VERSION: "77"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: MAGS/Info.plist
@@ -49,8 +49,23 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  CompanionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: MAGSCompanion
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: studio.mags.companion.uitests
+        TEST_TARGET_NAME: MAGSCompanion
 schemes:
   MAGSCompanion:
     build:
       targets:
         MAGSCompanion: all
+    test:
+      targets:
+        - CompanionUITests

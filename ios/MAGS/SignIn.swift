@@ -1,3 +1,126 @@
+import Foundation
+
+/// Local command IDs and their contiguous event cursor are one protected file.
+/// No credentials, task bodies or device names are stored here.
+struct StudioLedger: Codable {
+    struct Scope: Codable, Equatable {
+        let owner, device, project, target: String
+        init(_ owner:String,_ device:String,_ project:String,_ target:String) throws {
+            guard [owner,device,project,target].allSatisfy({UUID(uuidString:$0)?.uuidString.lowercased()==$0})
+            else {throw Failure.scope}
+            self.owner=owner;self.device=device;self.project=project;self.target=target
+        }
+        var file:String { [owner,device,project,target].joined(separator:"_")+".json" }
+    }
+    enum Failure: Error { case scope, gap, invalid, busy }
+    struct Intent: Codable {
+        let id, op: String
+        let revision: Int
+        let idea, stamp: String?
+        let page: Int
+        let expires: Date
+        var state: String
+        var waiting:Bool {state=="pending" || state=="waiting"}
+        func body(_ target:String) -> [String:Any] {
+            var data:[String:Any]=["op":op,"target":target,"revision":revision,"requestId":id]
+            if let idea,let stamp {data["idea"]=idea;data["stamp"]=stamp;data["page"]=page}
+            if op.hasPrefix("pause-") {data["defer"]=true}
+            return data
+        }
+    }
+    let scope:Scope
+    private(set) var cursor=0
+    private(set) var delivered:Int?
+    mutating func acknowledged(_ value:Int) throws {
+        guard value<=cursor,value>=0 else {throw Failure.gap}
+        delivered=max(delivered ?? 0,value)
+    }
+    private(set) var saved=0
+    private(set) var revision=0
+    private(set) var totals:[String:Int]=[:]
+    private(set) var intents=[Intent]()
+
+    static func directory() throws -> URL {
+        let fm=FileManager.default
+        var url=try fm.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+            .appendingPathComponent("studio-commands-v2",isDirectory:true)
+        try fm.createDirectory(at:url,withIntermediateDirectories:true)
+        var flags=URLResourceValues()
+        flags.isExcludedFromBackup=true
+        try url.setResourceValues(flags)
+        return url
+    }
+    static func open(_ scope:Scope,at folder:URL) throws -> Self {
+        let url=folder.appendingPathComponent(scope.file)
+        if !FileManager.default.fileExists(atPath:url.path) {return Self(scope:scope)}
+        let data=try Data(contentsOf:url)
+        guard data.count<512_000 else{throw Failure.invalid}
+        let result=try JSONDecoder().decode(Self.self,from:data)
+        guard result.scope==scope else {throw Failure.scope}
+        return result
+    }
+    func save(at folder:URL) throws {
+        try JSONEncoder().encode(self).write(to:folder.appendingPathComponent(scope.file),
+                                              options:[.atomic,.completeFileProtection])
+    }
+    mutating func enqueue(_ op:String,_ version:Int,_ row:[String:Any]?,now:Date=Date()) throws -> Intent {
+        guard ["pause-auto","resume-auto","pause-workflow","resume-workflow"].contains(op),
+              version>=0 else{throw Failure.invalid}
+        let idea=row?["idea"] as? String, stamp=row?["stamp"] as? String
+        if op.hasSuffix("-workflow") {
+            guard let idea,!idea.isEmpty,let stamp,stamp.count==64,row?["controllable"] as? Bool==true else{
+                throw Failure.invalid
+            }
+        } else if row != nil {throw Failure.invalid}
+        for n in intents.indices where intents[n].waiting && intents[n].expires<=now {intents[n].state="expired"}
+        if let prior=intents.first(where:{$0.waiting && $0.idea==idea}) {
+            guard prior.op==op,prior.stamp==stamp else {throw Failure.busy}
+            return prior
+        }
+        intents=intents.filter(\.waiting)+Array(intents.filter{!$0.waiting}.suffix(48))
+        guard intents.filter(\.waiting).count<16 else {throw Failure.busy}
+        let item=Intent(id:UUID().uuidString.lowercased(),op:op,revision:version,idea:idea,stamp:stamp,
+                        page:row?["page"] as? Int ?? 0,expires:now.addingTimeInterval(op.hasPrefix("pause-") ? 86400:60),state:"pending")
+        intents.append(item)
+        return item
+    }
+    mutating func accept(_ id:String,_ state:String) throws {
+        guard ["waiting","started","stale","failed","expired"].contains(state) else {throw Failure.invalid}
+        if let i=intents.firstIndex(where:{$0.id==id}),intents[i].waiting {intents[i].state=state}
+    }
+    mutating func advance(_ reply:[String:Any],after:Int) throws {
+        guard reply["projectId"] as? String==scope.project,reply["target"] as? String==scope.target else {
+            throw Failure.scope
+        }
+        guard let high=reply["highWater"] as? Int, high==reply["sequence"] as? Int,
+              let revision=reply["revision"] as? Int,let saved=reply["saved"] as? Int,
+              let reset=reply["reset"] as? Bool,let changes=reply["changes"] as? [[String:Any]],
+              let total=reply["total"] as? Int,let active=reply["active"] as? Int,active>=0,active<=total,
+              reply["complete"] as? Bool==true, changes.count<=50 else{throw Failure.invalid}
+        // Overlapping polls must not advance from the wrong predecessor, and
+        // a late response can never roll back a previously accepted revision.
+        guard after==cursor,high>=cursor,revision>=self.revision else {throw Failure.gap}
+        if reset {
+            guard changes.isEmpty,reply["snapshot"] as? String != nil else {throw Failure.gap}
+        } else {
+            guard high-after==changes.count else {throw Failure.gap}
+            for (index,row) in changes.enumerated() {
+                guard row["sequence"] as? Int==after+index+1 else {throw Failure.gap}
+            }
+        }
+        var copy=self
+        for row in changes {
+            for proof in row["receipts"] as? [[String:Any]] ?? [] {
+                guard let id=proof["id"] as? String,let state=proof["state"] as? String else {throw Failure.invalid}
+                try copy.accept(id,state)
+            }
+        }
+        copy.cursor=high;copy.revision=revision;copy.saved=saved
+        copy.totals=["active":active,"total":total]
+        self=copy
+    }
+}
+#if !STUDIO_LEDGER_TEST
 import AuthenticationServices
 import CryptoKit
 import Security
@@ -135,17 +258,151 @@ import SwiftUI
     @Published var localDevices = [[String:String]]()
     @Published private(set) var runners=[AccountRunner]()
     @Published private(set) var runnerCheck:Date?
+    private var studioDevice:String?
+    private var recoveringStudio=false
+    private func studioScope(_ project:String,_ subject:String,_ target:String) throws -> StudioLedger.Scope {
+        guard owner==subject,KeyStore.load(slot)?.subject==subject,let device=studioDevice else {throw Issue.account}
+        return try StudioLedger.Scope(subject,device,project,target)
+    }
+    func studioActivity(_ project:String,_ subject:String,_ target:String) async throws -> ([String:Any],[[String:Any]]) {
+        let generation=sessionID
+        let scope=try studioScope(project,subject,target)
+        let folder=try StudioLedger.directory()
+        let after=try StudioLedger.open(scope,at:folder).cursor
+        let data=try await projectRequest(project,subject,"studio",["op":"inspect","target":target,"after":after])
+        guard data["online"] as? Bool==true,let first=data["runs"] as? [[String:Any]],
+              data["complete"] as? Bool != false else {throw Issue.stale}
+        let modern=data["protocol"] as? Int==2
+        guard modern || first.count<200 else {throw Issue.stale}
+        let pages=data["pagesCount"] as? Int ?? 0
+        let expected=data["active"] as? Int
+        guard (0...1024).contains(pages) else {throw Issue.invalid}
+        var rows=[[String:Any]]()
+        for page in 0...pages {
+            var items=first
+            if page>0 {
+                guard let id=data["snapshot"] as? String else {throw Issue.invalid}
+                let more=try await projectRequest(project,subject,"studio",["op":"page","target":target,"snapshot":id,"page":page])
+                guard more["snapshot"] as? String==id,more["page"] as? Int==page,
+                      let runs=more["runs"] as? [[String:Any]] else {throw Issue.stale}
+                items=runs
+            }
+            for var run in items where (run["running"] as? Int ?? 0)>0 && run["paused"] as? Bool==false {
+                run["page"]=page;rows.append(run)
+            }
+            if expected==rows.count {break}
+        }
+        guard try studioScope(project,subject,target)==scope else {throw Issue.account}
+        if modern {
+            guard expected==rows.count else {throw Issue.stale}
+            var ledger=try StudioLedger.open(scope,at:folder)
+            try ledger.advance(data,after:after)
+            try ledger.save(at:folder)
+            if ledger.delivered != ledger.cursor {
+                let cursor=ledger.cursor
+                Task { [weak self] in
+                    guard let self,self.sessionID==generation else{return}
+                    do {
+                        let ack=try await self.projectRequest(project,subject,"studio",
+                                ["op":"ack","target":target,"cursor":cursor])
+                        guard self.sessionID==generation,try self.studioScope(project,subject,target)==scope,
+                              let delivered=ack["delivered"] as? Int,delivered>=cursor else{return}
+                        var disk=try StudioLedger.open(scope,at:folder)
+                        try disk.acknowledged(cursor)
+                        try disk.save(at:folder)
+                    } catch { /* Retry on the next poll. A delivery receipt never marks events read. */ }
+                }
+            }
+        }
+        return (data,rows)
+    }
+    private func postIntent(_ item:StudioLedger.Intent,_ scope:StudioLedger.Scope,_ folder:URL) async throws -> String {
+        guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
+        let body:[String:Any]=item.state=="pending" ? item.body(scope.target)
+            : ["op":"inspect","target":scope.target,"requestId":item.id]
+        let reply=try await projectRequest(scope.project,scope.owner,"studio",body)
+        guard try studioScope(scope.project,scope.owner,scope.target)==scope,
+              let proof=reply["request"] as? [String:Any],proof["id"] as? String==item.id,
+              let state=proof["state"] as? String else {throw Issue.stale}
+        var db=try StudioLedger.open(scope,at:folder)
+        try db.accept(item.id,state)
+        try db.save(at:folder)
+        return state
+    }
+    func studioChange(_ project:String,_ subject:String,_ target:String,_ op:String,_ run:[String:Any]?) async throws {
+        let scope=try studioScope(project,subject,target)
+        let folder=try StudioLedger.directory()
+        let view=try await projectRequest(project,subject,"studio",["op":"inspect","target":target])
+        guard try studioScope(project,subject,target)==scope,
+              let revision=view["revision"] as? Int,view["online"] as? Bool==true ||
+              (op.hasPrefix("pause-") && view["snapshot"] as? String != nil) else {throw Issue.stale}
+        var ledger=try StudioLedger.open(scope,at:folder)
+        let intent=try ledger.enqueue(op,revision,run)
+        try ledger.save(at:folder)
+        for i in 0..<30 {
+            try Task.checkCancellation()
+            guard try studioScope(project,subject,target)==scope else {throw Issue.account}
+            var disk=try StudioLedger.open(scope,at:folder)
+            guard let current=disk.intents.first(where:{$0.id==intent.id}) else {throw Issue.stale}
+            if current.state=="started" {return}
+            guard current.waiting else {throw Issue.stale}
+            do {
+                let state=try await postIntent(current,scope,folder)
+                if state=="started" {return}
+                guard state=="waiting" else {throw Issue.stale}
+                if view["online"] as? Bool != true {throw Issue.busy}
+            } catch Issue.conflict {
+                disk=try StudioLedger.open(scope,at:folder)
+                try disk.accept(intent.id,"stale");try disk.save(at:folder)
+                throw Issue.conflict
+            } catch is URLError where i<2 {
+                // A dropped acknowledgement can only retry this saved request.
+            }
+            try await Task.sleep(for:.seconds(2))
+        }
+        throw Issue.busy
+    }
+    private func recoverCommands() async {
+        guard !recoveringStudio,let owner,let device=studioDevice,let folder=try? StudioLedger.directory(),
+              let files=try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) else{return}
+        let generation=sessionID
+        recoveringStudio=true
+        defer {recoveringStudio=false}
+        for file in files where file.lastPathComponent.hasPrefix(owner+"_"+device+"_") {
+            let ids=file.deletingPathExtension().lastPathComponent.split(separator:"_").map(String.init)
+            guard ids.count==4,let scope=try? studioScope(ids[2],owner,ids[3]),
+                  let saved=try? StudioLedger.open(scope,at:folder) else {continue}
+            for item in saved.intents where item.waiting && item.expires>Date() {
+                guard generation==sessionID,!Task.isCancelled else{return}
+                do {
+                    let state=try await postIntent(item,scope,folder)
+                    guard sessionID==generation else {return}
+                    if state=="started" {notice="The desktop confirmed a saved workflow change."}
+                    else if state != "waiting" {notice="A saved workflow change was not applied. Check the latest desktop status."}
+                } catch Issue.conflict {
+                    guard generation==sessionID else{return}
+                    if var current=try? StudioLedger.open(scope,at:folder) {
+                        try? current.accept(item.id,"stale");try? current.save(at:folder)
+                    }
+                    notice="A desktop workflow changed. Review it before trying again."
+                } catch {continue}
+            }
+        }
+    }
     private var runnerEpoch=UUID()
     func loadRunners() async throws {
         let epoch=UUID()
         runnerEpoch=epoch
+        let generation=sessionID
         guard let expected=owner else{throw Issue.account}
         let data=try await Self.request("/me",token:token())
-        guard owner==expected,data["accountId"] as? String==expected,KeyStore.load(slot)?.subject==expected else{throw Issue.account}
+        guard generation==sessionID, owner==expected,data["accountId"] as? String==expected,KeyStore.load(slot)?.subject==expected else{throw Issue.account}
         guard epoch==runnerEpoch else{throw CancellationError()}
         try updateRunners(data)
+        Task { [weak self] in await self?.recoverCommands() }
     }
     private func updateRunners(_ data:[String:Any]) throws {
+        studioDevice=(data["devices"] as? [[String:Any]])?.first(where:{$0["current"] as? Bool==true})?["id"] as? String
         guard let records=data["runners"] as? [[String:Any]],let clock=data["serverTime"] as? Int else{
             runnerCheck=nil;runners=[];return
         }
@@ -177,7 +434,9 @@ import SwiftUI
         let (data,response)=try await NoRedirect.session.data(for:req)
         guard let res=response as? HTTPURLResponse,res.url==url else{throw Issue.invalid}
         if res.statusCode==409 {throw Issue.conflict}
-        guard res.statusCode==200,data.count<2_000_000,let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Issue.account}
+        if res.statusCode==401 {throw Issue.account}
+        guard res.statusCode==200 else{throw Issue.server(res.statusCode)}
+        guard data.count<2_000_000,let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Issue.invalid}
         return json
     }
     func perform(_ operation:() async throws -> Void) async {
@@ -281,6 +540,7 @@ import SwiftUI
                 }
                 let grant=try await credential(result)
                 try KeyStore.save(grant,key:slot)
+                sessionID=UUID();studioDevice=nil;runnerEpoch=UUID()
                 change(.signIn)
                 try await refresh(register:true)
             }catch LoginIssue.verify{address=name;step = .verify;notice="Verify your email first."}
@@ -318,6 +578,7 @@ import SwiftUI
     }
     func openProject(_ id:String,alerts:PhoneAlerts) async {
         await perform {
+            let generation=sessionID
             guard let subject=owner,let row=projects.first(where:{$0["projectId"]==id && $0["status"]=="READY"}),
                   let name=row["workspace"] else {throw Issue.account}
             guard workspace?.busy != true else {throw Issue.busy}
@@ -327,14 +588,14 @@ import SwiftUI
             let api=Transport(profile:p,token:access)
             let base=try await api.checkConnection(name)
             try Task.checkCancellation()
-            guard let grant=KeyStore.load(slot),grant.subject==subject,owner==subject else {throw Issue.account}
+            guard generation==sessionID,let grant=KeyStore.load(slot),grant.subject==subject,owner==subject else {throw Issue.account}
             guard workspace?.busy != true else {throw Issue.busy}
             let next=Studio()
             next.projectTitle=row["name"]
             try next.open(p,name:name,grant:grant,workspace:base) { [weak self] in
-                guard let self,self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
+                guard let self,self.sessionID==generation,self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
                 let token=try await self.token()
-                guard self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
+                guard self.sessionID==generation,self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
                 return token
             }
             workspace?.disconnect()
@@ -356,12 +617,14 @@ import SwiftUI
     }
     func refresh(register:Bool=false) async throws {
         guard KeyStore.load(slot) != nil else{return}
+        let generation=sessionID
         let access=try await token()
+        guard generation==sessionID else{throw Issue.account}
         if register { _ = try await Self.request("/devices",token:access,method:"POST",body:["name":UIDevice.current.model]) }
         let data=try await Self.request("/me",token:access)
         let keys=try await Self.request("/credentials",token:access)
         let link=try await Self.request("/github",token:access)
-        guard let id=data["accountId"] as? String,KeyStore.load(slot)?.subject==id,owner==nil || owner==id else{throw Issue.account}
+        guard generation==sessionID,let id=data["accountId"] as? String,KeyStore.load(slot)?.subject==id,owner==nil || owner==id else{throw Issue.account}
         github=(link["connected"] as? Bool)==true ? link["login"] as? String : nil
         owner=id
         models=(data["models"] as? [String:[String:Any]] ?? [:]).compactMapValues { row in
@@ -384,6 +647,7 @@ import SwiftUI
         devices=(data["devices"] as? [[String:Any]] ?? []).compactMap{$0["name"] as? String}
         revisions=keys.compactMapValues {($0 as? [String:Any])?["revision"] as? Int}
         connected=Set(keys.keys.filter{(keys[$0] as? [String:Any])?["connected"] as? Bool == true})
+        Task { [weak self] in await self?.recoverCommands() }
     }
     func setModel(_ mode:String,_ model:String,_ revision:Int,_ subject:String) async throws {
         guard owner==subject, ["local","api"].contains(mode) else{throw Issue.account}
@@ -391,12 +655,17 @@ import SwiftUI
         try await refresh()
     }
     func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil) async throws -> [String:Any] {
+        let generation=sessionID
         guard owner==subject, UUID(uuidString:id)?.uuidString.lowercased()==id,
               projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
         let access=try await token()
-        guard owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
+        guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
         let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body)
-        guard owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
+        guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
+        if endpoint=="studio" {
+            guard data["projectId"] as? String==id else{throw Issue.stale}
+            if let target=data["target"] as? String, target != body?["target"] as? String {throw Issue.stale}
+        }
         return data
     }
     func create(_ name:String) async throws {
@@ -419,7 +688,7 @@ import SwiftUI
             sessionID=UUID()
             renewal?.cancel();renewal=nil
             workspace?.disconnect();workspace=nil
-            owner=nil;runnerEpoch=UUID();runnerCheck=nil;runners=[];models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
+            owner=nil;studioDevice=nil;runnerEpoch=UUID();runnerCheck=nil;runners=[];models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
             if let grant {
                 do { _ = try await Self.request("/logout",token:grant.access,method:"POST",body:[:]) }
                 catch {notice="Signed out on this device. Couldn’t remove the cloud session."}
@@ -458,3 +727,21 @@ struct AccountRunner:Decodable,Identifiable {
         return value
     }
 }
+
+#endif
+
+#if !STUDIO_LEDGER_TEST
+extension AccountCloud {
+    func recoveryTargets(_ project:String,owner subject:String) async throws -> [JobRecovery.Target] {
+        let generation=sessionID
+        guard owner==subject,workspace?.profile?.projectID==project else{throw Issue.account}
+        let access=try await token()
+        guard sessionID==generation,owner==subject else{throw Issue.account}
+        let payload=try await Self.request("/me",token:access)
+        guard sessionID==generation,owner==subject,KeyStore.load(slot)?.subject==subject,
+              workspace?.profile?.projectID==project else{throw Issue.account}
+        let inventory:JobRecovery.Inventory=try JobRecovery.decode(payload)
+        return try inventory.eligible(owner:subject,project:project)
+    }
+}
+#endif
