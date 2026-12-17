@@ -198,6 +198,32 @@ namespace Studio.AgentBridge
             }
         }
 
+        // Never take ownership of an artist's scene object or an orphaned
+        // playable just because its display name matches the script.
+        internal static GameObject OwnedRoot(Scene scene, string rootName, string timelinePath)
+        {
+            if (string.IsNullOrEmpty(rootName) || rootName.Contains("/") || rootName.Contains("\\"))
+                throw new CliException("A cutscene must have a single root name.");
+            var roots = scene.GetRootGameObjects().Where(r => r.name == rootName).Take(2).ToArray();
+            var asset = AssetDatabase.LoadMainAssetAtPath(timelinePath);
+            if (roots.Length == 0)
+            {
+                if (asset != null || File.Exists(timelinePath) || Directory.Exists(timelinePath) || File.Exists(timelinePath + ".meta"))
+                    throw new CliException("A playable already exists without its matching scene root. Restore the director or choose another cutscene name.");
+                return null;
+            }
+            if (roots.Length != 1)
+                throw new CliException("Multiple scene roots share the cutscene name. Resolve the duplicate before rebuilding.");
+            var root = roots[0];
+            var directors = root.GetComponents<PlayableDirector>();
+            if (!(asset is TimelineAsset) || AssetDatabase.GetAssetPath(asset) != timelinePath ||
+                PrefabUtility.IsPartOfPrefabInstance(root) || directors.Length != 1 ||
+                directors[0].playableAsset != asset || root.GetComponents<SignalReceiver>().Length != 1 ||
+                root.transform.Find(CamerasName) == null)
+                throw new CliException("The named root and Timeline do not match a generated rig. Restore the original director or use another cutscene name.");
+            return root;
+        }
+
         static JObject BuildIn(Scene scene, JObject plan, JArray shots, string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
         {
             var warnings = new JArray();
@@ -210,7 +236,7 @@ namespace Studio.AgentBridge
 
             // A rebuild replaces the previous one but keeps the signal reactions the developer wired.
             var kept = new List<KeyValuePair<SignalAsset, UnityEvent>>();
-            GameObject old = container.FindOrNull(rootName);
+            GameObject old = OwnedRoot(scene, rootName, timelinePath);
             if (old != null)
             {
                 SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
@@ -228,7 +254,8 @@ namespace Studio.AgentBridge
 
             EnsureFolder(assetDir);
             EnsureFolder(signalsDir);
-            if (AssetDatabase.LoadMainAssetAtPath(timelinePath) != null) AssetDatabase.DeleteAsset(timelinePath);
+            if (AssetDatabase.LoadMainAssetAtPath(timelinePath) != null && !AssetDatabase.DeleteAsset(timelinePath))
+                throw new CliException("Cannot replace the owned Timeline. Check write access and restore the scene before retrying.");
             var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
             AssetDatabase.CreateAsset(timeline, timelinePath);
             timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
