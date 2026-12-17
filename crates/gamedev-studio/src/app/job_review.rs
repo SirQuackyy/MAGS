@@ -160,6 +160,7 @@ impl Review {
         before_claim: bool,
     ) -> bool {
         self.owns(owner)
+            && v.checkpoint.rejected.is_none()
             && self
                 .facts
                 .matches(&Facts::from_view(v, v.queue_live(owner)))
@@ -228,6 +229,10 @@ impl StudioApp {
         else {
             return;
         };
+        if view.checkpoint.rejected.is_some() {
+            self.settings.job_notice = Some("Check the out-of-order checkpoint before reviewing this request.");
+            return;
+        }
         if repeat
             .as_ref()
             .is_some_and(|id| !valid_job(id) || Some(id) != view.repeat_job.as_ref())
@@ -312,6 +317,9 @@ impl StudioApp {
             .text_xs()
             .text_color(rgb(TEXT));
         let Some(review) = &self.settings.job_review else {
+            if view.checkpoint.rejected.is_some() {
+                return panel.text_color(rgb(WARN)).child("Reconnect to check the checkpoint before reviewing a new request.");
+            }
             let tab = self.tab;
             let open = |id: &'static str,
                         title: &'static str,

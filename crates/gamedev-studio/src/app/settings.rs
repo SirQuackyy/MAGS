@@ -8,6 +8,8 @@ mod cloud_preferences;
 mod cloud_submission;
 #[path = "job_review.rs"]
 mod job_review;
+#[path = "checkpoint_report.rs"]
+mod checkpoint_report;
 #[path = "manual_sync.rs"]
 mod manual_sync;
 #[path = "workspace_status.rs"]
@@ -32,6 +34,7 @@ struct Connection {
     receipt: String,
     submitted: Option<(usize,usize)>,
     repeat_job: Option<String>,
+    checkpoint: checkpoint_report::Evidence,
     checkpoint_at: Option<std::time::Instant>,
     jobs_at: Option<std::time::Instant>,
     route_at: Option<std::time::Instant>,
@@ -131,7 +134,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
                     info(&format!("On iPhone, enter {code} in Sync → Test both directions.")),
                 ["MAGS_QUEUED", id] if super::cloud_records::valid_job(id) =>
                     info(&format!("Submitted to cloud · {id}")),
-                ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", rev.parse::<u64>().ok()?)),
+                ["MAGS_HEAD", rev] => info(&format!("Checkpoint {}", checkpoint_report::parse(rev)?)),
                 ["MAGS_JOBS", active, review] => info(&format!("{} active cloud jobs · {} cloud reviews",active.parse::<u32>().ok()?,review.parse::<u32>().ok()?)),
                 ["MAGS_ROUTE", mode @ ("cloud" | "local"), name] if valid_workspace(name) =>
                     info(&format!("{} · {name}", if *mode == "cloud" { "Cloud project" } else { "Local first" })),
@@ -159,6 +162,7 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
         }
     }
     let (session, tone) = view.status(live);
+    let (checkpoint, checkpoint_color) = view.checkpoint_line(live && view.connected);
     let device = if view.phone.starts_with("Both phone replies verified") {
         format!("iPhone test   ·   Both replies verified   ·   {}", super::workspace::sections::age(view.phone_at))
     } else if view.phone.is_empty() { "iPhone test   ·   Not verified".to_owned() }
@@ -172,7 +176,7 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
         .child(div().text_color(rgb(tone)).child(session))
         .child(fact("Adapter route", &view.route, view.route_at))
         .child(device)
-        .child(fact("Adapter checkpoint", &view.head, view.checkpoint_at))
+        .child(div().text_color(rgb(checkpoint_color)).child(checkpoint))
         .child(fact("Adapter jobs", &view.jobs, view.jobs_at))
         .child(div().text_color(rgb(if view.submitted.is_some_and(|(_,n)|n>0) {WARN} else {MUTED})).child(receipt))
         .child(div().text_color(rgb(MUTED)).child("Manifest digest and device acknowledgement unavailable from this adapter"))
@@ -408,7 +412,7 @@ impl StudioApp {
             let view = map.entry(root.clone()).or_default();
             if action == "sync" {
                 if !view.reports_for(&studio) { return; }
-                if view.manual.pending() {return;}
+                if view.manual.pending() || view.checkpoint.rejected.is_some() {return;}
                 if !sync_scope.is_some_and(|scope|scope.matches(view)) {
                     view.message = "Checkpoint context changed. Check the selected folder again.".into();
                     return;
@@ -688,7 +692,6 @@ impl StudioApp {
                         }
                         if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
                         if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
-                        if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
                         if line=="MAGS_ACTIVITY_CURRENT" {view.activity_limited=false;}
                         if line=="MAGS_ACTIVITY_DELAYED" {view.activity_delayed=true;}
                         if line=="MAGS_ACTIVITY_CURRENT" {view.activity_delayed=false;}
@@ -706,9 +709,14 @@ impl StudioApp {
                                 continue;
                             }
                         } else if line.starts_with("MAGS_HEAD ") {
-                            if view.head != text { view.job_session = Some(std::sync::Arc::new(())); }
-                            view.checkpoint_at = Some(std::time::Instant::now());
-                            view.head = text.clone();
+                            let Some(revision) = line.strip_prefix("MAGS_HEAD ").and_then(checkpoint_report::parse) else { continue; };
+                            if !view.observe_checkpoint(revision, std::time::Instant::now(), true) {
+                                let warning = "Older checkpoint ignored. Reconnect to check the workspace.";
+                                view.message = warning.into();
+                                drop(map);
+                                b.log(Level::Warn, "sync", warning);
+                                continue;
+                            }
                             if let Some(reports)=reports {
                                 view.flow_error=reports.is_err();
                                 view.cloud_flows=reports.unwrap_or_default();
@@ -813,7 +821,9 @@ impl StudioApp {
                 entry.activity_delayed = false;
                 entry.sync_limited = false;
                 entry.activity_limited = false;
-                entry.head.clear();
+                // Keep the last revision as a floor for a later one-shot
+                // report until another binding explicitly resets it.
+                entry.job_session = Some(std::sync::Arc::new(()));
                 entry.jobs.clear();
                 if entry.disconnected {
                     entry.message = "Disconnected".into();
@@ -832,6 +842,7 @@ impl StudioApp {
         let Some(studio)=self.backend.studio() else { return unknown };
         let Ok(map)=self.settings.connections.lock() else { return unknown };
         let Some(view)=map.get(&studio.paths.root).filter(|v|v.reports_for(&studio) && !v.head.is_empty()) else {return unknown};
+        if view.checkpoint.rejected.is_some() { return "Checkpoint out of order".into(); }
         format!("Last report   ·   {}",view.head)
     }
 
@@ -839,6 +850,7 @@ impl StudioApp {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();
         let Some(view) = map.get(&studio.paths.root).filter(|v| v.reports_for(&studio)) else { return "Set up sync".into() };
+        if view.checkpoint.rejected.is_some() { return "Check sync".into(); }
         if view.retry_at.is_some() || view.message.starts_with("Checkpoint incomplete") { return "Reconnecting…".into(); }
         if view.conflicting || view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
         if view.connected && (view.sync_limited || view.activity_limited) { return "Cloud limit · retrying".into(); }
@@ -846,6 +858,7 @@ impl StudioApp {
         if view.connected && view.linked_paused { return "Check worktree sync".into(); }
         if view.message.starts_with("Disconnected") { return "Reconnect".into(); }
         if view.head.is_empty() { return "Sync".into() }
+        if !view.connected { return format!("Last report · {}", view.head) }
         format!("Sync · {}", view.head)
     }
 
@@ -997,7 +1010,7 @@ impl StudioApp {
                 .child(action("sync-local","Pair local first","pair-local",cx))
                 .child(action("sync-cloud","Pair cloud project","pair-cloud",cx))
                 .child(action("sync-start","Reconnect","watch",cx))
-                .child(view.manual.control(sync_scene.is_some_and(|(_,block)|block),
+                .child(view.manual.control(view.checkpoint.rejected.is_some() || sync_scene.is_some_and(|(_,block)|block),
                     ||action("sync-once","Sync once","sync",cx)))
                 .child(action("sync-stop","Disconnect","stop",cx)))
             .children(view.manual.line())

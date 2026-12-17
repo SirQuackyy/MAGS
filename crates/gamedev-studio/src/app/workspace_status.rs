@@ -135,6 +135,8 @@ impl Connection {
     pub(super) fn status(&self, live: bool) -> (&'static str, u32) {
         if self.conflicting || self.message.starts_with("Conflicting") {
             ("Conflict · review copies", WARN)
+        } else if self.checkpoint.rejected.is_some() {
+            ("Checkpoint out of order", WARN)
         } else if self.disconnected {
             ("Disconnected", MUTED)
         } else if self.retry_at.is_some() {
@@ -195,6 +197,7 @@ impl Connection {
         self.activity_limited = false;
         self.sync_limited = false;
         self.linked_paused = false;
+        self.checkpoint = Default::default();
         self.checkpoint_at = None;
         self.jobs_at = None;
         self.phone_at = None;

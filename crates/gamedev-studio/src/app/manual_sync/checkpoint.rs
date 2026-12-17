@@ -38,8 +38,7 @@ impl Checkpoint {
             Some("MAGS_HEAD") => {
                 let Some(number) = line
                     .strip_prefix("MAGS_HEAD ")
-                    .filter(|s| s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|s| s.parse::<u64>().ok())
+                    .and_then(checkpoint_report::parse)
                 else {
                     self.invalid = true;
                     return false;
@@ -91,13 +90,9 @@ impl Checkpoint {
             view.route_at = Some(at);
         }
         if let Some((n, at)) = self.head {
-            let head = format!("Checkpoint {n}");
-            if view.head != head {
-                view.job_session = Some(Arc::new(()));
+            if !view.observe_checkpoint(n, at, false) {
+                return;
             }
-            view.head = head;
-            view.checkpoint_at = Some(at);
-            view.sync_limited = false;
             if let Some(reports) = self.flows {
                 view.flow_error = reports.is_err();
                 view.cloud_flows = reports.unwrap_or_default();

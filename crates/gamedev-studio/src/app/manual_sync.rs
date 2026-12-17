@@ -230,7 +230,7 @@ impl Attempt {
 
 impl Connection {
     pub(super) fn reserve_sync(&mut self) -> Option<Attempt> {
-        if self.manual.pending() {
+        if self.manual.pending() || self.checkpoint.rejected.is_some() {
             return None;
         }
         let ticket = Arc::new(());
