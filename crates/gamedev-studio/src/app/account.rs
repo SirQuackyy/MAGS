@@ -585,12 +585,29 @@ pub fn verify(root: &Path) -> Result<()> {
     let (token, _) = authorize(None, false)?;
     check_project(&call(&token, "me", None)?, &a, &p)?;
     let state = call(&token, &format!("projects/{p}/studio"), None)?;
-    ensure!(state["projectId"] == p && (state["online"] == false || state["current"] == true));
+    ensure!(state["projectId"] == p);
     Ok(())
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn verify(_: &Path) -> Result<()> {
     bail!("unsupported platform")
+}
+// Only the signed companion adapter receives an access token, over a private
+// pipe. Do not pass refresh tokens, environment secrets or user-selected URLs.
+#[cfg(target_os = "macos")]
+pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result<Value> {
+    let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+    ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
+    let (token, _)=authorize(None,false)?;
+    let me=call(&token, "me",None)?;
+    check_project(&me,&expected.0,&expected.1)?;
+    let row=me["projects"].as_array().context("projects")?.iter()
+        .find(|r| r["projectId"]==expected.1).context("unknown project")?;
+    let name=row["workspace"].as_str().context("missing workspace")?;
+    ensure!(super::valid_workspace(name));
+    ensure!(me["devices"].as_array().context("devices")?.iter().any(|d|d["current"]==true));
+    ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
+    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token}))
 }
 #[cfg(any(windows, target_os = "macos"))]
 pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
@@ -614,7 +631,14 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     }
     let path = format!("projects/{p}/studio");
     let state = call(&token, &path, None)?;
-    ensure!(state["projectId"] == p && (state["online"] == false || state["current"] == true));
+    ensure!(state["projectId"] == p);
+    // The old compact summary has a single writer. The complete Companion
+    // protocol uses independent feed IDs, receipts and leases on each Mac.
+    // Never publish over that writer or consume its outstanding request.
+    if state["online"] == true && state["current"] != true {
+        session()?;
+        return Ok(());
+    }
     let mut body = json!({"op":"publish","revision":state["revision"]});
     let req = &state["request"];
     let held = studio_core::config::account_migration_held(root);

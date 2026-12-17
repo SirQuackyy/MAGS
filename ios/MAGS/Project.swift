@@ -49,6 +49,13 @@ struct Profile: Codable, Equatable {
     var projectID: String { project ?? "staging" }
     var namespace: String { Data([api, origin, clientId, projectID].joined(separator: "|").utf8).digest }
     var hostedKinds:[PreviewKind] { extraLayouts==true ? PreviewKind.allCases : [.bsp] }
+    static func accountProject(_ id:String) throws -> Profile {
+        guard UUID(uuidString:id)?.uuidString.lowercased()==id else { throw Issue.invalid }
+        let base=Profile.awsAccount
+        let jobScope=String(Data(("mags-jobs-v2/"+id).utf8).digest.prefix(40))
+        return Profile(api:base.api,origin:base.origin,clientId:base.clientId,commit:jobScope,
+                       mesh:true,extraLayouts:true,project:id)
+    }
     func permits(_ draft:Draft) -> Bool {
         let command=draft.command
         if command.type != "submit" { return command.type=="approve" || command.type=="cancel" }
@@ -72,6 +79,10 @@ struct Profile: Codable, Equatable {
     }
     func checked() throws -> Self {
         if self == Profile.awsAccount { return self }
+        if api == Profile.awsAccount.api {
+            guard let project,self == (try Profile.accountProject(project)) else { throw Issue.invalid }
+            return self
+        }
         guard api.matches(#"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev"#),
               origin.matches(#"https://[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"#),
               clientId.matches("[a-z0-9]{8,128}"), commit.isRef, projectID.isLabel

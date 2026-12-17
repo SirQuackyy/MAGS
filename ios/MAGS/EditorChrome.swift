@@ -114,10 +114,10 @@ struct EditorHeader: View {
             Button { editor.sheet = .projects } label: {
                 HStack(spacing:6) {
                     StudioMark()
-                    Text(s.workspaceName).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(s.projectName).font(.headline).lineLimit(1).truncationMode(.middle)
                     Image(systemName:"chevron.down").font(.caption2)
                 }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-            }.accessibilityLabel("Switch workspace, \(s.workspaceName)")
+            }.accessibilityLabel("Switch workspace, \(s.projectName)")
             Button { editor.sheet = .repository } label: {
                 HStack(spacing:5) {
                     Image(systemName:"arrow.triangle.branch")

@@ -12,6 +12,11 @@ func rejects(_ block:() throws -> Void) {
         try check(aws.checked() == aws)
         rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: "untrusted", commit: aws.commit).checked() }
         rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: aws.clientId, commit: aws.commit, project: "staging").checked() }
+        let aProject=try Profile.accountProject(UUID().uuidString.lowercased())
+        let anotherProject=try Profile.accountProject(UUID().uuidString.lowercased())
+        try check(aProject.checked()==aProject && aProject.commit != anotherProject.commit && aProject.namespace != anotherProject.namespace)
+        rejects { _ = try Profile.accountProject("../other-project") }
+        rejects { _ = try Profile(api:aws.api,origin:aws.origin,clientId:aws.clientId,commit:anotherProject.commit,project:aProject.projectID).checked() }
         print("PASS • AWS identity and workspace binding require the exact account profile")
         var inbox=DeviceInbox.Cache()
         let stamp=Int64(Date().timeIntervalSince1970*1000)

@@ -5,6 +5,8 @@ import SwiftUI
     @Published var profile:Profile?
     @Published var paired=false
     @Published var workspaceName=""
+    var projectTitle:String?
+    var projectName:String {projectTitle ?? workspaceName}
     @Published var space:Workspace? {
         didSet {
             if oldValue?.scope != space?.scope {
@@ -363,7 +365,7 @@ import SwiftUI
         }
     }
 
-    private let login=SignIn()
+    private var accountToken:(() async throws -> String)?
     private var journal:Journal?
     func deviceInbox(_ scope:String)->DeviceInbox? {
         journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
@@ -379,8 +381,7 @@ import SwiftUI
     private var credentials:Credential?
     private var timer:Task<Void,Never>?
     private var generation=UUID()
-    private var refresh:Task<Credential,Error>?
-    private var profileKey:String { "MAGS.connection" }
+
 
     #if COMPANION_TEST
     var testTransport:Transport?
@@ -440,16 +441,28 @@ import SwiftUI
         } catch { if !Task.isCancelled { identificationError=true } }
     }
     var ready:[Job] { jobs.filter { $0.state=="review" || ($0.recovery?.pending==true && $0.recovery?.scope==space?.scope) } }
-    func importProfile(_ url:URL) throws {
-        guard !paired,!busy else { throw Issue.busy }
-        let scoped=url.startAccessingSecurityScopedResource()
-        defer { if scoped {url.stopAccessingSecurityScopedResource()} }
-        guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<65536 else { throw Issue.invalid }
-        let bytes=try Data(contentsOf:url)
-        let (config,name)=try Profile.pairing(bytes)
-        profile=config
-        workspaceName=name ?? UserDefaults.standard.string(forKey:config.namespace) ?? ""
-        note=nil
+    // Each selection gets a fresh Studio. A late completion from another project
+    // can only update the old instance and its own protected journal.
+    func open(_ p:Profile, name:String, grant:Credential, workspace:Workspace,
+              token:@escaping () async throws -> String) throws {
+        guard !paired, p == (try Profile.accountProject(p.projectID)),
+              workspace.scope == (try Workspace.scope(for:name)) else {throw Issue.account}
+        profile=p
+        workspaceName=name
+        accountToken=token
+        try activate(p,grant)
+        space=workspace
+        connectionCheck="Workspace verified at checkpoint \(workspace.head.revision)."
+    }
+    func disconnect() {
+        monitor(false)
+        generation=UUID()
+        accountToken=nil
+        paired=false
+        settingsWriter?.cancel()
+        historyLoad?.cancel()
+        indexLoad?.cancel()
+        suspendDesktops()
     }
     private func activate(_ p:Profile,_ grant:Credential) throws {
         var dir=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
@@ -490,25 +503,6 @@ import SwiftUI
             connectionCheck="Account, events and workspace verified at checkpoint \(verified.head.revision)."
         } catch { connectionCheck=error.localizedDescription }
     }
-    func connect(create:Bool=false) async {
-        guard let p=profile,!busy else { return }
-        busy=true
-        defer { busy=false }
-        do {
-            _ = try Workspace.scope(for:workspaceName)
-            let grant=try await login.login(p)
-            let api=Transport(profile:p,token:grant.access)
-            let verified=try await api.checkConnection(workspaceName,create:create)
-            try KeyStore.save(grant,key:p.namespace)
-            try activate(p,grant)
-            space=verified
-            connectionCheck="Cloud access verified at checkpoint \(verified.head.revision)."
-            note=nil
-            UserDefaults.standard.set(try JSONEncoder().encode(p),forKey:profileKey)
-            UserDefaults.standard.set(workspaceName,forKey:p.namespace)
-            monitor(true)
-        } catch { note=error.localizedDescription }
-    }
     // The journal belongs to the signed-in account and service project.
     private var recentKey:String? { journal.map { "MAGS.recentWorkspaces."+$0.file.lastPathComponent } }
     var recentWorkspaces:[String] {
@@ -516,6 +510,7 @@ import SwiftUI
         return (UserDefaults.standard.stringArray(forKey:recentKey) ?? []).filter { $0 != workspaceName }
     }
 
+    #if COMPANION_TEST
     func switchWorkspace(to name:String,create:Bool=false) async throws {
         guard paired,let profile,let journal,let recentKey else { throw Issue.account }
         guard !busy,!syncing else { throw Issue.busy }
@@ -537,42 +532,16 @@ import SwiftUI
         connectionCheck="Workspace verified at checkpoint \(destination.head.revision)."
     }
 
-    func signOut() {
-        guard !busy,!syncing,let p=profile else { return }
-        do { try KeyStore.delete(p.namespace) } catch { note=error.localizedDescription;return }
-        monitor(false)
-        refresh?.cancel();refresh=nil
-        generation=UUID()
-        connectionCheck=nil;phoneResult=nil
-        limitMessage=nil
-        paired=false; credentials=nil; journal=nil; space=nil; last=nil; note=nil; conflictID=nil
-        snapshot=Snapshot()
-        notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
-    }
+    #endif
     func client() async throws -> Transport {
         #if COMPANION_TEST
         if let testTransport { return testTransport }
         #endif
-        guard let p=profile,let grant=credentials else { throw Issue.account }
-        if grant.expires.timeIntervalSinceNow>60 { return Transport(profile:p,token:grant.access) }
         let id=generation
-        if let refresh {
-            let fresh=try await refresh.value
-            guard id==generation else { throw Issue.account }
-            return Transport(profile:p,token:fresh.access)
-        }
-        let request=Task {
-            let fresh=try await login.renew(p,old:grant)
-            guard id==generation,fresh.subject==grant.subject else { throw Issue.account }
-            try KeyStore.save(fresh,key:p.namespace)
-            credentials=fresh
-            return fresh
-        }
-        refresh=request
-        defer { if id==generation { refresh=nil } }
-        let fresh=try await request.value
-        guard id==generation else { throw Issue.account }
-        return Transport(profile:p,token:fresh.access)
+        guard paired,let p=profile,let accountToken else {throw Issue.account}
+        let token=try await accountToken()
+        guard paired,id==generation else { throw Issue.account }
+        return Transport(profile:p,token:token)
     }
     @Published private(set) var preferences=PreferenceCache()
     @Published private(set) var settingsDelayed=false

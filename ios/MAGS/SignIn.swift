@@ -119,7 +119,11 @@ import SwiftUI
     nonisolated static let profile = Profile.awsAccount
     private let slot="mags.aws.accounts.v2"
     private let signIn=SignIn()
+    @Published private(set) var workspace:Studio?
     @Published var owner:String?
+    private var renewal:Task<Credential,Error>?
+    private var sessionID=UUID()
+    var hasSession:Bool {KeyStore.load(slot) != nil}
     @Published var busy=false
     @Published var notice:String?
     struct ModelChoice: Equatable {
@@ -128,6 +132,8 @@ import SwiftUI
     }
     @Published var models=[String:ModelChoice]()
     @Published var github:String?
+    @Published var localDevices = [[String:String]]()
+    @Published var repository = [String:[String:String]]()
     @Published var projects=[[String:String]]()
     @Published var devices=[String]()
     @Published var revisions=[String:Int]()
@@ -155,6 +161,7 @@ import SwiftUI
         do {try await operation()}
         catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {}
         catch Issue.conflict {notice="A newer change was saved. Refresh and review it before trying again."}
+        catch let error as Issue {notice=error.localizedDescription}
         catch {notice="Couldn’t sync your account. Check your connection or sign in again."}
     }
     enum Step:String {case signIn="Sign in",signUp="Create account",verify="Verify email",forgot="Send reset code",reset="Reset password",mfa="Verify sign-in"}
@@ -257,18 +264,69 @@ import SwiftUI
             catch{notice="Couldn’t verify your account. Check your details and connection, or start sign-in again."}
         }
     }
+    // The review, file and workflow monitors can all hit token expiry at once.
+    // Rotate the refresh credential once and reject late replies after sign-out.
     func token() async throws -> String {
-        guard var saved=KeyStore.load(slot),owner==nil || saved.subject==owner else{throw Issue.account}
-        if saved.expires.timeIntervalSinceNow<45 {
-            if let refresh=saved.refresh,refresh.hasPrefix("native:"){
-                let grant=try await idp("GetTokensFromRefreshToken",["ClientId":Self.profile.clientId,"RefreshToken":String(refresh.dropFirst(7))])
-                let next=try await credential(grant)
-                guard next.subject==saved.subject else{throw Issue.account}
-                saved=next
-            }else{saved=try await signIn.renew(Self.profile,old:saved)}
-            try KeyStore.save(saved,key:slot)
+        guard let saved=KeyStore.load(slot),owner==nil || saved.subject==owner else{throw Issue.account}
+        if saved.expires.timeIntervalSinceNow>=60 {return saved.access}
+        let generation=sessionID
+        if let renewal {
+            let fresh=try await renewal.value
+            guard sessionID==generation,fresh.subject==saved.subject else{throw Issue.account}
+            return fresh.access
         }
-        return saved.access
+        let task=Task { () throws -> Credential in
+            let next:Credential
+            if let refresh=saved.refresh,refresh.hasPrefix("native:") {
+                let grant=try await idp("GetTokensFromRefreshToken",["ClientId":Self.profile.clientId,"RefreshToken":String(refresh.dropFirst(7))])
+                next=try await credential(grant)
+            } else {next=try await signIn.renew(Self.profile,old:saved)}
+            try Task.checkCancellation()
+            guard generation==sessionID,next.subject==saved.subject,KeyStore.load(slot)?.access==saved.access else{throw Issue.account}
+            try KeyStore.save(next,key:slot)
+            return next
+        }
+        renewal=task
+        defer {if generation==sessionID {renewal=nil}}
+        return try await task.value.access
+    }
+    func openProject(_ id:String,alerts:PhoneAlerts) async {
+        await perform {
+            guard let subject=owner,let row=projects.first(where:{$0["projectId"]==id && $0["status"]=="READY"}),
+                  let name=row["workspace"] else {throw Issue.account}
+            guard workspace?.busy != true else {throw Issue.busy}
+            if workspace?.profile?.projectID==id {return}
+            let p=try Profile.accountProject(id)
+            let access=try await token()
+            let api=Transport(profile:p,token:access)
+            let base=try await api.checkConnection(name)
+            try Task.checkCancellation()
+            guard let grant=KeyStore.load(slot),grant.subject==subject,owner==subject else {throw Issue.account}
+            guard workspace?.busy != true else {throw Issue.busy}
+            let next=Studio()
+            next.projectTitle=row["name"]
+            try next.open(p,name:name,grant:grant,workspace:base) { [weak self] in
+                guard let self,self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
+                let token=try await self.token()
+                guard self.owner==subject,self.workspace?.profile==p else {throw Issue.account}
+                return token
+            }
+            workspace?.disconnect()
+            alerts.destination=nil
+            workspace=next
+        }
+    }
+    func leave(_ alerts:PhoneAlerts) async {
+        guard !busy,workspace?.busy != true else{return}
+        busy=true
+        if let workspace {
+            workspace.monitor(false)
+            if alerts.enabled {await alerts.turnOff(workspace)}
+            alerts.destination=nil
+        }
+        busy=false
+        await logout()
+        if owner != nil {workspace?.monitor(true)}
     }
     func refresh(register:Bool=false) async throws {
         guard KeyStore.load(slot) != nil else{return}
@@ -277,14 +335,25 @@ import SwiftUI
         let data=try await Self.request("/me",token:access)
         let keys=try await Self.request("/credentials",token:access)
         let link=try await Self.request("/github",token:access)
+        guard let id=data["accountId"] as? String,KeyStore.load(slot)?.subject==id,owner==nil || owner==id else{throw Issue.account}
         github=(link["connected"] as? Bool)==true ? link["login"] as? String : nil
-        guard let id=data["accountId"] as? String,KeyStore.load(slot)?.subject==id else{throw Issue.account}
         owner=id
         models=(data["models"] as? [String:[String:Any]] ?? [:]).compactMapValues { row in
             guard let model=row["model"] as? String, let rev=row["revision"] as? Int else{return nil}
             return ModelChoice(id:model,revision:rev)
         }
-        projects=(data["projects"] as? [[String:Any]] ?? []).map { $0.compactMapValues { $0 as? String } }
+        let items=data["projects"] as? [[String:Any]] ?? []
+        repository=[:]
+        for item in items {
+            if let id=item["projectId"] as? String,let value=item["repository"] as? [String:Any] {
+                repository[id]=value.compactMapValues{$0 as? String}
+            }
+        }
+        localDevices=(data["devices"] as? [[String:Any]] ?? []).compactMap { item in
+            guard let pid=item["localProject"] as? String,let id=item["id"] as? String else{return nil}
+            return ["project":pid,"id":id,"name":item["name"] as? String ?? "Mac"]
+        }
+        projects=items.map { $0.compactMapValues { $0 as? String } }
         devices=(data["devices"] as? [[String:Any]] ?? []).compactMap{$0["name"] as? String}
         revisions=keys.compactMapValues {($0 as? [String:Any])?["revision"] as? Int}
         connected=Set(keys.keys.filter{(keys[$0] as? [String:Any])?["connected"] as? Bool == true})
@@ -320,7 +389,10 @@ import SwiftUI
         await perform {
             let grant=KeyStore.load(slot)
             try KeyStore.delete(slot)
-            owner=nil;models=[:];github=nil;devices=[];projects=[];connected=[];revisions=[:];pending=nil
+            sessionID=UUID()
+            renewal?.cancel();renewal=nil
+            workspace?.disconnect();workspace=nil
+            owner=nil;models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
             if let grant {
                 do { _ = try await Self.request("/logout",token:grant.access,method:"POST",body:[:]) }
                 catch {notice="Signed out on this device. Couldn’t remove the cloud session."}

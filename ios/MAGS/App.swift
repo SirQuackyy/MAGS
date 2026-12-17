@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
-    @StateObject var studio=Studio()
+    @StateObject private var account=AccountCloud()
     init() {
         let panel = UIColor(Color.panel)
         let background = UIColor(Color.ink)
@@ -18,17 +18,34 @@ import UniformTypeIdentifiers
         UITableView.appearance().backgroundColor = background
         UITableViewCell.appearance().backgroundColor = panel
     }
-    @Environment(\.scenePhase) var phase
     var body:some Scene {
         WindowGroup {
             Group {
-                NavigationStack { Welcome() }
+                if let studio=account.workspace,account.owner != nil {
+                    ActiveWorkspace(studio:studio).id(ObjectIdentifier(studio))
+                } else { Welcome() }
             }
-            .environmentObject(studio).environmentObject(alerts)
+            .environmentObject(account).environmentObject(alerts)
             .preferredColorScheme(.dark).tint(.linkBlue)
             .background(Color.ink.ignoresSafeArea())
-
         }
+    }
+}
+
+private struct ActiveWorkspace:View {
+    @ObservedObject var studio:Studio
+    @EnvironmentObject var alerts:PhoneAlerts
+    @Environment(\.scenePhase) var phase
+    var body:some View {
+        WorkspaceTabs()
+            .environmentObject(studio)
+            .task(id:"\(phase == .active)-\(studio.space?.scope ?? "")-\(alerts.revision)"){
+                guard phase == .active,studio.paired else{return}
+                await alerts.refresh(studio)
+            }
+            .onAppear { studio.monitor(phase == .active) }
+            .onDisappear { studio.monitor(false) }
+            .onChange(of:phase){ _,value in studio.monitor(value == .active) }
     }
 }
 
@@ -141,15 +158,21 @@ struct Blueprint:View {
     }
 }
 struct Welcome:View {
-    @EnvironmentObject var s:Studio
-    @StateObject private var account=AccountCloud()
+    @EnvironmentObject var account:AccountCloud
+    @EnvironmentObject var alerts:PhoneAlerts
+    @Environment(\.dismiss) private var dismiss
     var body:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:22) {
-                HStack { StudioMark(size:34); Text("MAGS Companion").font(.headline.bold()) }
-                AccountLanding(account:account)
-            }.padding(22)
-        }.background(Color.ink.ignoresSafeArea())
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:20) {
+                    HStack { StudioMark(size:34); Text("MAGS Companion").font(.headline.bold()) }
+                    AccountLanding(account:account,open:{ id in
+                        if account.workspace?.profile?.projectID==id {dismiss()}
+                        else {Task {await account.openProject(id,alerts:alerts)}}
+                    })
+                }.padding(20)
+            }.background(Color.ink.ignoresSafeArea()).toolbar(.hidden,for:.navigationBar)
+        }
     }
 }
 struct WorkspaceSwitcherButton:View {
@@ -164,64 +187,10 @@ struct WorkspaceSwitcherButton:View {
 }
 
 struct WorkspaceSwitcher:View {
-    @EnvironmentObject var studio:Studio
     @Environment(\.dismiss) var dismiss
-    @State private var input=""
-    @State private var opening=false
-    @State private var confirmCreate=false
-    @State private var message:String?
-    private var name:String { input.trimmingCharacters(in:.whitespacesAndNewlines) }
-    private var transferring:Bool { opening || studio.busy || studio.syncing }
-    private var valid:Bool { name != studio.workspaceName && (try? Workspace.scope(for:name)) != nil }
     var body:some View {
-        NavigationStack {
-            Form {
-                Section("Current workspace") {
-                    Label(studio.workspaceName,systemImage:"checkmark.circle.fill").foregroundStyle(Color.signal)
-                    NavigationLink { List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices") } label:{ DesktopStatusLine() }
-                    NavigationLink { Account() } label: { Label("Service and sync",systemImage:"icloud") }
-                }
-                Section {
-                    TextField("Workspace name",text:$input)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .onChange(of:input) { _,_ in message=nil }
-                    Button("Open workspace") { open(name) }.disabled(!valid || transferring)
-                } footer: {
-                    Text("Enter the exact name used on desktop. Names are case-sensitive and use 3–80 letters, numbers, hyphens or underscores.")
-                }
-                if !studio.recentWorkspaces.isEmpty {
-                    Section("Recently opened on this iPhone") {
-                        ForEach(studio.recentWorkspaces,id:\.self) { recent in
-                            Button(recent) { open(recent) }.disabled(transferring)
-                        }
-                    }
-                }
-                Button("Create new workspace") { confirmCreate=true }.disabled(!valid || transferring)
-                    .confirmationDialog("Create \(name) on this service?",isPresented:$confirmCreate,titleVisibility:.visible) {
-                        Button("Create workspace") { open(name,create:true) }
-                    }
-                if opening { ProgressView("Checking workspace…") }
-                if let message { Text(message).foregroundStyle(.orange) }
-            }
-            .disabled(opening)
-            .navigationTitle("Workspaces").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Close") { dismiss() }.disabled(opening) }
-        }.interactiveDismissDisabled(opening)
-    }
-    private func open(_ destination:String,create:Bool=false) {
-        guard !opening else { return }
-        opening=true
-        message=nil
-        Task {
-            defer { opening=false }
-            do {
-                try await studio.switchWorkspace(to:destination,create:create)
-                dismiss()
-            } catch Issue.noCheckpoint {
-                message="Couldn’t find a checkpoint for “\(destination)”. Check the spelling or create a workspace."
-            } catch Issue.conflict where create {
-                message="“\(destination)” already exists or changed during creation. Try Open workspace."
-            } catch { message=error.localizedDescription }
+        Welcome().safeAreaInset(edge:.top,alignment:.trailing){
+            Button("Done"){dismiss()}.padding(.horizontal).frame(minHeight:44)
         }
     }
 }
@@ -408,6 +377,7 @@ struct Composer:View {
     }
 }
 struct Account:View {
+    @EnvironmentObject private var account:AccountCloud
     @EnvironmentObject var alerts:PhoneAlerts
     @State private var testCode=""
     @State private var removing=false
@@ -416,13 +386,17 @@ struct Account:View {
     var body:some View {
         List {
                 Section {
+                    NavigationLink {
+                        ScrollView { AccountLanding(account:account,settingsOnly:true).padding() }
+                            .navigationTitle("Account")
+                    } label: { Label("Account, models and keys",systemImage:"person.crop.circle") }
                     NavigationLink { SyncedSettings() } label: { Label("Desktop & cloud settings",systemImage:"gearshape") }
                     NavigationLink { NotificationPreferences() } label: {
                         LabeledContent {Text(alerts.enabled ? "On":"Off")} label: {Label("Notifications",systemImage:"bell.badge")}
                     }
                 }
                 Section("Connection"){
-                    LabeledContent("Workspace",value:s.workspaceName)
+                    LabeledContent("Workspace",value:s.projectName)
                     WorkspaceSwitcherButton()
                     NavigationLink { List { DesktopControlSection(reviewsOnly:false) }.navigationTitle("Devices") } label:{ DesktopStatusLine() }
                     if let base=s.space {
@@ -435,7 +409,7 @@ struct Account:View {
                     if let space=s.space { LabeledContent("Checkpoint",value:String(space.head.revision)) }
                     Button("Test connection"){ Task { await s.verify() } }.disabled(s.syncing || s.busy)
                     if let status=s.connectionCheck { Text(status).font(.footnote) }
-                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Sign out to change the service profile.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Checks every four seconds while open. Reconnects on return and backs off on errors. Switch projects to open a different workspace.").font(.footnote).foregroundStyle(.secondary)
                     Button("Sync now"){ Task { await s.sync() } }.disabled(s.syncing)
                     if let note=s.note { Text(note).foregroundStyle(.orange) }
                 }
@@ -474,14 +448,8 @@ struct Account:View {
                         }
                 }
                 Button("Sign out",role:.destructive){
-                    s.monitor(false)
-                    Task {
-                        if alerts.enabled {await alerts.turnOff(s)}
-                        alerts.destination=nil
-                        s.signOut()
-                        if s.paired {s.monitor(true)}
-                    }
-                }.disabled(s.syncing || s.busy)
+                    Task { await account.leave(alerts) }
+                }.disabled(s.syncing || s.busy || account.busy)
             }.navigationTitle("Workspace & sync").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -582,7 +550,10 @@ private struct ModelPreference:View {
 }
 
 private struct AccountLanding:View {
+    @EnvironmentObject var alerts:PhoneAlerts
     @ObservedObject var account:AccountCloud
+    var settingsOnly=false
+    var open:((String)->Void)?
     @State private var name=""
     @State private var provider="openai"
     @State private var secret=""
@@ -592,6 +563,7 @@ private struct AccountLanding:View {
             if account.owner == nil {
                 NativeAccountForm(account:account)
             } else {
+                if !settingsOnly {
                 HStack {Text("Your studio").font(.title.bold());Spacer()
                     Button("Refresh"){Task{await account.perform{try await account.refresh()}}}
                 }
@@ -600,9 +572,7 @@ private struct AccountLanding:View {
                 ForEach(account.projects, id: \.self){ p in
                     if let id=p["projectId"],let owner=account.owner {
                         if p["status"]=="READY" {
-                            NavigationLink {
-                                AccountWorkspace(account:account,owner:owner,project:id,name:p["name"] ?? "Project").id(owner+id)
-                            } label: {
+                            Button {open?(id)} label: {
                                 HStack {
                                     Image(systemName:"folder.fill").foregroundStyle(Color.linkBlue)
                                     VStack(alignment:.leading,spacing:4) {
@@ -633,6 +603,33 @@ private struct AccountLanding:View {
                         .buttonStyle(.borderedProminent)
                 }
                 Divider()
+                }
+                if settingsOnly {
+                    Text("Account").font(.title2.bold())
+                    preferences
+                }else {
+                    DisclosureGroup("Account, models and keys"){preferences.padding(.top,12)}
+                }
+            }
+            if account.busy {ProgressView()}
+            if let text=account.notice {Text(text).foregroundStyle(.orange).font(.footnote)}
+            if account.owner == nil && account.hasSession && !account.busy {
+                Button("Use another account") { Task {await account.leave(alerts)} }
+            }
+        }.disabled(account.busy).controlSize(.large)
+        .onChange(of:account.owner){_,_ in secret="";baseRevision=nil;name=""}
+        .task {
+            await account.perform{try await account.refresh(register:account.workspace == nil)}
+            while !Task.isCancelled {
+                do {try await Task.sleep(for:.seconds(30))} catch{return}
+                if account.owner != nil && secret.isEmpty && UIApplication.shared.applicationState == .active {
+                    await account.perform{try await account.refresh()}
+                }
+            }
+        }
+    }
+    private var preferences:some View {
+        VStack(alignment:.leading,spacing:16) {
                 if let owner=account.owner {
                     Text("Models for new jobs").font(.headline)
                     Text("Choose a suggestion or enter an available model ID. Changes sync to your other devices.").font(.footnote).foregroundStyle(.secondary)
@@ -664,274 +661,11 @@ private struct AccountLanding:View {
                         }}}
                     }
                 }
-                Button("Sign out"){secret="";name="";baseRevision=nil;Task{await account.logout()}}
-            }
-            if account.busy {ProgressView()}
-            if let text=account.notice {Text(text).foregroundStyle(.orange).font(.footnote)}
-        }.disabled(account.busy).controlSize(.large)
-        .task {
-            await account.perform{try await account.refresh(register:true)}
-            while !Task.isCancelled {
-                do {try await Task.sleep(for:.seconds(30))} catch{return}
-                if account.owner != nil && secret.isEmpty && UIApplication.shared.applicationState == .active {
-                    await account.perform{try await account.refresh()}
-                }
-            }
+                Button("Sign out"){secret="";name="";baseRevision=nil;Task{await account.leave(alerts)}}
         }
     }
 }
 
-private struct AccountWorkspace: View {
-    @ObservedObject var account:AccountCloud
-    let owner:String
-    let project:String
-    let name:String
-    @Environment(\.dismiss) private var dismiss
-    @State private var live=[String:Any]()
-    @State private var jobs=[[String:Any]]()
-    @State private var history=[[String:Any]]()
-    @State private var section=0
-    @State private var prompt=""
-    @State private var kind="codex"
-    @State private var confirm=false
-    @State private var pending:(String,String)?
-    @State private var output=""
-    @State private var lastUpdate:Date?
-    @State private var pendingControl:[String:Any]?
-    var body:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:16){
-                Picker("View",selection:$section){
-                    Text("Workflows").tag(0)
-                    Text("Jobs").tag(1)
-                    Text("Files").tag(3)
-                    Text("History").tag(2)
-                }.pickerStyle(.segmented)
-                if let text=account.notice{Label(text,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
-                if let date=lastUpdate{Text("Last checked "+date.formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)}
-                if section==0 {workflows}
-                else if section==1 {jobList}
-                else if section==3 {AccountFiles(account:account,owner:owner,project:project)}
-                else {
-                    Text("Imported Studio runs").font(.headline)
-                    if history.isEmpty{Text("No previous runs.")}
-                    ForEach(history.indices,id:\.self){i in
-                        let row=history[i]
-                        VStack(alignment:.leading){Text(row["title"] as? String ?? "Run"); Text(row["state"] as? String ?? "").foregroundStyle(.secondary).font(.caption)}
-                        Divider()
-                    }
-                }
-            }.padding(18).frame(maxWidth:.infinity,alignment:.leading)
-        }.background(Color.ink.ignoresSafeArea())
-        .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-        .toolbar{Button{Task{await refresh()}} label:{Image(systemName:"arrow.clockwise")}.disabled(account.busy)}
-        .task {
-            while !Task.isCancelled {
-                if UIApplication.shared.applicationState == .active && section != 3 {await refresh()}
-                do{ try await Task.sleep(for:.seconds(15)) }catch{return}
-            }
-        }
-        .onChange(of:account.owner){_,id in if id != owner {dismiss()} }
-    }
-    private func refresh() async {
-        await account.perform{
-            do {
-                let current=try await account.projectRequest(project,owner,"studio")
-                guard current["projectId"] as? String==project else{throw Issue.account}
-                live=current
-                jobs=try await account.projectRequest(project,owner,"jobs")["jobs"] as? [[String:Any]] ?? []
-                if lastUpdate==nil {history=try await account.projectRequest(project,owner,"history")["runs"] as? [[String:Any]] ?? []}
-                lastUpdate=Date()
-            }
-        }
-    }
-    @ViewBuilder private var workflows:some View{
-        let online=live["online"] as? Bool == true
-        let runs=live["runs"] as? [[String:Any]] ?? []
-        let waiting=(live["request"] as? [String:Any])?["state"] as? String
-        Label(online ? "Desktop connected":"Desktop offline",systemImage:online ? "desktopcomputer":"icloud.slash").font(.headline)
-        if let state=waiting {Text("Latest request · "+state).foregroundStyle(.secondary).font(.caption)}
-        if runs.isEmpty {Text("Connect this project under Projects on your Mac to see its workflows.").foregroundStyle(.secondary)}
-        ForEach(runs.indices,id:\.self){i in
-            let row=runs[i]
-            let paused=row["paused"] as? Bool == true
-            VStack(alignment:.leading,spacing:9){
-                Text(row["title"] as? String ?? "Workflow").font(.headline)
-                Text("\(row["done"] as? Int ?? 0) of \(row["total"] as? Int ?? 0) complete · "+(paused ? "Paused":"\(row["running"] as? Int ?? 0) running")).font(.subheadline).foregroundStyle(.secondary)
-                if row["controllable"] as? Bool==true,let idea=row["idea"] as? String,let stamp=row["stamp"] as? String,let revision=live["revision"] as? Int {
-                    Button(paused ? "Resume workflow":"Pause workflow"){
-                        pendingControl=["op":paused ? "resume-workflow":"pause-workflow","revision":revision,"idea":idea,"stamp":stamp,"requestId":UUID().uuidString.lowercased()]
-                    }.buttonStyle(.bordered).disabled(!online || account.busy || waiting=="waiting" || account.notice != nil)
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding().background(Color.panel,in:RoundedRectangle(cornerRadius:14))
-        }
-        .confirmationDialog("Apply this workflow change on your Mac?",isPresented:Binding(get:{pendingControl != nil},set:{if !$0{pendingControl=nil}}),presenting:pendingControl){ command in
-            Button("Confirm"){Task{await account.perform{live=try await account.projectRequest(project,owner,"studio",command)}}}
-        }
-    }
-    @ViewBuilder private var jobList:some View{
-        Picker("Provider",selection:$kind){
-            Text("OpenAI API").tag("codex")
-            Text("ElevenLabs").tag("speech")
-            Text("Tripo").tag("mesh")
-        }
-        let provider=kind=="codex" ? "openai":kind=="speech" ? "elevenlabs":"tripo"
-        let enabled=account.connected.contains(provider)
-        if kind=="codex" {Text(account.models["api"]?.id ?? "").font(.caption)}
-        TextField("Request",text:$prompt,axis:.vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
-        if !enabled{Text("Add this provider key in your account first.").foregroundStyle(.secondary)}
-        Button("Start cloud job"){confirm=true}.buttonStyle(.borderedProminent)
-            .disabled(!enabled || account.busy || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            .confirmationDialog("Use your account’s provider key? Charges may apply.",isPresented:$confirm){
-                Button("Start job"){submit()}
-            }
-        if !output.isEmpty {Text(output).textSelection(.enabled).font(.callout)}
-        if jobs.isEmpty {Text("No jobs yet.").foregroundStyle(.secondary)}
-        ForEach(jobs.indices,id:\.self){i in
-            let job=jobs[i]
-            HStack {
-                VStack(alignment:.leading){Text(job["kind"] as? String ?? "Job");Text(job["status"] as? String ?? "").font(.caption).foregroundStyle(.secondary)}
-                Spacer()
-                if job["status"] as? String=="COMPLETE",let id=job["jobId"] as? String,UUID(uuidString:id) != nil{
-                    Button("View result"){Task{await account.perform{
-                        let r=try await account.projectRequest(project,owner,"jobs/"+id)
-                        guard let data=r["result"] as? [String:Any] else{throw Issue.invalid}
-                        output=data["text"] as? String ?? data["providerTask"] as? String ?? (data["mp3"] != nil ? "Audio generated.":String(describing:data["result"] ?? "Complete"))
-                    }}}
-                }
-            }
-            Divider()
-        }
-    }
-    private func submit(){
-        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
-        let identity=kind+"\n"+text
-        if pending?.0 != identity {pending=(identity,UUID().uuidString.lowercased())}
-        guard let ticket=pending else{return}
-        var body:[String:Any]=["kind":kind,"mode":kind=="codex" ? "api":"cloud","input":text,"requestId":ticket.1]
-        if kind=="codex" {body["modelRevision"]=account.models["api"]?.revision ?? -1}
-        Task{await account.perform{
-            _ = try await account.projectRequest(project,owner,"jobs",body)
-            pending=nil
-            if prompt.trimmingCharacters(in:.whitespacesAndNewlines)==text {prompt=""}
-            jobs=try await account.projectRequest(project,owner,"jobs")["jobs"] as? [[String:Any]] ?? []
-        }}
-    }
-}
-
-private struct AccountFiles: View {
-    @ObservedObject var account:AccountCloud
-    let owner:String
-    let project:String
-    @State private var directory=""
-    @State private var rows=[[String:Any]]()
-    @State private var limited=false
-    @State private var loading=false
-    @State private var error:String?
-    var body:some View {
-        VStack(alignment:.leading,spacing:12){
-            HStack {
-                if !directory.isEmpty {
-                    Button{directory=directory.split(separator:"/").dropLast().joined(separator:"/")} label:{Image(systemName:"chevron.left")}
-                }
-                Text(directory.isEmpty ? "Repository":directory).font(.headline)
-                Spacer()
-                Button{Task{await load()}} label:{Image(systemName:"arrow.clockwise")}.disabled(loading)
-            }
-            if loading {ProgressView()}
-            if let error{Text(error).foregroundStyle(.orange)}
-            if limited {Text("This directory is too large to show in full.").font(.caption)}
-            if !loading && rows.isEmpty && error==nil {Text("No visible files here.").foregroundStyle(.secondary)}
-            ForEach(rows.indices,id:\.self){ index in
-                let item=rows[index]
-                if let name=item["name"] as? String,let path=item["path"] as? String {
-                    if item["kind"] as? String=="dir" {
-                        Button{directory=path}label:{Label(name,systemImage:"folder.fill")}
-                    } else if let size=item["size"] as? Int, size<=96000 {
-                        NavigationLink{AccountDocument(account:account,owner:owner,project:project,path:path).id(project+path)}
-                            label:{Label(name,systemImage:"doc.text")}
-                    } else {Label(name+" · Large file",systemImage:"doc").foregroundStyle(.secondary)}
-                    Divider()
-                }
-            }
-        }.task(id:directory){await load()}
-    }
-    private func load() async {
-        let folder=directory
-        rows=[];limited=false;loading=true;error=nil
-        defer{if folder==directory{loading=false}}
-        do{
-            let reply=try await account.projectRequest(project,owner,"files",["action":"list","path":folder])
-            guard directory==folder,!Task.isCancelled else{return}
-            rows=reply["entries"] as? [[String:Any]] ?? []
-            limited=reply["limited"] as? Bool == true
-        }catch{if !Task.isCancelled && directory==folder{self.error="Couldn’t load this folder. Check GitHub access and try again."}}
-    }
-}
-
-private struct AccountDocument: View {
-    @ObservedObject var account:AccountCloud
-    let owner:String
-    let project:String
-    let path:String
-    @State private var draft=""
-    @State private var base=""
-    @State private var sha:String?
-    @State private var busy=false
-    @State private var status:String?
-    @State private var confirm=false
-    @State private var reload=false
-    @Environment(\.dismiss) var dismiss
-    var body:some View{
-        VStack(alignment:.leading,spacing:10){
-            Text(path).font(.caption).foregroundStyle(.secondary)
-            if let status {Text(status).font(.callout).foregroundStyle(.orange)}
-            if busy {ProgressView()}
-            if sha != nil {
-                TextEditor(text:$draft).font(.system(.footnote,design:.monospaced))
-                    .autocorrectionDisabled().textInputAutocapitalization(.never).disabled(busy)
-                HStack{
-                    Button("Reload"){reload=true}
-                    Spacer()
-                    Button("Save to GitHub"){confirm=true}.buttonStyle(.borderedProminent)
-                        .disabled(draft==base || draft.utf8.count>96000)
-                }.disabled(busy)
-            }else{Spacer()}
-        }.padding().navigationTitle("Project file").navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(busy || draft != base)
-        .toolbar{if !busy && draft != base{Button("Discard edits",role:.destructive){reload=true}}}
-        .task{await read()}
-        .confirmationDialog("Commit this edit to your private repository?",isPresented:$confirm){
-            Button("Save"){Task{await save()}}
-        }
-        .confirmationDialog("Discard this draft and reload from GitHub?",isPresented:$reload){
-            Button("Reload",role:.destructive){Task{await read()}}
-        }
-    }
-    private func read() async {
-        guard !busy else{return};busy=true;defer{busy=false}
-        do{
-            let r=try await account.projectRequest(project,owner,"files",["action":"read","path":path])
-            guard r["path"] as? String==path,let encoded=r["content"] as? String,
-                  let bytes=Data(base64Encoded:encoded,options:.ignoreUnknownCharacters),!bytes.contains(0),
-                  let value=String(data:bytes,encoding:.utf8),!value.hasPrefix("version https://git-lfs.github.com/spec"),
-                  let hash=r["sha"] as? String else{throw Issue.invalid}
-            draft=value;base=value;sha=hash;status=nil
-        }catch{status="Couldn’t open this file. Only small UTF-8 text files can be edited here."}
-    }
-    private func save() async {
-        guard !busy,let sha,draft != base,draft.utf8.count<=96000 else{return}
-        let text=draft
-        busy=true;defer{busy=false}
-        do{
-            let data:[String:Any]=["action":"save","path":path,"expectedSha":sha,"content":Data(text.utf8).base64EncodedString()]
-            let r=try await account.projectRequest(project,owner,"files",data)
-            guard r["path"] as? String==path,let newSHA=r["sha"] as? String else{throw Issue.invalid}
-            self.sha=newSHA;base=text;status="Saved to GitHub."
-        }catch Issue.conflict{status="A different version was saved. Your draft is still here. Copy your edits before reloading."}
-        catch{status="Save unconfirmed. Keep this draft until you check GitHub."}
-    }
-}
 private struct NativeAccountForm:View {
     @ObservedObject var account:AccountCloud
     @State private var email=""
@@ -947,7 +681,7 @@ private struct NativeAccountForm:View {
         let step=account.step
         let newPassword=step == .signUp || step == .reset
         VStack(alignment:.leading,spacing:14) {
-            if step == .signIn {Blueprint().frame(height:116)}
+            if step == .signIn {Blueprint().frame(height:144)}
             Text(step.rawValue).font(.largeTitle.bold())
             if step == .signIn || step == .signUp || step == .forgot {
                 TextField("Email",text:$email).keyboardType(.emailAddress).textContentType(.emailAddress)
@@ -966,9 +700,9 @@ private struct NativeAccountForm:View {
             if step == .mfa || step == .verify || step == .reset {
                 SecureField(step == .mfa ? "Authenticator code":"Email code",text:$code).textContentType(.oneTimeCode).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
             }
-            Button{send()}label:{Text(step.rawValue).frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+            Button{send()}label:{Text(step.rawValue).frame(maxWidth:.infinity)}.buttonStyle(EditorButton(primary:true))
             if step == .signIn {
-                Button("Create account"){account.change(.signUp)}.buttonStyle(.bordered)
+                Button("Create account"){account.change(.signUp)}.buttonStyle(EditorButton())
                 Button("Forgot password?"){account.change(.forgot)}
             }else{
                 if step == .verify{Button("Resend code"){send(true)}}
