@@ -1682,3 +1682,13 @@ Source `faf4c0cc7879775aad03352b6a4a555e43aa4f42` adds Finer and Coarser in the 
 - M23 · The locked offline Rust desktop suite passed 1,037 tests, including odd-edge coverage, transparent color bleed, linear averaging and a 1 × 4096 strip. See impact54/studio100cj-desktop.log.
 
 The PNG reference does not inspect Unity's platform compression or importer mip settings. Actual device texture memory, Unity-rendered variant parity and wider preview acceptance remain open. The checklist remains 121 of 175 verified.
+
+## 2026-12-17 · Live material shader diagnostics
+
+The Project and Review previews display the attached Unity Editor's cached shader diagnostics for the exact material. The Project preview keeps the thumbnail alongside the details and places compiler errors first. The report expires on an Editor epoch or asset revision change.
+
+- M15 · A signed macOS desktop at `a7d9a5e2fe3f9f9d720a346df4b576186f46541b` opened the deliberately broken material in interactive Unity 6000.5.10f1 arm64. Native input expanded the diagnostics. The Project preview showed the magenta thumbnail and Metal compiler messages with filename and line. A wrong material hash was refused, the scene stayed clean and 339 input files matched after shutdown. See pass100/material-status-ck/interactive-first-message/verified.json and material-diagnostic.png-small.png in the same folder.
+- M15 · Two batch EditMode tests verified a real imported shader's pipeline and support response and the built-in error shader. The first live bridge probe worked while its desktop replay missed startup. The corrected replay waited for the attached fixture and verified the actual Project control. This exercises cached reports, not compilation of every shader variant on every platform.
+- M23 · The exact locked offline desktop suite passed 1,038 tests. The first executable link ran out of space and failed signature verification. The incomplete payload was preserved as evidence and superseded by a verified signed build. See impact54/studio100cn-desktop.log, impact54/studio100cn-final.log, pass100/material-status-ck/EditMode.xml and impact54/studio100ck-final.log.
+
+The remaining preview acceptance includes render-pipeline compatibility across targets and comparisons on the bound scene objects. Checklist count remains 121 of 175.
