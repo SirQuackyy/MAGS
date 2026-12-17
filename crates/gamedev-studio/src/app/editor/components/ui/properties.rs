@@ -389,7 +389,7 @@ impl Cards<'_> {
             let incomplete = kind == layers::KIND && !layers::matching_pair(&components.data,p);
             let reason =
                 if incomplete {
-                    "Refresh to compare both physics masks and their priority."
+                    "Refresh to compare both masks on this physics component."
                 } else if kind == "enum" && p["editable"] == true && p["enumChoice"].as_u64() != Some(1) {
                     "Update AgentBridge to edit choices."
                 } else {

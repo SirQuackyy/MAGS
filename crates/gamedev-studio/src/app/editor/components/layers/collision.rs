@@ -1,4 +1,4 @@
-//! Collider layer overrides use the physics layer table. The two masks can
+//! Physics layer overrides use the physics layer table. The two masks can
 //! have identical values, so each review includes its exact side and peer.
 use super::*;
 
@@ -10,7 +10,7 @@ const PRIORITY: &str = "m_LayerOverridePriority";
 pub(super) struct Pair {
     pub(super) include: i32,
     pub(super) exclude: i32,
-    pub(super) priority: i32,
+    pub(super) priority: Option<i32>,
     pub(super) editing_include: bool,
 }
 
@@ -37,6 +37,7 @@ impl Pair {
 }
 
 const BOX: &str = "UnityEngine.BoxCollider";
+const BODY: &str = "UnityEngine.Rigidbody";
 
 fn shape(kind: &Value) -> bool {
     matches!(
@@ -54,7 +55,7 @@ fn bound(row: &Value, component: &Value) -> bool {
     match review["version"].as_u64() {
         Some(1) => component["type"] == BOX,
         Some(2) => {
-            shape(&component["type"])
+            (shape(&component["type"]) || component["type"] == BODY)
                 && review["owner"] == component["type"]
                 && review["key"] == component["key"]
         }
@@ -67,15 +68,24 @@ pub(super) fn read(item: &Value, previous: i32) -> Option<Pair> {
     if review["path"] != item["path"] {
         return None;
     }
-    match (review["version"].as_u64()?, review.as_object()?.len()) {
-        (1, 5) => (),
-        (2, 7) if shape(&review["owner"]) && !review["key"].as_str()?.is_empty() => (),
+    let priority = match (review["version"].as_u64()?, review.as_object()?.len()) {
+        (1, 5) => Some(signed(&review["priority"])?),
+        (2, 7) if shape(&review["owner"]) && !review["key"].as_str()?.is_empty() => {
+            Some(signed(&review["priority"])?)
+        }
+        (2, 6)
+            if review["owner"] == BODY
+                && !review["key"].as_str()?.is_empty()
+                && review.get("priority").is_none() =>
+        {
+            None
+        }
         _ => return None,
-    }
+    };
     let pair = Pair {
         include: signed(&review["include"])?,
         exclude: signed(&review["exclude"])?,
-        priority: signed(&review["priority"])?,
+        priority,
         editing_include: match item["path"].as_str()? {
             INCLUDE => true,
             EXCLUDE => false,
@@ -105,7 +115,7 @@ pub(in crate::app::editor::components) fn matches(panel: &Value, row: &Value) ->
         .filter(|r| r["key"] == detail["key"]);
     let owner = members.next();
     if !announced {
-        return !owner.is_some_and(|r| r["type"] == BOX || shape(&r["type"]));
+        return !owner.is_some_and(|r| r["type"] == BOX || r["type"] == BODY || shape(&r["type"]));
     }
     let Some(owner) = owner else {
         return false;
@@ -134,13 +144,18 @@ pub(in crate::app::editor::components) fn matches(panel: &Value, row: &Value) ->
         let only = found.next()?;
         found.next().is_none().then_some(only)
     };
-    let Some(priority) = single(PRIORITY) else {
-        return false;
-    };
-    if priority["depth"] != 0
-        || priority["kind"] != "int"
-        || signed(&priority["value"]) != Some(pair.priority)
-    {
+    if let Some(expected) = pair.priority {
+        let Some(priority) = single(PRIORITY) else {
+            return false;
+        };
+        if priority["depth"] != 0
+            || priority["kind"] != "int"
+            || signed(&priority["value"]) != Some(expected)
+        {
+            return false;
+        }
+    } else if rows.iter().any(|p| p["path"] == PRIORITY) {
+        // A body-level mask never acquires a collider's per-shape priority.
         return false;
     }
     [
@@ -280,6 +295,60 @@ mod tests {
         let mut legacy = page(0, 0);
         legacy["components"][0]["type"] = json!("UnityEngine.CapsuleCollider");
         assert!(!matches(&legacy, &legacy["detail"]["properties"][0]));
+    }
+
+    #[test]
+    fn body_masks_never_borrow_a_collider_priority_or_accept_the_other_owner() {
+        let mut panel = typed_page(BODY);
+        let props = panel["detail"]["properties"].as_array_mut().unwrap();
+        let priority = props.pop().unwrap();
+        for field in props {
+            field["physicsOverride"]
+                .as_object_mut()
+                .unwrap()
+                .remove("priority");
+        }
+        for index in [0, 1] {
+            let row = &panel["detail"]["properties"][index];
+            let draft = draft("box", row).unwrap();
+            assert_eq!(read(row, i32::MIN).unwrap().priority, None);
+            let request = finish(&panel, &draft, "0, 31").unwrap();
+            assert_eq!(request["physicsOverride"]["owner"], BODY);
+            assert!(request["physicsOverride"].get("priority").is_none());
+            assert!(valid_set(row, &request));
+            let mut wrong = panel.clone();
+            wrong["detail"]["properties"]
+                .as_array_mut()
+                .unwrap()
+                .push(priority.clone());
+            assert!(finish(&wrong, &draft, "5").is_err());
+            for (path, value) in [
+                ("/components/0/type", json!("UnityEngine.SphereCollider")),
+                (
+                    "/detail/properties/1/physicsOverride/owner",
+                    json!("UnityEngine.Rigidbody2D"),
+                ),
+                ("/detail/properties/0/physicsOverride/key", json!("other")),
+                ("/detail/properties/1/physicsOverride/exclude", json!(0)),
+            ] {
+                let mut bad = panel.clone();
+                *bad.pointer_mut(path).unwrap() = value;
+                assert!(finish(&bad, &draft, "5").is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_box_cannot_trade_its_priority_for_a_body_label() {
+        let mut legacy = page(0, 0);
+        let rows = legacy["detail"]["properties"].as_array_mut().unwrap();
+        rows.pop();
+        for row in rows {
+            let review = row["physicsOverride"].as_object_mut().unwrap();
+            review.remove("priority");
+            review.insert("owner".into(), json!(BODY));
+            assert!(current(row).is_none());
+        }
     }
 
     #[test]

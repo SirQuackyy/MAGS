@@ -288,7 +288,7 @@ public class PreviewInspectorEditTests
     }
 
 #if UNITY_6000_0_OR_NEWER
-    JObject ColliderMaskRequest(string path,int requested,Collider source=null)
+    JObject ColliderMaskRequest(string path,int requested,Component source=null)
     {
         if (!source) source=box;
         int page=Array.IndexOf(go.GetComponents<Component>(),source)/8;
@@ -321,12 +321,23 @@ public class PreviewInspectorEditTests
                     Assert.AreEqual(Key(source),(string)pair["key"]);
                     Assert.AreEqual(source.GetType().FullName,(string)pair["owner"]);
                 }
-                Assert.AreEqual(source.includeLayers.value,(int)pair["include"]);
-                Assert.AreEqual(source.excludeLayers.value,(int)pair["exclude"]);
-                Assert.AreEqual(source.layerOverridePriority,(int)pair["priority"]);
                 Assert.AreEqual(2,rows.Count(p=>(int?)p["layerMaskEdit"]==2));
-                Assert.IsTrue(rows.Any(p=>(string)p["path"]=="m_LayerOverridePriority" &&
-                    (int)p["value"]==source.layerOverridePriority));
+                if (source is Rigidbody body)
+                {
+                    Assert.AreEqual(body.includeLayers.value,(int)pair["include"]);
+                    Assert.AreEqual(body.excludeLayers.value,(int)pair["exclude"]);
+                    Assert.IsNull(pair["priority"]);
+                    Assert.IsFalse(rows.Any(p=>(string)p["path"]=="m_LayerOverridePriority"));
+                }
+                else
+                {
+                    var collider=(Collider)source;
+                    Assert.AreEqual(collider.includeLayers.value,(int)pair["include"]);
+                    Assert.AreEqual(collider.excludeLayers.value,(int)pair["exclude"]);
+                    Assert.AreEqual(collider.layerOverridePriority,(int)pair["priority"]);
+                    Assert.IsTrue(rows.Any(p=>(string)p["path"]=="m_LayerOverridePriority" &&
+                        (int)p["value"]==collider.layerOverridePriority));
+                }
                 var request=(JObject)Request(source,"set");
                 request["path"]=path;
                 request["kind"]="LayerMask";
@@ -340,6 +351,58 @@ public class PreviewInspectorEditTests
             }
             Assert.Less(n+1,(int)detail["pages"],"Missing collider override");
         }
+    }
+
+    [TestCase("m_IncludeLayers")]
+    [TestCase("m_ExcludeLayers")]
+    public void RigidbodyOverrideHasNoColliderPriorityAndUndoLeavesItsAttachedShapesAlone(string path)
+    {
+        var capsule=go.AddComponent<CapsuleCollider>();
+        var body=go.AddComponent<Rigidbody>();
+        body.isKinematic=true;
+        body.includeLayers=body.excludeLayers=1;
+        box.includeLayers=box.excludeLayers=1;
+        capsule.includeLayers=capsule.excludeLayers=1;
+        capsule.layerOverridePriority=3;
+        bool include=path=="m_IncludeLayers";
+        const int wanted=int.MinValue|1;
+        int Read() => include ? body.includeLayers.value : body.excludeLayers.value;
+        int Other() => include ? body.excludeLayers.value : body.includeLayers.value;
+        void CheckAttached()
+        {
+            Assert.AreEqual(body,capsule.attachedRigidbody);
+            Assert.AreEqual(body,box.attachedRigidbody);
+            Assert.AreEqual(1,capsule.includeLayers.value);
+            Assert.AreEqual(1,capsule.excludeLayers.value);
+            Assert.AreEqual(3,capsule.layerOverridePriority);
+            Assert.AreEqual(1,box.includeLayers.value);
+            Assert.AreEqual(1,box.excludeLayers.value);
+        }
+        var request=ColliderMaskRequest(path,wanted,body);
+        int group=Undo.GetCurrentGroup();
+        var change=(JObject)request.DeepClone();
+        change["physicsOverride"]["priority"]=0;
+        Rejected(()=>Apply(change));
+        change["physicsOverride"]=ColliderMaskRequest(path,wanted,capsule)["physicsOverride"].DeepClone();
+        Rejected(()=>Apply(change));
+        if (include) body.excludeLayers=33; else body.includeLayers=33;
+        change=(JObject)request.DeepClone();
+        change["signature"]=Signature(go,Key(body));
+        Rejected(()=>Apply(change));
+        Assert.AreEqual(1,Read());
+        Assert.AreEqual(33,Other());
+        CheckAttached();
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        request=ColliderMaskRequest(path,wanted,body);
+        Apply(JObject.Parse(request.ToString()));
+        Assert.AreEqual(wanted,Read());
+        Assert.AreEqual(33,Other());
+        Assert.AreEqual(wanted,(int)ColliderMaskRequest(path,0,body)["previousMask"]);
+        CheckAttached();
+        Undo.PerformUndo();
+        Assert.AreEqual(1,Read());
+        Assert.AreEqual(33,Other());
+        CheckAttached();
     }
 
     [TestCase(typeof(CapsuleCollider),"m_IncludeLayers")]
