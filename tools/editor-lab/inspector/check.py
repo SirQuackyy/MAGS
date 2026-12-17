@@ -20,8 +20,10 @@ MARKER = ".mags-inspector-probe"
 RECORD = ".mags-inspector-results"
 PROBE = ("Assets/MagsInspectorProbeFields.cs", "Assets/Tests/MagsInspectorProbeTests.cs")
 COMMANDS = "Packages/com.studio.agentbridge/Editor/Commands/"
-BRIDGE = tuple(COMMANDS + name for name in ("EditorInspector.cs", "EditorInspectorEdit.cs",
-                                           "EditorObjects.cs", "RunTestsCommand.cs"))
+BRIDGE = tuple(COMMANDS + name for name in (
+    "EditorInspector.cs", "EditorInspectorEdit.cs", "EditorInspectorDrawers.cs",
+    "EditorInspectorNested.cs", "InspectorCatalog.cs", "EditorObjects.cs", "RunTestsCommand.cs",
+))
 ASSEMBLY = "Pier.Tests"
 REQUEST = {"mode": "EditMode", "assemblies": [ASSEMBLY], "filter": "MagsInspectorProbeTests"}
 COUNTS = dict(passed=11, failed=0, skipped=0, inconclusive=0)
@@ -76,7 +78,9 @@ def verify_inputs(root):
     files = {name: HERE / Path(name).name for name in PROBE}
     files.update({name: HERE.parents[2] / "crates/studio-templates/bundle" / name for name in BRIDGE})
     for name, source in files.items():
-        need(local(root, name).read_bytes() == source.read_bytes(), "Use the matching probe and embedded bridge")
+        installed = local(root, name)
+        need(installed.is_file() and installed.read_bytes() == source.read_bytes(),
+             "Use the matching probe and embedded bridge")
     digest = hashlib.sha256()
     for path in sorted((root / "Assets").rglob("*")):
         name = path.relative_to(root).as_posix()
