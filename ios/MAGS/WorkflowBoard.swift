@@ -33,6 +33,7 @@ struct WorkflowBoard: View {
             if !query.isEmpty && !item.row.title.localizedCaseInsensitiveContains(query) &&
                 !studio.desktopName(item.feed).localizedCaseInsensitiveContains(query) {return false}
             let state=item.row.state.lowercased().replacingOccurrences(of:"-",with:" ")
+            if state == "checking merge" { return filter == .all || filter == .active }
             let failed=saved?.failed==true || saved?.mergeBlocked==true || ["failed","planning failed","merge blocked"].contains(state)
             let review=saved?.gate=="awaiting-approval" || saved?.mergeBlocked==true || ["awaiting approval","merge blocked","ready to merge","review"].contains(state)
             let archived=["cancelled","discarded","rejected","merged","done","completed","applied"].contains(state) ||
@@ -3533,11 +3534,11 @@ private struct FailureReport: View {
                     .font(.headline).foregroundStyle(waiting ? Color.secondary:Color.orange)
                 Text(node.role+" · "+node.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                 if !report.isEmpty {
-                    Text(report).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    TaskReport(node:node)
                 } else {
                     Text("No failure reason was recorded. Check the last activity and the task’s saved checkpoints before retrying.")
                 }
-                if !report.contains("Proposed fix") && !waiting {
+                if !report.contains("Proposed fix") && !waiting && !node.isJournalConflict {
                     if report.localizedCaseInsensitiveContains("MEMORY.md") && report.localizedCaseInsensitiveContains("conflict") {
                         Text("Check both sets of role notes against their common version. Keep independent additions and review any changed or removed lines before merging.")
                     } else if report.localizedCaseInsensitiveContains("Unity") && report.localizedCaseInsensitiveContains("queue") {

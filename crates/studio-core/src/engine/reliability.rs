@@ -136,14 +136,14 @@ impl Studio {
     }
 }
 
-// Run after startup on the idle poller. An older desktop may have left
+// Run on the integration poller. An older desktop may have left
 // completed tasks behind a verifier it can never satisfy. Rebuild the
 // candidate through the normal queue, without replaying workers or applying it.
 impl Studio {
     pub(super) async fn recheck_legacy_verification(self: &Arc<Self>) -> Result<()> {
         if !self.cfg.read().unity.allow_batch || self.can_automate().is_err()
             || crate::config::account_migration_held(&self.paths.root)
-            || !self.running.lock().is_empty() || !self.executing.lock().is_empty() {
+            || (self.paths.is_unity_project() && !crate::unity::batch_available()?) {
             return Ok(());
         }
         let ids = self.db.with(|c| {
@@ -156,13 +156,15 @@ impl Studio {
                     'main-merge:'||i.id,'main-merge-undone:'||i.id,'discarded:'||i.id,
                     'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-repair:'||i.id)
                     OR (key='unity-verifier:'||i.id AND value=?1))
-                ORDER BY i.seq")?;
+                ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
+                    (SELECT downstream FROM workflow_state_v2 WHERE idea=i.id) DESC, i.seq")?;
             let ids=q.query_map([verification::POLICY],|r| r.get::<_,String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ids)
         })?;
         for id in ids {
-            if qa_hold::require_clear(&self.db.tasks(&id)?).is_err() || self.phone_pin(&id).is_err() {
+            if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
+                || qa_hold::require_clear(&self.db.tasks(&id)?).is_err() || self.phone_pin(&id).is_err() {
                 continue;
             }
             self.can_automate()?;
@@ -176,6 +178,120 @@ impl Studio {
                 self.log(Level::Warn,"revalidation",format!("{id} · {e:#}"));
             }
             self.wake.notify_waiters();
+            break;
+        }
+        Ok(())
+    }
+}
+
+// Revisit work which the original completion callback could not finish.
+// Never replay an agent for a missing local precondition, consume a draft,
+// turn a manual recheck into consent, or publish a PR in this loop.
+impl Studio {
+    pub fn rechecking_integration(&self, id: &str) -> bool {
+        let active = self.executing.lock().contains(id);
+        active && (self.db.meta_get(&format!("merge-recheck:{id}")).is_ok_and(|v| v.is_some())
+            || self.db.meta_get(&format!("merge-repair:{id}")).ok().flatten()
+                .and_then(|raw|serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .is_some_and(|v|matches!(v["stage"].as_str(),Some("checking"|"validating"))))
+    }
+
+    fn integration_candidates(&self, marker: &str) -> Result<Vec<String>> {
+        self.db.with(|c| {
+            let mut q = c.prepare("SELECT i.id FROM ideas i JOIN workflow_state_v2 w ON w.idea=i.id
+                JOIN meta m ON m.key=?1||':'||i.id
+                WHERE i.gate='approved' AND w.completed=w.total AND w.total>0
+                  AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,
+                    'main-merge-undone:'||i.id,'discarded:'||i.id,'mags-cancelled:'||i.id,
+                    'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-recheck:'||i.id,
+                    'mags-drain:'||i.id) OR (key='merge-repair:'||i.id AND
+                      CASE WHEN json_valid(value) THEN coalesce(json_extract(value,'$.stage'),'')!='passed' ELSE 1 END))
+                ORDER BY w.releases DESC,w.downstream DESC,w.affected DESC,i.seq")?;
+            let ids=q.query_map([marker], |r| r.get::<_,String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        })
+    }
+
+    // Generated QA suites use the Quick Edit transport. They still carry
+    // the coverage proof and the user's automatic merge policy. Ordinary
+    // quick edits, upgrades and previews retain their explicit Apply action.
+    fn manual_apply_only(&self,id:&str) -> bool {
+        self.is_quick_edit(id) && !self.db.idea(id).is_ok_and(|row|
+            row.is_some_and(|r| r.source.as_deref()==Some("coverage")))
+    }
+
+    pub(super) fn finish_ready(self: &Arc<Self>) -> Result<bool> {
+        let Ok(policy) = self.can_automate() else { return Ok(false) };
+        if !policy.auto_merge_to_main || self.team_settings().enabled
+            || crate::config::account_migration_held(&self.paths.root) { return Ok(false); }
+        for id in self.integration_candidates("merge-done")? {
+            if self.executing.lock().contains(&id) || self.manual_apply_only(&id)
+                || self.db.meta_get(&format!("merge-blocked:{id}"))?.is_some()
+                || self.db.manually_paused(&id,None)? || self.budget.blocks_idea(&id)
+                || crate::models::auto_merge_blocked(&self.db,&id)
+                || !self.qa_allows_automatic_merge(&id) || self.require_upstream_merges(&id).is_err()
+                || self.verified(&id).is_err() { continue; }
+            let tasks = self.db.tasks(&id)?;
+            if qa_hold::require_clear(&tasks).is_err() { continue; }
+            let nodes = tasks.into_iter().map(|(node,_,_)| node).collect::<Vec<_>>();
+            let clean = gitops::tracked_changes(&self.paths.root)?.is_empty();
+            if !autopilot::should_auto_merge(&nodes,&policy,clean)
+                || !self.executing.lock().insert(id.clone()) { continue; }
+            let _slot = self.executing_reservation(&id);
+            if !self.can_automate()?.auto_merge_to_main || self.db.manually_paused(&id,None)? {
+                return Ok(false);
+            }
+            // merge_to_main rechecks the current tree and proof under the project lock.
+            match self.merge_to_main(&id) {
+                Ok(_) => return Ok(true),
+                Err(e) => self.log(Level::Warn,"merge",format!("{id} · {e:#}")),
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) async fn service_integrations(self: &Arc<Self>) -> Result<()> {
+        let Ok(policy)=self.can_automate() else { return Ok(()) };
+        if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
+        if self.finish_ready()? { return Ok(()); }
+        // After a desktop update an existing proof may be stale even on the
+        // same Git tip. Do not wait for an unrelated long-lived run to end.
+        for id in self.integration_candidates("merge-done")? {
+            if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
+                || self.db.meta_get(&format!("merge-blocked:{id}"))?.is_some()
+                || self.db.manually_paused(&id,None)? || self.manual_apply_only(&id)
+                || !self.qa_allows_automatic_merge(&id) { continue; }
+            if self.advanced_integration(&id).unwrap_or(false)
+                && (!self.paths.is_unity_project() || crate::unity::batch_available()?) {
+                self.can_automate()?;
+                self.clone().check_finished_merge(&id).await?;
+                return Ok(());
+            }
+        }
+        self.recheck_legacy_verification().await?;
+        if !policy.auto_resolve_conflicts || policy.stop_on_failure || self.team_settings().enabled
+            || self.capacity_waiting() || self.parallel.available_permits()==0 { return Ok(()); }
+        for id in self.integration_candidates("merge-blocked")? {
+            if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
+                || self.manual_apply_only(&id) || crate::models::auto_merge_blocked(&self.db,&id)
+                || self.db.meta_get(&format!("merge-done:{id}"))?.is_some()
+                || !self.qa_allows_automatic_merge(&id) { continue; }
+            let Ok(view) = self.repair_view(&id) else { continue };
+            if view.qa || view.at!=0 || view.stage!="blocked" || !matches!(view.reason.as_str(),"conflict"|"edits") { continue; }
+            let (Ok(pin), Ok(heads)) = (self.phone_pin(&id), self.reviewed_heads(&id)) else { continue };
+            let receipt = planning::digest(&(&view.binding, pin, heads))?;
+            let key = format!("repair-poll-v1:{id}");
+            if self.db.meta_get(&key)?.as_ref()==Some(&receipt)
+                || !self.executing.lock().insert(id.clone()) { continue; }
+            let _slot = self.executing_reservation(&id);
+            if !self.can_automate()?.auto_resolve_conflicts || self.db.manually_paused(&id,None)? {
+                return Ok(());
+            }
+            // A second, per-draft receipt in auto_repair_loop guards actual model spend.
+            self.db.meta_set(&key,&receipt)?;
+            self.log(Level::Info,"merge",format!("{id} · Inspecting an unresolved integration"));
+            self.clone().resolve_new_block(&id).await;
             break;
         }
         Ok(())

@@ -42,13 +42,19 @@ if [[ -d "$BIN/AccountSync" || -e "$BIN/mags-node" ]]; then
     cp "$BIN/mags-node" "$APP/Contents/MacOS/"
     cp -R "$BIN/AccountSync" "$APP/Contents/Resources/"
 fi
-# Apple Silicon refuses to run unsigned code: sign ad-hoc (no Apple account needed).
+# Prepare nested helpers before signing the application below.
 xcrun swiftc -O "$ROOT/tools/macos/ToolLibrary.swift" "$ROOT/ios/MAGS/RepositoryBridge.swift" -o "$APP/Contents/MacOS/mags-workspace"
 mkdir -p "$APP/Contents/Resources"
 cp "$ROOT/ios/MAGS/ToolLibrary.html" "$ROOT/ios/MAGS/Repository.html" "$ROOT/ios/MAGS/AssetModel.html" "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/AssetViewer"
 cp "$ROOT/ios/MAGS/AssetViewer/"* "$APP/Contents/Resources/AssetViewer/"
 codesign --force --deep --sign - "$APP"
+# Locally installed runners can opt into a stable Apple signing identity.
+# The ad-hoc designated requirement changes every time the binary changes.
+# CI distribution signing remains a separate step in sign.sh.
+if [[ -n "${MAGS_LOCAL_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$MAGS_LOCAL_SIGN_IDENTITY" --identifier dev.gamedev-studio.app "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
 # The hosted Mac can be a VM without Metal. Distinguish that condition

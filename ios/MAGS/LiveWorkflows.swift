@@ -178,7 +178,7 @@ struct LiveRunView:View {
                             Text("Attempts \(step.attempts) · Retries \(step.retries)").font(.caption)
                             DesktopWorkflowControl(run:saved.workflow,feed:saved.feed,task:step)
                         }
-                        if let text=node.summary,!text.isEmpty {Text(node.status=="done" ? "Completion summary":"Latest result").font(.headline);Text(text).textSelection(.enabled)}
+                        if let text=node.summary,!text.isEmpty {TaskReport(node:node)}
                         else {Text("No result recorded yet.").foregroundStyle(.secondary)}
                         if mode==0 {Button("Open task output"){mode=2}}
                         Button("Show all output"){selected=nil;mode=2}
@@ -190,7 +190,7 @@ struct LiveRunView:View {
                     Text(selected==nil ? ((run ?? initial).state=="running" ? "Waiting for the next agent update…" : "No agent messages were recorded for this workflow.") : "No messages recorded for this task.").foregroundStyle(.secondary)
                     if mode==2 && selected==nil {
                         ForEach(nodes.filter{!($0.summary ?? "").isEmpty}) {node in
-                            VStack(alignment:.leading,spacing:4){Text(node.title).font(.headline);Text(node.summary ?? "").textSelection(.enabled)}
+                            VStack(alignment:.leading,spacing:4){Text(node.title).font(.headline);TaskReport(node:node)}
                         }
                     }
                 }
@@ -234,6 +234,40 @@ struct LiveRunView:View {
     }
 }
 
+extension LiveNode {
+    var isJournalConflict: Bool {
+        guard let text=summary else {return false}
+        return text.contains("merge conflict pulling ") && text.contains(": .gamedev-agent/")
+            && text.contains("/MEMORY.md. Both branches preserved.")
+    }
+}
+
+/// A running task may still carry its last failed attempt until the worker
+/// finishes. Keep the history accessible without presenting stale instructions.
+struct TaskReport: View {
+    let node:LiveNode
+    var body: some View {
+        let text=node.summary ?? ""
+        let prior=["running","pending","ready"].contains(node.status) &&
+            (node.isJournalConflict || text.contains("recorded failure(s)")) &&
+            !text.hasPrefix("Waiting for ")
+        VStack(alignment:.leading,spacing:8) {
+            if prior {
+                Label(node.status=="running" ? "Retry in progress" : "Queued for another attempt",systemImage:"arrow.clockwise")
+                    .font(.headline)
+                DisclosureGroup("Previous attempt") { Text(text).textSelection(.enabled) }
+            } else if node.isJournalConflict && ["failed","blocked"].contains(node.status) {
+                Label("Project notes need review",systemImage:"doc.on.doc").font(.headline)
+                Text("Two branches added or changed notes in the same journal. Both branches are safe. The worker stopped before starting this step.")
+                Text("The Mac checks whether it can keep both sets of notes. If it cannot, review the conflicting entries on that Mac before retrying.").foregroundStyle(.secondary)
+                DisclosureGroup("Full diagnostic") { Text(text).textSelection(.enabled) }
+            } else {
+                Text(text).textSelection(.enabled)
+            }
+        }.font(.callout).fixedSize(horizontal:false,vertical:true)
+    }
+}
+
 struct StoredTaskGraph: View {
     let nodes: [LiveNode]
     @State private var selection: String?
@@ -244,7 +278,7 @@ struct StoredTaskGraph: View {
                 Text(node.title).font(.headline)
                 Text(node.role + " · " + node.status).font(.caption)
                 if !node.deps.isEmpty { Text("Depends on " + node.deps.joined(separator: ", ")) }
-                if let summary = node.summary, !summary.isEmpty { Text(summary).textSelection(.enabled) }
+                if let summary = node.summary, !summary.isEmpty { TaskReport(node:node) }
             }
         }
     }

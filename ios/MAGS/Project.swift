@@ -862,7 +862,7 @@ struct DesktopProgress: Identifiable {
     let feed:String
     let row:LiveRun
     var id:String { row.id }
-    var running:Bool { row.state=="running" }
+    var running:Bool { ["running","checking merge"].contains(row.state.lowercased()) }
     static func activeCount(_ rows:[DesktopProgress],online:Set<String>)->Int {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
@@ -984,6 +984,7 @@ struct DesktopActivity: Decodable, Identifiable {
             if allDone {
                 switch mergeState {
                 case "merged": return "Merged"
+                case "checking merge": return "Checking merge"
                 case "merge blocked": return "Merge blocked"
                 case "ready to merge": return "Ready to merge"
                 case "reverted": return "Merge reverted"

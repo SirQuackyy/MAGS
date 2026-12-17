@@ -665,6 +665,12 @@ impl StudioApp {
             v.discarded |= s.db.meta_get(&format!("discarded:{}", idea.id)).ok().flatten().is_some();
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
+            if s.rechecking_integration(&idea.id) {
+                v.phase_v2 = "rechecking".into();
+                v.merge = None;
+                v.diff = None;
+                continue;
+            } else if v.phase_v2=="rechecking" { v.phase_v2.clear(); }
             let ready = !v.discarded && s.db.meta_get(&format!("merge-done:{}", idea.id)).ok().flatten().is_some();
             if ready && !v.merge.as_ref().is_some_and(|m| m.1) {
                 v.merge = Some(("Integration checks passed.".to_owned(), true));

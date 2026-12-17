@@ -145,6 +145,31 @@ impl Studio {
 // has a remedy. New intentional cancellations and old superseded workflows
 // must not be resurrected when the desktop opens.
 impl Studio {
+    // A diagnosis is not evidence that an identical merge will succeed.
+    // Rehearse the exact, approved predecessor against the current clean
+    // consumer without writing either ref or touching the live checkout.
+    fn recoverable_notes(&self, idea: &str, node: &crate::dag::TaskNode, dep: &str) -> Result<String> {
+        let pin=self.task_input(idea,dep)?;
+        let (wt,branch)=self.task_checkout(idea,node)?;
+        let repo=git2::Repository::open(&wt)?;
+        anyhow::ensure!(repo.state()==git2::RepositoryState::Clean
+            && repo.head()?.shorthand()? == branch.as_str()
+            && worktree::git(&wt,&["status","--porcelain","--untracked-files=all"])?.is_empty(),
+            "Preserve local consumer edits");
+        let left=repo.head()?.peel_to_commit()?;
+        let right=repo.find_commit(pin.parse()?)?;
+        let mut index=repo.merge_commits(&left,&right,None)?;
+        let expected=format!(".gamedev-agent/{}/MEMORY.md",node.role.dir());
+        for conflict in index.conflicts()? {
+            let c=conflict?;
+            anyhow::ensure!(c.our.as_ref().is_some_and(|e| e.path==expected.as_bytes())
+                && c.their.as_ref().is_some_and(|e| e.path==expected.as_bytes()),"Unexpected conflict");
+        }
+        worktree::resolve_dependency_index(&wt,&repo,&mut index,&left,&right)?;
+        anyhow::ensure!(!index.has_conflicts(),"Journal still needs review");
+        planning::digest(&("journal-v3",left.id().to_string(),pin))
+    }
+
     pub(super) fn try_recover_backlog(self: &Arc<Self>, items: &[BacklogItem]) -> Result<()> {
         let Ok(policy) = self.can_automate() else {
             return Ok(());
@@ -197,6 +222,7 @@ impl Studio {
             }
             let mut failed = Vec::new();
             let mut reasons = Vec::new();
+            let mut journals = Vec::new();
             let mut safe = true;
             for (t, _, summary) in tasks
                 .iter()
@@ -210,7 +236,12 @@ impl Studio {
                     .trim();
                 let queue = msg.starts_with("Agent blocked")
                     && resource(msg) == Some("Unity verification slot");
-                let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep|msg==format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()));
+                let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep| {
+                    if msg!=format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()) { return false; }
+                    let Ok(proof)=self.recoverable_notes(idea,t,dep) else { return false };
+                    journals.push((t.id.clone(),proof));
+                    true
+                });
                 let capacity =
                     msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
                 let metadata=policy.auto_resolve_conflicts && t.deps.iter().any(|d|msg.strip_prefix(&format!("harness error: merge conflict pulling {d} into {}: ",t.id))
@@ -242,7 +273,9 @@ impl Studio {
                 continue;
             }
             let id = idea.to_owned();
-            let incident = planning::digest(&reasons)?;
+            journals.sort();
+            let incident = if journals.is_empty() { planning::digest(&reasons)? }
+                else { planning::digest(&(reasons,journals))? };
             if !self.db.claim_recovered(&id, &failed, item.id, &incident)? {
                 continue;
             }

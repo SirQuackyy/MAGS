@@ -270,7 +270,7 @@ impl Studio {
             }
         }
     }
-    fn advanced_integration(&self, id: &str) -> Result<bool> {
+    pub(super) fn advanced_integration(&self, id: &str) -> Result<bool> {
         if self.db.manually_paused(id, None)? {
             return Ok(false);
         }
@@ -643,6 +643,43 @@ mod tests {
         (dir, studio, id)
     }
 
+
+    #[tokio::test]
+    async fn integration_poll_finishes_once_after_transient_holds_clear() {
+        let (dir,s,id)=fixture().await;
+        let root=dir.path();
+        let original=git(root,&["rev-parse","HEAD"]).unwrap();
+        s.cfg.write().autopilot.enabled=true;
+        s.cfg.write().autopilot.auto_merge_to_main=false;
+        assert!(!s.finish_ready().unwrap());
+        s.cfg.write().autopilot.auto_merge_to_main=true;
+        // Consent and the binary form part of a candidate's proof. A changed
+        // policy requires a new verification before it may be applied.
+        assert!(!s.finish_ready().unwrap());
+        s.refresh_integrations().await;
+        s.verified(&id).unwrap();
+        for marker in ["mags-pause","merge-recheck","merge-repair","merge-blocked","main-merge-undone"] {
+            let key=format!("{marker}:{id}");
+            s.db.meta_set(&key,"1").unwrap();
+            assert!(!s.finish_ready().unwrap(),"{marker}");
+            s.db.meta_delete(&key).unwrap();
+        }
+        let quick=format!("quick-edit:{id}");
+        s.db.meta_set(&quick,"1").unwrap();
+        assert!(!s.finish_ready().unwrap());
+        s.db.meta_delete(&quick).unwrap();
+        let file=root.join(SCRIPT);
+        let saved=fs::read(&file).unwrap();
+        fs::write(&file,"local uncommitted changes").unwrap();
+        assert!(!s.finish_ready().unwrap());
+        assert_eq!(git(root,&["rev-parse","HEAD"]).unwrap(),original);
+        assert_eq!(fs::read_to_string(&file).unwrap(),"local uncommitted changes");
+        fs::write(&file,saved).unwrap();
+        assert!(s.finish_ready().unwrap());
+        assert!(s.main_merge_commit(&id).is_some());
+        assert!(!s.finish_ready().unwrap());
+        s.shutdown().await;
+    }
 
     #[tokio::test]
     async fn updated_verifier_rechecks_legacy_blocks_without_replaying_tasks_or_applying() {

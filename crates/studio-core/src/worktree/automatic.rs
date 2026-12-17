@@ -138,14 +138,21 @@ pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<Stri
     let right = additions(base, theirs)?;
     let mut out = String::new();
     for (i, original) in base.split_inclusive('\n').chain([""]).enumerate() {
-        for line in &left[i] {
-            out.push_str(line)
-        }
-        for line in &right[i] {
-            if !left[i].contains(line) {
-                out.push_str(line)
+        // A shared bullet is an anchor. Emitting all of one side first
+        // can move a shared bullet ahead of its predecessors on the other
+        // side. Keep both histories as subsequences, or refuse the merge.
+        let mut right_idx = 0;
+        let positions: std::collections::HashMap<_, _> = right[i]
+            .iter().enumerate().map(|(n, line)| (*line, n)).collect();
+        for &line in &left[i] {
+            if let Some(&pos) = positions.get(line) {
+                if pos < right_idx { return None; }
+                for entry in &right[i][right_idx..pos] { out.push_str(entry); }
+                right_idx = pos + 1;
             }
+            out.push_str(line);
         }
+        for entry in &right[i][right_idx..] { out.push_str(entry); }
         out.push_str(original);
     }
     Some(out)
@@ -154,7 +161,8 @@ pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<Stri
 // Criss-cross merges may have a synthetic stage 1 containing conflict
 // markers. Verify both tips against every actual merge base. Only use a
 // result which extends both tips by complete bullets in the same sections.
-fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str) -> Option<String> {
+pub(super) fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str,
+                            left: git2::Oid, right: git2::Oid) -> Option<String> {
     fn extends(base: &str, tip: &str) -> bool {
         if base.is_empty() || !base.ends_with('\n') || !tip.ends_with('\n') { return false; }
         let mut old = base.lines().peekable();
@@ -171,7 +179,7 @@ fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str) -> Op
         }
         old.next().is_none()
     }
-    let heads = repo.merge_bases(repo.head().ok()?.target()?,repo.revparse_single("MERGE_HEAD").ok()?.id()).ok()?;
+    let heads = repo.merge_bases(left, right).ok()?;
     if heads.len() < 2 {return None;}
     let mut result = None;
     for head in heads.iter() {
@@ -239,9 +247,25 @@ pub(super) fn join_notes(root: &Path, conflicts: &[String], message: &str) -> Re
             return Ok(false);
         }
         let (base, ours, theirs) = (load(1)?, load(2)?, load(3)?);
-        let Some(body) =
-            append_both(&base, &ours, &theirs).or_else(|| join_sections(&base, &ours, &theirs))
-                .or_else(|| parallel_notes(&repo,path,&ours,&theirs))
+        let left = repo.head()?.peel_to_commit()?;
+        let right = repo.revparse_single("MERGE_HEAD")?.peel_to_commit()?;
+        let p = Path::new(path);
+        if left.tree()?.get_path(p)?.id() != index.get_path(p, 2).unwrap().id
+            || right.tree()?.get_path(p)?.id() != index.get_path(p, 3).unwrap().id {
+            return Ok(false);
+        }
+        let bases = repo.merge_bases(left.id(), right.id())?;
+        let body = if bases.len() == 1 {
+            let entry = repo.find_commit(bases[0])?.tree()?.get_path(p)?;
+            if entry.filemode() != 0o100644 || entry.id() != index.get_path(p, 1).unwrap().id {
+                return Ok(false);
+            }
+            join_sections(&base, &ours, &theirs).or_else(|| append_both(&base, &ours, &theirs))
+        } else {
+            // The stage-1 blob may itself contain Git conflict markers.
+            parallel_notes(&repo, path, &ours, &theirs, left.id(), right.id())
+        };
+        let Some(body) = body
         else {
             return Ok(false);
         };
@@ -328,6 +352,46 @@ mod tests {
         assert_eq!(git(root,&["merge-base","--all","HEAD","side"]).unwrap().lines().count(),2);
         assert_eq!(merge_branch(root,"side","final").unwrap(),MergeOutcome::Merged);
         assert_eq!(fs::read_to_string(&path).unwrap(),expected);
+    }
+
+    #[test]
+    fn concurrent_integrations_keep_shared_anchors_and_unique_notes_in_both_orders() -> Result<()> {
+        let dir = crate::worktree::tests::init_repo();
+        let root = dir.path();
+        let name = ".gamedev-agent/unity-systems/MEMORY.md";
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let save = |text: &str| -> Result<()> {
+            fs::write(&path, text)?;
+            commit_all(root, "notes")?;
+            Ok(())
+        };
+        save("## Rules\n- base\n## QA\n")?;
+        git(root, &["checkout", "-qb", "other"])?;
+        save("## Rules\n- base\n- shared\n## QA\n")?;
+        git(root, &["checkout", "-q", "main"])?;
+        save("## Rules\n- base\n- old\n## QA\n- test\n")?;
+        git(root, &["branch", "first"])?;
+        assert_eq!(merge_branch(root, "other", "left")?, MergeOutcome::Merged);
+        save("## Rules\n- base\n- old\n- shared\n- cursor\n## QA\n- test\n")?;
+        git(root, &["checkout", "-q", "other"])?;
+        assert_eq!(merge_branch(root, "first", "right")?, MergeOutcome::Merged);
+        save("## Rules\n- base\n- old\n- capture\n- settle\n- shared\n- wire\n## QA\n- test\n- batch\n")?;
+        git(root, &["checkout", "-q", "main"])?;
+        let repo = Repository::open(root)?;
+        let a = repo.head()?.peel_to_commit()?;
+        let b = repo.revparse_single("other")?.peel_to_commit()?;
+        assert_eq!(repo.merge_bases(a.id(), b.id())?.len(), 2);
+        let mut index = repo.merge_commits(&a, &b, None)?;
+        assert!(index.has_conflicts());
+        super::super::resolve_dependency_index(root, &repo, &mut index, &a, &b)?;
+        let blob = repo.find_blob(index.get_path(Path::new(name), 0).unwrap().id)?;
+        assert_eq!(merge_branch(root, "other", "integrate")?, MergeOutcome::Merged);
+        let result = fs::read_to_string(&path)?;
+        assert_eq!(result.as_bytes(), blob.content());
+        assert_eq!(result, "## Rules\n- base\n- old\n- capture\n- settle\n- shared\n- cursor\n- wire\n## QA\n- test\n- batch\n");
+        assert!(join_sections("## Rules\n", "## Rules\n- a\n- b\n", "## Rules\n- b\n- a\n").is_none());
+        Ok(())
     }
 
     #[test]

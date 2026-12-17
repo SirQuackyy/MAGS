@@ -626,11 +626,14 @@ impl Studio {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
                 s.sweep_sessions();
-                if !s.draining() && s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                if s.draining() { continue; }
+                // A long-running feature must not starve a different, completed
+                // candidate. Use the ordinary reservations and Unity queue.
+                if let Err(e) = s.service_integrations().await {
+                    s.log(Level::Warn, "revalidation", format!("{e:#}"));
+                }
+                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
-                    if let Err(e) = s.recheck_legacy_verification().await {
-                        s.log(Level::Warn, "revalidation", format!("{e:#}"));
-                    }
                 }
             }
         }));
@@ -2674,6 +2677,7 @@ impl Studio {
             }
         }
         match forge::run_reviewed_queue(&self.worktrees, idea, &order, &base, &accepted_dirs, &candidate,
+            self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts),
             |audited| self.integrate_patch(idea, audited, true)) {
             Ok(mut r) => {
                 let before_checks=self.remember_private(idea,&candidate)
