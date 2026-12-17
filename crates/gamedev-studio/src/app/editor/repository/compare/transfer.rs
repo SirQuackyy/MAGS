@@ -1,5 +1,6 @@
 //! On-demand comparison of three committed trees. The existing Workspace
 //! shortcut is shared, but no index export or staging controls apply here.
+mod safety;
 use super::*;
 use studio_core::gitops::inspection::BranchPreview;
 
@@ -11,17 +12,18 @@ fn impact(plan: &BranchPreview, incoming: bool) -> String {
     };
     let operation = if incoming { "Pull" } else { "Push" };
     let count = plan.files.iter().filter(|p| p.incoming == incoming).count();
-    let risky = plan
-        .files
-        .iter()
-        .filter(|p| p.incoming == incoming && matches!(p.change, "Deleted" | "Type changed"))
-        .count();
+    let risk = if incoming {
+        plan.incoming_risk
+    } else {
+        plan.outgoing_risk
+    };
     let scope = if total == count {
         "".to_owned()
     } else {
         format!("   ·   {count} shown")
     };
-    format!("{operation}   ·   {total} changed paths{scope}   ·   {risky} shown removals or type changes")
+    format!("{operation}   ·   {total} paths{scope}   ·   {} deletions   ·   {} type changes   ·   {} edits",
+        risk.deleted, risk.type_changed, risk.modified)
 }
 
 impl Compare {
@@ -30,6 +32,7 @@ impl Compare {
         plan: &BranchPreview,
         index: usize,
         repo: &RepositoryStatus,
+        editor: &Editor,
         cx: &mut Context<StudioApp>,
     ) -> Div {
         let reference = plan
@@ -59,11 +62,29 @@ impl Compare {
             .child(label(
                 "Fetch   ·   The remote has not been queried. New revisions are unknown.",
             ))
-            .child(label(impact(plan, true)))
-            .child(label(impact(plan, false)));
+            .child(label(impact(plan, true)).when(
+                plan.incoming_risk.deleted + plan.incoming_risk.type_changed > 0,
+                |d| d.text_color(rgb(0xffbe75)),
+            ))
+            .child(label(impact(plan, false)).when(
+                plan.outgoing_risk.deleted + plan.outgoing_risk.type_changed > 0,
+                |d| d.text_color(rgb(0xffbe75)),
+            ))
+            .child(safety::warnings(repo, editor));
         let Some(file) = plan.files.get(index) else {
             return panel;
         };
+        let direction = if file.incoming {
+            "Incoming"
+        } else {
+            "Outgoing"
+        };
+        panel = panel.child(
+            label(format!("{direction}   ·   {}", file.change))
+                .when(matches!(file.change, "Deleted" | "Type changed"), |d| {
+                    d.text_color(rgb(0xffbe75))
+                }),
+        );
         if !file.can_compare() || plan.tracked_ref.is_none() {
             return panel.child(label(
                 "This file or tracking reference needs inspection in Git.",
@@ -147,6 +168,7 @@ impl Compare {
                 else {
                     return panel;
                 };
+                panel = panel.child(safety::local_warning(cards.local_risk, &file.path));
                 let [base, ours, theirs] = target.stages();
                 if base != ours && base != theirs && ours != theirs {
                     panel = panel.child(
@@ -213,12 +235,14 @@ impl StudioApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    plan.compare(&here, &branch, &head, index)
-                        .map(|(target, data)| {
+                    plan.compare_with_risk(&here, &branch, &head, index).map(
+                        |(target, data, risk)| {
                             let mut cards = Cards::new(data);
+                            cards.local_risk = Some((risk, Instant::now()));
                             cards.commits = Some(target);
                             cards
-                        })
+                        },
+                    )
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -229,6 +253,8 @@ impl StudioApp {
                     && s.workspace_ui.browsing_repository()
                     && s.output_root().as_ref() == Some(&root)
                     && s.editor.link.as_ref().is_some_and(|v| v.root == root);
+                #[cfg(debug_assertions)]
+                let unity = safety::UnityRisk::inspect(&s.editor);
                 let b = &mut s.editor.repo_browser;
                 if !b
                     .compare
@@ -253,6 +279,17 @@ impl StudioApp {
                     if s.editor.lab.is_some()
                         && std::env::var("MAGS_TRANSFER_COMPARE").as_deref() == Ok("1")
                     {
+                        if std::env::var("MAGS_TRANSFER_RISK").as_deref() == Ok("1") {
+                            if let Some((risk, _)) = cards.local_risk {
+                                println!(
+                                    "MAGS_TRANSFER_RISK {}",
+                                    json!({"index":index,
+                                    "file":format!("{:?}",risk.file),
+                                    "pair":risk.companion.map(|p|format!("{p:?}")),
+                                    "operation":risk.operation,"unity":format!("{unity:?}")})
+                                );
+                            }
+                        }
                         let kinds = cards.data.stages.each_ref().map(|v| match v {
                             StagePreview::Absent => "absent",
                             StagePreview::Text { .. } => "text",

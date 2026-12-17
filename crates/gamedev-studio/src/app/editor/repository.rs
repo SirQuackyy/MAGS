@@ -604,34 +604,7 @@ impl StudioApp {
                 "Cached Git commits only   ·   No fetch or sync requested",
             ));
             if let Some(t) = &data.transfer {
-                panel = panel.child(e.repo_browser.compare.transfer_panel(t, index, repo, cx));
-                let caution = match repo.upstream {
-                    Some((a, b)) if a > 0 && b > 0 => {
-                        "Branches diverged. Compare both sides before integrating."
-                    }
-                    Some((_, b)) if b > 0 => "Pull preview   ·   Includes incoming committed files",
-                    Some((a, _)) if a > 0 => "Push preview   ·   Excludes staged and working files",
-                    _ => "Check branch status in Git before integration.",
-                };
-                panel = panel.child(label(caution));
-                if !matches!(data.changes, Some((0, _))) || repo.conflicts != Some(0) {
-                    panel = panel.child(
-                        label(
-                            "Working files, conflicts or unknown status block an incoming update.",
-                        )
-                        .text_color(rgb(0xffbe75)),
-                    );
-                }
-                if !e.connected
-                    || e.state["dirty"] != false
-                    || e.state["playing"] != false
-                    || e.busy
-                {
-                    panel = panel.child(
-                        label("A clean, idle Unity session has not been verified.")
-                            .text_color(rgb(0xffbe75)),
-                    );
-                }
+                panel = panel.child(e.repo_browser.compare.transfer_panel(t, index, repo, e, cx));
             }
         }
         if view == 1 && n > 0 {
@@ -809,6 +782,7 @@ impl StudioApp {
         use gpui::{AppContext, Keystroke};
         self._tasks.push(cx.spawn(async move |this,cx| {
             let compare=std::env::var("MAGS_TRANSFER_COMPARE").as_deref()==Ok("1");
+            let risk=compare && std::env::var("MAGS_TRANSFER_RISK").as_deref()==Ok("1");
             let started=Instant::now();
             let window=loop {
                 let handle=this.update(cx,|s,_|s.editor.windows.main).ok().flatten();
@@ -819,12 +793,17 @@ impl StudioApp {
             let mut activated=false;
             let mut keys=vec!["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up",
                 "right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right"];
-            if compare {
-                keys.extend(["ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i"]);
+            if risk {
+                keys=vec!["ctrl-0","left","ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i",
+                    "down","ctrl-alt-i","ctrl-1","ctrl-alt-i"];
             } else {
-                keys.push("down");
+                if compare {
+                    keys.extend(["ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i","down","ctrl-alt-i"]);
+                } else {
+                    keys.push("down");
+                }
+                keys.extend(["left","left","ctrl-1","ctrl-alt-i"]);
             }
-            keys.extend(["left","left","ctrl-1","ctrl-alt-i"]);
             for key in keys {
                 cx.background_executor().timer(Duration::from_millis(260)).await;
                 if compare && !this.update(cx,|s,_|{
@@ -832,7 +811,9 @@ impl StudioApp {
                     e.windows.main==Some(window) && s.backend.studio().is_none() && !e.connected && !e.capture
                         && std::env::var("MAGS_DISABLE_STREAM").as_deref()==Ok("1")
                         && e.lab.as_ref().is_some_and(|root| root.join(".mags-disposable").is_file()
-                            && root.join(".git/mags-transfer-fixture").is_file() && !root.join("ProjectSettings").exists())
+                            && root.join(".git/mags-transfer-fixture").is_file()
+                            && (!risk || root.join(".git/mags-transfer-risk-fixture").is_file())
+                            && !root.join("ProjectSettings").exists())
                 }).unwrap_or(false) {break}
                 if compare {
                     for n in 0..30 {
@@ -865,6 +846,15 @@ impl StudioApp {
                     let n=e.repo.as_ref().and_then(|r|r.details.as_ref()).map(|d|count(d,view));
                     println!("MAGS_REPOSITORY key={key} tab={:?} view={} row={index} count={n:?} live={}",s.tab,VIEWS[view],e.connected);
                 }).unwrap();
+                if risk && key=="left" {
+                    this.update(cx,|s,_|{
+                        if let Some(plan)=s.editor.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.transfer.as_ref()) {
+                            let p=plan.incoming_risk;
+                            println!("MAGS_TRANSFER_DELTA {}",json!({"incoming":plan.incoming,"outgoing":plan.outgoing,
+                                "deleted":p.deleted,"modified":p.modified,"types":p.type_changed}));
+                        }
+                    }).unwrap();
+                }
                 if matches!(key,"right"|"ctrl-0"|"ctrl-alt-l"|"ctrl-alt-i") {
                     cx.background_executor().timer(Duration::from_millis(1150)).await;
                 }
