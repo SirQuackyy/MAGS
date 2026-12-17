@@ -318,6 +318,9 @@ impl StudioApp {
                 .then(Default::default),
             #[cfg(debug_assertions)]
             enum_hit: ((choice.is_some()
+                || (command["kind"] == layers::KIND && command["path"] == "m_IncludeLayers"
+                    && self.editor.state["physicsEditFixture"] == true
+                    && std::env::var("MAGS_PHYSICS_EDIT").as_deref() == Ok("1"))
                 || (command["kind"] == render_mask::KIND
                     && self.editor.state["renderEditFixture"] == true
                     && std::env::var("MAGS_RENDERING_EDIT").as_deref() == Ok("1"))
