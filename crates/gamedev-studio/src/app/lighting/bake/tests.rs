@@ -127,3 +127,23 @@ fn a_stop_cancel_wrong_scene_or_unverified_output_is_not_a_completed_bake() {
         assert!(r.outcome(v).is_err(), "{field}");
     }
 }
+
+#[test]
+fn reviewed_impact_uses_the_actual_counts_and_scene() {
+    let mut value = sample();
+    let review = parse(value.clone()).unwrap();
+    assert_eq!(
+        review.impact(),
+        format!("{} · 48 GI meshes · 2 light mode changes", review.scene)
+    );
+    value["giStatic"] = json!(1);
+    value["lightsChanged"] = json!(1);
+    let single = parse(value).unwrap();
+    assert_eq!(
+        single.impact(),
+        format!("{} · 1 GI mesh · 1 light mode change", single.scene)
+    );
+    let mut reply = outcome();
+    reply["lightmaps"] = json!(1);
+    assert!(review.outcome(reply).unwrap().contains("1 lightmap in "));
+}

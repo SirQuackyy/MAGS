@@ -80,6 +80,19 @@ impl Review {
         })
     }
 
+    pub(super) fn impact(&self) -> String {
+        let meshes = if self.meshes == 1 { "mesh" } else { "meshes" };
+        let changes = if self.changed == 1 {
+            "change"
+        } else {
+            "changes"
+        };
+        format!(
+            "{} · {} GI {meshes} · {} light mode {changes}",
+            self.scene, self.meshes, self.changed
+        )
+    }
+
     pub(super) fn ready(&self, mode: BakeMode, quality: BakeQuality, ticket: &str) -> bool {
         self.blocker.is_empty()
             && self.mode == mode
@@ -119,8 +132,9 @@ impl Review {
         } else {
             "Scene clean at completion."
         };
+        let unit = if maps == 1 { "lightmap" } else { "lightmaps" };
         Ok(format!(
-            "{} · {maps} lightmap(s) in {seconds:.1} s · {tail}",
+            "{} · {maps} {unit} in {seconds:.1} s · {tail}",
             self.scene
         ))
     }

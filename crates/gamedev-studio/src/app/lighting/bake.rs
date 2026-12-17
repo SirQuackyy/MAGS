@@ -351,13 +351,7 @@ impl StudioApp {
         let mut actions = row();
         if let Some(p) = &ui.bake_proposal {
             let r = &p.shown;
-            panel = panel.child(note(
-                format!(
-                    "{} · {} GI meshes · {} light mode changes",
-                    r.scene, r.meshes, r.changed
-                ),
-                TEXT,
-            ));
+            panel = panel.child(note(r.impact(), TEXT));
             if r.ready(mode, quality, &r.ticket) {
                 let operation = if r.copy {
                     "Copy settings to a new asset"
@@ -366,7 +360,7 @@ impl StudioApp {
                 };
                 panel = panel.child(note(
                     format!(
-                        "{operation}, save the scene and bake to {}. Unity Undo covers light modes and settings assignment. Generated files remain.",
+                        "{operation}, save the scene and bake to {}. Undo restores light modes and settings. Generated files remain.",
                         r.raw["output"].as_str().unwrap_or("")
                     ),
                     WARN,
@@ -379,17 +373,19 @@ impl StudioApp {
                 }
                 let ticket = r.ticket.clone();
                 let token = owner.clone();
-                actions = actions.child(
-                    marked(ui, 8, primary("lt-bake-start", "Save setup & bake", WARN))
-                        .when(read_only_lab(), |b| b.opacity(0.55).cursor_default())
-                        .when(!read_only_lab(), |b| {
-                            b.on_click(cx.listener(move |app, ev: &gpui::ClickEvent, w, cx| {
-                                if w.is_window_active() && ev.click_count() <= 1 {
-                                    app.confirm_bake(&token, &ticket, cx)
-                                }
-                            }))
-                        }),
-                );
+                let read_only = read_only_lab();
+                let confirm = if read_only {
+                    button("lt-bake-start", "Preview only", MUTED).cursor_default()
+                } else {
+                    primary("lt-bake-start", "Save setup & bake", WARN)
+                };
+                actions = actions.child(marked(ui, 8, confirm).when(!read_only, |b| {
+                    b.on_click(cx.listener(move |app, ev: &gpui::ClickEvent, w, cx| {
+                        if w.is_window_active() && ev.click_count() <= 1 {
+                            app.confirm_bake(&token, &ticket, cx)
+                        }
+                    }))
+                }));
             } else {
                 panel = panel.child(note(r.blocker.clone(), WARN));
             }
