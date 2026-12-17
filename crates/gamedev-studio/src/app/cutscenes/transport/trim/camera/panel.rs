@@ -397,6 +397,26 @@ impl Transport {
                 })
                 .child(actions)
         };
+        let mut playhead = row().child(
+            div()
+                .text_color(rgb(TEXT))
+                .child(format!("Playhead   {:.3} s", f.cursor)),
+        );
+        if enabled && !c.cues.is_empty() {
+            playhead = playhead.child(c.cue_strip(cx));
+        } else {
+            playhead = playhead.child(if review.is_some() {
+                "·  Previewing saved Unity keys"
+            } else if c.exact.is_some() {
+                if preview.is_some() {
+                    "·  Previewing entered values"
+                } else {
+                    "·  Showing draft position"
+                }
+            } else {
+                "·  Click ruler to seek, points to select"
+            });
+        }
         Some(
             div()
                 .flex()
@@ -434,25 +454,7 @@ impl Transport {
                         )),
                 )
                 .child(subtitle)
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT))
-                                .child(format!("Playhead   {:.3} s", f.cursor)),
-                        )
-                        .child(if review.is_some() {
-                            "·  Previewing saved Unity keys"
-                        } else if c.exact.is_some() {
-                            if preview.is_some() {
-                                "·  Previewing entered values"
-                            } else {
-                                "·  Showing draft position"
-                            }
-                        } else {
-                            "·  Click ruler to seek, points to select"
-                        }),
-                )
+                .child(playhead)
                 .child(
                     div()
                         .flex()
@@ -475,10 +477,36 @@ impl Transport {
 }
 
 impl Session {
+    // Reserve the bottom of the ruler for cue ticks. Above them a click
+    // still seeks on the original frame grid. Points in XYZ select keys.
+    pub(super) fn ruler_action(&self, x: f32, y: f32, width: f32) -> Option<Action> {
+        let regular = hit(&self.frame, self.duration, x, y, width)?;
+        if (10.0..RULER).contains(&y) {
+            let distance = |cue: &cues::Cue| (x - key_x(cue.local, self.duration, width)).abs();
+            if let Some((i, cue)) = self
+                .cues
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| distance(c) <= 4.)
+                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            {
+                let next = self
+                    .current_cue()
+                    .filter(|&at| self.cues[at].local == cue.local)
+                    .map(|at| at + 1)
+                    .filter(|&at| self.cues.get(at).is_some_and(|c| c.local == cue.local));
+                return Some(Action::Cue(next.unwrap_or(i)));
+            }
+        }
+        Some(regular)
+    }
+
     fn plot(&self, frame: &Frame, enabled: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
         let duration = self.duration;
         let bounds = self.ruler.clone();
         let frame = frame.clone();
+        let cues = self.cues.clone();
+        let selected_cue = self.current_cue();
         let revision = self.revision.clone();
         div()
             .id("camera-ruler")
@@ -547,6 +575,15 @@ impl Session {
                                 ));
                             }
                         }
+                        if enabled {
+                            for cue in cues.iter() {
+                                w.paint_quad(rect(x(cue.local) - 1.5, 11., 3., 7., cue.color));
+                            }
+                            if let Some(i) = selected_cue {
+                                let cue = cues[i];
+                                w.paint_quad(rect(x(cue.local) - 3., 10., 6., 9., cue.color));
+                            }
+                        }
                         let pos = x(frame.cursor);
                         w.paint_quad(rect(pos - 0.5, 4., 1., HEIGHT - 4., 0xffcb75));
                         w.paint_quad(rect(pos - 4., 2., 8., 5., 0xffcb75));
@@ -567,9 +604,7 @@ impl Session {
                             return;
                         };
                         let Some(b) = c.ruler.get() else { return };
-                        let Some(action) = hit(
-                            &c.frame,
-                            c.duration,
+                        let Some(action) = c.ruler_action(
                             (ev.position.x - b.origin.x).into(),
                             (ev.position.y - b.origin.y).into(),
                             b.size.width.into(),
