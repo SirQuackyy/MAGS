@@ -132,7 +132,9 @@ pub(super) async fn run(
                     let [left,middle,right]=[a.center(),b.center(),corner.center()];
                     ensure!(left.x<middle.x && middle.x<right.x && left.y==middle.y && middle.y==right.y
                         && a.size.width>=px(2.) && b.size.height>=px(12.) && corner.size.width>=px(2.)
-                        && [left,middle,right].into_iter().all(|at|c.scroll.bounds().contains(&at)),"Clipped or disordered {signal}");
+                        && [left,middle,right].into_iter().all(|at|c.scroll.bounds().contains(&at)),
+                        "Clipped or disordered {signal} at {step}, first={a:?} middle={b:?} last={corner:?} viewport={:?}",
+                        c.scroll.bounds());
                     if curve {
                         let Some(chart)=hits.get("curve-chart") else {return Ok(None)};
                         ensure!(chart.size.height >= px(36.) &&

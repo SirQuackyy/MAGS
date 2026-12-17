@@ -20,9 +20,12 @@ impl Preview<'_> {
                 .flex_1()
                 .min_w_0()
                 .border_r_1()
+                // Reserve this border even when idle. Adding it only on
+                // hover shifts the slot's content and hit center by one pixel.
+                .border_b_2()
                 .border_color(rgb(PANEL))
                 .bg(rgb(color))
-                .hover(|d| d.border_b_2().border_color(rgb(TEXT)))
+                .hover(|d| d.border_color(rgb(TEXT)))
                 .tooltip(tip(self.tip(bit)));
             #[cfg(debug_assertions)]
             let tile = if _editor.lab.is_some()
