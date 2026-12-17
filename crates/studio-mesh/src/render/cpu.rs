@@ -97,6 +97,15 @@ impl Target {
         let (a0, b0) = (-(c.y - b.y), c.x - b.x);
         let (a1, b1) = (-(a.y - c.y), a.x - c.x);
         let (a2, b2) = (-(b.y - a.y), b.x - a.x);
+        // Barycentric derivatives are constant across a triangle. Apply the
+        // quotient rule at the sample to account for perspective foreshortening.
+        let gradients = map.filter(|m| m.needs_footprint()).map(|_| {
+            let axis = |du: f32, dv: f32, dw: f32| {
+                let (i,j,k) = (du * inv_w[0], dv * inv_w[1], dw * inv_w[2]);
+                (uv[0]*i + uv[1]*j + uv[2]*k, i+j+k)
+            };
+            [axis(a0,a1,a2), axis(b0,b1,b2)]
+        });
         // Assign a shared edge to exactly one face. Transparent fragments do
         // not write depth, so drawing both triangles here would darken seams.
         let inclusive = |a: Sv, b: Sv| !blend || a.y > b.y || (a.y == b.y && a.x < b.x);
@@ -116,7 +125,12 @@ impl Target {
                             let color = (colors[0] * u + colors[1] * v + colors[2] * w) / (u + v + w);
                             if let Some(map) = map {
                                 let st = (uv[0] * u + uv[1] * v + uv[2] * w) / (u + v + w);
-                                let texel = map.sample(st);
+                                let texel = if let Some([(sx,qx),(sy,qy)]) = gradients {
+                                    let inv_q = (u + v + w).recip();
+                                    map.sample_grad(st,(sx - st*qx)*inv_q,(sy - st*qy)*inv_q)
+                                } else {
+                                    map.sample(st)
+                                };
                                 if texel.w * color.w < map.cutoff {
                                     return None;
                                 }

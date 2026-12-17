@@ -428,7 +428,9 @@ impl AssetPreview {
             Self::toggle(cx, "grid", "1 m grid", p.show_grid, |p| p.show_grid = !p.show_grid),
         ];
         if m.scene.preview_maps().0 != 0 && !p.wireframe {
-            toggles.push(Self::toggle(cx, "base-maps", "Textures", !p.hide_maps, |p| p.hide_maps = !p.hide_maps));
+            let sampling = m.scene.preview_sampling();
+            toggles.push(Self::toggle(cx, "base-maps", "Textures", !p.hide_maps, |p| p.hide_maps = !p.hide_maps)
+                .tooltip(crate::app::perf::tip(format!("{sampling} · Toggle embedded base color maps"))));
         }
         if m.scene.nodes.iter().any(|n| n.is_joint) {
             toggles.push(Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| {
