@@ -47,6 +47,8 @@ mod scene_dispatch;
 mod shell;
 pub mod shortcuts;
 mod tool_dock;
+#[cfg(debug_assertions)]
+mod tool_drag_check;
 mod tool_inspector;
 mod tool_list;
 use shortcuts::Command;

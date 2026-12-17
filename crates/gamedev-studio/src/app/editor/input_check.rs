@@ -115,6 +115,10 @@ impl StudioApp {
                 }
             }));
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag") {
+            self.check_tool_drag(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("thread-switch") {
             self.check_thread_switch(cx);
             return;

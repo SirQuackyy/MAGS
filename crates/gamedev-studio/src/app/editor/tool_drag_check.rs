@@ -1,0 +1,396 @@
+//! Actual window-local drag, drop and restart in an explicitly marked offline
+//! Lighting fixture. Coordinates come exclusively from the last GPUI paint.
+use super::*;
+use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point};
+use std::{cell::Cell, fs, path::Path, rc::Rc};
+
+type Rect = Bounds<Pixels>;
+const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
+const MARKS: [&str; 7] = [
+    "tool-drag-title",
+    "tool-drag-panel",
+    "tool-drag-scene",
+    "tool-edge-left",
+    "tool-edge-right",
+    "tool-edge-top",
+    "tool-edge-bottom",
+];
+
+fn clean(root: &Path) -> bool {
+    let prefs = root.join("Library/Preferences/gamedev-studio");
+    let local = |p: &Path| p.canonicalize().ok().as_deref() == Some(p);
+    let absent = |p: &Path| {
+        p.symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    local(root)
+        && root.file_name().is_some_and(|s| s == "Project")
+        && root.parent() == std::env::var_os("HOME").as_deref().map(Path::new)
+        && studio_core::config::studio_config_dir().as_deref() == Some(&prefs)
+        && [
+            "Library",
+            "Library/Preferences",
+            "Library/AgentBridge/shots",
+        ]
+        .iter()
+        .all(|key| local(&root.join(key)))
+        && (absent(&prefs) || local(&prefs))
+        && ["editor-layouts.json", "editor-named-layouts.json"]
+            .iter()
+            .all(|key| {
+                let p = prefs.join(key);
+                absent(&p)
+                    || local(&p) && p.is_file() && p.metadata().is_ok_and(|m| m.len() < 16384)
+            })
+        && [".mags-disposable", ".mags-tool-drag"].iter().all(|key| {
+            root.join(key)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 0)
+        })
+        && [
+            "ProjectSettings",
+            ".git",
+            "Library/AgentBridge/heartbeat.json",
+        ]
+        .iter()
+        .all(|key| absent(&root.join(key)))
+        && root
+            .join("Library/AgentBridge/shots/saved.png")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 8 && m.len() <= 16 * 1024 * 1024)
+        && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+        && std::env::var("MAGS_CHECK_DRAW").as_deref() == Ok("1")
+        && std::env::var("MAGS_EDITOR_START").as_deref() == Ok("lighting")
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag")
+}
+
+impl StudioApp {
+    pub(super) fn check_tool_drag(&mut self, cx: &mut Context<Self>) {
+        self._tasks.push(cx.spawn(async move |app, cx| {
+            match replay(app, cx).await {
+                Ok(()) => println!("MAGS_TOOL_DRAG_DONE"),
+                Err(why) => eprintln!("MAGS_TOOL_DRAG_ABORT {why}"),
+            }
+            cx.update(|app| app.quit());
+        }));
+    }
+}
+
+struct Owner {
+    root: PathBuf,
+    window: gpui::AnyWindowHandle,
+    keys: Arc<AtomicU8>,
+    lost: Rc<Cell<bool>>,
+    _watch: gpui::Subscription,
+}
+
+fn rect(b: Rect) -> [f32; 4] {
+    [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)
+}
+fn valid(p: Point<Pixels>, w: &Window) -> bool {
+    let size = w.viewport_size();
+    p.x >= px(6.) && p.y >= px(8.) && p.x <= size.width - px(6.) && p.y <= size.height - px(22.)
+}
+
+impl Owner {
+    fn sample(
+        &self,
+        app: &StudioApp,
+        w: &Window,
+        gesture: &mut Gesture,
+        step: &str,
+    ) -> Result<(Value, Option<Point<Pixels>>)> {
+        let e = &app.editor;
+        ensure!(
+            app.backend.studio().is_none()
+                && app.editor_visible()
+                && app.editor_unobstructed()
+                && app.tab == Tab::Lighting
+                && e.mode == Mode::Studio
+                && e.panel == Panel::Scene
+                && !e.connected
+                && e.picture.is_none()
+                && e.still.is_none()
+                && e.cached.is_some()
+                && !e.dock.expanded
+                && !e.capture
+                && e.camera_drag.is_none()
+                && e.drag.is_none()
+                && e.windows.main == Some(self.window)
+                && w.window_handle() == self.window
+                && !self.lost.get()
+                && Arc::ptr_eq(&self.keys, &e.keys)
+                && self.keys.load(Ordering::Relaxed) == 0
+                && e.lab.as_ref() == Some(&self.root)
+                && clean(&self.root),
+            "owner, saved Scene or workspace changed"
+        );
+        let mut map = e.lab_targets.borrow_mut();
+        // Consume marks even when a target disappears. A stale drop rectangle
+        // from a previous edge never counts as proof of a new overlay.
+        let [title, panel, scene, left, right, top, bottom] = MARKS.map(|key| map.remove(key));
+        let panel = panel.ok_or_else(|| anyhow::anyhow!("tool panel was not painted"))?;
+        let scene = scene.ok_or_else(|| anyhow::anyhow!("saved Scene was not painted"))?;
+        let overlay = [left, right, top, bottom];
+        let shown = overlay.iter().filter(|b| b.is_some()).count();
+        ensure!(shown == 0 || shown == 4, "partial overlay");
+        let slot = EDGES.iter().position(|d| *d == gesture.edge);
+        let target = slot.and_then(|n| overlay[n]);
+        let pos = match step {
+            "start" | "placed" | "reopened" => {
+                ensure!(
+                    shown == 0 && title.is_some() && gesture.start.is_none(),
+                    "drag surface still open"
+                );
+                None
+            }
+            "down" => {
+                ensure!(
+                    shown == 0 && gesture.start.is_none(),
+                    "unexpected active drag"
+                );
+                let at = title
+                    .ok_or_else(|| anyhow::anyhow!("missing title"))?
+                    .center();
+                ensure!(
+                    panel.contains(&at) && !scene.contains(&at),
+                    "title outside tool"
+                );
+                gesture.start = Some(at);
+                Some(at)
+            }
+            "activate" => Some(scene.center()),
+            "hover" => {
+                ensure!(shown == 4, "no measured drop overlay");
+                let at = if gesture.edge == "cancel" {
+                    let p = gesture.start.unwrap();
+                    ensure!(
+                        overlay.iter().flatten().all(|b| !b.contains(&p)),
+                        "cancel intersects target"
+                    );
+                    p
+                } else {
+                    target
+                        .ok_or_else(|| anyhow::anyhow!("no measured edge"))?
+                        .center()
+                };
+                gesture.hover = Some(at);
+                Some(at)
+            }
+            "release" => {
+                let at = gesture.hover.take().unwrap();
+                if gesture.edge == "cancel" {
+                    ensure!(
+                        overlay.iter().flatten().all(|b| !b.contains(&at)) && !scene.contains(&at),
+                        "cancel hit a target"
+                    );
+                } else {
+                    ensure!(
+                        target.is_some_and(|b| b.center() == at),
+                        "drop moved after hover"
+                    );
+                }
+                gesture.start = None;
+                Some(at)
+            }
+            _ => anyhow::bail!("unknown step"),
+        };
+        ensure!(pos.is_none_or(|p| valid(p, w)), "pointer outside viewport");
+        let path = self
+            .root
+            .join("Library/Preferences/gamedev-studio/editor-layouts.json");
+        let (saved, modified) = if path.is_file() {
+            let data = fs::read(&path).map_err(|_| anyhow::anyhow!("preferences unavailable"))?;
+            let saved: Value = serde_json::from_slice(&data)
+                .map_err(|_| anyhow::anyhow!("invalid persisted layout"))?;
+            let modified = path
+                .metadata()?
+                .modified()?
+                .duration_since(UNIX_EPOCH)?
+                .as_nanos()
+                .to_string();
+            (Some(saved), Some(modified))
+        } else {
+            (None, None)
+        };
+        let layout: Value = serde_json::from_str(&serde_json::to_string(&e.layouts)?)?;
+        let size = w.viewport_size();
+        let sample = json!({
+            "step":step,"edge":gesture.edge,"active":true,"tool":"Lighting","still":e.cached.as_ref().unwrap().label(false),
+            "viewport":[f32::from(size.width),f32::from(size.height)],
+            "layout":layout,"saved":saved,"modified":modified,
+            "scene":rect(scene),"panel":rect(panel),"title":title.map(rect),
+            "overlay":overlay.map(|v|v.map(rect)),
+            "position":pos.map(|p|[f32::from(p.x),f32::from(p.y)])
+        });
+        Ok((sample, pos))
+    }
+}
+
+struct Gesture {
+    edge: &'static str,
+    start: Option<Point<Pixels>>,
+    hover: Option<Point<Pixels>>,
+}
+
+fn deliver(step: &str, at: Point<Pixels>, w: &mut Window, cx: &mut gpui::App) {
+    let button = MouseButton::Left;
+    let moved = |pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button,
+            modifiers: Default::default(),
+        })
+    };
+    match step {
+        "down" => {
+            w.dispatch_event(moved(None), cx);
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: at,
+                    button,
+                    first_mouse: false,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        }
+        "activate" | "hover" => {
+            w.dispatch_event(moved(Some(button)), cx);
+        }
+        "release" => {
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: at,
+                    button,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
+    let phase = std::env::var("MAGS_TOOL_DRAG_PHASE")?;
+    ensure!(matches!(phase.as_str(), "move" | "reopen"), "phase");
+    let hold = std::env::var("MAGS_TOOL_DRAG_HOLD")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| (1..=12).contains(n))
+        .unwrap_or(2);
+    cx.background_executor()
+        .timer(Duration::from_millis(1300))
+        .await;
+    let Some((root, window, keys)) = this.update(cx, |app, _| {
+        let e = &app.editor;
+        let root = e.lab.as_ref()?;
+        (app.backend.studio().is_none() && clean(root) && !e.connected).then_some((
+            root.clone(),
+            e.windows.main?,
+            e.keys.clone(),
+        ))
+    })?
+    else {
+        anyhow::bail!("unmarked lab")
+    };
+    let lost = Rc::new(Cell::new(false));
+    let began = Instant::now();
+    let watch = loop {
+        let flag = lost.clone();
+        if let Some(watch) = cx.update_window(window, |_, w, cx| {
+            if !w.is_window_active() || cx.active_window() != Some(window) {
+                return None;
+            }
+            w.resize(gpui::size(px(1310.), px(860.)));
+            this.update(cx, |_, cx| {
+                cx.observe_window_activation(w, move |_, w, cx| {
+                    if !w.is_window_active() || cx.active_window() != Some(window) {
+                        flag.set(true);
+                    }
+                })
+            })
+            .ok()
+        })? {
+            break watch;
+        }
+        ensure!(began.elapsed() < Duration::from_secs(5), "inactive display");
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    };
+    let owner = Owner {
+        root,
+        window,
+        keys,
+        lost,
+        _watch: watch,
+    };
+    let trials: &[(&str, &[&str])] = if phase == "move" {
+        &[
+            ("right", &["start"]),
+            (
+                "cancel",
+                &["down", "activate", "hover", "release", "placed"],
+            ),
+            ("left", &["down", "activate", "hover", "release", "placed"]),
+            ("top", &["down", "activate", "hover", "release", "placed"]),
+            ("right", &["down", "activate", "hover", "release", "placed"]),
+            (
+                "bottom",
+                &["down", "activate", "hover", "release", "placed"],
+            ),
+        ]
+    } else {
+        &[("bottom", &["reopened"])]
+    };
+    for &(edge, steps) in trials {
+        let mut gesture = Gesture {
+            edge,
+            start: None,
+            hover: None,
+        };
+        for &step in steps {
+            let delay = if matches!(step, "start" | "reopened") {
+                1300
+            } else if edge == "left" && step == "release" {
+                hold * 1000
+            } else {
+                410
+            };
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            let result = cx.update_window(window, |_, w, cx| -> Result<()> {
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(window)
+                        && !owner.lost.get()
+                        && w.pending_input().is_none()
+                        && !w.modifiers().modified(),
+                    "focus or IME"
+                );
+                let (row, pos) =
+                    this.update(cx, |app, _| owner.sample(app, w, &mut gesture, step))??;
+                if let Some(at) = pos {
+                    deliver(step, at, w, cx);
+                }
+                w.refresh();
+                println!("MAGS_TOOL_DRAG {row}");
+                Ok(())
+            })?;
+            if let Err(e) = result {
+                anyhow::bail!("{edge} {step}: {e}");
+            }
+            if matches!((edge, step), ("bottom", "placed" | "reopened")) {
+                cx.background_executor()
+                    .timer(Duration::from_secs(hold))
+                    .await;
+            }
+        }
+    }
+    Ok(())
+}
