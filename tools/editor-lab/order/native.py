@@ -18,7 +18,7 @@ def run(out, binary, capture, case=""):
     peer = None
     if case:
         from inclusion import InclusionPeer
-        peer = InclusionPeer(case == "inclusion-stale")
+        peer = InclusionPeer(case == "inclusion-stale", locate=case == "locate-active")
     root = out / "Scene order"
     bridge = root / "Library/AgentBridge"
     for path in (bridge / "inbox", bridge / "outbox", root / "Assets"):
@@ -76,7 +76,8 @@ def run(out, binary, capture, case=""):
         env["MAGS_ORDER_CAPTURE_TOKEN"] = token
     screenshot = None
     confirmed = None
-    cancel = "MAGS_ORDER 4 order-cancel" if case else "MAGS_ORDER 3 order-cancel"
+    cancel_step = peer.steps.index("order-cancel") if peer else 3
+    cancel = f"MAGS_ORDER {cancel_step} order-cancel"
     log = out / "input.log"
     beat = bridge / "heartbeat.json"
     publish(beat, dict(**identity, protocol=1, utcMs=time.time_ns() // 1000000))
@@ -121,7 +122,7 @@ def run(out, binary, capture, case=""):
         need(proc.returncode == 0, "Check the input log")
         lines = log.read_text().splitlines()
         proof = peer.verify(lines)
-        captured_trace(lines, token, confirmed)
+        captured_trace(lines, token, confirmed, peer)
         if confirmed:
             proof["reviewCaptureSha256"] = confirmed
         need(not list((bridge / "studio-receipts").iterdir()) and not list((root / "Assets").iterdir()),
@@ -148,6 +149,7 @@ if __name__ == "__main__":
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--inclusion", dest="case", action="store_const", const="inclusion")
     modes.add_argument("--inclusion-stale", dest="case", action="store_const", const="inclusion-stale")
+    modes.add_argument("--locate-active", dest="case", action="store_const", const="locate-active")
     args = p.parse_args()
     args.out.mkdir()
     run(args.out.resolve(), args.binary.resolve(strict=True), args.capture, args.case or "")

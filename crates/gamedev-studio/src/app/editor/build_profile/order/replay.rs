@@ -1,5 +1,6 @@
 //! Mouse input only, against a synthetic protocol peer with no Unity project.
 mod guards;
+mod locate;
 use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 use std::{cell::Cell, rc::Rc};
@@ -17,7 +18,7 @@ impl StudioApp {
         }));
     }
 }
-fn inclusion_snapshot(app: &StudioApp, index: usize, uncertain: bool) -> bool {
+fn inclusion_snapshot(app: &StudioApp, index: usize, uncertain: bool, reveal: bool) -> bool {
     let e = &app.editor;
     let p = &e.profile_check;
     if !fixture(app)
@@ -29,7 +30,14 @@ fn inclusion_snapshot(app: &StudioApp, index: usize, uncertain: bool) -> bool {
         || e.capture
         || e.save_unconfirmed
         || p.chooser.is_some()
-        || p.page != 0
+    {
+        return false;
+    }
+    if reveal {
+        return (index == 0 || (p.scope.is_some() && p.scope == app.current_profile_scope()))
+            && locate::snapshot(p, index);
+    }
+    if p.page != 0
         || p.all_slots != (3..=9).contains(&index)
         || p.detail
             != if index < 2 {
@@ -84,10 +92,13 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
     let mut activation: Option<(gpui::AnyWindowHandle, gpui::Subscription)> = None;
     let blurred = Rc::new(Cell::new(false));
     let case = std::env::var("MAGS_ORDER_CASE").unwrap_or_default();
-    let inclusion = matches!(case.as_str(), "inclusion" | "inclusion-stale");
+    let reveal = case == "locate-active";
+    let inclusion = reveal || matches!(case.as_str(), "inclusion" | "inclusion-stale");
     let uncertain = case == "inclusion-stale";
     ensure!(case.is_empty() || inclusion, "unknown scene order scenario");
-    let steps: &[&str] = if uncertain {
+    let steps: &[&str] = if reveal {
+        locate::STEPS
+    } else if uncertain {
         &[
             "check-player",
             "build-scenes",
@@ -136,7 +147,11 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
             .update(cx, |s, _| s.editor.lab.clone())?
             .ok_or_else(|| anyhow::anyhow!("missing order lab"))?;
         let path = lab.join("Library").join("order-review.ack");
-        let expected = format!("{}:4:{case}:{token}", std::process::id());
+        let cancel = steps
+            .iter()
+            .position(|s| *s == "order-cancel")
+            .ok_or_else(|| anyhow::anyhow!("missing review step"))?;
+        let expected = format!("{}:{cancel}:{case}:{token}", std::process::id());
         ensure!(
             !guards::captured(&path, expected.as_bytes())?,
             "reused capture"
@@ -168,7 +183,7 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                 }
                 let profile = &e.profile_check;
                 if inclusion {
-                    if !inclusion_snapshot(app, index, uncertain) {
+                    if !inclusion_snapshot(app, index, uncertain, reveal) {
                         return None;
                     }
                 } else if index > 0 {
@@ -262,7 +277,7 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                     }
                     this.update(cx, |s, _| -> Result<()> {
                         ensure!(
-                            inclusion_snapshot(s, index, uncertain)
+                            inclusion_snapshot(s, index, uncertain, reveal)
                                 && s.editor.connected
                                 && s.editor.modern
                                 && s.owns_build_card(s.editor.lab.as_deref(), false, w)
@@ -279,6 +294,9 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                 })??;
             }
             if !announced {
+                if reveal {
+                    this.update(cx, |s, _| locate::trace(&s.editor.profile_check, index))?;
+                }
                 println!("MAGS_ORDER {index} {step}");
                 announced = true;
             }

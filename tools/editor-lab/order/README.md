@@ -81,3 +81,19 @@ Restart persistence and GPUI interaction require their own checks.
 On any missing or contradictory reply leave the private copy and its receipt
 directory intact. Inspect the fresh Editor state separately. Do not replay
 the test against that copy or infer rollback from a timeout.
+
+## Desktop active scene navigation
+
+Use a new output directory and a debug-assertions desktop binary. This check
+uses a synthetic peer with no Unity project or player build. Keep the test
+window in the foreground for the whole run.
+
+```sh
+python3 -Bu tools/editor-lab/order/native.py "$T/locate-active-bg" --binary "$bin" --locate-active
+```
+
+Optionally add `--capture "$capture"` with the existing process-scoped PNG
+helper. The replay opens the exact active scene on page two, cancels a review,
+includes it after a second review, and verifies its new build index on page one.
+It returns to the same physical slot, reviews exclusion and verifies restoration.
+The similarly named enabled scene in another folder must stay unchanged.
