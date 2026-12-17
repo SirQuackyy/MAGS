@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False):
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False):
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask)) <= 1, 'Select only one Inspector replay')
     need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
@@ -167,6 +167,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if prefab_mask:
+        env["MAGS_PREFAB_MASK"] = "1"
     if physics:
         env["MAGS_PHYSICS_EDIT"] = "1"
     if render_edit:
@@ -226,7 +228,9 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    if layers:
+    if prefab_mask:
+        print("PASS native GPUI synthetic Inspector · 12 observations · 7 clicks · old review retired · one fresh prefab mask revert")
+    elif layers:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
     elif physics:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh BoxCollider Include edit")

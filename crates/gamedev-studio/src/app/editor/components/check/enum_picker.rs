@@ -9,6 +9,7 @@ mod gradient;
 pub(in crate::app::editor::components) mod handoff_input;
 mod layer_mask;
 mod physics_input;
+mod prefab_mask;
 mod render_input;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
@@ -173,6 +174,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_PREFAB_MASK").is_some() {
+        return prefab_mask::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     let physics = std::env::var_os("MAGS_PHYSICS_EDIT").is_some();
     ensure!(
         !physics || physics_input::marked(root, nonce),

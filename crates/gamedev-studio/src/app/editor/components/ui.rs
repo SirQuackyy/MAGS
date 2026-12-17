@@ -1037,15 +1037,18 @@ impl Cards<'_> {
                             layers::change_lines(&action["layerReview"]),
                             |d, [on, off]| {
                                 d.when_some(on, |d, line| {
-                                    d.child(
+                                    d.child(self.measured(
+                                        "confirm-layers-on",
+                                        action,
                                         type_line("confirm-layers-on", &line).text_color(rgb(TEXT)),
-                                    )
+                                    ))
                                 })
                                 .when_some(off, |d, line| {
-                                    d.child(
-                                        type_line("confirm-layers-off", &line)
-                                            .text_color(rgb(WARN)),
-                                    )
+                                    d.child(self.measured(
+                                        "confirm-layers-off",
+                                        action,
+                                        type_line("confirm-layers-off", &line).text_color(rgb(WARN)),
+                                    ))
                                 })
                             },
                         )
