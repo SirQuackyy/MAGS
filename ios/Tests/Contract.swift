@@ -146,11 +146,55 @@ private func checkpointReviewContract() throws {
     try check(DesktopReport.decode(bytes([changed("step",0)]),feed:feed).reports.project?.mergeChecks?.isEmpty == true)
     print("PASS • historical agent comparisons, exact task and report, session loss, ambiguous IDs and legacy fallback")
 }
+private func mergePreviewContract() throws {
+    // Canonical Git blob IDs computed independently with git hash-object --stdin.
+    let old = Data("icon".utf8), new = Data("Icon".utf8), bigger = Data("Glowing".utf8)
+    let before = "08cc841d2410caad3e19ec07085f839ed977e86d"
+    let after = "7e76bda4bf6ec041ef13aaf450f03782c45e6a16"
+    let version = "version https://git-lfs.github.com/spec/v1"
+    let added = "--- /dev/null\n+++ b/file1\n@@ -0,0 +1,3 @@\n+\(version)\n+oid sha256:\(new.digest)\n+size 4\n"
+    let context = "--- a/file0\n+++ b/file1\n@@ -1,3 +1,3 @@\n \(version)\n-oid sha256:\(old.digest)\n"
+    let modified = context + "+oid sha256:\(new.digest)\n size 4\n"
+    func file(_ patch:String, blob:String?=nil, count:Int=126, isNew:Bool=false) -> MacMerge.Change {
+        MacMerge.Change(path:"Assets/Icon.png",status:isNew ? "added":"modified",before:isNew ? nil:before,
+                        after:blob ?? after,bytes:count,insertions:isNew ? 3:1,deletions:isNew ? 0:1,patch:patch,binary:false)
+    }
+    for entry in [file(added,isNew:true),file(modified)] {
+        check(entry.valid && entry.previewSize==4 && entry.lfsPointer?.hash==new.digest)
+        check(entry.allowsPreview(hash:new.digest,size:4) && entry.matches(new))
+        check(!entry.allowsPreview(hash:old.digest,size:4) && !entry.matches(old))
+        check(!entry.allowsPreview(hash:new.digest,size:5) && !entry.matches(new+Data([0])))
+    }
+    let replacement = file(context+"-size 4\n+oid sha256:\(bigger.digest)\n+size 7\n",
+                           blob:"1f249ffd747b04249b318e5ee2fcdab73d6f3fcf")
+    check(replacement.previewSize==7 && replacement.matches(bigger) && !replacement.matches(new))
+    let wrongSize=file(added.replacingOccurrences(of:"size 4",with:"size 5"),blob:"fbbe54abf591291b59216d6045b5555938f039ee")
+    check(wrongSize.previewSize==5 && !wrongSize.allowsPreview(hash:new.digest,size:4) && !wrongSize.matches(new))
+    let large=file(added.replacingOccurrences(of:"size 4",with:"size 268435457"),blob:"11218a6d606d22d897d5f871bb8439dc1b998201",count:134)
+    check(large.previewSize==268435457 && !large.allowsPreview(hash:new.digest,size:268435457))
+    // A real 126-byte regular document can contain +version and +oid.
+    // Its Git ID is correct for that document, which must stay text-only.
+    let example=file(added.replacingOccurrences(of:"size 4",with:"text 4"),
+                     blob:"699458b0d97e237d366ca4d537d2eed4099096f0",isNew:true)
+    check(example.valid && example.previewSize==nil && !example.matches(new))
+    for bad in [file(added,blob:before,isNew:true),file(added,count:127),file(added+"+another line\n"),
+                file(added+added),file(added+"\\ No newline at end of file\n"),
+                file(String(added.dropLast())),file(added.replacingOccurrences(of:"+1,3",with:"+7,3")),
+                file(added.replacingOccurrences(of:"size 4",with:"size 04")),
+                file(modified.replacingOccurrences(of:new.digest,with:old.digest)),
+                file(added.replacingOccurrences(of:"+"+version,with:"+example\n+"+version))] {
+        check(bad.previewSize==nil && !bad.allowsPreview(hash:new.digest,size:4) && !bad.matches(new))
+    }
+    let zero = String(repeating:"0",count:40)
+    check(!file(added,blob:zero,isNew:true).valid)
+    print("PASS • merge previews bind added and modified Git LFS pointers, object sizes and hashes to exact Git blobs")
+}
 func rejects(_ block:() throws -> Void) {
     do { try block(); fatalError("Accepted invalid data") } catch {}
 }
 @main struct Contract {
     static func main() async throws {
+        try mergePreviewContract()
         var waitingRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":1,"usageRetryAt":1797455478427,"tasks":[]}"#.utf8))
         check(waitingRun.stateLabel=="Waiting for Codex" && waitingRun.queueExplanation?.contains("automatically")==true)
         waitingRun.manualPause=true
@@ -654,6 +698,9 @@ func rejects(_ block:() throws -> Void) {
             rejects{_=try decode([invalid])}
             invalid=snapshot;invalid["head"]="fake"
             rejects{_=try decode([invalid])}
+            invalid["head"]=String(repeating:"0",count:40)
+            invalid["base"]=String(repeating:"a",count:40)
+            rejects{_=try decode([invalid])}
             let suite="mags-review-tests-"+UUID().uuidString
             let prefs=UserDefaults(suiteName:suite)!
             defer{prefs.removePersistentDomain(forName:suite)}
@@ -685,6 +732,18 @@ func rejects(_ block:() throws -> Void) {
             print("PASS • verified check details, blocked inbox, stale feeds, decision replay and revision isolation")
         }
         let proposal=try merge.verified(diff)
+        let zero=String(repeating:"0",count:40)
+        for field in ["head","base"] {
+            var invalid=changes
+            invalid[field]=zero
+            let body=try JSONSerialization.data(withJSONObject:invalid)
+            rejects { _=try MacMerge(id:merge.id,digest:body.digest).verified(body) }
+        }
+        var duplicate=devices[0]
+        duplicate.merges = .init(items:[merge,merge],local:0)
+        do { _=try await api.runOnDesktop(duplicate,in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff);fatalError() }
+        catch Issue.stale {}
+        print("PASS • merge approval rejects missing Git IDs and duplicate live offers before submission")
         check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
         check(devices[0].pendingReviews==3)
         let confirmation=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff)

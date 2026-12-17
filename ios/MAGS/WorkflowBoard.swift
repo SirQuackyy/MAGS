@@ -2330,8 +2330,11 @@ private struct MacMergeReview: View {
                         HStack {
                             Text(file.status.capitalized).foregroundStyle(file.status=="deleted" ? Color.red:Color.secondary)
                             Spacer()
-                            if file.binary || file.lfsHash != nil {
-                                Label(file.lfsHash==nil ? "Binary":"Git LFS",systemImage:"doc.richtext")
+                            if let pointer=file.lfsPointer {
+                                Label("Git LFS · "+ByteCountFormatter.string(fromByteCount:Int64(pointer.size),countStyle:.file),
+                                      systemImage:"doc.richtext")
+                            } else if file.binary {
+                                Label("Binary",systemImage:"doc.richtext")
                             } else {
                                 Text("+\(file.insertions)").foregroundStyle(Color.signal)
                                 Text("−\(file.deletions)").foregroundStyle(.red)
@@ -2387,15 +2390,24 @@ private struct MacMergeFile:View {
         List {
             Section {
                 Text(change.path).font(.caption.monospaced()).textSelection(.enabled)
-                LabeledContent(change.status.capitalized,value:ByteCountFormatter.string(fromByteCount:Int64(change.bytes),countStyle:.file))
+                LabeledContent(change.status.capitalized,value:ByteCountFormatter.string(fromByteCount:Int64(change.previewSize ?? change.bytes),countStyle:.file))
+                if let pointer=change.lfsPointer {
+                    DisclosureGroup("Git LFS object") {
+                        LabeledContent("Git pointer",value:"\(change.bytes) bytes")
+                        Text("SHA-256\n"+pointer.hash).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
                 DisclosureGroup("Git file IDs"){
                     if let before=change.before {Text("Before\n"+before).font(.caption.monospaced()).textSelection(.enabled)}
                     if let after=change.after {Text("After\n"+after).font(.caption.monospaced()).textSelection(.enabled)}
                 }
             }
-            if (change.binary || change.lfsHash != nil) && change.after != nil {
+            if let size=change.previewSize {
                 Section {
-                    if let result,let store,let item=result.items.first {
+                    if size>MacMerge.Change.previewLimit {
+                        Label("Above the 256 MiB preview limit. Inspect this file on the Mac.",systemImage:"desktopcomputer")
+                            .foregroundStyle(.secondary)
+                    } else if let result,let store,let item=result.items.first {
                         NavigationLink {
                             ArtifactDetail(item:item,catalog:result,files:store)
                         } label:{Label("Open verified preview",systemImage:"eye")}
@@ -2429,7 +2441,7 @@ private struct MacMergeFile:View {
             let link=try await studio.client()
             let tree=try await link.workspace(named:plan.treeName(project:name))
             guard let entry=tree.visible.first(where:{$0.path==change.path}),let blob=entry.blob,
-                  blob.size<=268435456,(change.lfsHash.map{$0==blob.h} ?? (blob.size==change.bytes)) else{throw Issue.stale}
+                  change.allowsPreview(hash:blob.h,size:blob.size) else{throw Issue.stale}
             let file=ResultItem(id:entry.path,name:change.name,source:.project(entry),detail:entry.path)
             let catalog=JobArtifacts(tool:nil,summary:nil,items:[file],deleted:[],scope:tree.scope,files:[entry.path:entry])
             let cache=ArtifactFiles {

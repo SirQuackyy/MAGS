@@ -438,7 +438,7 @@ extension Transport {
             payload["source"]=source.id
         }
         if let merge {
-            guard decision == .merge,device.supportsReview,device.merges?.items.contains(merge)==true,
+            guard decision == .merge,device.supportsReview,device.merges?.valid==true,device.merges?.items.contains(merge)==true,
                   tool==nil,asset==nil,approve==nil,prompt==nil,feedback.isEmpty,let reviewed else{throw Issue.stale}
             _=try merge.verified(reviewed)
             payload["op"]=decision.rawValue

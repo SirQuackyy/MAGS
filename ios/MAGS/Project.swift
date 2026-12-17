@@ -11,6 +11,7 @@ extension String {
     }
     var isDigest: Bool { matches("[a-f0-9]{64}") }
     var isRef: Bool { matches("[a-f0-9]{40}") }
+    fileprivate var isGitObjectID: Bool { isRef && contains(where: { $0 != "0" }) }
     var isLabel: Bool { matches("[a-zA-Z0-9_-]{1,96}") }
 }
 
@@ -1142,7 +1143,7 @@ struct MergeSnapshot:Decodable,Identifiable {
     }
     func valid(at captured:Int64)->Bool {
         guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
-              (base==nil && head==nil) || (base?.isRef==true && head?.isRef==true),
+              (base==nil && head==nil) || (base?.isGitObjectID==true && head?.isGitObjectID==true),
               checked.map({$0>0 && $0<=captured+300000}) ?? true else{return false}
         switch state {
         case .ready,.stale:return checked != nil && base != nil
@@ -1203,27 +1204,70 @@ struct MacMerge: Decodable,Identifiable,Equatable {
                   (0...1099511627776).contains(bytes),(0...1500000).contains(insertions),(0...1500000).contains(deletions),
                   binary ? patch==nil : patch?.isEmpty==false else {return false}
             switch status {
-            case "added": return before==nil && after?.isRef==true
-            case "deleted": return before?.isRef==true && after==nil
-            case "modified": return before?.isRef==true && after?.isRef==true && before != after
+            case "added": return before==nil && after?.isGitObjectID==true
+            case "deleted": return before?.isGitObjectID==true && after==nil
+            case "modified": return before?.isGitObjectID==true && after?.isGitObjectID==true && before != after
             default:return false
             }
         }
-        var lfsHash:String? {
-            guard let patch,patch.contains("+version https://git-lfs.github.com/spec/v1") else{return nil}
-            let marker="+oid sha256:"
-            guard let line=patch.split(separator:"\n").last(where:{$0.hasPrefix(marker)}) else{return nil}
-            let value=String(line.dropFirst(marker.count))
-            return value.isDigest ? value:nil
+        struct LFSPointer {
+            let hash: String
+            let size: Int
         }
-        func matches(_ data:Data)->Bool {
-            guard let after else {return false}
-            if let h=lfsHash{return data.digest==h}
-            guard data.count==bytes else{return false}
+
+        // A diff can contain pointer examples in ordinary text, and the version
+        // and size of a modified LFS file often appear as unchanged context.
+        // Only a complete postimage with the exact reviewed blob ID can name media.
+        var lfsPointer: LFSPointer? {
+            guard !binary, let after, let patch, (126...144).contains(bytes),
+                  let marker = patch.range(of: "\n@@ ") else { return nil }
+            var hunk = patch[marker.lowerBound...].dropFirst()
+            guard let end = hunk.firstIndex(of: "\n"),
+                  String(hunk[..<end]).matches(#"@@ -[0-9]+(,[0-9]+)? \+1,3 @@.*"#) else { return nil }
+            hunk = hunk[hunk.index(after: end)...]
+            // Bound the reconstructed data even if the removed text was large.
+            var postimage = [Substring]()
+            while !hunk.isEmpty {
+                guard let end = hunk.firstIndex(of: "\n") else { return nil }
+                let line = hunk[..<end]
+                hunk = hunk[hunk.index(after: end)...]
+                switch line.first {
+                case "-": continue
+                case " ", "+":
+                    guard postimage.count < 3, line.utf8.count <= bytes else { return nil }
+                    postimage.append(line.dropFirst())
+                default: return nil
+                }
+            }
+            guard postimage.count == 3, postimage[0] == "version https://git-lfs.github.com/spec/v1",
+                  postimage[1].hasPrefix("oid sha256:"), postimage[2].hasPrefix("size "),
+                  let size = Int(postimage[2].dropFirst(5)), size >= 0, postimage[2] == "size \(size)" else { return nil }
+            let hash = String(postimage[1].dropFirst("oid sha256:".count))
+            let pointer = Data((postimage.joined(separator: "\n") + "\n").utf8)
+            guard hash.isDigest, pointer.count == bytes, Self.gitBlobID(pointer) == after else { return nil }
+            return LFSPointer(hash: hash, size: size)
+        }
+        static let previewLimit = 256 * 1024 * 1024
+        var previewSize: Int? {
+            guard after != nil else { return nil }
+            return binary ? bytes : lfsPointer?.size
+        }
+        func allowsPreview(hash: String, size: Int) -> Bool {
+            guard hash.isDigest, (0...Self.previewLimit).contains(size), after != nil else { return false }
+            if binary { return size == bytes }
+            guard let pointer = lfsPointer else { return false }
+            return size == pointer.size && hash == pointer.hash
+        }
+        private static func gitBlobID(_ data:Data)->String {
             var hash=Insecure.SHA1()
             hash.update(data:Data("blob \(data.count)\0".utf8))
             hash.update(data:data)
-            return hash.finalize().map {String(format:"%02x",$0)}.joined()==after
+            return hash.finalize().map {String(format:"%02x",$0)}.joined()
+        }
+        func matches(_ data:Data)->Bool {
+            guard let after else {return false}
+            if let pointer=lfsPointer {return data.count==pointer.size && data.digest==pointer.hash}
+            return data.count==bytes && Self.gitBlobID(data)==after
         }
     }
     struct Detail:Decodable {
@@ -1243,7 +1287,7 @@ struct MacMerge: Decodable,Identifiable,Equatable {
         guard data.count<=1500000,data.digest==digest,id.matches("[a-zA-Z0-9_-]{1,128}") else{throw Issue.stale}
         let d=try JSONDecoder().decode(Detail.self,from:data)
         guard d.checks.map({MergeCheck.valid($0,ready:true)}) ?? true,
-              d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
+              d.id==id,d.source=="studio/"+id+"/integration",d.base.isGitObjectID,d.head.isGitObjectID,d.base != d.head,
               !d.branch.isEmpty,d.branch.utf8.count<=180,!d.branch.hasPrefix("studio/"),!d.title.isEmpty,d.title.utf8.count<=400,
               d.checked>0,d.checked<32503680000000,d.tasks>0,d.qa.count<=d.tasks,
               (1...600).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,d.files.allSatisfy(\.valid)
@@ -1675,7 +1719,7 @@ struct AgentCheckpointSource: Equatable {
         var id: String { slot + "/" + snapshot }
         private func commit(_ oid: String?) -> Bool {
             guard let oid else { return false }
-            return oid.isRef && oid.contains(where: { $0 != "0" })
+            return oid.isGitObjectID
         }
         var valid: Bool {
             guard idea.matches("[a-zA-Z0-9_-]{1,128}"), task.matches("[a-zA-Z0-9_-]{1,128}"),
