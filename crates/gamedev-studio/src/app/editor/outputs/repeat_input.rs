@@ -67,7 +67,21 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
             .or_else(|| hits.get("repeat-cycle"))?
             .center(),
         "actual" => hits.get("repeat-actual")?.center(),
-        "fit" => hits.get("repeat-fit")?.center(),
+        "fit" | "fit-pair" => hits.get("repeat-fit")?.center(),
+        "seam-a-x" | "seam-b-y" | "seam-a-y" | "seam-b-x" => hits.get(step)?.center(),
+        "hover-ax-" | "hover-ax+" | "hover-by-" | "hover-by+" | "hover-ay-" | "hover-ay+"
+        | "hover-bx-" | "hover-bx+" => {
+            // Probe a single screen pixel either side of the visible seam.
+            // This deliberately does not use the implementation's lookup or pan.
+            let half = if step.starts_with("hover-a") {
+                -0.25
+            } else {
+                0.25
+            };
+            let d = if step.ends_with('+') { 1. } else { -1. };
+            let (x, y) = if step.contains('x') { (d, 0.) } else { (0., d) };
+            stage.center() + point(px(area.0 * half + x), px(y))
+        }
         "hover-a" | "hover-b" => {
             // Independently address a matching UV in opposite bottom corners.
             // Stay clear of integral source texel boundaries and the wipe handle.
@@ -90,7 +104,7 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
         serde_json::json!({
             "before": step, "count":count, "pinned":b.reference.is_some(),
             "wipe": b.reference_photo(p).is_some(), "split":b.split, "zoom":b.zoom,
-            "ratio":scale*b.zoom, "pixel":b.pixel(area).map(|v|v.label()),
+            "ratio":scale*b.zoom, "crisp": b.crisp, "offset": b.offset, "pixel":b.pixel(area).map(|v|v.label()),
             "sha":loaded.sha, "decoded":[size.width.0, size.height.0], "compact":hits.contains_key("repeat-cycle")
         })
     );
@@ -117,10 +131,41 @@ impl StudioApp {
         }
         self.show_outputs(Some(A.into()), cx);
         self._tasks.push(cx.spawn(async move |this, cx| {
-            for step in [
-                "pin", "open-b", "repeat-2", "hover-a", "hover-b", "repeat-3", "hover-a",
-                "hover-b", "actual", "fit", "repeat-1", "clear", "finish",
-            ] {
+            let edges = std::env::var("MAGS_SEAM_CHECK").as_deref() == Ok("1");
+            let mut steps = vec!["pin", "open-b", "repeat-2"];
+            if edges {
+                steps.extend([
+                    "seam-a-x",
+                    "hover-ax-",
+                    "hover-ax+",
+                    "seam-b-y",
+                    "hover-by-",
+                    "hover-by+",
+                    "fit-pair",
+                ]);
+            }
+            steps.extend(["hover-a", "hover-b", "repeat-3"]);
+            if edges {
+                steps.extend([
+                    "seam-a-y",
+                    "hover-ay-",
+                    "hover-ay+",
+                    "seam-b-x",
+                    "hover-bx-",
+                    "hover-bx+",
+                    "fit-pair",
+                ]);
+            }
+            steps.extend([
+                "hover-a", "hover-b", "actual", "fit", "repeat-1", "clear", "finish",
+            ]);
+            for step in steps {
+                if edges && step == "fit-pair" {
+                    println!("MAGS_SEAM_CAPTURE {step}");
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1300))
+                        .await;
+                }
                 let mut ready = None;
                 for i in 0..80 {
                     cx.background_executor()
@@ -160,6 +205,14 @@ impl StudioApp {
                 }
                 if cx
                     .update_window(handle, |_, w, cx| {
+                        if edges
+                            && (!w.is_window_active()
+                                || cx.active_window() != Some(w.window_handle())
+                                || w.pending_input().is_some())
+                        {
+                            eprintln!("MAGS_REPEAT_BLOCKED focus at {step}");
+                            return false;
+                        }
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
                                 position,
@@ -190,8 +243,10 @@ impl StudioApp {
                                 cx,
                             );
                         }
+                        true
                     })
-                    .is_err()
+                    .ok()
+                    != Some(true)
                 {
                     break;
                 }
