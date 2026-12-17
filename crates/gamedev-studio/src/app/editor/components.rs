@@ -27,6 +27,12 @@ pub(super) mod scrub;
 mod toggle;
 mod ui;
 
+/// Group comparisons use the same stored-channel, clipped preview as a single Light.
+pub(super) fn color_sample(value: &Value, size: f32) -> Option<(gpui::Div, String)> {
+    let sample = color::display(value)?;
+    Some((color::chip(sample, size), sample.help()))
+}
+
 #[derive(Default)]
 pub(super) struct Components {
     pub(super) scroll: gpui::ScrollHandle,

@@ -113,6 +113,16 @@ namespace Studio.AgentBridge
                 {
                     item["lightKey"]=EditorInspector.Key(light);
                     item["lightStamp"]=InspectorCatalog.Stamp(go);
+                    // Stored values only. Directional Lights have no range.
+                    // Keep this in the existing group snapshot so it shares
+                    // the selection revision and the reviewed component key.
+                    var color=light.color;
+                    var kind=light.type;
+                    item["lightInfo"]=new JObject {
+                        ["version"]=1, ["key"]=item["lightKey"], ["type"]=kind.ToString(),
+                        ["range"]=kind==LightType.Directional ? JValue.CreateNull() : new JValue(light.range),
+                        ["rgba"]=new JArray(color.r,color.g,color.b,color.a)
+                    };
                 }
             }
             catch (Exception) { item["lightIssue"]="Check this Light in Unity."; }

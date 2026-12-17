@@ -289,7 +289,10 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                         return Ok(None);
                     }
                 }
-                let report=json!({"step":step,"revision":current,"tree":lab.tree,"query":query,
+                let comparison=light_values::read(rows).map(|values|values.observation(
+                    hits.get("group-light-comparison").is_some_and(|b|
+                        b.size.width>=px(145.) && b.size.height>=px(16.) && e.components.scroll.bounds().contains(&b.center()))));
+                let report=json!({"step":step,"lightComparison":comparison,"revision":current,"tree":lab.tree,"query":query,
                     "dirty":e.state["dirty"],"selection":selected,"group":e.state["selectionGroup"],"summary":summary,"single":single,"paintRevision":painted,
                     "position":group.then(||(0..3).map(|i|number(rows,"position",Some(i))).collect::<Vec<_>>()),
                     "review":e.tree.light_review.as_ref().is_some_and(|r|r.current(e)),
