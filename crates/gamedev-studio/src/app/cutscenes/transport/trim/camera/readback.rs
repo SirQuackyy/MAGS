@@ -356,7 +356,11 @@ impl StudioApp {
         }
         if matches!(
             action,
-            Act::CameraChannel(_) | Act::CameraKeys(_) | Act::CameraInspect(_) | Act::CuePart(_)
+            Act::CameraChannel(_)
+                | Act::CameraKeys(_)
+                | Act::CameraInspect(_)
+                | Act::CuePart(_)
+                | Act::Align(_)
         ) && !self
             .cutscene_ui
             .revision
@@ -365,8 +369,11 @@ impl StudioApp {
         {
             // A parked form or an external script edit must not install a new preview.
             if self.cutscene_ui.busy.is_none() {
-                self.cutscene_ui.transport.notice =
-                    Some("Check the saved script and read Unity again.".into());
+                self.cutscene_ui.transport.notice = Some(if matches!(action, Act::Align(_)) {
+                    "Check the saved script, then reopen Edit cue.".into()
+                } else {
+                    "Check the saved script and read Unity again.".into()
+                });
                 cx.notify();
             }
             return;
@@ -1042,7 +1049,10 @@ mod tests {
         assert_eq!(camera(&mut t).imported(), Some(&source));
         t.commit_checked(dir.path(), None, Some(&source)).unwrap();
         let saved = fs::read_to_string(path).unwrap();
-        assert_eq!(cutscene::parse(&saved).unwrap().shots[0].camera_keys, expected);
+        assert_eq!(
+            cutscene::parse(&saved).unwrap().shots[0].camera_keys,
+            expected
+        );
         assert!(saved.contains("Assets/Tower.fbx#Wave"));
     }
 

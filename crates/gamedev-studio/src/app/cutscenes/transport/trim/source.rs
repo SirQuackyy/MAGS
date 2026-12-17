@@ -1,6 +1,7 @@
 //! Patch timing tokens, adding a duration only after a reviewed first trim.
 //! Keep TOML comments, Markdown prose, precision and clip notation intact.
 use super::*;
+use crate::app::cutscenes::animator::timing::Guide;
 use anyhow::{bail, ensure, Context as _, Result};
 use serde::Deserialize;
 use std::{
@@ -204,6 +205,8 @@ struct Token {
 pub(super) struct Source {
     pub base: Arc<str>,
     pub key: Key,
+    pub(super) guide: Option<Guide>,
+    pub(super) original: f64,
     pub unity: cutscene::CueSource,
     name: String,
     start: Token,
@@ -281,6 +284,8 @@ impl Source {
         Ok(Self {
             base,
             key,
+            guide: Guide::for_plan(&sc, p, i).ok(),
+            original: m.time,
             unity,
             start,
             duration,
@@ -289,12 +294,13 @@ impl Source {
         })
     }
     pub fn times(&self, delta: [i32; 2]) -> (f64, Option<f64>) {
-        self.times_from(delta, None)
+        self.times_from(delta, [None; 2], None)
     }
 
     pub fn times_from(
         &self,
         delta: [i32; 2],
+        anchor: [Option<f64>; 2],
         imported: Option<&cutscene::CueValues>,
     ) -> (f64, Option<f64>) {
         let start = imported
@@ -302,15 +308,16 @@ impl Source {
             .map_or(self.start.value, |v| v.offset);
         let duration = imported.and_then(|v| v.clip_duration);
         (
-            start + f64::from(delta[0]) / RATE,
-            duration
+            anchor[0].unwrap_or(start) + f64::from(delta[0]) / RATE,
+            anchor[1]
+                .or(duration)
                 .or_else(|| self.duration.as_ref().map(|d| d.value))
                 .map(|n| n + f64::from(delta[1]) / RATE),
         )
     }
 
     pub fn render(&self, delta: [i32; 2]) -> Result<(String, CutscenePlan)> {
-        self.render_from(delta, None)
+        self.render_from(delta, [None; 2], None)
     }
 
     // Insert next to the exact, already-verified "at" number. Never search
@@ -346,9 +353,10 @@ impl Source {
     pub fn render_from(
         &self,
         delta: [i32; 2],
+        anchor: [Option<f64>; 2],
         imported: Option<&cutscene::CueValues>,
     ) -> Result<(String, CutscenePlan)> {
-        let (at, length) = self.times_from(delta, imported);
+        let (at, length) = self.times_from(delta, anchor, imported);
         ensure!(
             at >= -1e-10 && at <= self.shot_length + 1e-10,
             "Cue must stay inside this shot."
@@ -361,13 +369,20 @@ impl Source {
                 .to_owned()
         };
         let mut edits = vec![];
-        if delta[0] != 0 || imported.is_some_and(|v| v.original != v.time) {
+        if anchor[0].is_some() || delta[0] != 0 || imported.is_some_and(|v| v.original != v.time) {
             edits.push((
                 self.start.range.clone(),
-                number(at.clamp(0., self.shot_length)),
+                if anchor[0].is_some() && delta[0] == 0 {
+                    at.clamp(0., self.shot_length).to_string()
+                } else {
+                    number(at.clamp(0., self.shot_length))
+                },
             ));
         }
-        if delta[1] != 0 || imported.is_some_and(|v| v.clip_duration.is_some()) {
+        if anchor[1].is_some()
+            || delta[1] != 0
+            || imported.is_some_and(|v| v.clip_duration.is_some())
+        {
             let seconds = length.context("Clip length comes from the asset.")?;
             ensure!(seconds > 1e-9, "Duration must stay positive.");
             if imported.is_some_and(|v| v.clip_duration.is_some()) {
@@ -399,6 +414,18 @@ impl Source {
             text.replace_range(range, &value);
         }
         let plan = cutscene::plan(&cutscene::parse(&text)?, &self.name)?;
+        if anchor != [None; 2] && matches!(self.key.kind, Kind::Motion(..)) {
+            let tracks = Tracks::from_plan(&plan);
+            let event = tracks.events[self.key.select(&plan, &tracks)?];
+            align::validate_motion(
+                &plan,
+                event.index,
+                event.time,
+                plan.animations[event.index].duration.context(STALE)?,
+                at,
+                self.shot_length,
+            )?;
+        }
         Ok((text, plan))
     }
 }

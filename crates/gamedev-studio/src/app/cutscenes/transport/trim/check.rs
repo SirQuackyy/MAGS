@@ -11,6 +11,17 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let camera_mode = std::env::var("MAGS_CAMERA_KEYS").as_deref() == Ok("1");
+    if let Some(mode) = std::env::var_os("MAGS_CUE_ALIGN") {
+        // Unknown or conflicting flags must never enter the script-saving fixture.
+        if mode == "1" && ["MAGS_STORY_SUBTITLES", "MAGS_CAMERA_KEYS", "MAGS_CAMERA_CUES",
+            "MAGS_CAMERA_CURVES", "MAGS_CAMERA_EXACT", "MAGS_CAMERA_DUPLICATE", "MAGS_CAMERA_FRAME_CHECK"]
+            .iter().all(|key| std::env::var_os(key).is_none())
+        {
+            align::replay::run(this, cx).await;
+        }
+        cx.update(|app| app.quit());
+        return;
+    }
     if let Some(mode) = std::env::var_os("MAGS_STORY_SUBTITLES") {
         // Isolate this read-only transport trial from the script-saving modes.
         if mode == "1" && !camera_mode && ["MAGS_CAMERA_CUES", "MAGS_CAMERA_CURVES",
