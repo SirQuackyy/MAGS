@@ -28,7 +28,7 @@ pub use digest::plan_digest;
 mod dispatch;
 pub use dispatch::{CameraCurveRead, CameraValues, CueSource, CueValues, ReviewedCutscene};
 mod inspection;
-pub use inspection::{AnimatorInspection, AnimatorTriggerOption};
+pub use inspection::{AnimatorBlend, AnimatorInspection, AnimatorInterrupt, AnimatorTriggerOption};
 mod keyframes;
 pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_camera_motion, patch_shot_triggers, MAX_CAMERA_KEYS};
 
