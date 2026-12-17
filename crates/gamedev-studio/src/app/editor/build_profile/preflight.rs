@@ -133,6 +133,8 @@ pub(in crate::app::editor) struct Profile {
     pub(super) run_last: Option<super::run_last::Observer>,
     pub(super) chooser: Option<super::chooser::Chooser>,
     pub(super) settings: Option<super::diagnostics::Check>,
+    #[cfg(debug_assertions)]
+    pub(super) settings_lab: Option<Arc<super::diagnostics::replay::Lab>>,
     pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,
     pub(super) detail: Detail,

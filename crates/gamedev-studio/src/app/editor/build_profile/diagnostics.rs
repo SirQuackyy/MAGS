@@ -7,14 +7,33 @@ use studio_core::engine::{
     Studio,
 };
 
+#[cfg(debug_assertions)]
+pub(super) mod replay;
+
+// Keep the settings card read-only. Its owner provides no operations to save,
+// sign, probe or build. Even the input fixture cannot reach a live Studio.
+pub(super) trait Source: Send + Sync {
+    fn profile_root(&self) -> &PathBuf;
+    fn runner(&self, target: BuildTarget, saved: Option<&Saved>) -> RunnerCheck;
+}
+
+impl Source for Studio {
+    fn profile_root(&self) -> &PathBuf {
+        &self.paths.root
+    }
+    fn runner(&self, target: BuildTarget, saved: Option<&Saved>) -> RunnerCheck {
+        RunnerCheck::inspect(&self.config().runners, target, saved)
+    }
+}
+
 pub(super) struct Check {
-    owner: Weak<Studio>,
+    owner: Weak<dyn Source>,
     token: Arc<()>,
     result: Option<(Saved, Instant)>,
 }
 
 impl Check {
-    fn current(&self, owner: &Arc<Studio>) -> bool {
+    fn current(&self, owner: &Arc<dyn Source>) -> bool {
         self.owner.ptr_eq(&Arc::downgrade(owner))
     }
 }
@@ -30,7 +49,7 @@ pub(super) struct Facts {
 
 // A stale press must not replace a newer check, even when reopening the
 // same path under a fresh Studio or viewing an unchanged saved profile.
-fn current_control<T>(
+fn current_control<T: ?Sized>(
     owner: &Weak<T>,
     active: &Arc<T>,
     shown: Option<&Arc<()>>,
@@ -157,8 +176,19 @@ impl Facts {
 }
 
 impl StudioApp {
+    pub(super) fn profile_owner(&self) -> Option<Arc<dyn Source>> {
+        if self.editor.lab.is_some() {
+            #[cfg(debug_assertions)]
+            if let Some(fixture) = replay::owner(self) {
+                return Some(fixture);
+            }
+            return None;
+        }
+        Some(self.backend.studio()?)
+    }
+
     pub(super) fn profile_facts(&self, cx: &Context<Self>, target: BuildTarget) -> Option<Facts> {
-        let owner = self.backend.studio()?;
+        let owner = self.profile_owner()?;
         let read = self
             .editor
             .profile_check
@@ -170,7 +200,7 @@ impl StudioApp {
         // A keyboard jump can precede the first render of the new project's
         // Ship form. Never evaluate the previous project's draft in that gap.
         let draft = (target == BuildTarget::Android
-            && self.ship.loaded_for.as_ref() == Some(&owner.paths.root))
+            && self.ship.loaded_for.as_ref() == Some(owner.profile_root()))
         .then(|| {
             Android::preview(
                 self.ship.app_bundle,
@@ -180,7 +210,7 @@ impl StudioApp {
         });
         let android = saved.map_or(draft, |s| s.android);
         Some(Facts {
-            runner: RunnerCheck::inspect(&owner.config().runners, target, saved),
+            runner: owner.runner(target, saved),
             android,
             checked: saved.is_some(),
             changed: saved.is_some() && android.zip(draft).is_some_and(|(a, b)| a != b),
@@ -191,7 +221,7 @@ impl StudioApp {
 
     pub(super) fn settings_check_control(
         &self,
-        owner: &Arc<Studio>,
+        owner: &Arc<dyn Source>,
         target: BuildTarget,
         picker: bool,
         cx: &mut Context<Self>,
@@ -212,16 +242,17 @@ impl StudioApp {
             "Read saved settings"
         };
         let owner = Arc::downgrade(owner);
-        row().child(
+        row().child(measured(
+            &self.editor,
+            "read-build-settings",
             choice("read-build-settings", title, false).on_click(cx.listener(
                 move |s, _, w, cx| {
-                    let Some(studio) = s.backend.studio() else {
+                    let Some(studio) = s.profile_owner() else {
                         return;
                     };
                     if !w.is_window_active()
-                        || !s.owns_build_card(Some(&studio.paths.root), picker, w)
-                        || s.ship.loaded_for.as_ref() != Some(&studio.paths.root)
-                        || s.editor.lab.is_some()
+                        || !s.owns_build_card(Some(studio.profile_root()), picker, w)
+                        || s.ship.loaded_for.as_ref() != Some(studio.profile_root())
                     {
                         return;
                     }
@@ -244,7 +275,7 @@ impl StudioApp {
                         return;
                     }
                     let token = Arc::new(());
-                    let root = studio.paths.root.clone();
+                    let root = studio.profile_root().clone();
                     profile.show_detail(
                         if target == BuildTarget::Android {
                             Detail::Signing
@@ -265,7 +296,7 @@ impl StudioApp {
                             .spawn(async move { Saved::read(&root) })
                             .await;
                         let _ = this.update(cx, |s, cx| {
-                            let owner = s.backend.studio();
+                            let owner = s.profile_owner();
                             let profile = &mut s.editor.profile_check;
                             let Some(check) = profile
                                 .settings
@@ -285,7 +316,7 @@ impl StudioApp {
                     .detach();
                 },
             )),
-        )
+        ))
     }
 }
 

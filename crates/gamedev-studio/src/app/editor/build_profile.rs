@@ -217,6 +217,8 @@ impl StudioApp {
             name,
             !remote && android.is_some_and(|a| a.bundle),
         );
+        #[cfg(debug_assertions)]
+        let fixture_extension = if path.ends_with(".aab") { "aab" } else if path.ends_with(".apk") { "apk" } else { "other" };
         let profile = &e.profile_check;
         let scope = root
             .filter(|_| !remote)
@@ -305,7 +307,7 @@ impl StudioApp {
                 .rounded_sm()
                 .bg(rgb(0x12161c))
                 .p_2()
-                .child(label(if lab {
+                .child(label(if lab && facts.is_none() {
                     "Example destination"
                 } else if selected == BuildTarget::Android && android.is_none() {
                     "Destination unavailable"
@@ -321,7 +323,7 @@ impl StudioApp {
                     "Expected destination"
                 }))
                 .child(div().text_color(rgb(0x9fbfff)).child(
-                    if !lab && selected == BuildTarget::Android && android.is_none() {
+                    if facts.is_some() && selected == BuildTarget::Android && android.is_none() {
                         "Check project.toml".to_owned()
                     } else { path }
                 )),
@@ -330,8 +332,12 @@ impl StudioApp {
         let first = facts.as_ref().and_then(|f| f.issue(selected))
             .or_else(|| report.and_then(|r| first_issue(r, selected)));
         let mut action = row().flex_wrap();
-        if let Some(owner) = studio.as_ref().filter(|_| remote || selected == BuildTarget::Android) {
-            action = action.child(self.settings_check_control(owner, selected, picker, cx));
+        if let Some(owner) = self.profile_owner().filter(|_| remote || selected == BuildTarget::Android) {
+            action = action.child(self.settings_check_control(&owner, selected, picker, cx));
+        }
+        #[cfg(debug_assertions)]
+        if let Some(lab) = diagnostics::replay::owner(self) {
+            action = action.child(lab.draft_control(self, facts.as_ref(), fixture_extension, cx));
         }
         if let Some(expected) = scope
             .as_ref()
