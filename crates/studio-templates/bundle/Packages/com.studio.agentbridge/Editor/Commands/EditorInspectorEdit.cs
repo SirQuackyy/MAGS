@@ -23,7 +23,7 @@ namespace Studio.AgentBridge
                 (go.hideFlags&Protected)!=0 || (go.transform.hideFlags&HideFlags.NotEditable)!=0 ||
                 PrefabUtility.IsPartOfImmutablePrefab(go))
                 return "Select an editable scene object.";
-            if (applying || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 return "Wait for Unity to be idle in the main stage in Edit Mode.";
             return "";
@@ -358,19 +358,26 @@ namespace Studio.AgentBridge
 
         static void Change(GameObject go,string label,Action write) => GroupChange(go,label,write,null);
 
-        internal static void GroupChange(GameObject go,string label,Action write,Action readback)
+        internal static void GroupChange(GameObject go,string label,Action write,Action readback,Action preflight=null)
         {
             if (applying) throw new CliException("Finish the current Inspector change first.");
             // A component callback can open an unrelated Undo group even on the
             // Editor thread. Never collapse across groups or roll back a newer one.
             var scene=go.scene;
             int? group=null;
+            bool started=false;
             applying=true;
             try
             {
                 Undo.IncrementCurrentGroup();
                 group=Undo.GetCurrentGroup();
+                // Opening a group can flush pending records and run project
+                // callbacks. Revalidate before the first write. Never revert
+                // someone else's records when that preflight aborts.
+                preflight?.Invoke();
+                RequireGroup(group.Value);
                 Undo.SetCurrentGroupName(label);
+                started=true;
                 write();
                 RequireGroup(group.Value);
                 Undo.FlushUndoRecordObjects();
@@ -385,7 +392,7 @@ namespace Studio.AgentBridge
             }
             catch
             {
-                if (group.HasValue)
+                if (group.HasValue && started)
                 {
                     RequireGroup(group.Value);
                     Undo.FlushUndoRecordObjects();
@@ -414,7 +421,7 @@ namespace Studio.AgentBridge
                 a.Select((v,i)=>(double)v==(double)b[i]).All(equal=>equal);
         }
 
-        static void Set(Component c,JObject args)
+        static void Set(Component c,JObject args,Action guard)
         {
             var path=Text(args,"path",512);
             using var so=new SerializedObject(c);
@@ -446,16 +453,21 @@ namespace Studio.AgentBridge
             }
             if (expected==null || SameValue(EditorInspector.EditValue(info),expected))
                 throw new CliException("Value is unchanged.");
-            Change(c.gameObject,"MAGS Edit "+p.displayName,()=>
+            void Readback()
             {
-                // SerializedObject records Undo and prefab overrides itself.
-                if (!so.ApplyModifiedProperties() || !c)
-                    throw new CliException("Unity rejected the property change.");
+                if (!c) throw new CliException("The edited component disappeared.");
                 using var current=new SerializedObject(c);
                 using var check=current.FindProperty(path);
                 if (check==null || !SameValue(expected,EditorInspector.EditValue(EditorInspector.Property(check))))
                     throw new CliException("Unity changed the requested value. Check the field constraints.");
-            });
+            }
+            GroupChange(c.gameObject,"MAGS Edit "+p.displayName,()=>
+            {
+                // SerializedObject records Undo and prefab overrides itself.
+                if (!so.ApplyModifiedProperties() || !c)
+                    throw new CliException("Unity rejected the property change.");
+                Readback();
+            },Readback,guard);
         }
 
         // A prefab merge can invoke validation callbacks. Require every
@@ -473,7 +485,7 @@ namespace Studio.AgentBridge
             return fields;
         }
 
-        static void Revert(Component c,JObject args)
+        static void Revert(Component c,JObject args,Action guard)
         {
             var path=Text(args,"path",512);
             var proof=Text(args,"proof",64);
@@ -488,11 +500,8 @@ namespace Studio.AgentBridge
             var siblings=OtherFields(so,path);
             var go=c.gameObject;
             string key=EditorInspector.Key(c), slots=EditorInspector.Signature(go,"");
-            Change(go,"MAGS Revert "+field.displayName,()=>
+            void Readback()
             {
-                // UserAction performs Unity's own override merge and records
-                // a single Undo. No prefab asset is edited or saved here.
-                PrefabUtility.RevertPropertyOverride(field,InteractionMode.UserAction);
                 if (!c || c.gameObject!=go || EditorInspector.Key(c)!=key || EditorInspector.Signature(go,"")!=slots)
                     throw new CliException("The component list changed while reverting.");
                 using var updated=new SerializedObject(c);
@@ -504,19 +513,46 @@ namespace Studio.AgentBridge
                 if (siblings.Count!=other.Count || siblings.Any(pair=>!other.TryGetValue(pair.Key,out var now) ||
                     !now.Equals(pair.Value)))
                     throw new CliException("A second field changed. Review the override in Unity.");
+            }
+            GroupChange(go,"MAGS Revert "+field.displayName,()=>
+            {
+                // UserAction performs Unity's own override merge and records
+                // a single Undo. No prefab asset is edited or saved here.
+                PrefabUtility.RevertPropertyOverride(field,InteractionMode.UserAction);
+                Readback();
+            },Readback,()=>
+            {
+                guard();
+                using var current=new SerializedObject(c);
+                using var source=current.FindProperty(path);
+                var latest=EditorInspector.RevertPreview(source);
+                if (latest==null || (string)latest["proof"]!=proof)
+                    throw new CliException("Prefab or instance changed. Refresh and review this override again.");
             });
         }
 
-        internal static void Apply(GameObject go,JObject args)
+        internal static void Apply(GameObject go,JObject args) => ApplyGuarded(go,args,null);
+
+        internal static void ApplyGuarded(GameObject go,JObject args,Action attached)
         {
             try
             {
+                if (applying) throw new CliException("Finish the current Inspector change first.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);
                 var key=op=="add" ? "" : Text(args,"key",1024);
                 if (op=="add" && args["key"]!=null && (args["key"].Type!=JTokenType.String || (string)args["key"]!=""))
                     throw new CliException("Refresh the component list before adding.");
-                if (Text(args,"signature",256)!=EditorInspector.Signature(go,key))
+                var signature=Text(args,"signature",256);
+                var scene=go.scene;
+                void Verify()
+                {
+                    attached?.Invoke();
+                    Require(ObjectIssue(go));
+                    if (go.scene!=scene || signature!=EditorInspector.Signature(go,key))
+                        throw new CliException("Components or fields changed. Refresh Inspector first.");
+                }
+                if (signature!=EditorInspector.Signature(go,key))
                     throw new CliException("Components or fields changed. Refresh Inspector first.");
                 if (op=="add")
                 {
@@ -525,14 +561,19 @@ namespace Studio.AgentBridge
                     var type=TypeCache.GetTypesDerivedFrom<Component>().SingleOrDefault(t=>t.AssemblyQualifiedName==name);
                     Require(AddIssue(go,type));
                     var before=go.GetComponents<Component>();
-                    Change(go,"MAGS Add "+type.Name,()=>
+                    Component added=null;
+                    void Added()
                     {
-                        var added=Undo.AddComponent(go,type);
                         var after=go.GetComponents<Component>();
                         if (!added || added.GetType()!=type || after.Length!=before.Length+1 ||
-                            before.Contains(added) || before.Any(c=>!c || !after.Contains(c)))
+                            before.Contains(added) || !after.Where(c=>c!=added).SequenceEqual(before))
                             throw new CliException("Unity could not add exactly this component. Use Unity to resolve dependencies.");
-                    });
+                    }
+                    GroupChange(go,"MAGS Add "+type.Name,()=>
+                    {
+                        added=Undo.AddComponent(go,type);
+                        Added();
+                    },Added,Verify);
                     return;
                 }
                 var c=EditorInspector.Resolve(go,key);
@@ -541,32 +582,41 @@ namespace Studio.AgentBridge
                     throw new CliException("Selected component changed. Refresh Inspector.");
                 switch (op)
                 {
-                    case "set": Set(c,args); return;
-                    case "revert": Revert(c,args); return;
+                    case "set": Set(c,args,Verify); return;
+                    case "revert": Revert(c,args,Verify); return;
                     case "toggle":
                         Require(ToggleIssue(c));
                         bool enabled=Flag(args["value"]);
                         if (EditorUtility.GetObjectEnabled(c)==(enabled ? 1 : 0))
                             throw new CliException("Enabled state is unchanged.");
-                        Change(go,"MAGS Toggle "+c.GetType().Name,()=>
+                        void Toggled()
+                        {
+                            if (!c || c.gameObject!=go || EditorInspector.Key(c)!=key ||
+                                EditorUtility.GetObjectEnabled(c)!=(enabled ? 1 : 0))
+                                throw new CliException("Unity rejected the enabled state.");
+                        }
+                        GroupChange(go,"MAGS Toggle "+c.GetType().Name,()=>
                         {
                             Undo.RecordObject(c,"MAGS Toggle Component");
                             EditorUtility.SetObjectEnabled(c,enabled);
-                            if (!c || EditorUtility.GetObjectEnabled(c)!=(enabled ? 1 : 0))
-                                throw new CliException("Unity rejected the enabled state.");
+                            Toggled();
                             if (PrefabUtility.IsPartOfPrefabInstance(c))
                                 PrefabUtility.RecordPrefabInstancePropertyModifications(c);
-                        });
+                        },Toggled,Verify);
                         return;
                     case "remove":
                         Require(RemoveIssue(c));
                         var remaining=go.GetComponents<Component>().Where(p=>p!=c).ToArray();
-                        Change(go,"MAGS Remove "+c.GetType().Name,()=>
+                        void Removed()
                         {
-                            Undo.DestroyObjectImmediate(c);
                             if (c || !go || !remaining.SequenceEqual(go.GetComponents<Component>()))
                                 throw new CliException("Unity could not remove only this component.");
-                        });
+                        }
+                        GroupChange(go,"MAGS Remove "+c.GetType().Name,()=>
+                        {
+                            Undo.DestroyObjectImmediate(c);
+                            Removed();
+                        },Removed,Verify);
                         return;
                     default: throw new CliException("Unknown Inspector edit.");
                 }

@@ -233,6 +233,79 @@ public class PreviewInspectorEditTests
         Assert.IsFalse(box.enabled);
     }
 
+    [TestCase("set")]
+    [TestCase("toggle")]
+    [TestCase("remove")]
+    [TestCase("add")]
+    public void CaptureChangesDuringUndoSetupAreNeverWrittenOverOrRolledBack(string op)
+    {
+        object request=op=="set" ? Set(box,"m_Center","[2,3,4]") :
+            op=="toggle" ? Request(box,"toggle",",\"value\":false") :
+            op=="add" ? Request(null,"add",",\"type\":"+Quote(typeof(SphereCollider).AssemblyQualifiedName)) :
+            Request(box,"remove");
+        int checkedCount=0;
+        void DuringSetup()
+        {
+            checkedCount++;
+            // Model a pending callback flushed while opening the Undo group.
+            // Its own record must survive the failed Inspector preflight.
+            Undo.RegisterCompleteObjectUndo(box,"Independent change during preflight");
+            if (op=="add") box.enabled=false;
+            else box.center=new Vector3(7,8,9);
+        }
+        Rejected(()=>Call(edit,"ApplyGuarded",go,request,(Action)DuringSetup));
+        Assert.AreEqual(1,checkedCount);
+        Assert.IsTrue(box && !go.GetComponent<SphereCollider>());
+        Assert.AreEqual(op!="add",box.enabled);
+        Assert.AreEqual(op=="add" ? Vector3.zero : new Vector3(7,8,9),box.center);
+        Undo.PerformUndo();
+        Assert.IsTrue(box.enabled);
+        Assert.AreEqual(Vector3.zero,box.center);
+    }
+
+    [Test]
+    public void ANewUndoOwnerBetweenPreflightAndWriteNeverReceivesTheInspectorEdit()
+    {
+        int group=-1;
+        void DuringSetup()
+        {
+            Undo.IncrementCurrentGroup();
+            group=Undo.GetCurrentGroup();
+            Undo.RegisterCompleteObjectUndo(go.transform,"Independent change");
+            go.transform.position=Vector3.right;
+        }
+        Rejected(()=>Call(edit,"ApplyGuarded",go,Set(box,"m_Center","[1,2,3]"),(Action)DuringSetup));
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(Vector3.zero,box.center);
+        Assert.AreEqual(Vector3.right,go.transform.position);
+        Undo.PerformUndo();
+        Assert.AreEqual(Vector3.zero,go.transform.position);
+    }
+
+    [Test]
+    public void FailedPostFlushCheckRollsBackOnlyTheOwnedWrite()
+    {
+        Apply(Set(box,"m_Center","[5,0,0]"));
+        bool readback=false;
+        void Write()
+        {
+            Undo.RecordObject(box,"Rejected toggle");
+            box.enabled=false;
+        }
+        void Verify()
+        {
+            readback=true;
+            throw new InvalidOperationException("Late rejection");
+        }
+        var error=Assert.Throws<TargetInvocationException>(()=>
+            Call(edit,"GroupChange",go,"Readback rejection",(Action)Write,(Action)Verify,null));
+        Assert.IsInstanceOf<InvalidOperationException>(error.InnerException);
+        Assert.IsTrue(readback && box.enabled);
+        Assert.AreEqual(Vector3.right*5,box.center);
+        Undo.PerformUndo();
+        Assert.AreEqual(Vector3.zero,box.center);
+    }
+
     [Test]
     public void AddThenRemoveUseDistinctUndoStepsAndNoImplicitDependencies()
     {
