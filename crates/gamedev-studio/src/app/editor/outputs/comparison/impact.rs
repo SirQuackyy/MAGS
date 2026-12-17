@@ -69,7 +69,7 @@ impl Comparison {
         (self.selected == 0 && matches(files, rows)).then(|| (rows, order(rows, self.impact_first)))
     }
 
-    pub(super) fn summary(&self) -> (String, String) {
+    pub(in super::super) fn summary(&self) -> (String, String) {
         let mut added = 0;
         let mut replaced = 0;
         let mut before = 0u128;
