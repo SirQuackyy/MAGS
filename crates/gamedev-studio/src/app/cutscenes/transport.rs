@@ -25,7 +25,7 @@ pub(super) struct Transport {
     saved: Option<Arc<str>>,
     notice: Option<String>,
     #[cfg(debug_assertions)]
-    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 8],
+    targets: [Rc<Cell<Option<Bounds<Pixels>>>>; 28],
     boards: Vec<Option<PathBuf>>,
     frame: u64,
     selected: Option<usize>,
@@ -474,6 +474,9 @@ impl StudioApp {
         let Some((root, _, plan)) = &t.source else {
             return div();
         };
+        if let Some(panel) = t.camera_panel(cx) {
+            return panel;
+        }
         t.waves.update(root, plan, cx);
         let index = t.shot();
         let shot = &plan.shots[index];
@@ -719,6 +722,7 @@ impl StudioApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(section("STORYBOARD TIMELINE"))
@@ -729,8 +733,10 @@ impl StudioApp {
                     } else {
                         chip("Saved script   ·   30 fps   ·   Silent", MUTED)
                     })
-                    .when(t.draft.is_none() && !plan.audio.is_empty(), |d| {
-                        d.child(div().flex_1()).child(t.mix_button(cx))
+                    .when(t.draft.is_none(), |d| {
+                        d.child(div().flex_1())
+                            .when(!t.mix.open, |d| d.child(t.camera_button(cx)))
+                            .when(!plan.audio.is_empty(), |d| d.child(t.mix_button(cx)))
                     }),
             )
             .child(

@@ -1,0 +1,451 @@
+//! One ruler and three aligned, independently scaled position channels.
+use super::*;
+use gpui::PathBuilder;
+
+const AXES: [(&str, u32); 3] = [("X", 0xff928c), ("Y", 0x74deb8), ("Z", 0x8eb8ff)];
+const INSET: f32 = 6.;
+const RULER: f32 = 20.;
+const ROW: f32 = 36.;
+const HEIGHT: f32 = ROW * 3. + RULER;
+
+pub(super) fn hit(frame: &Frame, duration: f64, x: f32, y: f32, width: f32) -> Option<Action> {
+    if !x.is_finite() || !width.is_finite() || width <= 2. * INSET {
+        return None;
+    }
+    let scale = width - INSET * 2.;
+    let t = f64::from(((x - INSET) / scale).clamp(0., 1.)) * duration;
+    let i = frame.nearest(t);
+    if y >= RULER && ((frame.keys[i].t - t) / duration).abs() * f64::from(scale) <= 6. {
+        return Some(Action::Select(i));
+    }
+    let cursor = if x >= width - INSET {
+        duration
+    } else {
+        ((t * RATE).round() / RATE).min(duration)
+    };
+    Some(Action::Seek(cursor))
+}
+
+impl Transport {
+    pub(in crate::app::cutscenes::transport) fn camera_button(
+        &self,
+        cx: &mut Context<StudioApp>,
+    ) -> impl IntoElement {
+        let plan = self.source.as_ref().unwrap().2.clone();
+        let index = self.shot();
+        let locked = plan.shots[index].camera.follow;
+        button(
+            "camera-edit",
+            if locked {
+                "Tracking · Locked"
+            } else {
+                "Camera keys"
+            },
+            if locked { MUTED } else { ACCENT },
+        )
+        .relative()
+        .child(self.target(8))
+        .when(locked, |b| b.opacity(0.7).cursor_default())
+        .when(!locked, |b| {
+            b.on_click(cx.listener(move |s, _, w, cx| {
+                let t = &s.cutscene_ui.transport;
+                if t.draft.is_some()
+                    || t.mix.open
+                    || t.shot() != index
+                    || !t
+                        .source
+                        .as_ref()
+                        .is_some_and(|(_, _, p)| Arc::ptr_eq(p, &plan))
+                {
+                    return;
+                }
+                w.focus(&s.focus, cx);
+                s.cue_action(Act::Camera, cx);
+            }))
+        })
+    }
+
+    pub(in crate::app::cutscenes::transport) fn camera_panel(
+        &self,
+        cx: &mut Context<StudioApp>,
+    ) -> Option<Div> {
+        let draft = self.draft.as_ref()?;
+        let c = draft.camera()?;
+        let shot = &c.original.shots[c.index];
+        let f = &c.frame;
+        let selected = &f.keys[f.selected];
+        let cursor = f.sample(f.cursor);
+        let dirty = c.modified(f);
+        let enabled = !draft.stale;
+        let mut control = |slot: usize, text: String, color, action: Act, active: bool| {
+            let revision = c.revision.clone();
+            button(("key-command", slot), text, color)
+                .relative()
+                .child(self.target(slot))
+                .when(active, |b| {
+                    b.on_click(cx.listener(move |s, _, w, cx| {
+                        if !s.cutscene_ui.transport.current_camera(&revision) {
+                            return;
+                        }
+                        w.focus(&s.focus, cx);
+                        s.cue_action(action, cx);
+                    }))
+                })
+                .when(!active, |b| b.opacity(0.45).cursor_default())
+        };
+        let space = if shot.camera.space == "world" {
+            "World position"
+        } else {
+            "Subject offset · X right, Y up, Z forward"
+        };
+        let interpolation = match f.keys.len() {
+            1 => "Unity holds this position",
+            2 => "Unity uses ease in/out",
+            _ => "Unity uses clamped auto tangents",
+        };
+        let subtitle = format!(
+            "{}    ·    {}    ·    {:.3} s",
+            shot.camera.preset.name(),
+            space,
+            c.duration
+        );
+        let row = || div().flex().items_center().flex_wrap().gap_1();
+        let mut axis_labels = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .text_xs()
+            .child(div().h(px(RULER)).text_color(rgb(MUTED)).child("Guide"));
+        let mut offsets = row();
+        for (axis, (label, color)) in AXES.into_iter().enumerate() {
+            axis_labels = axis_labels.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(ROW))
+                    .text_color(rgb(color))
+                    .child(format!("{label}  {:.3}", cursor[axis])),
+            );
+            offsets = offsets.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .child(control(
+                        13 + axis * 2,
+                        "−".into(),
+                        color,
+                        Act::Key(Action::Nudge(axis, false)),
+                        enabled,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(color))
+                            .child(format!("{label} {:.3}", selected.offset[axis])),
+                    )
+                    .child(control(
+                        14 + axis * 2,
+                        "+".into(),
+                        color,
+                        Act::Key(Action::Nudge(axis, true)),
+                        enabled,
+                    )),
+            );
+        }
+        let move_to = f.cursor != selected.t && f.free(f.cursor, true);
+        let can_shift = |right| enabled && c.shifted(right).is_some_and(|t| f.free(t, true));
+        let editing = row()
+            .child(control(
+                9,
+                "Insert here".into(),
+                ACCENT,
+                Act::Key(Action::Insert),
+                enabled && f.keys.len() < MAX_CAMERA_KEYS && f.free(f.cursor, false),
+            ))
+            .child(control(
+                10,
+                "Move here".into(),
+                MUTED,
+                Act::Key(Action::Move),
+                enabled && move_to,
+            ))
+            .child(control(
+                12,
+                "Remove".into(),
+                MUTED,
+                Act::Key(Action::Remove),
+                enabled && f.keys.len() > 1,
+            ))
+            .child(control(
+                11,
+                "Reset to preset".into(),
+                MUTED,
+                Act::Key(Action::Reset),
+                enabled && f.custom,
+            ));
+        let navigation = row()
+            .child(control(
+                22,
+                format!("{} Prev", key(Command::Row(true))),
+                MUTED,
+                Act::Command(Command::Row(true)),
+                enabled && f.selected > 0,
+            ))
+            .child(div().text_color(rgb(TEXT)).child(format!(
+                "Key {} / {}   ·   {:.3} s",
+                f.selected + 1,
+                f.keys.len(),
+                selected.t
+            )))
+            .child(control(
+                23,
+                format!("Next {}", key(Command::Row(false))),
+                MUTED,
+                Act::Command(Command::Row(false)),
+                enabled && f.selected + 1 < f.keys.len(),
+            ))
+            .child(div().flex_1())
+            .child(control(
+                24,
+                format!("{} −1f", key(Command::Branch(false))),
+                MUTED,
+                Act::Command(Command::Branch(false)),
+                can_shift(false),
+            ))
+            .child(control(
+                25,
+                format!("+1f {}", key(Command::Branch(true))),
+                MUTED,
+                Act::Command(Command::Branch(true)),
+                can_shift(true),
+            ));
+        offsets = offsets.child(div().flex_1()).child(control(
+            21,
+            format!("Step  {}", STEPS[c.step]),
+            MUTED,
+            Act::Key(Action::Step),
+            enabled,
+        ));
+        let actions = row()
+            .child(control(
+                26,
+                "Undo".into(),
+                MUTED,
+                Act::Command(Command::Undo),
+                enabled && !c.undo.is_empty(),
+            ))
+            .child(control(
+                27,
+                "Redo".into(),
+                MUTED,
+                Act::Command(Command::Redo),
+                enabled && !c.redo.is_empty(),
+            ))
+            .child(div().flex_1())
+            .child(control(
+                20,
+                "Cancel".into(),
+                MUTED,
+                Act::Command(Command::Cancel),
+                true,
+            ))
+            .child(control(
+                19,
+                "Save keys".into(),
+                OK,
+                Act::Command(Command::Save),
+                enabled && dirty,
+            ));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(rgb(PANEL))
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child(
+                    row()
+                        .child(section("CAMERA KEYS"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(TEXT))
+                                .child(shot.id.clone()),
+                        )
+                        .child(chip(
+                            if dirty {
+                                "Local draft"
+                            } else if f.custom {
+                                "Saved keys"
+                            } else {
+                                "Preset"
+                            },
+                            ACCENT,
+                        )),
+                )
+                .child(subtitle)
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .text_color(rgb(TEXT))
+                                .child(format!("Playhead   {:.3} s", f.cursor)),
+                        )
+                        .child("·  Click ruler to seek, points to select"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(axis_labels)
+                        .child(c.plot(enabled, cx)),
+                )
+                .child(format!(
+                    "Linear guide   ·   {interpolation}   ·   30 fps ruler"
+                ))
+                .child(editing)
+                .child(navigation)
+                .child(offsets)
+                .when_some(self.notice.clone(), |d, msg| {
+                    d.child(div().text_color(rgb(WARN)).child(msg))
+                })
+                .child(actions),
+        )
+    }
+
+    fn current_camera(&self, revision: &Arc<()>) -> bool {
+        self.draft
+            .as_ref()
+            .and_then(Draft::camera)
+            .is_some_and(|c| Arc::ptr_eq(revision, &c.revision))
+    }
+}
+
+impl Session {
+    fn plot(&self, enabled: bool, cx: &mut Context<StudioApp>) -> impl IntoElement {
+        let duration = self.duration;
+        let bounds = self.ruler.clone();
+        let frame = self.frame.clone();
+        let revision = self.revision.clone();
+        div()
+            .id("camera-ruler")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(HEIGHT))
+            .rounded_sm()
+            .bg(rgb(0x121925))
+            .overflow_hidden()
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |b: Bounds<Pixels>, _, w, _| {
+                        bounds.set(Some(b));
+                        let width = f32::from(b.size.width);
+                        if width <= INSET * 2. {
+                            return;
+                        }
+                        let x = |t: f64| {
+                            INSET + (t / duration).clamp(0., 1.) as f32 * (width - INSET * 2.)
+                        };
+                        let at = |x: f32, y: f32| point(b.origin.x + px(x), b.origin.y + px(y));
+                        let rect = |x: f32, y: f32, dx: f32, dy: f32, color| {
+                            fill(Bounds::new(at(x, y), size(px(dx), px(dy))), rgb(color))
+                        };
+                        for i in 0..=10 {
+                            let x = x(duration * i as f64 / 10.);
+                            let major = i % 5 == 0;
+                            w.paint_quad(rect(
+                                x,
+                                if major { 4. } else { 10. },
+                                1.,
+                                if major { HEIGHT - 4. } else { 7. },
+                                0x394760,
+                            ));
+                        }
+                        for (axis, (_, color)) in AXES.into_iter().enumerate() {
+                            let lo = frame
+                                .keys
+                                .iter()
+                                .map(|k| k.offset[axis])
+                                .fold(f64::INFINITY, f64::min);
+                            let hi = frame
+                                .keys
+                                .iter()
+                                .map(|k| k.offset[axis])
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            let top = RULER + ROW * axis as f32;
+                            let y = |value: f64| {
+                                top + ROW / 2.
+                                    - (((value - (hi + lo) / 2.) / (hi - lo).max(0.001)) as f32)
+                                        * (ROW - 14.)
+                            };
+                            w.paint_quad(rect(0., top, width, 1., 0x2c3647));
+                            let mut path = PathBuilder::stroke(px(1.5));
+                            path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
+                            for k in &frame.keys {
+                                path.line_to(at(x(k.t), y(k.offset[axis])));
+                            }
+                            path.line_to(at(
+                                x(duration),
+                                y(frame.keys.last().unwrap().offset[axis]),
+                            ));
+                            if let Ok(path) = path.build() {
+                                w.paint_path(path, rgb(color));
+                            }
+                            for (i, k) in frame.keys.iter().enumerate() {
+                                let hot = i == frame.selected;
+                                let r = if hot { 4. } else { 2.5 };
+                                w.paint_quad(rect(
+                                    x(k.t) - r,
+                                    y(k.offset[axis]) - r,
+                                    r * 2.,
+                                    r * 2.,
+                                    if hot { TEXT } else { color },
+                                ));
+                            }
+                        }
+                        let pos = x(frame.cursor);
+                        w.paint_quad(rect(pos - 0.5, 4., 1., HEIGHT - 4., 0xffcb75));
+                        w.paint_quad(rect(pos - 4., 2., 8., 5., 0xffcb75));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(enabled, |d| {
+                d.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                        let t = &s.cutscene_ui.transport;
+                        if !t.current_camera(&revision) {
+                            return;
+                        }
+                        let Some(c) = t.draft.as_ref().and_then(Draft::camera) else {
+                            return;
+                        };
+                        let Some(b) = c.ruler.get() else { return };
+                        let Some(action) = hit(
+                            &c.frame,
+                            c.duration,
+                            (ev.position.x - b.origin.x).into(),
+                            (ev.position.y - b.origin.y).into(),
+                            b.size.width.into(),
+                        ) else {
+                            return;
+                        };
+                        w.focus(&s.focus, cx);
+                        cx.stop_propagation();
+                        s.cue_action(Act::Key(action), cx);
+                    }),
+                )
+            })
+    }
+}

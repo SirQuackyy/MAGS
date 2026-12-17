@@ -1,5 +1,6 @@
-//! A single-cue edit session. The preview is rebuilt through the real
+//! A single-cue or camera edit session. The preview is rebuilt through the real
 //! cutscene planner. Saving changes only the local script, never Unity.
+mod camera;
 #[cfg(debug_assertions)]
 mod check;
 pub(in crate::app::cutscenes) mod source;
@@ -14,17 +15,51 @@ use source::{Key, Source, STALE};
 use tracks::Lane;
 
 pub(super) struct Draft {
+    edit: Edit,
+    stale: bool,
+}
+
+enum Edit {
+    Timing(Timing),
+    Camera(camera::Session),
+}
+
+struct Timing {
     source: Source,
     delta: [i32; 2],
     length: bool,
     undo: Vec<[i32; 2]>,
     redo: Vec<[i32; 2]>,
-    stale: bool,
+}
+
+impl Draft {
+    fn base(&self) -> &str {
+        match &self.edit {
+            Edit::Timing(d) => &d.source.base,
+            Edit::Camera(d) => &d.base,
+        }
+    }
+
+    fn timing(&self) -> Option<&Timing> {
+        match &self.edit {
+            Edit::Timing(d) => Some(d),
+            Edit::Camera(_) => None,
+        }
+    }
+
+    fn camera(&self) -> Option<&camera::Session> {
+        match &self.edit {
+            Edit::Camera(d) => Some(d),
+            Edit::Timing(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Act {
     Edit,
+    Camera,
+    Key(camera::Action),
     Mode,
     Command(Command),
 }
@@ -39,7 +74,7 @@ impl Transport {
         if root.canonicalize().ok().as_ref() != Some(owner) {
             return false;
         }
-        if source::read(owner, rel).ok().as_deref() != Some(d.source.base.as_ref()) {
+        if source::read(owner, rel).ok().as_deref() != Some(d.base()) {
             d.stale = true;
             self.notice = Some(STALE.into());
         }
@@ -53,9 +88,12 @@ impl Transport {
             .and_then(|(root, rel, _)| source::read(root, rel).ok());
     }
 
-    fn arm(&mut self, editor: Option<&str>) -> Result<()> {
-        ensure!(self.draft.is_none(), "Finish the open draft first.");
-        let (root, rel, p) = self.source.as_ref().context(STALE)?;
+    fn editable_source(&self, editor: Option<&str>) -> Result<Arc<str>> {
+        ensure!(
+            self.draft.is_none() && !self.mix.open,
+            "Finish the current preview first."
+        );
+        let (root, rel, _) = self.source.as_ref().context(STALE)?;
         let saved = self
             .saved
             .clone()
@@ -65,23 +103,50 @@ impl Transport {
             "Save or reload your script edits first."
         );
         ensure!(source::read(root, rel)? == saved, STALE);
+        Ok(saved)
+    }
+
+    fn arm(&mut self, editor: Option<&str>) -> Result<()> {
+        let saved = self.editable_source(editor)?;
+        let (_, _, p) = self.source.as_ref().context(STALE)?;
         let source = Source::open(
             saved,
             p,
             self.selected_event().context("Select a cue first.")?,
         )?;
-        self.started = None;
-        self.dragging = false;
-        self.draft = Some(Draft {
+        self.start_draft(Edit::Timing(Timing {
             source,
             delta: [0; 2],
             length: false,
             undo: vec![],
             redo: vec![],
-            stale: false,
-        });
-        self.notice = None;
+        }));
         Ok(())
+    }
+
+    fn start_draft(&mut self, edit: Edit) {
+        self.started = None;
+        self.dragging = false;
+        self.draft = Some(Draft { edit, stale: false });
+        self.notice = None;
+    }
+
+    fn cancel_draft(&mut self) {
+        if let Some(d) = self.draft.take() {
+            match d.edit {
+                Edit::Timing(d) => {
+                    if let Ok((_, plan)) = d.source.render([0; 2]) {
+                        let _ = self.project(plan, &d.source.key);
+                    }
+                }
+                Edit::Camera(c) => {
+                    if let Some((_, _, plan)) = &mut self.source {
+                        *plan = c.original;
+                    }
+                }
+            }
+            self.notice = None;
+        }
     }
 
     fn project(&mut self, plan: CutscenePlan, key: &Key) -> Result<()> {
@@ -96,6 +161,9 @@ impl Transport {
     fn adjust(&mut self, cmd: Command) -> Result<()> {
         let d = self.draft.as_mut().context("No active cue.")?;
         ensure!(!d.stale, STALE);
+        let Edit::Timing(d) = &d.edit else {
+            return self.adjust_camera(camera::Action::Command(cmd));
+        };
         let mut delta = d.delta;
         match cmd {
             Command::Branch(right) => delta[d.length as usize] += if right { 1 } else { -1 },
@@ -118,7 +186,9 @@ impl Transport {
         let (_, plan) = d.source.render(delta)?;
         let key = d.source.key.clone();
         self.project(plan, &key)?;
-        let d = self.draft.as_mut().unwrap();
+        let Edit::Timing(d) = &mut self.draft.as_mut().unwrap().edit else {
+            unreachable!()
+        };
         match cmd {
             Command::Undo => {
                 d.undo.pop();
@@ -146,14 +216,19 @@ impl Transport {
         ensure!(owner.canonicalize()? == *root, STALE);
         let d = self.draft.as_ref().context(STALE)?;
         ensure!(!d.stale, STALE);
-        ensure!(d.delta != [0; 2], "No timing changes to save.");
         ensure!(
-            editor.is_none_or(|text| text == d.source.base.as_ref()),
+            editor.is_none_or(|text| text == d.base()),
             "The script editor has unsaved changes."
         );
-        let (text, plan) = d.source.render(d.delta)?;
+        let (text, plan) = match &d.edit {
+            Edit::Timing(d) => {
+                ensure!(d.delta != [0; 2], "No timing changes to save.");
+                d.source.render(d.delta)?
+            }
+            Edit::Camera(c) => c.changes()?,
+        };
         ensure!(plan == **p, STALE);
-        source::save(root, rel, &d.source.base, &text)?;
+        source::save(root, rel, d.base(), &text)?;
         self.draft = None;
         self.saved = Some(text.into());
         self.notice = Some("Saved to script · Unity unchanged".into());
@@ -192,7 +267,8 @@ impl Transport {
     }
 
     pub(super) fn trim_controls(&self, cx: &mut Context<StudioApp>) -> Div {
-        let d = self.draft.as_ref().unwrap();
+        let draft = self.draft.as_ref().unwrap();
+        let d = draft.timing().unwrap();
         let (orig, old_length) = d.source.times([0; 2]);
         let (time, length) = d.source.times(d.delta);
         let m = self.selected_event().unwrap();
@@ -255,20 +331,28 @@ impl Transport {
             (
                 format!("{}  −1f", key(Command::Branch(false))),
                 Command::Branch(false),
-                !d.stale,
+                !draft.stale,
             ),
             (
                 format!("+1f  {}", key(Command::Branch(true))),
                 Command::Branch(true),
-                !d.stale,
+                !draft.stale,
             ),
-            ("Undo".into(), Command::Undo, !d.stale && !d.undo.is_empty()),
-            ("Redo".into(), Command::Redo, !d.stale && !d.redo.is_empty()),
+            (
+                "Undo".into(),
+                Command::Undo,
+                !draft.stale && !d.undo.is_empty(),
+            ),
+            (
+                "Redo".into(),
+                Command::Redo,
+                !draft.stale && !d.redo.is_empty(),
+            ),
             ("Cancel".into(), Command::Cancel, true),
             (
                 "Save timing".into(),
                 Command::Save,
-                !d.stale && d.delta != [0; 2],
+                !draft.stale && d.delta != [0; 2],
             ),
         ]
         .into_iter()
@@ -284,6 +368,15 @@ impl Transport {
                 .child(self.target(slot + 2))
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |s, _, w, cx| {
+                        if s.cutscene_ui
+                            .transport
+                            .draft
+                            .as_ref()
+                            .and_then(Draft::timing)
+                            .is_none()
+                        {
+                            return;
+                        }
                         w.focus(&s.focus, cx);
                         s.cue_action(Act::Command(cmd), cx);
                     }))
@@ -320,9 +413,15 @@ impl StudioApp {
         let mut reload = false;
         let result = match action {
             Act::Edit => t.arm(editor),
+            Act::Camera => t.arm_camera(editor),
+            Act::Key(action) => t.adjust_camera(action),
             Act::Mode => {
-                if let Some(d) = &mut t.draft {
-                    if !d.stale && d.source.times(d.delta).1.is_some() {
+                if let Some(Draft {
+                    edit: Edit::Timing(d),
+                    stale: false,
+                }) = &mut t.draft
+                {
+                    if d.source.times(d.delta).1.is_some() {
                         d.length = !d.length;
                         t.notice = None;
                     }
@@ -330,13 +429,8 @@ impl StudioApp {
                 Ok(())
             }
             Act::Command(Command::Cancel) => {
-                if let Some(d) = t.draft.take() {
-                    if let Ok((_, plan)) = d.source.render([0; 2]) {
-                        let _ = t.project(plan, &d.source.key);
-                    }
-                    t.notice = None;
-                    reload = true;
-                }
+                reload = t.draft.is_some();
+                t.cancel_draft();
                 Ok(())
             }
             Act::Command(Command::Save) => {
@@ -356,7 +450,7 @@ impl StudioApp {
                     result
                 } else {
                     Err(anyhow::anyhow!(
-                        "Preview only · Open a project to save timing."
+                        "Preview only · Open a project to save the script."
                     ))
                 }
             }

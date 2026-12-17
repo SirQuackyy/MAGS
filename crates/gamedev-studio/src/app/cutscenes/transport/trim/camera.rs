@@ -1,0 +1,311 @@
+//! The edit clock starts at the shot's cut. Plan keys use the clip clock
+//! (including blend pre-roll), so they must never be copied into script edits.
+#[cfg(debug_assertions)]
+pub(super) mod check;
+mod panel;
+#[cfg(test)]
+mod tests;
+use super::*;
+use anyhow::Context as _;
+use cutscene::{CameraKey, MAX_CAMERA_KEYS};
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Command(Command),
+    Seek(f64),
+    Select(usize),
+    Insert,
+    Move,
+    Remove,
+    Reset,
+    Nudge(usize, bool),
+    Step,
+}
+
+#[derive(Clone)]
+struct Frame {
+    keys: Vec<CameraKey>,
+    custom: bool,
+    selected: usize,
+    cursor: f64,
+}
+
+impl Frame {
+    fn nearest(&self, time: f64) -> usize {
+        self.keys
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.t - time).abs().total_cmp(&(b.t - time).abs()))
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn select(&mut self, i: usize) -> Result<()> {
+        self.cursor = self.keys.get(i).context("Key no longer available.")?.t;
+        self.selected = i;
+        Ok(())
+    }
+
+    // A positional guide only. Unity fits tangents when it builds the clip.
+    fn sample(&self, t: f64) -> [f64; 3] {
+        let i = self.keys.partition_point(|k| k.t <= t);
+        let a = &self.keys[i.saturating_sub(1)];
+        let Some(b) = self.keys.get(i) else {
+            return a.offset;
+        };
+        if i == 0 {
+            return a.offset;
+        }
+        let f = (t - a.t) / (b.t - a.t);
+        std::array::from_fn(|axis| a.offset[axis] + (b.offset[axis] - a.offset[axis]) * f)
+    }
+
+    fn free(&self, time: f64, moving: bool) -> bool {
+        self.keys
+            .iter()
+            .enumerate()
+            .all(|(i, k)| (moving && i == self.selected) || (k.t - time).abs() + 1e-12 >= 0.001)
+    }
+
+    fn put(&mut self, time: f64, moving: bool) -> Result<()> {
+        ensure!(
+            self.free(time, moving),
+            "Choose an empty time at least 1 ms from another key."
+        );
+        let offset = if moving {
+            self.keys.remove(self.selected).offset
+        } else {
+            ensure!(
+                self.keys.len() < MAX_CAMERA_KEYS,
+                "Camera key limit reached."
+            );
+            self.sample(time)
+        };
+        let i = self.keys.partition_point(|k| k.t < time);
+        self.keys.insert(i, CameraKey { t: time, offset });
+        self.select(i)
+    }
+}
+
+pub(super) struct Session {
+    pub(super) base: Arc<str>,
+    pub(super) original: Arc<CutscenePlan>,
+    index: usize,
+    duration: f64,
+    initial: Frame,
+    frame: Frame,
+    undo: Vec<Frame>,
+    redo: Vec<Frame>,
+    step: usize,
+    // Ignore events delivered to a control from an earlier render/session.
+    revision: Arc<()>,
+    ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+const STEPS: [f64; 3] = [0.1, 1., 0.01];
+
+impl Session {
+    fn open(base: Arc<str>, plan: Arc<CutscenePlan>, index: usize, position: f64) -> Result<Self> {
+        let script = cutscene::parse(&base)?;
+        ensure!(cutscene::plan(&script, &plan.name)? == *plan, STALE);
+        let shot = script.shots.get(index).context(STALE)?;
+        let planned = plan.shots.get(index).context(STALE)?;
+        ensure!(shot.id == planned.id, STALE);
+        ensure!(
+            !planned.camera.follow,
+            "Tracking follows the subject in Unity."
+        );
+        let keys = cutscene::editable_camera_keys(&script, index)?;
+        ensure!(
+            !keys.is_empty() && keys.len() <= MAX_CAMERA_KEYS,
+            "No editable camera path."
+        );
+        let mut frame = Frame {
+            keys,
+            custom: !shot.camera_keys.is_empty(),
+            selected: 0,
+            cursor: (position - planned.start).clamp(0., shot.duration),
+        };
+        frame.selected = frame.nearest(frame.cursor);
+        Ok(Self {
+            base,
+            original: plan,
+            index,
+            duration: shot.duration,
+            initial: frame.clone(),
+            frame,
+            undo: vec![],
+            redo: vec![],
+            step: 0,
+            revision: Arc::new(()),
+            ruler: Default::default(),
+        })
+    }
+
+    fn modified(&self, frame: &Frame) -> bool {
+        frame.custom != self.initial.custom || frame.keys != self.initial.keys
+    }
+
+    fn render(&self, frame: &Frame) -> Result<(String, CutscenePlan)> {
+        let override_keys = if frame.custom {
+            frame.keys.as_slice()
+        } else {
+            &[]
+        };
+        let text = cutscene::patch_camera_keys(&self.base, self.index, override_keys)?;
+        let script = cutscene::parse(&text)?;
+        let shot = script.shots.get(self.index).context(STALE)?;
+        ensure!(shot.id == self.original.shots[self.index].id, STALE);
+        let plan = cutscene::plan(&script, &self.original.name)?;
+        Ok((text, plan))
+    }
+
+    pub(super) fn changes(&self) -> Result<(String, CutscenePlan)> {
+        ensure!(self.modified(&self.frame), "No camera changes to save.");
+        self.render(&self.frame)
+    }
+
+    fn shifted(&self, forward: bool) -> Option<f64> {
+        let t =
+            self.frame.keys[self.frame.selected].t + if forward { 1. / RATE } else { -1. / RATE };
+        (t >= -1e-10 && t <= self.duration + 1e-10).then(|| t.clamp(0., self.duration))
+    }
+
+    fn apply(&mut self, action: Action) -> Result<Option<Arc<CutscenePlan>>> {
+        let mut next = self.frame.clone();
+        match action {
+            Action::Step => {
+                self.step = (self.step + 1) % STEPS.len();
+                return Ok(None);
+            }
+            Action::Seek(time) => {
+                ensure!(time.is_finite(), "Invalid playhead position.");
+                self.frame.cursor = time.clamp(0., self.duration);
+                return Ok(None);
+            }
+            Action::Select(i) => {
+                self.frame.select(i)?;
+                return Ok(None);
+            }
+            Action::Command(Command::Row(previous)) => {
+                let i = if previous {
+                    next.selected.saturating_sub(1)
+                } else {
+                    (next.selected + 1).min(next.keys.len() - 1)
+                };
+                self.frame.select(i)?;
+                return Ok(None);
+            }
+            Action::Command(Command::Undo) => {
+                let Some(prior) = self.undo.last() else {
+                    return Ok(None);
+                };
+                next = prior.clone();
+            }
+            Action::Command(Command::Redo) => {
+                let Some(prior) = self.redo.last() else {
+                    return Ok(None);
+                };
+                next = prior.clone();
+            }
+            Action::Command(Command::Branch(forward)) => {
+                let time = self
+                    .shifted(forward)
+                    .context("Keep the key inside this shot.")?;
+                next.put(time, true)?;
+                next.custom = true;
+            }
+            Action::Command(_) => return Ok(None),
+            Action::Insert | Action::Move => {
+                let moving = matches!(action, Action::Move);
+                if moving && next.cursor == next.keys[next.selected].t {
+                    return Ok(None);
+                }
+                next.put(next.cursor, moving)?;
+                next.custom = true;
+            }
+            Action::Nudge(axis, positive) => {
+                let value = next.keys[next.selected]
+                    .offset
+                    .get_mut(axis)
+                    .context("Invalid axis.")?;
+                *value += STEPS[self.step] * if positive { 1. } else { -1. };
+                next.cursor = next.keys[next.selected].t;
+                next.custom = true;
+            }
+            Action::Remove => {
+                ensure!(
+                    next.keys.len() > 1,
+                    "A single key holds for the shot. Reset to use the preset."
+                );
+                next.keys.remove(next.selected);
+                next.select(next.selected.min(next.keys.len() - 1))?;
+                next.custom = true;
+            }
+            Action::Reset => {
+                if !next.custom {
+                    return Ok(None);
+                }
+                let mut sc = cutscene::parse(&self.base)?;
+                sc.shots[self.index].camera_keys.clear();
+                next.keys = cutscene::editable_camera_keys(&sc, self.index)?;
+                ensure!(!next.keys.is_empty(), "Preset unavailable.");
+                next.select(next.nearest(next.cursor))?;
+                next.custom = false;
+            }
+        }
+        // Rebuild the read-only preview first. A failed validation or patch
+        // cannot consume Undo or leave the draft and inspector out of sync.
+        let plan = if self.modified(&next) {
+            Arc::new(self.render(&next)?.1)
+        } else {
+            self.original.clone()
+        };
+        let old = std::mem::replace(&mut self.frame, next);
+        match action {
+            Action::Command(Command::Undo) => {
+                self.undo.pop();
+                self.redo.push(old);
+            }
+            Action::Command(Command::Redo) => {
+                self.redo.pop();
+                self.undo.push(old);
+            }
+            _ => {
+                self.undo.push(old);
+                if self.undo.len() > 256 {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+            }
+        }
+        Ok(Some(plan))
+    }
+}
+
+impl Transport {
+    pub(super) fn arm_camera(&mut self, editor: Option<&str>) -> Result<()> {
+        let base = self.editable_source(editor)?;
+        let (_, _, plan) = self.source.as_ref().context(STALE)?;
+        let session = Session::open(base, plan.clone(), self.shot(), self.position())?;
+        self.start_draft(Edit::Camera(session));
+        Ok(())
+    }
+
+    pub(super) fn adjust_camera(&mut self, action: Action) -> Result<()> {
+        let Some(Draft {
+            edit: Edit::Camera(session),
+            stale,
+        }) = &mut self.draft
+        else {
+            return Ok(());
+        };
+        ensure!(!*stale, STALE);
+        let (_, _, plan) = self.source.as_mut().context(STALE)?;
+        if let Some(updated) = session.apply(action)? {
+            *plan = updated;
+        }
+        session.revision = Arc::new(());
+        self.notice = None;
+        Ok(())
+    }
+}

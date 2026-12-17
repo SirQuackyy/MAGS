@@ -10,32 +10,40 @@ impl StudioApp {
 }
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
-    for (step, key, hit) in [
-        ("voice", "", 8),
-        ("arm", "", 0),
-        ("right", "right", 0),
-        ("undo", "ctrl-z", 0),
-        ("redo", "ctrl-shift-z", 0),
-        ("stay", "down", 0),
-        ("palette", "ctrl-k", 0),
-        ("palette-right", "right", 0),
-        ("dismiss", "escape", 0),
-        ("discard", "escape", 0),
-        ("edit-again", "", 0),
-        ("left", "left", 0),
-        ("save", "", 7),
-        ("motion", "", 9),
-        ("edit-motion", "", 0),
-        ("length", "", 1),
-        ("shorten", "left", 0),
-        ("race", "-", 0),
-        ("stale-save", "ctrl-s", 0),
-        ("cancel", "", 6),
-        ("finish", "-", 0),
-    ] {
+    let camera_mode = std::env::var("MAGS_CAMERA_KEYS").as_deref() == Ok("1");
+    let steps = if camera_mode {
+        camera::check::STEPS
+    } else {
+        &[
+            ("voice", "", 8),
+            ("arm", "", 0),
+            ("right", "right", 0),
+            ("undo", "ctrl-z", 0),
+            ("redo", "ctrl-shift-z", 0),
+            ("stay", "down", 0),
+            ("palette", "ctrl-k", 0),
+            ("palette-right", "right", 0),
+            ("dismiss", "escape", 0),
+            ("discard", "escape", 0),
+            ("edit-again", "", 0),
+            ("left", "left", 0),
+            ("save", "", 7),
+            ("motion", "", 9),
+            ("edit-motion", "", 0),
+            ("length", "", 1),
+            ("shorten", "left", 0),
+            ("race", "-", 0),
+            ("stale-save", "ctrl-s", 0),
+            ("cancel", "", 6),
+            ("finish", "-", 0),
+        ]
+    };
+    for &(step, key, hit) in steps {
         cx.background_executor()
             .timer(Duration::from_millis(match step {
-                "voice" => 2450,
+                "voice" | "open" => 2450,
+                "save" if camera_mode => 2100,
+                "reopen" => 1400,
                 "stale-save" => 1600,
                 "undo" | "race" => 1100,
                 _ => 580,
@@ -43,6 +51,10 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             .await;
         let Ok(Some((handle,where_)))=this.update(cx,|app,_|{
             let (window, scene)=app.trim_lab_window()?;
+            if camera_mode {
+                app.story_lab_window(".mags-camera-test")?;
+                return Some((window, camera::check::observe(app, scene, step, key, hit)?));
+            }
             let t=&app.cutscene_ui.transport;
             let (_,_,p)=t.source.as_ref()?;
             let d=t.draft.as_ref();
@@ -60,7 +72,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "voice":p.audio.first()?.time, "line":p.signals.iter().find(|s|s.name=="Line.beacon_lit")?.time,
                 "light":p.signals.iter().find(|s|s.name=="Light")?.time,
                 "motion":p.animations.first()?.time,"duration":p.animations.first()?.duration,
-                "active":d.is_some(),"length":d.is_some_and(|d|d.length),
+                "active":d.is_some(),"length":d.and_then(Draft::timing).is_some_and(|d|d.length),
                 "stale":d.is_some_and(|d|d.stale),"palette":app.palette_open,
                 "scene":scene,"busy":app.cutscene_ui.busy.is_some(),"notice":t.notice
             }));

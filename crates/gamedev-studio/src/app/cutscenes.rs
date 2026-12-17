@@ -254,7 +254,7 @@ impl StudioApp {
         if self.storyboard_trim_armed() {
             return div().flex().flex_col().gap_1().child(self.storyboard_transport(cx))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                    "Save timing updates only the script. Cancel discards this draft. Build in Unity stays separate."));
+                    "Save updates only the script. Cancel discards this draft. Build in Unity stays separate."));
         }
         let editor = root.as_ref().and_then(|_| self.cutscene_ui.editor_for_revision(cx));
         let timing = self.editor_visible().then(|| self.storyboard_transport(cx));

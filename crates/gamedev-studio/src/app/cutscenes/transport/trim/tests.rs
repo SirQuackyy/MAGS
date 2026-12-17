@@ -1,7 +1,7 @@
 use super::*;
 use std::fs;
 use tempfile::TempDir;
-const BODY: &str = r#"# Preserve spacing and retained metadata
+pub(super) const BODY: &str = r#"# Preserve spacing and retained metadata
 name="dawn"
 [[shot]]
 id="first"
@@ -18,7 +18,7 @@ subject="Plaza"
 dialogue=[{line="Tone",at=0.117,audio="Assets/Other.wav"}]
 "#;
 
-fn timeline(source: &str, lane: Lane) -> (TempDir, PathBuf, Transport) {
+pub(super) fn timeline(source: &str, lane: Lane) -> (TempDir, PathBuf, Transport) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let path = root.join("Design/cutscenes/dawn.md");
@@ -94,7 +94,7 @@ fn signal_follows_its_id_across_reordering_and_clamps_by_rejecting_out_of_range_
     assert_eq!(t.position(), 0.017);
     t.adjust(Command::Undo).unwrap();
     t.adjust(Command::Branch(true)).unwrap();
-    assert!(t.draft.as_ref().unwrap().redo.is_empty());
+    assert!(t.draft.as_ref().unwrap().timing().unwrap().redo.is_empty());
 }
 
 #[test]
@@ -102,7 +102,10 @@ fn animation_start_and_explicit_length_retain_the_clip_reference_and_the_origina
     let (dir, path, mut t) = timeline(BODY, Lane::Animation);
     t.arm(None).unwrap();
     t.adjust(Command::Branch(true)).unwrap();
-    t.draft.as_mut().unwrap().length = true;
+    let Edit::Timing(d) = &mut t.draft.as_mut().unwrap().edit else {
+        panic!()
+    };
+    d.length = true;
     t.adjust(Command::Branch(false)).unwrap();
     t.commit(dir.path(), None).unwrap();
     assert_eq!(
@@ -114,7 +117,15 @@ fn animation_start_and_explicit_length_retain_the_clip_reference_and_the_origina
     );
     let (_dir, _path, mut t) = timeline(&BODY.replace(", duration=1.3", ""), Lane::Animation);
     t.arm(None).unwrap();
-    assert!(t.draft.as_ref().unwrap().source.render([0, -1]).is_err());
+    assert!(t
+        .draft
+        .as_ref()
+        .unwrap()
+        .timing()
+        .unwrap()
+        .source
+        .render([0, -1])
+        .is_err());
 }
 
 #[test]
@@ -182,7 +193,10 @@ fn parked_timing_draft_keeps_history_and_rechecks_external_edits_on_return() {
     let mut paused = transport.park_trim().unwrap();
     assert!(!transport.trim_active());
     assert_eq!(paused.position(), 0.150);
-    assert_eq!(paused.draft.as_ref().unwrap().undo.len(), 1);
+    assert_eq!(
+        paused.draft.as_ref().unwrap().timing().unwrap().undo.len(),
+        1
+    );
     let changed = BODY.replace("retained", "external");
     fs::write(&path, &changed).unwrap();
     let entry = cutscene::list(dir.path()).remove(0);
