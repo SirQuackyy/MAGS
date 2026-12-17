@@ -6,6 +6,7 @@
 mod rig;
 mod trial;
 mod study;
+mod review;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Result};
@@ -35,7 +36,8 @@ pub struct ApplyOutcome {
     pub changed_pct: Option<f32>,
     pub audit: Option<LightAudit>,
     pub warnings: Vec<String>,
-    pub previous: Option<Value>,
+    restore: Option<review::Review>,
+    project: std::sync::Weak<studio_core::engine::Studio>,
     pub summary: String,
 }
 
@@ -169,19 +171,10 @@ fn audit(r: &Value) -> Option<LightAudit> {
 }
 
 /// Snapshot → apply → snapshot, with exposure, heat-map and light audit (explicit click only).
-pub async fn apply_with_compare(root: PathBuf, editor: Option<PathBuf>, preset: LightingPreset) -> Result<ApplyOutcome> {
-    let b = bridge(&root, editor)?;
-    let snap = |label: &'static str| {
-        let b = &b;
-        async move { b.call("lighting_snapshot", json!({"views": 1, "size": 960, "label": label}), &opts(180)).await.and_then(|r| r.into_result()) }
-    };
-    let before = snap("before").await.ok();
-    let mut args = preset.plan(None);
-    args["save"] = json!(true);
-    let r = b.call("lighting_apply", args, &opts(180)).await?.into_result()?;
-    let after = snap("after").await?;
+async fn apply_with_compare(root: PathBuf, project: std::sync::Weak<studio_core::engine::Studio>, preset: LightingPreset) -> Result<ApplyOutcome> {
+    let review::Output { before, after, result: r, restore } = review::apply(&root, preset.plan(None)).await?;
     let before_shots = before.as_ref().map(shots).unwrap_or_default();
-    let after_shots = shots(&after);
+    let after_shots = after.as_ref().map(shots).unwrap_or_default();
     let (heat, changed_pct) = match (before_shots.first(), after_shots.first()) {
         (Some(x), Some(y)) => match (image::open(&x.path), image::open(&y.path)) {
             (Ok(a), Ok(c)) => {
@@ -193,16 +186,22 @@ pub async fn apply_with_compare(root: PathBuf, editor: Option<PathBuf>, preset: 
         },
         _ => (None, None),
     };
-    let warnings: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default();
+    let mut warnings: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default();
+    if before.is_none() || after.is_none() {
+        warnings.push("A matching camera pair was unavailable. Check the saved scene in Unity.".into());
+    }
+    if restore.is_none() {
+        warnings.push("This bridge cannot verify a restore. Review the saved settings in Unity.".into());
+    }
     let volume = if r["volume"]["skipped"].is_string() { "no post volume (built-in pipeline)".to_string() } else { format!("volume {}", r["volume"]["profile"].as_str().unwrap_or("")) };
     Ok(ApplyOutcome {
         before: before_shots,
         after: after_shots,
         heat,
         changed_pct,
-        audit: audit(&after),
+        audit: after.as_ref().and_then(audit),
         warnings,
-        previous: r.get("previous").cloned(),
+        restore, project,
         summary: format!("{} applied to {} — {volume}", preset.name, r["scene"].as_str().filter(|s| !s.is_empty()).unwrap_or("the open scene")),
     })
 }
@@ -278,7 +277,8 @@ impl StudioApp {
         true
     }
 
-    fn lighting_apply(&mut self, cx: &mut Context<Self>) {
+    fn lighting_apply(&mut self, expected: &Arc<()>, shown: &LightingPreset, cx: &mut Context<Self>) {
+        if !self.owns_lighting(expected) || &self.lighting.edit != shown { return; }
         let Some(root) = self.lighting_root() else {
             self.lighting.status = Some((false, "open a project first".into()));
             return;
@@ -289,12 +289,14 @@ impl StudioApp {
             self.lighting.status = Some((false, format!("{e:#}")));
             return;
         }
+        let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
+        let project = Arc::downgrade(&studio);
         let preset = self.lighting.edit.clone();
+        if let Some(previous) = &mut self.lighting.outcome { previous.restore = None; }
         self.lighting.busy = Some(format!("Applying {}…", preset.name));
-        let editor = self.backend.config().unity.editor_path.clone();
         let owner = self.lighting.owner.clone();
-        self.env_bg(apply_with_compare(root, editor, preset), cx, move |app, r, cx| {
-            if !app.finish_lighting(&owner, cx) { return; }
+        self.env_bg(apply_with_compare(root, project.clone(), preset), cx, move |app, r, cx| {
+            if !app.finish_lighting(&owner, cx) || !app.sun_current(&project) { return; }
             match r {
                 Ok(o) => {
                     app.backend.log(Level::Info, "lighting", o.summary.clone());
@@ -307,26 +309,22 @@ impl StudioApp {
         });
     }
 
-    fn lighting_restore(&mut self, cx: &mut Context<Self>) {
-        let (Some(root), Some(prev)) = (self.lighting_root(), self.lighting.outcome.as_ref().and_then(|o| o.previous.clone())) else { return };
-        if !self.owns_lighting(&self.lighting.owner) || self.lighting.busy.is_some() || self.lighting.baking || self.lighting.study.is_some() { return; }
-        let owner = self.lighting.owner.clone();
-        let editor = self.backend.config().unity.editor_path.clone();
+    fn lighting_restore(&mut self, expected: &Arc<()>, cx: &mut Context<Self>) {
+        let Some(root) = self.lighting_root() else { return };
+        if !self.owns_lighting(expected) || self.lighting.busy.is_some() || self.lighting.baking || self.lighting.study.is_some() { return; }
+        let Some(project) = self.lighting.outcome.as_ref().map(|o| o.project.clone()) else { return };
+        if !self.sun_current(&project) { return; }
+        let Some(ticket) = self.lighting.outcome.as_mut().and_then(|o| o.restore.take()) else { return };
+        let owner = expected.clone();
         self.lighting.busy = Some("Restoring the previous render settings…".into());
-        self.env_bg(
-            async move {
-                let b = bridge(&root, editor)?;
-                b.call("lighting_apply", json!({"restore": prev, "save": true}), &opts(120)).await?.into_result()
-            },
-            cx,
-            move |app, r, cx| {
-                if !app.finish_lighting(&owner, cx) { return; }
-                app.lighting.status = Some(match r {
-                    Ok(_) => (true, "Ambient, fog and reflections restored. Use Undo in Unity (Ctrl/Cmd+Z) for the sun and volume.".into()),
-                    Err(e) => (false, format!("{e:#}")),
-                });
-            },
-        );
+        self.env_bg(ticket.restore(root), cx, move |app, r, cx| {
+            if !app.finish_lighting(&owner, cx) || !app.sun_current(&project) { return; }
+            app.lighting.status = Some(match r {
+                Ok(()) => (true, "Ambient, fog and reflections restored without saving. Review the sun and Volume separately in Unity.".into()),
+                Err(e) => (false, format!("Restore unconfirmed · {e} Check Unity before continuing. No automatic retry.")),
+            });
+        });
+        cx.notify();
     }
 
     fn lighting_save(&mut self, cx: &mut Context<Self>) {
@@ -445,6 +443,11 @@ impl StudioApp {
             self.lighting.trial.discard(cx);
             self.clear_sun_study(cx);
             self.lighting = LightingUi::new(cx);
+        }
+        if self.lighting.outcome.as_ref().is_some_and(|o| !self.sun_current(&o.project)) {
+            self.lighting.outcome = None;
+            self.lighting.status = None;
+            if let Some(old) = self.lighting.heat.take() { cx.defer(move |cx| cx.drop_image(old, None)); }
         }
         if self.lighting.presets.is_empty() { self.lighting_reload(cx); }
         let trial = self.editor_visible().then(|| self.lighting_trial(cx));
@@ -565,10 +568,13 @@ impl StudioApp {
             .flex_wrap()
             .gap_1()
             .when(can && !ui.trial.invalid, |d| {
-                d.child(primary("lt-apply", format!("Apply & save full preset \"{}\"", e.name), OK).on_click(cx.listener(|this, _, _, cx| this.lighting_apply(cx))))
+                let expected = ui.owner.clone();
+                let shown = e.clone();
+                d.child(primary("lt-apply", format!("Apply & save full preset \"{}\"", e.name), OK).on_click(cx.listener(move |this, _, _, cx| this.lighting_apply(&expected, &shown, cx))))
             })
-            .when(can && ui.outcome.as_ref().is_some_and(|o| o.previous.is_some()), |d| {
-                d.child(button("lt-restore", "↶ Restore previous settings", WARN).on_click(cx.listener(|this, _, _, cx| this.lighting_restore(cx))))
+            .when(can && ui.outcome.as_ref().is_some_and(|o| o.restore.is_some() && self.sun_current(&o.project)), |d| {
+                let expected = ui.owner.clone();
+                d.child(button("lt-restore", "Restore ambient, fog & reflections", WARN).on_click(cx.listener(move |this, _, _, cx| this.lighting_restore(&expected, cx))))
             });
         let save_row = div()
             .flex()

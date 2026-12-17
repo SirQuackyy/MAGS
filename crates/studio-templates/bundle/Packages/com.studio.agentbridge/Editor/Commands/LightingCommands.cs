@@ -19,7 +19,7 @@ namespace Studio.AgentBridge
     /// <c>lighting_snapshot</c> (main camera + orbit renders, light list). The studio computes the
     /// plans (studio-core <c>lighting.rs</c>); these commands only execute them.
     /// </summary>
-    internal static class LightingCommands
+    internal static partial class LightingCommands
     {
         internal const string ProbesName = "Studio Light Probes";
         internal const string ReflectionRootName = "Studio Reflection Probes";
@@ -122,18 +122,19 @@ namespace Studio.AgentBridge
 
         static JObject BoundsJson(Bounds b) => new JObject { ["min"] = V3(b.min), ["max"] = V3(b.max) };
 
-        static JObject CaptureRenderSettings()
+        static JObject CaptureRenderSettings(bool exact = false)
         {
+            JArray ColorValue(Color c) => exact ? new JArray(c.r, c.g, c.b, c.a) : Arr(c);
             return new JObject
             {
                 ["ambientMode"] = RenderSettings.ambientMode.ToString(),
-                ["ambientSky"] = Arr(RenderSettings.ambientSkyColor),
-                ["ambientEquator"] = Arr(RenderSettings.ambientEquatorColor),
-                ["ambientGround"] = Arr(RenderSettings.ambientGroundColor),
+                ["ambientSky"] = ColorValue(RenderSettings.ambientSkyColor),
+                ["ambientEquator"] = ColorValue(RenderSettings.ambientEquatorColor),
+                ["ambientGround"] = ColorValue(RenderSettings.ambientGroundColor),
                 ["ambientIntensity"] = RenderSettings.ambientIntensity,
                 ["fog"] = RenderSettings.fog,
                 ["fogMode"] = RenderSettings.fogMode.ToString(),
-                ["fogColor"] = Arr(RenderSettings.fogColor),
+                ["fogColor"] = ColorValue(RenderSettings.fogColor),
                 ["fogDensity"] = RenderSettings.fogDensity,
                 ["fogStart"] = RenderSettings.fogStartDistance,
                 ["fogEnd"] = RenderSettings.fogEndDistance,
@@ -360,7 +361,8 @@ namespace Studio.AgentBridge
                 }
             }
             EditorUtility.SetDirty(profile);
-            AssetDatabase.SaveAssets();
+            // A lighting action must never flush unrelated dirty assets.
+            AssetDatabase.SaveAssetIfDirty(profile);
             assets.Add(profilePath);
             bool cameraPost = false;
             Camera main = MainCamera(scene);
@@ -750,6 +752,7 @@ namespace Studio.AgentBridge
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before taking lighting snapshots");
             Scene scene = SceneManager.GetActiveScene();
+            if (args["reviewPlan"] != null) return StageLighting(scene, args);
             int views = Math.Max(0, Math.Min(4, CliArgs.Int(args, "views", 2)));
             int width = Math.Max(256, Math.Min(1920, CliArgs.Int(args, "size", 960)));
             int height = Math.Max(144, width * 9 / 16);
