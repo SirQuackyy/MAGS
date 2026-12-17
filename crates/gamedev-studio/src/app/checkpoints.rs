@@ -327,9 +327,18 @@ impl StudioApp {
             .child(div().id("restore-impact").flex().items_center().flex_wrap().gap_2()
                 .child(chip(format!("{} changed files",plan.changes.len()),ACCENT))
                 .child(chip(format!("{} removed",plan.changes.iter().filter(|f|f.after.is_none()).count()),WARN))
-                .when_some(plan.retained.clone().or_else(||plan.blocked.is_none().then(||plan.recovery.clone())),
-                    |d,key|d.child(self.restore_button("copy-restore-ref",if plan.retained.is_some(){"Copy retained ref"}else{"Copy planned ref"},
-                      MUTED,source,Action::Copy(key.clone()),cx).tooltip(tooltip(key)))));
+                .when(plan.blocked.is_none(), |d| d.child(self.restore_button("copy-restore-ref","Copy planned ref",
+                      MUTED,source,Action::Copy(plan.recovery.clone()),cx).tooltip(tooltip(plan.recovery.clone())))));
+        if let Some(key) = &plan.retained {
+            if let Some(tip) = key.rsplit('/').nth(1) {
+                card = card.child(
+                    div().flex().items_center().flex_wrap().gap_2()
+                        .child(labeled("review-recovery-head","Prior task commit",small(tip),tip.to_owned()))
+                        .child(self.restore_button("copy-retained-ref","Copy retained ref",MUTED,source,
+                            Action::Copy(key.clone()),cx).tooltip(tooltip(key.clone())))
+                );
+            }
+        }
         let from = page * PAGE;
         for (i, f) in plan.changes.iter().enumerate().skip(from).take(PAGE) {
             let detail = format!(

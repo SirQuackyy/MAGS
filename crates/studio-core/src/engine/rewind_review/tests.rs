@@ -349,6 +349,12 @@ async fn successful(root: &Path) {
     let (s, rx) = open(root).await;
     let stale = s.review_rewind(&cp).unwrap();
     assert!(stale.blocked.is_some());
+    assert_ne!(stale.recovery, plan.recovery);
+    assert_eq!(stale.retained.as_ref(), Some(&plan.recovery));
+    assert_eq!(
+        s.db.meta_get(&plan.history_key()).unwrap().as_ref(),
+        Some(&plan.head)
+    );
     assert!(s.clone().rewind_reviewed(plan.clone()).await.is_err());
     assert_eq!(verify_files(&s, &cp, &plan.head, false), plan.recovery);
     // Independently recover the actual content into a *different* local
@@ -396,6 +402,7 @@ async fn interrupted() {
     let recovery = verify_files(&s, &cp, &old, true);
     let shown = Arc::new(s.review_rewind(&cp).unwrap());
     assert!(shown.blocked.unwrap().contains("unconfirmed"));
+    assert!(s.db.meta_get(&shown.history_key()).unwrap().is_none());
     assert_eq!(shown.retained.as_ref(), Some(&recovery));
     assert_ne!(
         shown.recovery, recovery,
