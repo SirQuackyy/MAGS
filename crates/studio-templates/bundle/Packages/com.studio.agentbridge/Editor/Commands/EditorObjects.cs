@@ -15,7 +15,7 @@ namespace Studio.AgentBridge
     {
         static readonly Dictionary<GameObject,string> transient = new Dictionary<GameObject,string>();
         static readonly Dictionary<string,GameObject> objects = new Dictionary<string,GameObject>();
-        static long revision = 1, treeRevision = 1;
+        static long revision = 1, treeRevision = 1, snapshotRevision;
         static string previous, generation;
         static GameObject target, lastSelection;
         static string gesture, previewOwner;
@@ -53,7 +53,7 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             if (snapProbe!=null) return null;
 #endif
-            if (!target || target!=Selection.activeGameObject || gesture==null ||
+            if (Selection.count!=1 || !target || target!=Selection.activeGameObject || gesture==null ||
                 proposed!=gesture || revision!=expected || EditorApplication.timeSinceStartup>=expires ||
                 EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 return null;
@@ -92,7 +92,7 @@ namespace Studio.AgentBridge
         // Tie overlays to the same selection and epoch as the last status.
         // A changed selection is hidden until the next authoritative poll.
         internal static long ProjectionRevision(GameObject go) =>
-            generation==Bridge.Epoch && go && go==lastSelection && go.scene.isLoaded &&
+            generation==Bridge.Epoch && Selection.count==1 && go && go==lastSelection && go.scene.isLoaded &&
             !EditorApplication.isPlayingOrWillChangePlaymode && PrefabStageUtility.GetCurrentPrefabStage()==null
                 ? revision : 0;
 
@@ -129,7 +129,7 @@ namespace Studio.AgentBridge
             return go;
         }
 
-        static JObject SelectionState(GameObject go)
+        internal static JObject SelectionState(GameObject go)
         {
             if (!go || !go.scene.isLoaded) return null;
             var t=go.transform;
@@ -155,9 +155,10 @@ namespace Studio.AgentBridge
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             if (snapProbe!=null && (!target || EditorApplication.timeSinceStartup>=expires)) ClearGesture();
 #endif
-            var selected=SelectionState(Selection.activeGameObject);
+            var group=EditorSelectionGroup.Snapshot();
+            var selected=group==null ? SelectionState(Selection.activeGameObject) : null;
             var active=SceneManager.GetActiveScene();
-            string key=active.path+"|"+active.isDirty+"|"+selected?.ToString(Newtonsoft.Json.Formatting.None);
+            string key=active.path+"|"+active.isDirty+"|"+(selected ?? group)?.ToString(Newtonsoft.Json.Formatting.None);
             if (Selection.activeGameObject && Selection.activeGameObject.scene.isLoaded)
             {
                 var t=Selection.activeGameObject.transform;
@@ -166,6 +167,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
+                ["groupSelection"]=1, ["selectionGroup"]=group,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
@@ -174,9 +176,9 @@ namespace Studio.AgentBridge
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
             };
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
-            var follow=ViewportCommand.FollowState(Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
+            var follow=ViewportCommand.FollowState(selected==null ? null : Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
             if (follow!=null) state["cameraFollow"]=follow;
-            var handles=ViewportCommand.HandleState(Selection.activeGameObject,selected==null ? "" : (string)selected["id"],revision);
+            var handles=ViewportCommand.HandleState(selected==null ? null : Selection.activeGameObject,selected==null ? "" : (string)selected["id"],revision);
             if (handles!=null) state["handleModes"]=handles;
 #endif
             return state;
@@ -292,6 +294,7 @@ namespace Studio.AgentBridge
             {
                 foreach (var old in transient.Keys.Where(o=>!o).ToList()) transient.Remove(old);
                 objects.Clear();
+                snapshotRevision=0;
                 var rows=new JArray();
                 for (int i=0;i<SceneManager.sceneCount;i++)
                 {
@@ -301,6 +304,7 @@ namespace Studio.AgentBridge
                 }
                 state["rows"]=rows;
                 state["limited"]=rows.Count>=2048;
+                if (rows.Count<2048) snapshotRevision=treeRevision;
                 return state;
             }
             if (op=="cancel" && gesture!=null && (string)args["gesture"]==gesture)
@@ -335,11 +339,16 @@ namespace Studio.AgentBridge
                 throw new CliException("This Move probe is read-only. Cancel it to finish.");
 #endif
             if (target && op!="commit") throw new CliException("An edit is in progress");
+            if (op=="selectGroup")
+            {
+                EditorSelectionGroup.Select(args,state,objects,snapshotRevision);
+                return State();
+            }
             if (op=="inspect")
             {
                 var go=Selection.activeGameObject;
                 if (!go || !go.scene.isLoaded || EditorUtility.IsPersistent(go) || (string)args["id"]!=Id(go) ||
-                    Selection.gameObjects.Length!=1 || PrefabStageUtility.GetCurrentPrefabStage()!=null)
+                    Selection.count!=1 || Selection.gameObjects.Length!=1 || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                     throw new CliException("Select one loaded scene object on the main stage.");
                 string command=CliArgs.RequireStr(args,"op");
                 if (command=="catalog") state["catalog"]=InspectorCatalog.Page(go,args);
@@ -378,7 +387,9 @@ namespace Studio.AgentBridge
             if (op=="pick" && !EditorApplication.isPlaying && PrefabStageUtility.GetCurrentPrefabStage()==null)
             {
                 if ((long?)args["treeRevision"]!=treeRevision) throw new CliException("Refresh hierarchy before picking");
-                Selection.activeGameObject=Inspectable(ViewportCommand.Pick(args,objects.Values));
+                var hit=Inspectable(ViewportCommand.Pick(args,objects.Values));
+                if (Selection.count>1 && hit) Selection.objects=new UnityEngine.Object[]{hit};
+                else Selection.activeGameObject=hit;
                 return State();
             }
 #endif
@@ -388,7 +399,8 @@ namespace Studio.AgentBridge
                 if (!objects.TryGetValue(id,out var go) || !go || !go.scene.isLoaded || Id(go)!=id)
                     throw new CliException("Object changed. Refresh hierarchy.");
                 if (args["fromInspector"]!=null) EditorInspector.CheckReference(go,args,treeRevision);
-                Selection.activeGameObject=Inspectable(go);
+                if (Selection.count>1) Selection.objects=new UnityEngine.Object[]{Inspectable(go)};
+                else Selection.activeGameObject=Inspectable(go);
                 return State();
             }
             if (EditorApplication.isPlaying || PrefabStageUtility.GetCurrentPrefabStage()!=null)
@@ -427,7 +439,7 @@ namespace Studio.AgentBridge
                 revision++;
                 return State();
             }
-            if (!selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
+            if (Selection.count!=1 || !selected || Id(selected)!=(string)args["id"] || !selected.scene.isLoaded ||
                 (selected.hideFlags & HideFlags.NotEditable)!=0 || (selected.transform.hideFlags & HideFlags.NotEditable)!=0)
                 throw new CliException("Selection changed or read-only");
             if (op=="reviewDelete" || op=="deleteObject")
