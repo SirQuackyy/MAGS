@@ -19,6 +19,12 @@ mod guards;
 #[cfg(debug_assertions)]
 mod replay;
 
+#[cfg(debug_assertions)]
+pub(super) fn replay_ownership() -> bool {
+    std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shortcut-profile")
+        && std::env::var("MAGS_KEY_PHASE").as_deref() == Ok("ownership")
+}
+
 type Remaps = BTreeMap<String, String>;
 type Result<T> = std::result::Result<T, &'static str>;
 

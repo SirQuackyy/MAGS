@@ -7,6 +7,7 @@ use crate::app::{
 use gpui::{AppContext, Context, EntityInputHandler, Keystroke};
 use std::time::Duration;
 mod find;
+mod ownership;
 use shortcuts::EditorAction;
 
 /// Verify the entries the platform actually accepted, including remapped
@@ -57,6 +58,10 @@ impl StudioApp {
             || studio_core::config::studio_config_dir()
                 != Some(lab.join("Library/Preferences/gamedev-studio"))
         {
+            return;
+        }
+        if super::replay_ownership() {
+            self._tasks.push(cx.spawn(ownership::replay));
             return;
         }
         if std::env::var("MAGS_KEY_PHASE").as_deref() == Ok("find") {
