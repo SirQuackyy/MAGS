@@ -220,7 +220,6 @@ impl StudioApp {
 }
 
 fn marked_origin(root: &std::path::Path, plan: &OriginReview) -> bool {
-    use sha2::{Digest, Sha256};
     let Some(parent) = root.parent() else {
         return false;
     };
@@ -233,7 +232,7 @@ fn marked_origin(root: &std::path::Path, plan: &OriginReview) -> bool {
             .join(".git/mags-origin-preview")
             .symlink_metadata()
             .is_ok_and(|m| m.is_file())
-        && plan.origin_id == format!("{:x}", Sha256::digest(expected.as_bytes()))
+        && plan.origin_id == studio_core::golden::sha256_hex(expected.as_bytes())
 }
 
 #[cfg(debug_assertions)]

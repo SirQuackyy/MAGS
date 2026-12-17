@@ -3,7 +3,6 @@
 //! transport, checkout, credentials, filters, external helpers or ref writes.
 use super::details::label;
 use git2::{BranchType, ObjectType, Oid, Repository};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 // Stable on-disk directory identity is required for both repositories.
@@ -152,8 +151,8 @@ fn local(repo: &Repository) -> Option<(OriginReview, PathBuf)> {
     }
     let url = binding(repo, branch)?;
     let path = source(&root, &url)?;
-    let origin_id = format!("{:x}", Sha256::digest(url.as_bytes()));
-    let binding = format!("{:x}", Sha256::digest(root.to_str()?.as_bytes()));
+    let origin_id = crate::golden::sha256_hex(url.as_bytes());
+    let binding = crate::golden::sha256_hex(root.to_str()?.as_bytes());
     Some((
         OriginReview {
             branch: branch.into(),
