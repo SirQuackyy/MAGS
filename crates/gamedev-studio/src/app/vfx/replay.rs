@@ -9,7 +9,7 @@ use gpui::{
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const SOURCE: &str = "Unity VFX preview";
+const SOURCE: &str = "Fixture VFX preview";
 const FRAME: usize = 3; // The contact sheet occupies slot zero.
 
 impl StudioApp {
@@ -29,7 +29,10 @@ impl StudioApp {
             return;
         }
         match sample(&root) {
-            Ok(preview) => self.vfx_ui.preview = Some(Arc::new(preview)),
+            Ok(mut preview) => {
+                preview.source = SOURCE;
+                self.vfx_ui.preview = Some(Arc::new(preview));
+            }
             Err(error) => {
                 eprintln!("MAGS_VFX_FAILED {error:#}");
                 cx.quit();
@@ -57,7 +60,7 @@ fn sample(root: &Path) -> Result<preview::Preview> {
         .map(|(index, &t)| -> Result<_> {
             let sprites = vfx::sketch(&plan, t, 7);
             let bounds = vfx::sketch_bounds(&sprites).map(|v| v as f32);
-            let frame = shots.join(format!("fixture-{index:02}.png"));
+            let frame = shots.join(format!("fixture_{index:02}.png"));
             ensure!(!frame.exists());
             vfx_textures::render_sketch(&to_media(&sprites), bounds, true, preview::SIZE, &frame)?;
             Ok(json!({ "path": frame, "t": t, "particles": sprites.len() }))
@@ -76,6 +79,15 @@ fn sample(root: &Path) -> Result<preview::Preview> {
 }
 
 async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Result<()> {
+    let still = image::open(root.join("Library/AgentBridge/shots/saved.png"))?;
+    let mut still = if still.width() > 1920 || still.height() > 1080 {
+        still.thumbnail(1920, 1080).into_rgba8()
+    } else {
+        still.into_rgba8()
+    };
+    for pixel in still.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
     let paths = app.update(cx, |app, _| app.vfx_ui.preview_files().collect::<Vec<_>>())?;
     let mut original = None;
     let mut requested_still = false;
@@ -114,6 +126,10 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Res
                     }
                     return Ok(None);
                 }
+                ensure!(
+                    app.lab_cached_scene_bytes() == Some(still.as_raw().as_slice()),
+                    "Scene fallback showed an output frame instead of the supplied Scene"
+                );
                 let hit = app
                     .editor
                     .lab_targets

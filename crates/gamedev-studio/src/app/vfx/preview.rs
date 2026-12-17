@@ -21,6 +21,7 @@ pub(super) struct Frame {
 pub(super) struct Preview {
     _directory: tempfile::TempDir,
     pub(super) prefab: String,
+    pub(super) source: &'static str,
     pub(super) sheet: PathBuf,
     pub(super) frames: Vec<Frame>,
     gif: Option<PathBuf>,
@@ -97,6 +98,7 @@ impl Preview {
         let mut capture = Self {
             _directory: directory,
             prefab,
+            source: "Unity VFX preview",
             sheet,
             frames,
             gif: None,

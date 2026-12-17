@@ -389,7 +389,7 @@ impl StudioApp {
                 if let Some(current) = app.vfx_ui.preview.as_ref().filter(|current| {
                     capture.ptr_eq(&Arc::downgrade(current))
                 }) {
-                    app.inspect_tool_files_at(current.files().collect(), Some(index), "Unity VFX preview", cx);
+                    app.inspect_tool_files_at(current.files().collect(), Some(index), current.source, cx);
                 }
             }
         }

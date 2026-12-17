@@ -46,7 +46,7 @@ def run(binary, still, out):
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     report = {"steps": observed, "capture": "offline deterministic particle fixture",
               "set": "contact sheet and eight individual frames", "timeSample": 3,
-              "scene": "saved Scene visible in Review", "refresh": "same files and decoded image SHA-256",
+              "scene": "decoded saved Scene matches the supplied capture byte for byte", "refresh": "same files and decoded image SHA-256",
               "assetsChanged": False, "binarySha256": digest}
     (out / "verified.json").write_text(json.dumps(report, indent=2) + "\n")
     print("Passed native VFX sample selection, exact Review Refresh and Escape return")

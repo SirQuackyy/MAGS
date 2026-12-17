@@ -25,6 +25,23 @@ impl Capture {
     }
 }
 
+// The bridge also stores Camera Rig, Cutscene and VFX frame sets here.
+fn is_still_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        && !path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| {
+            stem.rsplit_once('_').is_some_and(|(_, sample)| {
+                sample.len() == 2 && sample.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+}
+
+#[cfg(debug_assertions)]
+impl StudioApp {
+    pub(in crate::app) fn lab_cached_scene_bytes(&self) -> Option<&[u8]> {
+        self.editor.cached.as_ref()?.image.as_bytes(0)
+    }
+}
+
 fn latest(root: &Path) -> Option<Capture> {
     let root = root.canonicalize().ok()?;
     let relative = Path::new("Library/AgentBridge/shots");
@@ -34,12 +51,7 @@ fn latest(root: &Path) -> Option<Capture> {
     }
     let mut entries = Vec::new();
     for item in folder.read_dir().ok()?.take(4096).flatten() {
-        if !item.file_type().is_ok_and(|f| f.is_file())
-            || item
-                .path()
-                .extension()
-                .is_none_or(|s| !s.eq_ignore_ascii_case("png"))
-        {
+        if !item.file_type().is_ok_and(|f| f.is_file()) || !is_still_file(&item.path()) {
             continue;
         }
         let Ok(time) = item.metadata().and_then(|m| m.modified()) else {
@@ -202,6 +214,25 @@ mod tests {
         assert!(shot.label(false).contains("Offline"));
         assert!(shot.label(true).starts_with("Saved still · Read-only"));
         assert!(!shot.label(true).contains("Offline"));
+    }
+
+    #[test]
+    fn offline_capture_excludes_newer_frame_sets_in_the_shared_shots_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Library/AgentBridge/shots");
+        std::fs::create_dir_all(&folder).unwrap();
+        let shot = folder.join("req-saved.png");
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([1, 2, 3, 255]))
+            .save(&shot).unwrap();
+        std::fs::File::options().write(true).open(shot).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(3600))
+        ).unwrap();
+        for i in 0..10 {
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 8, 7, 255]))
+                .save(folder.join(format!("sample_{i:02}.png"))).unwrap();
+        }
+        let scene = latest(root.path()).unwrap();
+        assert_eq!(&scene.image.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
     }
 
     fn peer_editor(
