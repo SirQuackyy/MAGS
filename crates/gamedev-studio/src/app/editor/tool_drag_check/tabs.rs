@@ -317,11 +317,14 @@ pub(super) async fn run(
     } else {
         Lighting
     };
-    if matches!(phase, "tabs-pointer" | "tabs-pointer-cold") {
+    if matches!(phase, "tabs-pointer" | "tabs-pointer-cold" | "tabs-cross" | "tabs-cross-cold") {
         return s.pointer_tabs(cx, hold).await;
     }
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
-    if cycle::enabled(phase) {
+    if phase == "tabs-cross-restored" {
+        s.library(cx, Lighting, "restore").await?;
+        s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
+    } else if cycle::enabled(phase) {
         s.cycle_tabs(cx, hold).await?;
     } else if matches!(phase, "tabs-keys" | "tabs-keys-cold") {
         s.direct_keys(cx, hold).await?;

@@ -1,5 +1,5 @@
 pub(super) mod snap;
-use super::tool_dock::ContextTab;
+use super::tool_dock::{ContextTab, tabs::TabGroup};
 use super::*;
 use crate::app::nav;
 use gpui::{Div, FontWeight, MouseDownEvent, MouseMoveEvent};
@@ -350,16 +350,27 @@ impl StudioApp {
         } else {
             None
         };
+        let active_in_context = docked && !changes
+            && placement.tab_group(self.tab) == TabGroup::Context;
+        let page_width = if active_in_context {
+            if geometry.below {
+                if geometry.context > 0. { geometry.context } else { geometry.inline_context_width() }
+            } else {
+                geometry.scene_width
+            }
+        } else {
+            geometry.tool_width
+        };
         let page = docked.then(|| {
             let outer = self.nav.window_width;
-            self.nav.window_width = geometry.tool_width;
+            self.nav.window_width = page_width;
             let page = if changes {
                 div().relative().size_full().child(self.diff_review_overlay(true, cx)).into_any_element()
             } else if let Some(view) = self.repair_lens(cx) {
                 div().relative().size_full().child(view).into_any_element()
             } else if reviewing {
                 self.output_page(
-                    geometry.tool_width,
+                    page_width,
                     if geometry.below {
                         geometry.tool_height + 37.
                     } else {
@@ -1748,7 +1759,7 @@ impl StudioApp {
                 .history
                 .iter()
                 .skip(1)
-                .filter(|t| !placement.tabs.has(**t))
+                .filter(|t| !placement.has_tab(**t))
                 .take(if (reviewing || e.mode == Mode::Studio) && geometry.tool_width < 550. { 0 }
                     else if geometry.tool_width > 695. { 2 } else { 1 })
             {
@@ -1806,7 +1817,7 @@ impl StudioApp {
                     },
                     false,
                 ));
-            let tool = col().when(!changes, |tool| tool.child(header).children(tool_dock::tabs::strip(e, self.tab, w, self.backend.studio(), cx))).child(
+            let routed = col().when(!changes, |tool| tool.child(header)).child(
                 div()
                     .flex()
                     .flex_col()
@@ -1864,6 +1875,25 @@ impl StudioApp {
                     .px_2()
                     .child(label(single).truncate()),
             );
+            let tabs = |group| {
+                if changes {
+                    None
+                } else {
+                    tool_dock::tabs::strip(e, self.tab, group, w, self.backend.studio(), cx)
+                }
+            };
+            // Render the active route exactly once, in its saved pane. The
+            // other pane shows the Inspector, Inputs or Codex context.
+            #[cfg(debug_assertions)]
+            let routed = routed.relative().children(tool_dock::edges::mark(e, "dock-routed-tool-body"));
+            let (tool_body, context_body) = if active_in_context {
+                (details, routed)
+            } else {
+                (routed, details)
+            };
+            let tool = col().children(tabs(TabGroup::Tool)).child(tool_body.flex_1());
+            let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
+                .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));
             #[cfg(debug_assertions)]
             let tool = tool.relative().children(e.asset_row_mark("tool-row-page"));
             #[cfg(debug_assertions)]

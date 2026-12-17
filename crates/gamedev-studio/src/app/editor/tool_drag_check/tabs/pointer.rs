@@ -3,7 +3,9 @@ use super::*;
 
 impl Session<'_> {
     pub(super) async fn pointer_tabs(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
-        let cold = self.phase == "tabs-pointer-cold";
+        let cross = self.phase.starts_with("tabs-cross");
+        let cold = self.phase.ends_with("-cold");
+        let mut destination = None;
         let mut baseline = None;
         let steps: &[&str] = if cold {
             &["cold"]
@@ -18,7 +20,7 @@ impl Session<'_> {
                 .timer(Duration::from_millis(360))
                 .await;
             cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
-                let (row, focus) = self.app.update(cx, |s, cx| -> Result<_> {
+                let (row, focus, cross_hit) = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, Tab::Lighting)?;
                     let e = &s.editor;
                     let mut gesture = Gesture {
@@ -28,12 +30,25 @@ impl Session<'_> {
                         hover: None,
                     };
                     let (row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
-                    let expected = if matches!(step, "cold" | "reordered") {
-                        [Tab::Materials, Tab::Lighting]
-                    } else {
-                        [Tab::Lighting, Tab::Materials]
+                    let changed = matches!(step, "cold" | "reordered");
+                    let placement = &e.layouts.tools[0];
+                    let expected: &[Tab] = match (cross, changed) {
+                        (true, true) => &[Tab::Materials],
+                        (false, true) => &[Tab::Materials, Tab::Lighting],
+                        (_, false) => &[Tab::Lighting, Tab::Materials],
                     };
-                    ensure!(e.layouts.tools[0].tabs.iter().eq(expected), "unexpected order at {step}");
+                    ensure!(placement.tabs.iter().eq(expected.iter().copied()), "unexpected order at {step}");
+                    ensure!(
+                        placement.context_tabs.iter().eq(if cross && changed { Some(Tab::Lighting) } else { None }),
+                        "unexpected context group at {step}"
+                    );
+                    let mut marks = e.lab_targets.borrow_mut();
+                    let pane = marks.remove("dock-context-panel").ok_or_else(|| anyhow::anyhow!("missing context dock"))?;
+                    let body = marks.remove("dock-routed-tool-body").ok_or_else(|| anyhow::anyhow!("missing routed tool body"))?;
+                    if cross {
+                        ensure!(pane.contains(&body.center()) == changed, "tool body in wrong pane at {step}");
+                    }
+                    let cross_hit = marks.remove("dock-tabs-context-drop").map(|b| b.center());
                     ensure!(row["saved"] == row["layout"], "persisted layout differs");
                     let same_revision = baseline.get_or_insert_with(|| row["modified"].clone())
                         == &row["modified"];
@@ -42,7 +57,7 @@ impl Session<'_> {
                         e.dock.moving_tab.is_some() == matches!(step, "hover" | "blur" | "commit"),
                         "unexpected tab drag ownership at {step}"
                     );
-                    Ok((row, s.pane_focus(w)))
+                    Ok((row, s.pane_focus(w), cross_hit))
                 })??;
                 let hit = |index: usize| -> Result<Point<Pixels>> {
                     let b: [f32; 4] = serde_json::from_value(row["tabs"][index].clone())?;
@@ -50,6 +65,16 @@ impl Session<'_> {
                     ensure!(valid(p, w), "tab outside viewport");
                     Ok(p)
                 };
+                let over = if cross {
+                    if let Some(p) = cross_hit {
+                        ensure!(valid(p, w), "context target outside viewport");
+                        destination = Some(p);
+                    }
+                    destination
+                } else {
+                    Some(hit(2)?)
+                };
+                let target = || over.ok_or_else(|| anyhow::anyhow!("missing drop target at {step}"));
                 match step {
                     "down" => deliver("down", hit(0)?, w, cx),
                     "grip" => {
@@ -57,10 +82,10 @@ impl Session<'_> {
                         p.x += px(9.);
                         deliver("grip", p, w, cx);
                     }
-                    "hover" => deliver("hover", hit(2)?, w, cx),
+                    "hover" => deliver("hover", target()?, w, cx),
                     "blur" => w.blur(cx),
                     "refocus" => w.focus(&focus, cx),
-                    "late-release" | "commit" => deliver("release", hit(2)?, w, cx),
+                    "late-release" | "commit" => deliver("release", target()?, w, cx),
                     _ => {}
                 }
                 println!("MAGS_TOOL_POINTER {}", json!({

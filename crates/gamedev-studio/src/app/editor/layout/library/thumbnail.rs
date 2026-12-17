@@ -218,16 +218,13 @@ impl Snapshot {
         if self.wide_assets && !self.docked(Group::Assets) {
             lines.push("Project and Console return below all panels when docked.".into());
         }
-        if !self.tool.tabs.is_empty() {
-            lines.push(format!(
-                "Saved tools · {}",
-                self.tool
-                    .tabs
-                    .iter()
-                    .map(routes::title)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+        for (name, tabs) in [("Tool dock", self.tool.tabs), ("Context dock", self.tool.context_tabs)] {
+            if !tabs.is_empty() {
+                lines.push(format!(
+                    "{name} · {}",
+                    tabs.iter().map(routes::title).collect::<Vec<_>>().join(", ")
+                ));
+            }
         }
         let floating: Vec<_> = [
             (Group::Hierarchy, "Hierarchy"),

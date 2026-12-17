@@ -210,7 +210,7 @@ pub(in crate::app::editor) fn overlay(
     if wide {
         middle = middle.child(edge("tool-edge-left", "← Left", false, true));
     }
-    let saved = e.layouts.tools[e.mode as usize].tabs;
+    let placement = e.layouts.tools[e.mode as usize];
     let center = div()
         .id("tool-edge-center")
         .flex_1()
@@ -222,15 +222,15 @@ pub(in crate::app::editor) fn overlay(
     #[cfg(debug_assertions)]
     let center = center.relative().children(mark(
         e,
-        if saved.can_add(tab) {
+        if placement.can_keep_tab(tab) {
             "tool-edge-center"
-        } else if saved.has(tab) {
+        } else if placement.has_tab(tab) {
             "tool-edge-kept"
         } else {
             "tool-edge-unavailable"
         },
     ));
-    middle = if saved.can_add(tab) {
+    middle = if placement.can_keep_tab(tab) {
         let ticket = token.clone();
         middle.child(
             center
@@ -255,7 +255,8 @@ pub(in crate::app::editor) fn overlay(
                     }
                     let e = &mut app.editor;
                     e.dock.moving = None;
-                    if e.layouts.tools[e.mode as usize].tabs.set(tab, true) {
+                    if e.layouts.tools[e.mode as usize].can_keep_tab(tab)
+                        && e.layouts.tools[e.mode as usize].tabs.set(tab, true) {
                         e.save_layout();
                     }
                     w.focus(&app.pane_focus(w), cx);
@@ -263,7 +264,7 @@ pub(in crate::app::editor) fn overlay(
                 })),
         )
     } else {
-        middle.child(center.child(destination_label(if saved.has(tab) {
+        middle.child(center.child(destination_label(if placement.has_tab(tab) {
             "Tab kept"
         } else if matches!(tab, Tab::Home | Tab::Lane(_)) {
             "Keep here"

@@ -77,6 +77,98 @@ impl Tabs {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::app::editor) enum TabGroup {
+    Tool,
+    Context,
+}
+
+impl TabGroup {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Tool => Self::Context,
+            Self::Context => Self::Tool,
+        }
+    }
+
+    fn list(self, placement: &Placement) -> &Tabs {
+        match self {
+            Self::Tool => &placement.tabs,
+            Self::Context => &placement.context_tabs,
+        }
+    }
+
+    fn list_mut(self, placement: &mut Placement) -> &mut Tabs {
+        match self {
+            Self::Tool => &mut placement.tabs,
+            Self::Context => &mut placement.context_tabs,
+        }
+    }
+
+    fn scroll(self, dock: &Dock) -> &gpui::ScrollHandle {
+        match self {
+            Self::Tool => &dock.tab_scroll,
+            Self::Context => &dock.context_tab_scroll,
+        }
+    }
+
+    fn drop_id(self) -> &'static str {
+        match self {
+            Self::Tool => "dock-tabs-tool-drop",
+            Self::Context => "dock-tabs-context-drop",
+        }
+    }
+}
+
+impl Placement {
+    pub(in crate::app::editor) fn tab_group(&self, tab: Tab) -> TabGroup {
+        if self.context_tabs.has(tab) { TabGroup::Context } else { TabGroup::Tool }
+    }
+
+    pub(in crate::app::editor) fn has_tab(&self, tab: Tab) -> bool {
+        self.tabs.has(tab) || self.context_tabs.has(tab)
+    }
+
+    pub(in crate::app::editor) fn can_keep_tab(&self, tab: Tab) -> bool {
+        !self.context_tabs.has(tab) && self.tabs.can_add(tab)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DropTarget {
+    group: TabGroup,
+    index: Option<usize>,
+}
+
+impl DropTarget {
+    // Calculate a complete replacement before removing anything from the source.
+    fn apply(self, mut placement: Placement, tab: Tab, from: TabGroup) -> Option<(Placement, usize)> {
+        if !from.list(&placement).has(tab) {
+            return None;
+        }
+        let target = self.group.list(&placement);
+        if from == self.group {
+            let to = self.index?;
+            return self.group.list_mut(&mut placement).move_to(tab, to).then_some((placement, to));
+        }
+        if !target.can_add(tab) {
+            return None;
+        }
+        let end = target.iter().count();
+        let to = self.index.unwrap_or(end);
+        if to > end {
+            return None;
+        }
+        from.list_mut(&mut placement).set(tab, false);
+        let target = self.group.list_mut(&mut placement);
+        target.set(tab, true);
+        if to < end {
+            target.move_to(tab, to);
+        }
+        Some((placement, to))
+    }
+}
+
 impl Dock {
     fn owns_tab(&self, tab: Tab) -> bool {
         // Side-pane visibility is independent of actual GPUI text focus.
@@ -98,7 +190,8 @@ impl Dock {
         if mode != layouts.active || tab == Tab::Review && !review_with_scene {
             return None;
         }
-        let tabs = layouts.tools[mode as usize].tabs;
+        let placement = &layouts.tools[mode as usize];
+        let tabs = *placement.tab_group(tab).list(placement);
         match command {
             Command::SwitchToolTab(next) if self.owns_tab(tab) => {
                 tabs.cycle(tab, next, review_with_scene)
@@ -158,13 +251,16 @@ impl StudioApp {
             // A visit must never edit the saved order or replace layout Undo.
             self.editor_command(Command::Page(target), cx);
             if self.tab == target {
-                self.editor.dock.tab_scroll.scroll_to_item(to);
+                let e = &self.editor;
+                e.layouts.tools[e.mode as usize].tab_group(target).scroll(&e.dock).scroll_to_item(to);
             }
             return;
         }
         let e = &mut self.editor;
-        if e.layouts.tools[e.mode as usize].tabs.move_to(self.tab, to) {
-            e.dock.tab_scroll.scroll_to_item(to);
+        let placement = &mut e.layouts.tools[e.mode as usize];
+        let group = placement.tab_group(self.tab);
+        if group.list_mut(placement).move_to(self.tab, to) {
+            group.scroll(&e.dock).scroll_to_item(to);
             // Layout-only Undo owns the prior order. No tool navigation,
             // window geometry, Scene focus or Unity history is changed.
             e.save_layout();
@@ -196,18 +292,23 @@ impl<'de> Deserialize<'de> for Tabs {
 pub(in crate::app::editor) fn strip(
     e: &Editor,
     current: Tab,
+    group: TabGroup,
     w: &Window,
     owner: Option<Arc<Studio>>,
     cx: &Context<StudioApp>,
 ) -> Option<gpui::AnyElement> {
     let mode = e.mode;
-    let tabs = e.layouts.tools[mode as usize].tabs;
-    if tabs.is_empty() {
+    let placement = e.layouts.tools[mode as usize];
+    let tabs = *group.list(&placement);
+    let offer_move = e.dock.moving_tab.as_ref().is_some_and(|(_, from)| {
+        *from == group.opposite() && tabs.iter().count() < 6
+    });
+    if tabs.is_empty() && !offer_move {
         return None;
     }
     let mut strip = shell::strip()
-        .id("layout-tool-tabs")
-        .track_scroll(&e.dock.tab_scroll)
+        .id(group.drop_id())
+        .track_scroll(group.scroll(&e.dock))
         .overflow_x_scroll();
     for (index, tab) in tabs.iter().enumerate() {
         let measure = |button: gpui::Stateful<gpui::Div>, _remove: bool| {
@@ -262,24 +363,23 @@ pub(in crate::app::editor) fn strip(
                             })
                         })
                         .map(|button| {
-                            if tabs.iter().count() < 2 {
-                                return button;
-                            }
                             TabDrag {
                                 tab,
+                                group,
                                 mode,
-                                tabs,
+                                placement,
                                 window: w.window_handle(),
                                 size: w.viewport_size(),
                                 visit: Arc::downgrade(&e.dock.visit_token),
                                 owner: owner.as_ref().map(Arc::downgrade),
                                 token: Arc::new(()),
                             }
-                            .bind(button, index, cx)
+                            .bind(button, cx)
                         })
+                        .map(|button| drop_on(button, DropTarget { group, index: Some(index) }, cx))
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, tabs, &visit) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit) {
                                 return;
                             }
                             w.focus(&app.pane_focus(w), cx);
@@ -302,11 +402,11 @@ pub(in crate::app::editor) fn strip(
                         .tooltip(crate::app::perf::tip("Remove this tab from the layout"))
                         .hover(|d| d.bg(rgb(0x4a5465)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, tabs, &remove) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &remove) {
                                 return;
                             }
                             let e = &mut app.editor;
-                            if e.layouts.tools[mode as usize].tabs.set(tab, false) {
+                            if group.list_mut(&mut e.layouts.tools[mode as usize]).set(tab, false) {
                                 e.save_layout();
                                 cx.notify();
                             }
@@ -314,13 +414,32 @@ pub(in crate::app::editor) fn strip(
                 ),
         );
     }
+    if offer_move {
+        let label = match group {
+            TabGroup::Tool => "Drop in Tool dock",
+            TabGroup::Context => "Drop in Context dock",
+        };
+        let target = div()
+            .id(group.drop_id())
+            .relative()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(0x192a43))
+            .text_color(rgb(0xb8d6ff))
+            .child(label)
+            .children(super::edges::mark(e, group.drop_id()));
+        strip = strip.child(drop_on(target, DropTarget { group, index: None }, cx));
+    }
     Some(strip.into_any_element())
 }
 
 struct TabDrag {
     tab: Tab,
+    group: TabGroup,
     mode: Mode,
-    tabs: Tabs,
+    placement: Placement,
     window: gpui::AnyWindowHandle,
     size: gpui::Size<gpui::Pixels>,
     visit: Weak<()>,
@@ -332,7 +451,7 @@ impl TabDrag {
     fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
         self.window == w.window_handle()
             && self.size == w.viewport_size()
-            && valid(app, w, cx, self.mode, self.tabs, &self.visit)
+            && valid(app, w, cx, self.mode, self.placement, &self.visit)
             && match (&self.owner, app.backend.studio()) {
                 (None, None) => true,
                 (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
@@ -340,11 +459,9 @@ impl TabDrag {
             }
     }
 
-    fn bind(self, button: Stateful<Div>, index: usize, cx: &Context<StudioApp>) -> Stateful<Div> {
+    fn bind(self, button: Stateful<Div>, cx: &Context<StudioApp>) -> Stateful<Div> {
         let app = cx.weak_entity();
-        let target = self.tab;
-        button
-            .on_drag(self, move |source, _, w, cx| {
+        button.on_drag(self, move |source, _, w, cx| {
                 let app = app.clone();
                 let token = source.token.clone();
                 let _ = app.update(cx, |s, cx| {
@@ -357,14 +474,14 @@ impl TabDrag {
                         s.editor.release();
                         s.editor.dock.scene_focus = false;
                         s.editor.dock.leave_asset_row();
-                        s.editor.dock.moving_tab = Some(token.clone());
+                        s.editor.dock.moving_tab = Some((token.clone(), source.group));
                         cx.notify();
                     }
                 });
                 cx.new(move |cx| {
                     cx.on_release(move |_, cx| {
                         let _ = app.update(cx, |s, cx| {
-                            if s.editor.dock.moving_tab.as_ref().is_some_and(|active| Arc::ptr_eq(active, &token)) {
+                            if s.editor.dock.moving_tab.as_ref().is_some_and(|(active, _)| Arc::ptr_eq(active, &token)) {
                                 s.editor.dock.moving_tab = None;
                                 cx.notify();
                             }
@@ -373,34 +490,37 @@ impl TabDrag {
                     super::edges::Preview
                 })
             })
-            .drag_over::<Self>(move |style, source, w, _| {
-                if source.tab != target && source.window == w.window_handle() {
-                    style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
-                } else {
-                    style
-                }
-            })
-            .on_drop(cx.listener(move |app, source: &Self, w, cx| {
-                if source.tab == target
-                    || !source.current(app, w, cx)
-                    || !app.pane_focus(w).is_focused(w)
-                    || !app.editor.dock.moving_tab.as_ref().is_some_and(|active| Arc::ptr_eq(active, &source.token))
-                {
-                    return;
-                }
-                let e = &mut app.editor;
-                let tabs = &mut e.layouts.tools[e.mode as usize].tabs;
-                if tabs.iter().nth(index) != Some(target) {
-                    return;
-                }
-                e.dock.moving_tab = None;
-                if tabs.move_to(source.tab, index) {
-                    e.dock.tab_scroll.scroll_to_item(index);
-                    e.save_layout();
-                }
-                cx.notify();
-            }))
     }
+}
+
+fn drop_on(button: Stateful<Div>, target: DropTarget, cx: &Context<StudioApp>) -> Stateful<Div> {
+    button
+        .drag_over::<TabDrag>(move |style, source, w, _| {
+            if source.window == w.window_handle()
+                && target.apply(source.placement, source.tab, source.group).is_some()
+            {
+                style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
+            } else {
+                style
+            }
+        })
+        .on_drop(cx.listener(move |app, source: &TabDrag, w, cx| {
+            if !source.current(app, w, cx)
+                || !app.pane_focus(w).is_focused(w)
+                || !app.editor.dock.moving_tab.as_ref().is_some_and(|(active, _)| Arc::ptr_eq(active, &source.token))
+            {
+                return;
+            }
+            let Some((updated, index)) = target.apply(source.placement, source.tab, source.group) else {
+                return;
+            };
+            let e = &mut app.editor;
+            e.dock.moving_tab = None;
+            e.layouts.tools[e.mode as usize] = updated;
+            target.group.scroll(&e.dock).scroll_to_item(index);
+            e.save_layout();
+            cx.notify();
+        }))
 }
 
 fn valid(
@@ -408,7 +528,7 @@ fn valid(
     w: &Window,
     cx: &gpui::App,
     mode: Mode,
-    tabs: Tabs,
+    placement: Placement,
     visit: &std::sync::Weak<()>,
 ) -> bool {
     let e = &app.editor;
@@ -417,7 +537,7 @@ fn valid(
         && e.windows.main == Some(w.window_handle())
         && app.editor_unobstructed()
         && e.mode == mode
-        && e.layouts.tools[mode as usize].tabs == tabs
+        && e.layouts.tools[mode as usize] == placement
         && e.dock.moving.is_none()
         && visit.ptr_eq(&Arc::downgrade(&e.dock.visit_token))
 }
@@ -425,6 +545,30 @@ fn valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cross_dock_move_inserts_atomically_and_respects_capacity() {
+        let mut original = Placement::default();
+        original.tabs.set(Tab::Lighting, true);
+        original.tabs.set(Tab::Materials, true);
+        for tab in [Tab::Vfx, Tab::Tools, Tab::Workflows, Tab::Workspace, Tab::Review, Tab::Chat] {
+            assert!(original.context_tabs.set(tab, true));
+        }
+        let insert = DropTarget { group: TabGroup::Context, index: Some(1) };
+        assert!(insert.apply(original, Tab::Lighting, TabGroup::Tool).is_none());
+        original.context_tabs.set(Tab::Chat, false);
+        let (moved, index) = insert.apply(original, Tab::Lighting, TabGroup::Tool).unwrap();
+        assert_eq!(index, 1);
+        assert!(moved.tabs.iter().eq([Tab::Materials]));
+        assert!(moved.context_tabs.iter().take(2).eq([Tab::Vfx, Tab::Lighting]));
+        assert!(original.tabs.has(Tab::Lighting));
+        assert!(moved.valid());
+        assert!(!moved.can_keep_tab(Tab::Lighting));
+        let append = DropTarget { group: TabGroup::Tool, index: None };
+        let (returned, _) = append.apply(moved, Tab::Lighting, TabGroup::Context).unwrap();
+        assert!(returned.tabs.iter().eq([Tab::Materials, Tab::Lighting]));
+        assert!(!returned.context_tabs.has(Tab::Lighting));
+    }
+
     #[test]
     fn tab_key_visits_only_active_preset_and_never_reorders_shared_tools() {
         use Tab::{Lighting, Materials, Review, Workspace};

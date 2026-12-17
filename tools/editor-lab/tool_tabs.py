@@ -171,12 +171,15 @@ def run(args, binary, out, root, previous, exe, before):
         result["order"] = tool_tab_order.run(args, binary, out, root, previous, exe, before)
     if getattr(args, "tab_pointer", False):
         result["pointer"] = pointer_reorder(args, binary, out, root, previous, exe, before)
+    if getattr(args, "tab_cross", False):
+        result["cross"] = pointer_reorder(args, binary, out, root, previous, exe, before, cross=True)
     return result
 
 
-def pointer_reorder(args, binary, out, root, previous, exe, before):
-    phases = {"tabs-pointer": "down grip hover blur refocus late-release unchanged down grip hover commit reordered",
-              "tabs-pointer-cold": "cold"}
+def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False):
+    name = "tabs-cross" if cross else "tabs-pointer"
+    phases = {name: "down grip hover blur refocus late-release unchanged down grip hover commit reordered",
+              f"{name}-cold": "cold"}
     old = previous["saved"]
     start = previous["modified"]
     for phase, expected in phases.items():
@@ -190,16 +193,28 @@ def pointer_reorder(args, binary, out, root, previous, exe, before):
             reordered = event["step"] in ("reordered", "cold")
             layout = deepcopy(old)
             if reordered:
-                layout["tools"][0]["tabs"] = list(reversed(IDS))
+                layout["tools"][0]["tabs"] = ["materials"] if cross else list(reversed(IDS))
+                if cross:
+                    layout["tools"][0]["contextTabs"] = ["lighting"]
             need(row["layout"] == row["saved"] == event["layout"] == layout, "Unexpected layout write")
             need(event["tabs"] == layout["tools"][0]["tabs"], "Changed tab order")
             need((event["modified"] != start) == reordered, "Unexpected save during drag")
             base.check_paint(row, "bottom", phase)
         final = events[-1]
-        if phase == "tabs-pointer":
+        if phase == name:
             committed = final["modified"]
         else:
             need(final["modified"] == committed, "Restart rewrote tab order")
         need(base.files(root) == before and base.digest(binary) == exe, "Project or executable changed")
+    if cross:
+        restored = base.launch(args, binary, out, root, "tabs-cross-restored")
+        need([row["step"] for row in restored] == ["initial", "restored"], "Incomplete named restore")
+        need(restored[0]["saved"] == final["layout"] and restored[-1]["saved"] == old,
+             "Named restore lost or rewrote a dock group")
+        need(restored[-1]["named"] == previous["named"] and base.files(root) == before,
+             "Named restore changed its source or the project")
+        print("Passed cross-panel drag, stale release, cold reopen and named restore")
+        return dict(tool=final["tabs"], context=final["layout"]["tools"][0]["contextTabs"],
+                    rejectedLateRelease=True, coldReopen=True, namedRestore=True)
     print("Passed tab drag, stale release after blur, and restart")
     return dict(order=final["tabs"], rejectedLateRelease=True, coldReopen=True)

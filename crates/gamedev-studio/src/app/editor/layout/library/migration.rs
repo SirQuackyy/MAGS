@@ -153,3 +153,25 @@ fn legacy_splitter_repair_retains_tab_order_and_explicit_defaults() {
         serde_json::from_slice(&fs::read(path.with_extension("json.bak")).unwrap()).unwrap();
     assert_eq!(copy["json"].as_str().unwrap().as_bytes(), old);
 }
+
+#[test]
+fn named_cross_dock_layout_reopens_and_applies_only_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("editor-named-layouts.json");
+    let mut prefs = Layouts::default();
+    prefs.tools[0].tabs.set(Tab::Materials, true);
+    prefs.tools[0].context_tabs.set(Tab::Lighting, true);
+    prefs.tools[1].tabs.set(Tab::Vfx, true);
+    let old = Shelf::default();
+    let mut changed = old.clone();
+    changed.rows.push(Snapshot::new("Cross dock".into(), prefs));
+    old.commit(&path, &changed).unwrap();
+    let mut live = Layouts::default();
+    live.tools[1] = prefs.tools[1];
+    let saved = Shelf::load(&path).unwrap();
+    saved.rows[0].apply(&mut live);
+    assert_eq!(live, prefs);
+    let mut duplicate = changed;
+    duplicate.rows[0].tool.tabs.set(Tab::Lighting, true);
+    assert!(duplicate.validate().is_err());
+}

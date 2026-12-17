@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Placement {
     #[serde(default, skip_serializing_if = "tabs::Tabs::is_empty")]
     pub tabs: tabs::Tabs,
+    #[serde(default, rename = "contextTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
+    pub context_tabs: tabs::Tabs,
     pub below: bool,
     /// Left for a side-by-side panel or above for a vertical stack. Omitting
     /// the default preserves the serialized bytes of older named layouts.
@@ -24,6 +26,7 @@ impl Default for Placement {
     fn default() -> Self {
         Self {
             tabs: Default::default(),
+            context_tabs: Default::default(),
             below: false,
             leading: false,
             side_fraction: 0.50,
@@ -36,7 +39,9 @@ impl Placement {
     const LOWER: std::ops::RangeInclusive<f32> = 0.28..=0.68;
 
     pub(super) fn valid(self) -> bool {
-        Self::SIDE.contains(&self.side_fraction) && Self::LOWER.contains(&self.lower_fraction)
+        Self::SIDE.contains(&self.side_fraction)
+            && Self::LOWER.contains(&self.lower_fraction)
+            && self.context_tabs.iter().all(|tab| !self.tabs.has(tab))
     }
     // Old presets allowed splitter sizes outside today's range. A bad
     // fraction does not invalidate tab order, direction or the other axis.
@@ -124,8 +129,9 @@ pub(super) struct Dock {
     pub history: Vec<Tab>,
     pub visit_token: std::sync::Arc<()>,
     pub tab_scroll: gpui::ScrollHandle,
+    pub context_tab_scroll: gpui::ScrollHandle,
     pub moving: Option<std::sync::Arc<()>>,
-    pub moving_tab: Option<std::sync::Arc<()>>,
+    pub moving_tab: Option<(std::sync::Arc<()>, tabs::TabGroup)>,
     pub context: ContextTab,
     pub tree: bool,
     pub scene_focus: bool,

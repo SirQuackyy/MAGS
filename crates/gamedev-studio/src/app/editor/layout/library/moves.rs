@@ -58,8 +58,8 @@ impl Move {
             }
             moves.push(Self::ToolAssets(!layouts.tool_assets));
         }
-        if current.tabs.has(tab) || current.tabs.can_add(tab) {
-            moves.push(Self::KeepTab(tab, !current.tabs.has(tab)));
+        if current.has_tab(tab) || current.can_keep_tab(tab) {
+            moves.push(Self::KeepTab(tab, !current.has_tab(tab)));
         }
         if current.tabs.has(tab) {
             moves.extend(
@@ -172,7 +172,13 @@ impl Move {
                 next.place(next.active, g, on.then(floating::Placement::centered))
             }
             Self::KeepTab(tab, keep) => {
-                next.tools[i].tabs.set(tab, keep);
+                let placement = &mut next.tools[i];
+                if keep && placement.can_keep_tab(tab) {
+                    placement.tabs.set(tab, true);
+                } else if !keep {
+                    placement.tabs.set(tab, false);
+                    placement.context_tabs.set(tab, false);
+                }
             }
             Self::TabPosition(tab, destination) => {
                 next.tools[i].tabs.move_to(tab, destination);
