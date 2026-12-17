@@ -102,6 +102,31 @@ public class PreviewObjectDeleteTests
     }
 
     [Test]
+    public void OwnerAndHierarchyChangesInvalidateTheReviewedTwin()
+    {
+        var layer=Review();
+        lamp.layer=lamp.layer==0 ? 2 : 0;
+        Reject(()=>Confirm(layer));
+        var activity=Review();
+        lamp.SetActive(false);
+        Reject(()=>Confirm(activity));
+        lamp.SetActive(true);
+        var parent=Review();
+        fixture.name+=" changed";
+        Reject(()=>Confirm(parent));
+        var order=Review();
+        twin.transform.SetAsFirstSibling();
+        Reject(()=>Confirm(order));
+        var protectedParent=Review();
+        fixture.hideFlags=HideFlags.NotEditable;
+        Reject(()=>Confirm(protectedParent));
+        Reject(()=>Review());
+        fixture.hideFlags=HideFlags.None;
+        Assert.IsTrue(lamp && twin);
+        Assert.AreEqual(2,fixture.transform.childCount);
+    }
+
+    [Test]
     public void HiddenChildrenMultiSelectionAndProtectedObjectsAreRefused()
     {
         var token=Review();

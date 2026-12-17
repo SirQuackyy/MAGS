@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -18,7 +19,8 @@ namespace Studio.AgentBridge
             internal Scene scene;
             internal string token, epoch, id, name, parent;
             internal long revision, tree;
-            internal string[] fields;
+            internal string owner;
+            internal string[] fields, hierarchy;
             internal double expires;
         }
 
@@ -27,6 +29,24 @@ namespace Studio.AgentBridge
         const HideFlags Protected=HideFlags.NotEditable|HideFlags.HideInHierarchy|
             HideFlags.HideInInspector|HideFlags.DontSaveInEditor;
 
+        // A same-name sibling can move into the reviewed row before Unity
+        // posts hierarchyChanged. Pin the displayed ancestry and ordinal too.
+        static string[] Hierarchy(Transform leaf)
+        {
+            var path=new List<string>();
+            for (var t=leaf;t;t=t.parent)
+            {
+                var node=t.gameObject;
+                if (path.Count>=65*3 || ((node.hideFlags|t.hideFlags)&Protected)!=0 ||
+                    PrefabUtility.IsPartOfPrefabInstance(node) || PrefabUtility.IsPartOfImmutablePrefab(node))
+                    throw new CliException("Open protected or prefab hierarchies in Unity.");
+                path.Add(EditorObjects.Id(node));
+                path.Add(node.name);
+                path.Add(t.GetSiblingIndex().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return path.ToArray();
+        }
+
         static Offer Capture(GameObject go,long revision,long tree)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
@@ -34,8 +54,7 @@ namespace Studio.AgentBridge
                 !go || Selection.objects.Length!=1 || Selection.activeGameObject!=go ||
                 go.scene!=SceneManager.GetActiveScene() || !go.scene.isLoaded ||
                 EditorSceneManager.IsPreviewScene(go.scene) || EditorUtility.IsPersistent(go) ||
-                (go.hideFlags&Protected)!=0 || go.transform.childCount!=0 ||
-                PrefabUtility.IsPartOfPrefabInstance(go) || PrefabUtility.IsPartOfImmutablePrefab(go))
+                go.transform.childCount!=0)
                 throw new CliException("Select one editable non-prefab leaf in the active scene in Edit Mode.");
             var parts=go.GetComponents<Component>();
             if (parts.Length>64 || parts.Any(c=>!c || (c.hideFlags&Protected)!=0 || EditorUtility.IsPersistent(c)))
@@ -44,6 +63,7 @@ namespace Studio.AgentBridge
             return new Offer {
                 target=go, scene=go.scene, epoch=Bridge.Epoch, id=EditorObjects.Id(go), name=go.name,
                 parent=parent ? EditorObjects.Id(parent.gameObject) : "", revision=revision, tree=tree,
+                hierarchy=Hierarchy(go.transform), owner=EditorInspector.ObjectSignature(go),
                 fields=parts.Select(c=>EditorInspector.Signature(go,EditorInspector.Key(c))).ToArray()
             };
         }
@@ -72,10 +92,11 @@ namespace Studio.AgentBridge
             void Verify()
             {
                 var now=Capture(go,revision,tree);
-                if (EditorApplication.timeSinceStartup>=shown.expires || shown.target!=go ||
+                if (EditorApplication.timeSinceStartup>=shown.expires || !shown.target || shown.target!=go ||
                     shown.scene!=now.scene || shown.epoch!=now.epoch || shown.id!=now.id ||
                     shown.name!=now.name || shown.parent!=now.parent || shown.revision!=now.revision ||
-                    shown.tree!=now.tree || !shown.fields.SequenceEqual(now.fields))
+                    shown.tree!=now.tree || shown.owner!=now.owner || !shown.hierarchy.SequenceEqual(now.hierarchy) ||
+                    !shown.fields.SequenceEqual(now.fields))
                     throw new CliException("The reviewed object changed or expired. Nothing was deleted.");
             }
             Verify();

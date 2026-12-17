@@ -172,6 +172,15 @@ namespace Studio.AgentBridge
             }
         }
 
+        // Deleting the owner also removes serialized state outside the
+        // components, such as activeSelf, layer, tag and static flags.
+        internal static string ObjectSignature(GameObject go)
+        {
+            var components = Components(go);
+            using (var selected = new SerializedObject(go))
+                return Fingerprint(go, components, "", selected);
+        }
+
         internal static string Signature(GameObject go, string key)
         {
             var components = Components(go);
