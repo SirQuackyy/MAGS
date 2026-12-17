@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
 mod activity;
 mod connection_history;
+mod draft_context;
 use studio_core::editor_session::diagnostics::History;
 mod align;
 mod build_profile;
@@ -673,6 +674,7 @@ pub(super) struct Editor {
     search: lower::Search,
     message: String,
     console: Vec<String>,
+    console_sample: Option<draft_context::Diagnostics>,
     picture: Option<Picture>,
     preview_gate: PreviewGate,
     save_unconfirmed: bool,
@@ -1279,6 +1281,7 @@ impl Editor {
                                     .collect()
                             })
                             .collect();
+                        self.console_sample = draft_context::Diagnostics::snapshot(&self.state["epoch"], &self.console);
                     }
                     Operation::Tests => {
                         self.message = format!(
@@ -1738,7 +1741,9 @@ impl StudioApp {
             })
             .detach();
         }
+        let mut received = false;
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
+            received = true;
             if matches!(&update, Reply::SceneReady { changed, snapshot, .. }
                 if *changed || snapshot["activeScene"] != e.state["activeScene"])
             {
@@ -1766,5 +1771,6 @@ impl StudioApp {
             e.last_refresh = Some(Instant::now());
             cx.notify();
         }
+        if received { self.remember_editor_scene(); }
     }
 }

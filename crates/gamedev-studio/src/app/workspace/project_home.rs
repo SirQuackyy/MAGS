@@ -1,0 +1,137 @@
+//! Project and context entry points stay in the existing Workspace dock.
+use super::super::editor::{shortcuts::Command, Panel};
+use super::*;
+use std::sync::Arc;
+
+impl StudioApp {
+    pub(in crate::app) fn show_project_picker(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_visible() || !self.editor_unobstructed() {
+            return;
+        }
+        self.editor_command(Command::Page(Tab::Workspace), cx);
+        if self.tab == Tab::Workspace {
+            self.workspace_ui.section = Section::Projects;
+            self.refresh_workspace(true, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn recent_projects_dock(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let owner = self
+            .backend
+            .studio()
+            .filter(|s| self.workspace_ui.owns_draft(s));
+        let current = self.project_scene_label();
+        let old = owner
+            .as_ref()
+            .and_then(|s| self.workspace_ui.last_scenes.get(&s.paths.root));
+        let scene = match (&current, old) {
+            (Some(name), _) => format!("Current scene   ·   {name}"),
+            (None, Some(name)) => format!("Last seen in this session   ·   {name}"),
+            _ => "No saved scene reported in this session".into(),
+        };
+        let jump = |id: &'static str, title: &'static str, cmd: Command, cx: &mut Context<Self>| {
+            button(id, title, ACCENT)
+                .on_click(cx.listener(move |s, _, _, cx| s.editor_command(cmd, cx)))
+        };
+        let summary = |service: &str| {
+            self.model
+                .health
+                .get(service)
+                .map(|p| format!("{:?}", p.state))
+                .unwrap_or_else(|| "Unknown".into())
+        };
+        let queued = self
+            .backlog
+            .iter()
+            .filter(|item| item.status == studio_core::db::BacklogStatus::Queued)
+            .count();
+        let draft = !self.prompt.read(cx).text.trim().is_empty();
+        let mut dock=div().flex().flex_col().gap_2().p_3().rounded_md().bg(rgb(PANEL2))
+            .child(div().text_sm().text_color(rgb(TEXT)).child(if draft{"Continue your draft"}else{"Current project"}))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(scene))
+            .child(div().flex().flex_wrap().gap_1()
+                .child(jump("resume-scene","Scene",Command::Panel(Panel::Scene),cx))
+                .child(jump("resume-queue","Backlog",Command::Page(Tab::Backlog),cx))
+                .child(jump("resume-knowledge","Knowledge",Command::Page(Tab::Knowledge),cx))
+                .child(jump("resume-setup","Setup",Command::Page(Tab::Setup),cx)))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{queued} queued   ·   Latest checks   ·   Unity {}   ·   Codex {}   ·   Blender {}",summary("unity"),summary("codex"),summary("blender"))));
+        if let Some(owner) = owner {
+            let now = studio_core::db::now_ms();
+            let projects = quick_switch(&self.workspace_ui.statuses, 4);
+            if !projects.is_empty() {
+                dock = dock.child(div().text_sm().mt_1().child("Recent projects"));
+            }
+            for (index, status) in projects.into_iter().enumerate() {
+                let dest = status.root.clone();
+                let borrowed = Arc::downgrade(&owner);
+                let draft = self.workspace_ui.drafts.get(&dest).is_some_and(|d| {
+                    !d.0.trim().is_empty()
+                        || !d.1.is_empty()
+                        || !d.3.steps().is_empty()
+                        || !d.4.is_empty()
+                });
+                let when = ago(status.last_activity_ms, now);
+                let scene = self
+                    .workspace_ui
+                    .last_scenes
+                    .get(&dest)
+                    .and_then(|s| s.rsplit('/').next())
+                    .map(|n| format!("   ·   {n}"))
+                    .unwrap_or_default();
+                let state = if status.loaded { "Open" } else { "Recent" };
+                // Folder names can collide. Keep the exact local path available
+                // on hover and bind the click to the displayed directory.
+                let card = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().truncate().child(status.name.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(format!(
+                                "{state}   ·   {when}{scene}{}",
+                                if draft { "   ·   Draft" } else { "" }
+                            )),
+                    );
+                dock = dock.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            card.id(("recent-label", index as u64))
+                                .tooltip(crate::app::perf::tip(dest.display().to_string())),
+                        )
+                        .child(
+                            button(("recent-switch", index as u64), "Switch", ACCENT).on_click(
+                                cx.listener(move |app, _, _, cx| {
+                                    if app.tab != Tab::Workspace
+                                        || app.workspace_ui.section != Section::Projects
+                                        || !app.editor_unobstructed()
+                                        || !app.backend.studio().is_some_and(|s| {
+                                            borrowed.ptr_eq(&Arc::downgrade(&s))
+                                                && app.workspace_ui.owns_draft(&s)
+                                        })
+                                        || !app
+                                            .workspace_ui
+                                            .statuses
+                                            .iter()
+                                            .any(|s| s.root == dest && s.exists && !s.active)
+                                    {
+                                        return;
+                                    }
+                                    app.workspace_switch(dest.clone(), cx);
+                                }),
+                            ),
+                        ),
+                );
+            }
+        }
+        dock
+    }
+}

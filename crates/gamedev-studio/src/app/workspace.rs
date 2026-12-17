@@ -6,6 +6,7 @@
 use super::{StudioApp, Tab};
 pub(super) mod sections;
 mod draft_owner;
+mod project_home;
 use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
@@ -44,6 +45,7 @@ pub struct WorkspaceUi {
     confirm_remove: Option<PathBuf>,
     /// Active project root last rendered (the views are reset when it changes).
     seen_root: Option<PathBuf>,
+    last_scenes: std::collections::BTreeMap<PathBuf, String>,
     draft_owner: draft_owner::Owner<studio_core::engine::Studio>,
 }
 
@@ -161,6 +163,12 @@ impl StudioApp {
             self.workspace_ui.seen_root = cur;
             self.workspace_ui.draft_owner.bind(active.as_ref());
             self.refresh_lists();
+        }
+    }
+
+    pub(super) fn remember_editor_scene(&mut self) {
+        if let (Some(path), Some(root)) = (self.project_scene_label(), self.workspace_ui.seen_root.as_ref()) {
+            self.workspace_ui.last_scenes.insert(root.clone(), path);
         }
     }
 
@@ -291,9 +299,10 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .when(self.editor_visible(), |d|d.child(self.recent_projects_dock(cx)))
+            .when(!self.editor_visible(), |d|d.child(div().text_xs().text_color(rgb(MUTED)).child(
                 "All your game projects in one studio. Each open project keeps its own agents, review queue and budget; switching applies the background policy to the project you leave. Toasts and warnings from background projects show up with the project's name.",
-            ))
+            )))
             .child(
                 div()
                     .flex()

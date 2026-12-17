@@ -171,6 +171,17 @@ impl Browser {
             }
         }
     }
+    pub(super) fn draft_asset(&self, root: &Path, epoch: &str, revision: u64) -> Option<(&Path,&str)> {
+        if self.multiple() || self.moving.is_some() || self.refreshing.is_some() || self.form.is_some()
+            || !self.last_revision.as_ref().is_some_and(|(e,r)| e == epoch && *r == revision) {
+            return None;
+        }
+        let shown = self.peek.as_ref()?;
+        let guid = shown.guid.as_deref()?;
+        if guid.len()!=32 || !guid.bytes().all(|c|c.is_ascii_hexdigit())
+            || shown.stamp.as_ref()? != &peek::stamp(root, &shown.path)? {return None}
+        Some((&shown.path,guid))
+    }
     pub(super) fn selected(&self) -> Option<&Path> {
         self.peek.as_ref().map(|p| p.path.as_path())
     }

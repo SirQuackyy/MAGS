@@ -5,6 +5,10 @@ mod documents;
 pub enum Command {
     Palette,
     Keyboard,
+    ProjectPicker,
+    PinScene,
+    PinAsset,
+    PinDiagnostics,
     OpenUnity,
     RunBuild,
     BuildPreview,
@@ -72,6 +76,10 @@ use Command::{Page, Tool};
 pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Palette, "Find tool or command", "ctrl-k"),
     (Command::Keyboard, "Keyboard shortcuts", ""),
+    (Command::ProjectPicker, "Recent projects and current scene", ""),
+    (Command::PinScene, "Add the current scene revision to the draft", ""),
+    (Command::PinAsset, "Add the selected asset and import revision to the draft", ""),
+    (Command::PinDiagnostics, "Add Console counts and fingerprint to the draft", ""),
     (Command::OpenUnity, "Open project in Unity", "ctrl-shift-u"),
     (Command::RunBuild, "Run last build", "f5"),
     (
@@ -218,7 +226,7 @@ pub fn install(cx: &mut gpui::App) {
     let mut groups: [Vec<MenuItem>; 5] = Default::default();
     for &(cmd, _, _) in REGISTRY {
         let group = match cmd {
-            Command::Palette | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
+            Command::Palette | Command::ProjectPicker | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
             Command::Save
             | Command::SaveAs
             | Command::NewScene
@@ -484,7 +492,7 @@ impl StudioApp {
                 || (self.tab == Tab::Music && self.music_ui.focus.is_focused(w)))
     }
 
-    pub(super) fn editor_unobstructed(&self) -> bool {
+    pub(in crate::app) fn editor_unobstructed(&self) -> bool {
         self.editor.enabled
             && !self.keyboard_open()
             && !self.rename_open()
@@ -987,6 +995,8 @@ impl StudioApp {
             Command::Keyboard => {
                 e.keyboard=Some(Box::new(profile::Panel::new()));
             }
+            Command::ProjectPicker => self.show_project_picker(cx),
+            Command::PinScene | Command::PinAsset | Command::PinDiagnostics => self.add_draft_pin(cmd,cx),
             Command::ManageLayouts => self.open_layouts(cx),
             Command::OpenUnity if !e.legacy => self.open_editor_project(cx),
             Command::OpenUnity if e.lab.is_none() => self.run_cmd(palette::Cmd::OpenUnity, cx),

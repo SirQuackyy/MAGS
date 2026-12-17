@@ -391,7 +391,7 @@ impl StudioApp {
                     .text_color(rgb(0x91b2ff))
                     .child("◈  MAGS"),
             )
-            .child(control(cx, "editor-home", name, Command::Legacy, false))
+            .child(control(cx, "editor-home", format!("{}  ▾", name.chars().take(20).collect::<String>()), Command::ProjectPicker, false))
             .when(width > 1040., |d| {
                 d.child(label(format!("⑂  {}", e.branch)).max_w(px(155.)).truncate())
             })
@@ -915,12 +915,11 @@ impl StudioApp {
         } else {
             composer =
                 composer
-                    .child("◈   Codex   ·   Orchestrator")
-                    .child(label(if e.lab.is_some() {
-                        "Disconnected in disposable lab"
-                    } else {
-                        "Use Workflows for active tasks"
-                    }));
+                    .child(if e.lab.is_some() {"◈   Codex   ·   Offline"} else {"◈   Codex   ·   Orchestrator"})
+                    .child(row().child(label("Pin"))
+                        .child(control(cx, "pin-draft-scene", "Scene", Command::PinScene, false))
+                        .child(control(cx, "pin-draft-asset", "Asset", Command::PinAsset, false))
+                        .child(control(cx, "pin-draft-check", "Log", Command::PinDiagnostics, false)));
         }
         let send = div()
             .id("send")

@@ -114,6 +114,16 @@ impl TextInput {
         self.edit.caret = Caret::at(end);
         self.edit.fingerprint = Some(fingerprint(&self.text));
     }
+    pub(crate) fn insert_snapshot(&mut self, line: &str) -> bool {
+        self.sync();
+        if !self.multiline || self.masked || self.edit.marked.is_some() || self.text.trim().is_empty()
+            || self.text.lines().any(|s| s == line) || line.contains(['\r','\n']) {
+            return false;
+        }
+        let end = self.text.len();
+        self.replace(end..end, &format!("\n{line}"), false);
+        true
+    }
     fn history(&mut self, redo: bool) {
         let (from, to) = if redo {
             (&mut self.edit.redo, &mut self.edit.undo)
