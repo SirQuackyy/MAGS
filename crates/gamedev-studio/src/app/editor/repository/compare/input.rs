@@ -42,7 +42,13 @@ impl StudioApp {
             let paired=!recover && std::env::var("MAGS_CONFLICT_PAIR").as_deref()==Ok("1");
             let reopen=mode.as_deref()==Some("reopen");
             let merged=mode.as_deref()==Some("merge");
-            let steps:&[&str]=if merged {
+            let archived=merged && std::env::var("MAGS_CONFLICT_MERGED_ARCHIVE").as_deref()==Ok("1");
+            let steps:&[&str]=if archived {
+                &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-merge","resolve-cancel",
+                  "resolve-review","resolve-merge","hold-stage","resolve-confirm","recovery-history",
+                  "down","down","down","hold-damage","recovery-recheck","up","up","up",
+                  "down","down","down","escape","finish"]
+            } else if merged {
                 &["ctrl-0","right","right","ctrl-alt-i","resolve-review","resolve-merge","resolve-cancel",
                   "resolve-review","resolve-merge","hold-stage","resolve-confirm","finish"]
             } else if reopen {
@@ -87,22 +93,26 @@ impl StudioApp {
                         }
                         if resolving && (!super::resolve::fixture(lab) || e.capture || e.drag.is_some()
                             || e.camera_drag.is_some() || !app.editor_unobstructed()) {return None}
+                        if archived && !lab.join(".git/mags-archive-fixture").symlink_metadata().is_ok_and(|m|m.is_file()) {
+                            return None;
+                        }
                         if handle.is_some() && handle!=e.windows.main {return None}
                         handle=Some(e.windows.main?);
                         let b=&e.repo_browser;
                         let c=&b.compare;
                         let entries=e.repo.as_ref().and_then(|r|r.details.as_ref()).and_then(|d|d.conflicts.as_ref());
                         let expected=if reopen && i>=10 {6}
+                            else if archived && i>=11 {4}
                             else if matches!(mode.as_deref(),Some("ours"|"theirs"|"merge")) && key=="finish" {4}else{5};
                         if c.loading.is_some() || c.recovery_busy() || b.staging.is_some() || e.repo_pending
-                            || (i>0 && i<19 && entries.is_none_or(|v|v.len()!=expected)) {
+                            || (i>0 && (i<19 || archived) && entries.is_none_or(|v|v.len()!=expected)) {
                             return None;
                         }
                         let archive=match &b.archive {
                             Some(h)=>Some(h.sample()?),
                             None=>None,
                         };
-                        if history && key=="recovery-recheck" && !lab.join(".git/mags-copy-damaged").is_file() {return None;}
+                        if (history || archived) && key=="recovery-recheck" && !lab.join(".git/mags-copy-damaged").is_file() {return None;}
                         if stale && key=="recovery-save" && !lab.join(".git/mags-index-shifted").is_file() {return None;}
                         if key=="resolve-confirm" && !lab.join(".git/mags-stage-reviewed").is_file() {return None}
                         if key.starts_with("resolve-") || key.contains(' ') || key=="compare-identities" || key=="compare-pair" || key.starts_with("recovery-") {
@@ -121,6 +131,7 @@ impl StudioApp {
                             "step":key, "tab": format!("{:?}",app.tab),
                             "recovery":c.recovery.sample(), "archive":archive,
                             "preserved":b.archive.as_ref().filter(|_|both).and_then(|history|history.verified_pair()),
+                            "savedPreview":b.archive.as_ref().filter(|_|archived).and_then(|history|history.selected_proof()),
                             "resolution":c.resolution.sample(),
                             "versions":receipt.filter(|_|reopen || merged).map(|v|&v.data.blob_sha256),
                             "proposal":match &c.resolution {
