@@ -23,19 +23,22 @@ pub(super) fn listed(field: &Value) -> Option<(usize, &[Value])> {
     Some((current, options))
 }
 
+// A legacy peer can supply a complete, editable list for a [Flags]
+// singleton. Keep the label readable, but never infer write eligibility.
+pub(super) fn writable(field: &Value) -> bool {
+    field["enumChoice"].as_u64() == Some(1)
+        && field["editable"] == true
+        && field["unityDrawer"] != true
+        && listed(field).is_some_and(|(_, options)| options.len() > 1)
+}
+
 pub(super) fn draft(key: &str, field: &Value) -> Option<Value> {
-    let (_, options) = listed(field)?;
-    if key.is_empty()
-        || field["path"].as_str()?.is_empty()
-        || options.len() < 2
-        || field["editable"] != true
-        || field["unityDrawer"] == true
-    {
+    if key.is_empty() || field["path"].as_str()?.is_empty() || !writable(field) {
         return None;
     }
     Some(
         json!({"op":"edit","kind":"enum","key":key,"path":field["path"],
-        "label":field["label"],"value":field["value"],"options":options}),
+        "label":field["label"],"value":field["value"],"options":field["options"],"enumChoice":1}),
     )
 }
 
@@ -45,11 +48,12 @@ pub(super) fn current(field: &Value) -> Option<&str> {
 }
 
 pub(super) fn valid_set(field: &Value, request: &Value) -> bool {
-    listed(field).is_some_and(|(original, options)| {
-        request["value"]
-            .as_u64()
-            .is_some_and(|i| i < options.len() as u64 && i != original as u64)
-    })
+    writable(field)
+        && listed(field).is_some_and(|(original, options)| {
+            request["value"]
+                .as_u64()
+                .is_some_and(|i| i < options.len() as u64 && i != original as u64)
+        })
 }
 
 // Recheck the complete ordered choices and current value on the same visible
@@ -71,6 +75,7 @@ pub(super) fn finish(data: &Value, command: &Value, text: &str) -> Result<Value>
     ensure!(
         fields.next().is_none()
             && draft(key, field).is_some()
+            && command["enumChoice"].as_u64() == Some(1)
             && command["kind"] == "enum"
             && command["op"] == "edit"
             && command["options"] == field["options"]
@@ -109,7 +114,7 @@ mod tests {
     use super::*;
 
     fn field() -> Value {
-        json!({"kind":"enum","value":0,"editable":true,"path":"route","label":"Route",
+        json!({"kind":"enum","enumChoice":1,"value":0,"editable":true,"path":"route","label":"Route",
             "options":["Start","First","Second","Last"]})
     }
 
@@ -165,6 +170,9 @@ mod tests {
             ("path", json!("other")),
             ("value", json!(1)),
             ("editable", json!(false)),
+            ("enumChoice", Value::Null),
+            ("enumChoice", json!(true)),
+            ("enumChoice", json!(2)),
             ("kind", json!("summary")),
             ("unityDrawer", json!(true)),
             ("options", json!(["Start", "Second", "First", "Last"])),

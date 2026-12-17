@@ -98,6 +98,7 @@ public sealed class MagsInspectorProbeTests
     {
         var before = Row("route");
         Assert.AreEqual("enum", (string)before["kind"]);
+        Assert.AreEqual(1, (int)before["enumChoice"]);
         Assert.IsTrue((bool)before["editable"]);
         CollectionAssert.AreEqual(new[] { "Start", "First", "Second", "Last" }, before["options"].Values<string>());
         var initial = Actual("route");
@@ -125,6 +126,7 @@ public sealed class MagsInspectorProbeTests
         Assert.IsFalse((bool)before["editable"]);
         StringAssert.Contains(mask, (string)before["value"]);
         Assert.IsNull(before["options"]);
+        Assert.IsNull(before["enumChoice"]);
         Reject(() => Apply(Request(path, "enum", 0)));
         Assert.AreEqual(group, Undo.GetCurrentGroup());
         Assert.AreEqual(initial, Actual(path));
