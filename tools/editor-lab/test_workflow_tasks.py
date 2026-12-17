@@ -10,8 +10,8 @@ import zlib
 import workflow_tasks as lab
 
 
-def trace(seed):
-    script = [("SEED", seed)] + lab.script(seed)
+def trace(seed, pins=None):
+    script = [("SEED", seed)] + (lab.retry_script(*pins) if pins else lab.script(seed))
     return "\n".join("MAGS_FLOW_" + event + ((" " + json.dumps(value)) if isinstance(value, dict)
                      else " " + value if value else "") for event, value in script)
 
@@ -37,6 +37,29 @@ class TraceTests(unittest.TestCase):
                 self.assertIn(old, self.log)
                 with self.assertRaises(ValueError):
                     lab.trace(self.log.replace(old, new, 1))
+
+    def test_exact_retry_input_and_incompatible_reports(self):
+        before, after = "5"*64, "6"*64
+        log = trace(self.seed, [before, after])
+        report = lab.trace(log, retry=True)
+        self.assertEqual((len(report["states"]), len(report["keys"]), len(report["clicks"])), (11, 3, 7))
+        self.assertEqual(report["revisions"], [before, after])
+        self.assertEqual(report["states"][7]["state"], "stale")
+        with self.assertRaises(ValueError):
+            lab.trace(log)
+        with self.assertRaises(ValueError):
+            lab.trace(self.log, retry=True)
+        for old, new in [('KEY shift-enter', 'KEY enter'), ('KEY escape', 'KEY enter'),
+                         ('CLICK retry-confirm', 'CLICK retry-back'), ('GUARD provider-uncertain', ''),
+                         ('"kept": 1', '"kept": true'), ('"blocked": true', '"blocked": false'),
+                         ('["light", "qa"]', '["base", "qa"]'), ('"state": "stale"', '"state": "closed"'),
+                         ('"state": "unconfirmed"', '"state": "review"'), (after, before), (before, "0"*64)]:
+            with self.subTest(old=old):
+                self.assertIn(old, log)
+                with self.assertRaises(ValueError):
+                    lab.trace(log.replace(old, new), retry=True)
+        with self.assertRaises(ValueError):
+            lab.trace(log + "\nMAGS_FLOW_FAILED scheduler dispatch", retry=True)
 
     def test_failure_duplicate_and_omission(self):
         for extra in ("MAGS_FLOW_DONE", "MAGS_FLOW_CLICK inputs", "MAGS_FLOW_FAILED", "MAGS_RECEIPT {}"):
@@ -114,6 +137,40 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(self.baseline, lab.identities(self.roots))
         tree, blob = lab.git_proof(self.project, self.seed)
         lab.database(self.project, self.seed, tree, blob)
+
+    def test_retry_cross_checks_receipt_and_reconstructed_pre_post_revisions(self):
+        self.conn.execute("UPDATE tasks SET status='failed' WHERE task_id='light'")
+        self.conn.execute("UPDATE tasks SET status='cancelled' WHERE task_id='qa'")
+        self.conn.execute("INSERT INTO meta VALUES(?,?)", (f"effect-v1:{lab.IDEA}:light:offline",
+                                                           '{"state":"uncertain"}'))
+        self.conn.commit()
+        pins = lab.retry_pins(self.conn)
+        self.assertNotEqual(*pins)
+        def check():
+            lab.database(self.project, self.seed, self.tree, self.blob, pins)
+        check()
+        with self.assertRaises(ValueError):
+            self.verify()
+        db_path = self.project / ".gamedev-studio/studio.db"
+        self.conn.close()
+        original = db_path.read_bytes()
+        for sql in ["UPDATE tasks SET retries=1 WHERE task_id='qa'",
+                    "UPDATE tasks SET thread_id=NULL WHERE task_id='light'",
+                    "UPDATE tasks SET detail='changed' WHERE task_id='base'",
+                    "UPDATE ideas SET prompt='other'",
+                    "UPDATE tasks SET updated_ms=2 WHERE task_id='qa'",
+                    "DELETE FROM meta WHERE key LIKE 'effect-v1:%'",
+                    "UPDATE meta SET value='{}' WHERE key LIKE 'effect-v1:%'",
+                    "INSERT INTO meta VALUES('mags-local-retry:other','other')",
+                    "INSERT INTO meta VALUES('effect-v1:another','{}')"]:
+            with self.subTest(sql=sql):
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute(sql)
+                conn.close()
+                with self.assertRaises(ValueError):
+                    check()
+                db_path.write_bytes(original)
+                check()
 
     def test_three_independent_commits_and_database(self):
         self.verify()

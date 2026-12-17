@@ -1778,12 +1778,21 @@ impl Studio {
     }
 
     pub async fn retry_failed_request(self: Arc<Self>, idea: String, request: Option<(String,String)>) -> Result<()> {
+        self.start_retry(idea, request, None).await
+    }
+
+    /// A desktop review remains valid only on this exact open DB and recorded task set.
+    pub async fn retry_reviewed(self: Arc<Self>, review: crate::db::RetryReview) -> Result<()> {
+        self.start_retry(review.idea().to_owned(), None, Some(review)).await
+    }
+
+    async fn start_retry(self: Arc<Self>, idea: String, request: Option<(String,String)>, review: Option<crate::db::RetryReview>) -> Result<()> {
         {
             let executing = self.executing.lock();
             if executing.contains(&idea) || self.running.lock().iter().any(|(i, _)| i == &idea) {
                 bail!("Workflow is still finishing. Retry when the scheduler stops.");
             }
-            if self.db.retry_failed_revision(&idea,request.as_ref().map(|(id,revision)|(id.as_str(),revision.as_str())))? == 0 {
+            if self.db.retry_checked(&idea,request.as_ref().map(|(id,revision)|(id.as_str(),revision.as_str())),review.as_ref())? == 0 {
                 bail!("No failed tasks in a finished, approved workflow.");
             }
         }

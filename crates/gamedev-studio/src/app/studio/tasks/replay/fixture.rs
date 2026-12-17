@@ -142,7 +142,12 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
         nodes.len() == 3 && nodes[0].id == "base" && nodes[1].id == "light" && nodes[2].id == "qa"
     );
     nodes[0].status = TaskStatus::Done;
-    nodes[1].status = TaskStatus::Paused;
+    if retry_check::enabled() {
+        nodes[1].status = TaskStatus::Failed;
+        nodes[2].status = TaskStatus::Cancelled;
+    } else {
+        nodes[1].status = TaskStatus::Paused;
+    }
     studio.db.upsert_tasks(&id, &nodes)?;
     let set = |key: &str, value: Value| studio.db.meta_set(key, &serde_json::to_string(&value)?);
     let plan = json!({"base":base,"revision":digest(&bp)?,"fallbacks":{}});
