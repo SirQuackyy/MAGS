@@ -11,7 +11,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-public static class MagsBakeStudyFixture
+public static partial class MagsBakeStudyFixture
 {
     const string ScenePath = "Assets/Bake Study.unity";
     const string LeasePath = ".mags-bake-study";
@@ -198,6 +198,10 @@ public static class MagsBakeStudyFixture
     }
 
     // Only this explicitly requested, one-shot initializer creates a new scene.
+    // Erased by the compiler in the normal read-only Lab. The extra source
+    // file exists only in an explicitly prepared, new output study.
+    static partial void WatchOutput(Scene scene, Lease lease, Evidence evidence);
+
     public static void Create()
     {
         var lease = Check();
@@ -229,6 +233,7 @@ public static class MagsBakeStudyFixture
             initialLighting = lighting
         };
         Observe(scene, lease, evidence);
+        WatchOutput(scene, lease, evidence);
         Debug.Log("MAGS_BAKE_STUDY_READY");
     }
 
