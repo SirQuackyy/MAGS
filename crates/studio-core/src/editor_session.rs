@@ -221,6 +221,8 @@ impl EditorSession {
                 // Unity's modal destination chooser waits for the user on the main thread.
                 "editor_objects" if dialog => SAVE_DIALOG_SECONDS,
                 "run_tests" => 120,
+                "lighting_study" if args["op"] == "compare" => 40,
+                "lighting_snapshot" | "lighting_apply_reviewed" | "lighting_restore_reviewed" => 180,
                 "play_mode" => 45,
                 _ => 6,
             }),
