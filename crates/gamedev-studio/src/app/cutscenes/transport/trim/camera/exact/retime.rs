@@ -6,6 +6,7 @@ pub(super) struct Timing {
     plan: Arc<CutscenePlan>,
     shot: usize,
     source: Frame,
+    pub(super) by_distance: bool,
 }
 
 impl Timing {
@@ -14,6 +15,7 @@ impl Timing {
             plan: c.original.clone(),
             shot: c.index,
             source: c.frame.clone(),
+            by_distance: false,
         }
     }
 
@@ -22,7 +24,39 @@ impl Timing {
         (keys[0].t, keys[keys.len() - 1].t)
     }
 
-    pub(super) fn preview(&self, c: &Session, start: f64, end: f64) -> Result<Preview> {
+    // Match the actual transform values Unity can represent. Reject authored
+    // holds, including positions that collapse after converting to Vector3.
+    pub(super) fn distances(&self) -> Result<Vec<f64>> {
+        let f = &self.source;
+        ensure!(f.keys.len() >= 3, "By distance needs an interior key.");
+        ensure!(
+            f.interpolation == CameraInterpolation::Linear,
+            "Choose Linear first. By distance preserves the path between keys."
+        );
+        ensure!(
+            f.imported.as_ref().is_none_or(
+                |r| r.position_curve.interpolation() == Some(CameraInterpolation::Linear)
+            ),
+            "By distance needs a verified linear Unity curve."
+        );
+        let mut lengths = Vec::with_capacity(f.keys.len());
+        lengths.push(0.);
+        let mut total = 0.;
+        for (i, keys) in f.keys.windows(2).enumerate() {
+            let distance = segment(&keys[0], &keys[1]);
+            ensure!(
+                distance.is_finite() && distance > 0.,
+                "Keys {} and {} hold position. Keep timing or move one first.",
+                i + 1,
+                i + 2
+            );
+            total += distance;
+            lengths.push(total);
+        }
+        Ok(lengths)
+    }
+
+    pub(super) fn check_source(&self, c: &Session) -> Result<()> {
         let f = &self.source;
         let same_receipt = match (&f.imported, &c.frame.imported) {
             (None, None) => true,
@@ -41,6 +75,12 @@ impl Timing {
                 && same_receipt,
             "Camera path changed. Cancel and reopen Retime."
         );
+        Ok(())
+    }
+
+    pub(super) fn preview(&self, c: &Session, start: f64, end: f64) -> Result<Preview> {
+        self.check_source(c)?;
+        let f = &self.source;
         ensure!(f.keys.len() >= 2, "Retime needs at least two keys.");
         ensure!(
             start >= 0. && start < end && end <= c.duration,
@@ -49,7 +89,8 @@ impl Timing {
         );
         let (old_start, old_end) = self.bounds();
         let mut frame = f.clone();
-        if (start, end) == (old_start, old_end) {
+        let lengths = self.by_distance.then(|| self.distances()).transpose()?;
+        if lengths.is_none() && (start, end) == (old_start, old_end) {
             return Ok(Preview {
                 frame,
                 projected: None,
@@ -70,9 +111,24 @@ impl Timing {
                 start
             } else if i == last {
                 end
+            } else if let Some(lengths) = &lengths {
+                let balanced = start + (lengths[i] / lengths[last]) * (end - start);
+                // Do not create an Undo or perturb an already balanced key
+                // solely because of floating-point roundoff.
+                if (balanced - key.t).abs() < 1e-12 {
+                    key.t
+                } else {
+                    balanced
+                }
             } else {
                 start + ((key.t - old_start) / span) * (end - start)
             };
+        }
+        if frame.keys == f.keys {
+            return Ok(Preview {
+                frame,
+                projected: None,
+            });
         }
         // Check both clocks. A fractional shot end can round up in the
         // actual clip, masking a collision in the source millisecond grid.
@@ -99,6 +155,27 @@ impl Timing {
     }
 
     pub(super) fn summary(&self, p: &Preview) -> String {
+        if self.by_distance {
+            let Some(projected) = &p.projected else {
+                return "Already balanced. Change the span to adjust speed.".into();
+            };
+            let space = if self.plan.shots[self.shot].camera.space == "world" {
+                "world"
+            } else {
+                "local"
+            };
+            let (slow, fast) = rates(projected);
+            let format_rate = |v: f64| {
+                if !(0.001..10000.).contains(&v) {
+                    format!("{v:.2e}")
+                } else {
+                    format!("{v:.3}")
+                }
+            };
+            let (lo, hi) = (format_rate(slow), format_rate(fast));
+            let range = if lo == hi { lo } else { format!("{lo}–{hi}") };
+            return format!("Projected {range} {space} u/s  ·  Draft only");
+        }
         let (start, end) = self.bounds();
         let keys = &p.frame.keys;
         let span = keys[keys.len() - 1].t - keys[0].t;
@@ -110,6 +187,31 @@ impl Timing {
         };
         format!("{span:.4} s span  ·  {speed}× key rate  ·  Draft only")
     }
+}
+
+fn segment(a: &CameraKey, b: &CameraKey) -> f64 {
+    (0..3)
+        .map(|axis| {
+            let delta = b.offset[axis] as f32 as f64 - a.offset[axis] as f32 as f64;
+            delta * delta
+        })
+        .sum::<f64>()
+        .sqrt()
+}
+
+// The planner can add stationary first/last holds around the moving keys.
+// Only the moving intervals count toward the displayed speed range.
+fn rates(projected: &[CameraKey]) -> (f64, f64) {
+    projected
+        .windows(2)
+        .filter_map(|pair| {
+            let distance = segment(&pair[0], &pair[1]);
+            let duration = pair[1].t as f32 as f64 - pair[0].t as f32 as f64;
+            (distance > 0.).then(|| distance / duration)
+        })
+        .fold((f64::INFINITY, 0_f64), |(slow, fast), rate| {
+            (slow.min(rate), fast.max(rate))
+        })
 }
 
 #[cfg(test)]

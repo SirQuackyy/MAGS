@@ -20,6 +20,16 @@ pub(super) enum Entry {
     Retime,
 }
 
+// Applies must target the scope the user actually saw, including a second
+// click queued before a mode toggle has been repainted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Key,
+    WholePath,
+    Proportional,
+    ByDistance,
+}
+
 pub(super) struct Form {
     pub(super) fields: [Entity<TextInput>; 4],
     document: Arc<Revision>,
@@ -212,6 +222,15 @@ fn difference(to: [f64; 3], from: [f64; 3]) -> [f64; 3] {
 }
 
 impl Form {
+    fn scope(&self) -> Scope {
+        match &self.timing {
+            Some(t) if t.by_distance => Scope::ByDistance,
+            Some(_) => Scope::Proportional,
+            None if self.whole_path => Scope::WholePath,
+            None => Scope::Key,
+        }
+    }
+
     pub(super) fn retiming(&self) -> bool {
         self.timing.is_some()
     }
@@ -307,7 +326,7 @@ impl Transport {
                 if c.frame.keys.len() < 2 {
                     "Retime needs at least two keys."
                 } else {
-                    "Fit the path between two shot times. Keeps XYZ, relative key spacing and other tracks unchanged."
+                    "Fit between two shot times. Keep timing ratios or space linear keys by distance. XYZ and cues stay fixed."
                 },
             )
         } else if entry == Entry::Duplicate {
@@ -393,6 +412,7 @@ impl Transport {
             fields = fields.child(row);
         }
         let scope = form.whole_path;
+        let painted_scope = form.scope();
         let mut header = div().flex().gap_2().items_center().flex_wrap().child(
             div()
                 .text_color(rgb(TEXT))
@@ -426,33 +446,42 @@ impl Transport {
                     )
                 }),
         );
-        if !retiming && !form.duplicate && c.frame.keys.len() > 1 {
+        if !form.duplicate && c.frame.keys.len() > 1 {
             let ticket = c.revision.clone();
-            let enabled = !stale && !marked;
-            let hint =
-                "Move all keys from this anchor without changing times. Click again for one key.";
-            header =
-                header.child(
-                    button(
-                        "camera-whole-path",
-                        if scope {
-                            "✓ Whole path"
-                        } else {
-                            "Whole path"
-                        },
-                        if scope { ACCENT } else { MUTED },
-                    )
+            let (id, label, active, available, hint) = if let Some(timing) = &form.timing {
+                let issue = timing.distances().err();
+                (
+                    "camera-by-distance",
+                    if timing.by_distance { "✓ By distance" } else { "By distance" },
+                    timing.by_distance,
+                    issue.is_none(),
+                    issue.map(|e| e.to_string()).unwrap_or_else(||
+                        "Space interior times by 3D distance. Keep XYZ and cues fixed. Click again for the original timing ratios.".to_owned()
+                    ),
+                )
+            } else {
+                (
+                    "camera-whole-path",
+                    if scope { "✓ Whole path" } else { "Whole path" },
+                    scope,
+                    true,
+                    "Move all keys from this anchor without changing times. Click again for one key.".to_owned(),
+                )
+            };
+            let enabled = !stale && !marked && available;
+            header = header.child(
+                button(id, label, if active { ACCENT } else { MUTED })
                     .relative()
                     .child(self.target(6))
                     .tooltip(crate::app::perf::tip(hint))
                     .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |s, _, w, cx| {
-                            s.switch_camera_scope(&ticket, scope, w, cx)
+                            s.switch_camera_scope(&ticket, painted_scope, w, cx)
                         }))
                     })
                     .when(!enabled, |b| b.opacity(0.45).cursor_default()),
-                );
+            );
         }
         let mut footer = div().flex().gap_2().items_center().flex_wrap().child(
             div()
@@ -463,7 +492,7 @@ impl Transport {
                     if marked {
                         "Finish composing to preview.".into()
                     } else if let Some(timing) = &form.timing {
-                        match preview.filter(|_| changed) {
+                        match preview.filter(|_| changed || timing.by_distance) {
                             Some(p) => timing.summary(p),
                             None => {
                                 "Change the start or end to preview. Cues stay in place.".into()
@@ -532,7 +561,7 @@ impl Transport {
                     })
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |s, _, w, cx| {
-                            if !apply || s.camera_values_scope() == Some(scope) {
+                            if !apply || s.camera_values_scope() == Some(painted_scope) {
                                 s.finish_camera_values(&ticket, apply, w, cx)
                             }
                         }))
@@ -653,7 +682,7 @@ impl StudioApp {
         cx.notify();
     }
 
-    fn camera_values_scope(&self) -> Option<bool> {
+    fn camera_values_scope(&self) -> Option<Scope> {
         self.cutscene_ui
             .transport
             .draft
@@ -661,13 +690,13 @@ impl StudioApp {
             .camera()?
             .exact
             .as_ref()
-            .map(|f| f.whole_path)
+            .map(Form::scope)
     }
 
     fn switch_camera_scope(
         &mut self,
         ticket: &Arc<()>,
-        expected: bool,
+        expected: Scope,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -686,10 +715,13 @@ impl StudioApp {
         else {
             return;
         };
-        let Some(form) = c.exact.as_mut() else { return };
+        let Some(form) = c.exact.as_ref() else { return };
         if form.window != w.window_handle()
             || form.duplicate
-            || form.retiming()
+            || form
+                .timing
+                .as_ref()
+                .is_some_and(|t| t.check_source(c).is_err() || t.distances().is_err())
             || form.composing(cx)
             || form.selected != c.frame.selected
             || c.frame.keys.len() < 2
@@ -703,7 +735,12 @@ impl StudioApp {
             t.notice = Some(STALE.into());
         } else {
             // Keep the text entities, IME subscriptions and their revision ticket.
-            form.whole_path = !expected;
+            let Some(form) = c.exact.as_mut() else { return };
+            if let Some(timing) = &mut form.timing {
+                timing.by_distance = expected == Scope::Proportional;
+            } else {
+                form.whole_path = expected == Scope::Key;
+            }
             t.notice = None;
         }
         cx.notify();

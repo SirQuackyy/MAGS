@@ -219,3 +219,136 @@ camera_keys=[{t=0.0,offset=[0,0,1]},{t=0.1004999999999,offset=[0,1,2]}]
     assert!(err.to_string().contains(NEIGHBOR), "{err}");
     assert!(!c.modified(&c.frame) && c.undo.is_empty());
 }
+
+fn corner() -> String {
+    SOURCE
+        .replace("[-1,2,0]", "[0,0,0]")
+        .replace("[4,-2,5]", "[3,4,0]")
+        .replace("[6,5,4]", "[3,4,15]")
+}
+
+fn by_distance(c: &Session) -> Timing {
+    let mut t = Timing::capture(c);
+    t.by_distance = true;
+    t
+}
+
+#[test]
+fn distance_retimes_a_three_dimensional_turn_without_moving_endpoints_or_other_tracks() {
+    let mut c = open(&corner(), 1);
+    c.apply(Action::Select(1)).unwrap();
+    let timing = by_distance(&c);
+    let p = timing.preview(&c, 0.25, 2.25).unwrap();
+    // 5 units then 15, not the straight-line distance between the ends.
+    assert_eq!(
+        p.frame.keys.iter().map(|k| k.t).collect::<Vec<_>>(),
+        [0.25, 0.75, 2.25]
+    );
+    assert_eq!(p.frame.cursor, 0.75);
+    for (was, now) in timing.source.keys.iter().zip(&p.frame.keys) {
+        assert_eq!(was.offset.map(f64::to_bits), now.offset.map(f64::to_bits));
+    }
+    assert_eq!(
+        timing.summary(&p),
+        "Projected 10.000 local u/s  ·  Draft only"
+    );
+    let projected = p.projected.clone().unwrap();
+    assert_eq!(
+        projected.iter().map(|k| k.t).collect::<Vec<_>>(),
+        [0., 0.65, 1.15, 2.65, 3.4]
+    );
+    assert_eq!(c.frame.keys, timing.source.keys);
+    let plan = c.apply_path_preview(p).unwrap().unwrap();
+    assert_eq!(plan.shots[1].camera.keys, projected);
+    assert_eq!(plan.shots[0], c.original.shots[0]);
+    assert_eq!(plan.signals, c.original.signals);
+    assert_eq!(plan.animations, c.original.animations);
+    let (out, _) = c.changes().unwrap();
+    assert_eq!(
+        out.split_once("triggers=").unwrap().1,
+        corner().split_once("triggers=").unwrap().1
+    );
+    let unchanged = by_distance(&c).preview(&c, 0.25, 2.25).unwrap();
+    assert!(c.apply_path_preview(unchanged).unwrap().is_none());
+    assert_eq!(c.undo.len(), 1);
+    c.apply(Action::Command(Command::Undo)).unwrap();
+    assert_eq!(c.frame.keys, timing.source.keys);
+    drop(by_distance(&c).preview(&c, 0.25, 2.25).unwrap());
+    assert_eq!((c.undo.len(), c.redo.len()), (0, 1));
+    assert_eq!(
+        c.apply(Action::Command(Command::Redo)).unwrap().unwrap(),
+        plan
+    );
+}
+
+#[test]
+fn distance_reports_measured_clip_clock_spread_and_leaves_cue_alone() {
+    let mut c = open(&corner(), 1);
+    c.apply(Action::Cue(0)).unwrap();
+    let timing = by_distance(&c);
+    let p = timing.preview(&c, 0.21, 1.211).unwrap();
+    assert_eq!(p.frame.cursor, 0.117);
+    assert_eq!(p.frame.cue, c.frame.cue);
+    assert!((p.frame.keys[1].t - 0.46025).abs() < 1e-12);
+    let projected = p.projected.as_ref().unwrap();
+    let (slow, fast) = rates(projected);
+    assert!((fast - 5. / 0.25).abs() < 1e-5);
+    assert!((slow - 15. / 0.751).abs() < 1e-5);
+    assert!(timing.summary(&p).contains("19.973–20.000"));
+    assert!(timing
+        .preview(&c, 0.25, 0.253)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains(NEIGHBOR));
+    assert!(c.undo.is_empty() && c.redo.is_empty());
+}
+
+#[test]
+fn distance_requires_linear_motion_and_preserves_deliberate_or_float_collapsed_holds() {
+    for mode in ["auto", "hold"] {
+        let c = open(&corner().replace("linear", mode), 1);
+        assert!(by_distance(&c).preview(&c, 0.25, 2.25).is_err());
+        assert!(Timing::capture(&c).preview(&c, 0.1, 2.1).is_ok());
+    }
+    let mut c = open(&corner(), 1);
+    for position in [[3., 4., 0.], [3., 4.0000001, 0.]] {
+        c.frame.keys[2].offset = position;
+        let e = by_distance(&c).preview(&c, 0., 2.).err().unwrap();
+        assert!(e.to_string().contains("2 and 3 hold position"), "{e}");
+    }
+    c.frame.keys.truncate(2);
+    assert!(by_distance(&c).preview(&c, 0., 2.).is_err());
+    assert!(c.undo.is_empty() && c.redo.is_empty());
+}
+
+#[test]
+fn distance_requires_a_fresh_supported_unity_curve_and_retains_its_save_guard() {
+    use cutscene::CameraCurveRead::*;
+    let mut c = open(&corner(), 1);
+    let mut receipt = cutscene::CameraValues {
+        epoch: "editor".into(),
+        revision: "b".repeat(64),
+        plan_sha256: cutscene::plan_digest(&c.original).unwrap(),
+        shot: "b".into(),
+        scene_path: "Assets/Pier.unity".into(),
+        position_curve: Linear,
+        keys: c.frame.keys.clone(),
+    };
+    for curve in [Hold, Auto, Custom, Unavailable] {
+        receipt.position_curve = curve;
+        c.frame.imported = Some(Arc::new(receipt.clone()));
+        assert!(by_distance(&c).preview(&c, 0., 2.).is_err());
+    }
+    receipt.position_curve = Linear;
+    c.frame.imported = Some(Arc::new(receipt.clone()));
+    let before = by_distance(&c);
+    let proof = Arc::new(receipt);
+    c.frame.imported = Some(proof.clone());
+    assert!(before.preview(&c, 0., 2.).is_err());
+    let fresh = by_distance(&c);
+    let preview = fresh.preview(&c, 0., 2.).unwrap();
+    c.apply_path_preview(preview).unwrap();
+    assert!(Arc::ptr_eq(c.frame.imported.as_ref().unwrap(), &proof));
+    assert!(fresh.preview(&c, 0., 2.).is_err());
+}
