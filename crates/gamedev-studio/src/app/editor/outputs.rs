@@ -923,14 +923,18 @@ impl StudioApp {
                             "Audio" => Some(AssetKind::Audio),
                             _ => None,
                         });
+                        // A reviewed model must never reopen a mutable staging folder
+                        // after the snapshot worker rejected a linked file.
+                        let preview = data.comparison.as_ref().and_then(|c| c.media.proposed());
+                        let blocked = data.comparison.is_some() && preview.is_none()
+                            && matches!(it.extension().as_str(), "glb" | "gltf");
                         if let Some(kind) =
-                            kind.filter(|k| data.photo.is_none() && it.can_render(*k))
+                            kind.filter(|k| !blocked && data.photo.is_none() && it.can_render(*k))
                         {
                             let viewer = cx.new(|_| AssetPreview::in_review());
                             let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
                             let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
-                            let path = data.comparison.as_ref().and_then(|c| c.pair.as_ref())
-                                .map(|pair| pair.path(false).to_owned()).unwrap_or_else(|| data.path.clone());
+                            let path = preview.unwrap_or(&data.path).to_owned();
                             let model = if from_project && it.source == "Project" && it.review.is_none()
                                 && kind == AssetKind::Model && Some(&it.root) == b.root.as_ref()
                             {
@@ -944,7 +948,7 @@ impl StudioApp {
                                     p.open_model(path, view, cx);
                                 } else {
                                     let audio_reference = data.comparison.as_ref()
-                                        .and_then(|c| c.pair.as_ref())
+                                        .and_then(|c| c.media.pair.as_ref())
                                         .filter(|pair| kind == AssetKind::Audio && pair.kind == kind)
                                         .map(|pair| pair.path(true).to_owned());
                                     p.load_with_reference(path, kind, previews, report, audio_reference, cx);
@@ -1754,7 +1758,7 @@ impl StudioApp {
                 }
             }
             let shown = b.loaded.as_ref().and_then(|l|l.comparison.as_ref())
-                .filter(|c|b.media_current && c.pair.is_some()).map(|c|c.selected());
+                .filter(|c|b.media_current && c.media.pair.is_some()).map(|c|c.selected());
             let before = shown.and_then(|c|c.current.as_ref());
             info = info
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
@@ -2153,7 +2157,7 @@ impl StudioApp {
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
             let hint = viewer.read(cx).model_hint();
-            let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.pair.as_ref());
+            let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.media.pair.as_ref());
             if pair.is_some() {
                 controls = controls.gap_1()
                     .child(tool("media-current","Current",b.media_current)
@@ -2512,7 +2516,7 @@ impl StudioApp {
                         }
                         let size = b.viewer.as_ref().and_then(|v|v.read(app).review_size()).unwrap_or_default();
                         println!("MAGS_SIZE before={step} x={:.4} y={:.4} z={:.4}", size[0],size[1],size[2]);
-                        println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.pair.is_some()), b.media_current,s.editor.lab.is_some());
+                        println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.media.pair.is_some()), b.media_current,s.editor.lab.is_some());
                     }
                     if video {
                         let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();

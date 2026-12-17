@@ -11,8 +11,7 @@ pub(super) struct Comparison {
     selected: usize,
     pub(super) current: Option<Photo>,
     pub(super) texture: Option<texture_impact::Report>,
-    pub(super) pair: Option<versions::Pair>,
-    pair_unavailable: bool,
+    pub(super) media: versions::Media,
 }
 
 impl Comparison {
@@ -41,10 +40,7 @@ impl Comparison {
             .context("Submission changed. Refresh Review.")?;
         let change = &plan.files[selected];
         let mut current = None;
-        let (pair, pair_unavailable) = match versions::Pair::prepare(item, change, &active) {
-            Ok(v) => (v, false),
-            Err(_) => (None, true),
-        };
+        let media = versions::Media::prepare(item, change, &plan.files, &active);
         ensure!(active(), "Selection changed");
         if let Some(before) = &change.current {
             // Do not feed imported movies, models or animations to a second
@@ -81,8 +77,7 @@ impl Comparison {
             plan,
             selected,
             current,
-            pair,
-            pair_unavailable,
+            media,
         }))
     }
 
@@ -167,10 +162,11 @@ impl Comparison {
             .child(label("Proposed"))
             .child(display(&entry.proposed))
             .children(self.importer());
-        if self.pair_unavailable {
-            panel = panel.child(div().text_color(rgb(WARN)).child(
-                "File details only for Current. A/B needs two local, self-contained versions under 128 MiB combined.",
-            ));
+        if let Some(note) = &self.media.note {
+            panel = panel.child(div().text_color(rgb(0x94c9ff)).child(note.clone()));
+        }
+        if let Some(why) = self.media.warning {
+            panel = panel.child(div().text_color(rgb(WARN)).child(why));
         }
         if self.selected == 0 {
             let (counts, sizes) = self.summary();

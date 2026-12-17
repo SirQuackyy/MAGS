@@ -1,0 +1,164 @@
+//! Both sides are reconstructed from the reviewed manifest. Never search a
+//! neighbouring folder for a missing buffer or borrow it from the other side.
+use super::*;
+use std::collections::BTreeMap;
+
+struct Side {
+    path: PathBuf,
+    linked: BTreeMap<String, IncludedFile>,
+    bytes: u64,
+}
+
+fn collect(
+    item: &Item,
+    main: &ImportChange,
+    files: &[ImportChange],
+    current: bool,
+    folder: &Path,
+    remaining: &mut u64,
+    active: &impl Fn() -> bool,
+) -> Result<Side> {
+    std::fs::create_dir(folder)?;
+    let start = *remaining;
+    let mut materialize = |entry: &ImportChange| -> Result<(PathBuf, IncludedFile)> {
+        ensure!(active(), "Selection changed");
+        let (source, expected) = if current {
+            let expected = entry.current.as_ref().context("Missing current resource")?;
+            (
+                Item {
+                    root: item.root.clone(),
+                    rel: entry.destination.clone().into(),
+                    source: "Current",
+                    review: None,
+                },
+                expected,
+            )
+        } else {
+            (item.attachment(&entry.proposed), &entry.proposed)
+        };
+        ensure!(
+            source.name() == expected.name && expected.name == entry.proposed.name,
+            "Changed resource name"
+        );
+        *remaining = remaining
+            .checked_sub(expected.bytes)
+            .context("Model comparison exceeds 128 MiB")?;
+        Ok((
+            copy_verified(&source, expected, folder, active)?,
+            expected.clone(),
+        ))
+    };
+    let (path, _) = materialize(main)?;
+    let mut linked = BTreeMap::new();
+    for relative in studio_mesh::gltf_review_resources(&path)? {
+        // Import plans currently carry sibling files only. Match the full
+        // destination too, so similarly named entries cannot be substituted.
+        let name = relative
+            .file_name()
+            .and_then(|v| v.to_str())
+            .context("Invalid resource name")?;
+        ensure!(
+            relative == Path::new(name) && name != main.proposed.name,
+            "Expected a sibling resource"
+        );
+        let target = Path::new(&main.destination).with_file_name(name);
+        let mut rows = files
+            .iter()
+            .filter(|entry| entry.proposed.name == name && Path::new(&entry.destination) == target);
+        let row = rows.next().context("Missing reviewed resource")?;
+        ensure!(rows.next().is_none(), "Ambiguous reviewed resource");
+        let (_, identity) = materialize(row)?;
+        linked.insert(name.to_owned(), identity);
+    }
+    ensure!(active(), "Selection changed");
+    Ok(Side {
+        path,
+        linked,
+        bytes: start - *remaining,
+    })
+}
+
+pub(super) fn prepare(
+    item: &Item,
+    main: &ImportChange,
+    files: &[ImportChange],
+    active: &impl Fn() -> bool,
+) -> Result<Media> {
+    ensure!(
+        item.name() == main.proposed.name && active(),
+        "Selection changed"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("mags-model-review-")
+        .tempdir()?;
+    let mut remaining = LIMIT;
+    let new = collect(
+        item,
+        main,
+        files,
+        false,
+        &dir.path().join("proposed"),
+        &mut remaining,
+        active,
+    )?;
+    let mut warning = None;
+    let mut note = None;
+    let size = |n| comparison::impact::size(u128::from(n));
+    if let Some(old) = &main.current {
+        match collect(
+            item,
+            main,
+            files,
+            true,
+            &dir.path().join("current"),
+            &mut remaining,
+            active,
+        ) {
+            Ok(before) if old != &main.proposed || before.linked != new.linked => {
+                let linked = !new.linked.is_empty() || !before.linked.is_empty();
+                if linked {
+                    note = Some(format!(
+                        "Model + linked files · {} → {}\n{} → {} linked · each side verified",
+                        size(before.bytes),
+                        size(new.bytes),
+                        before.linked.len(),
+                        new.linked.len()
+                    ));
+                }
+                return Ok(Media {
+                    pair: Some(Pair {
+                        _dir: dir,
+                        current: before.path,
+                        proposed: new.path,
+                        kind: AssetKind::Model,
+                    }),
+                    note,
+                    ..Default::default()
+                });
+            }
+            Ok(_) => {}
+            Err(_) => {
+                ensure!(active(), "Selection changed");
+                warning = Some(
+                    "Current model unavailable. A/B requires both models and all linked files in the reviewed set within 128 MiB.",
+                );
+            }
+        }
+    }
+    if !new.linked.is_empty() {
+        note = Some(format!(
+            "Proposed model · {} linked files verified · {} total",
+            new.linked.len(),
+            size(new.bytes)
+        ));
+    }
+    Ok(Media {
+        single: Some((dir, new.path)),
+        note,
+        warning,
+        pair: None,
+    })
+}
+
+#[cfg(test)]
+mod tests;

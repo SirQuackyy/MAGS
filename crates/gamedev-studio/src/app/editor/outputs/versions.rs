@@ -5,6 +5,101 @@ use super::*;
 use std::io::Write;
 use studio_core::review::{ImportChange, IncludedFile};
 
+mod model;
+
+#[derive(Default)]
+pub(super) struct Media {
+    pub(super) pair: Option<Pair>,
+    single: Option<(tempfile::TempDir, PathBuf)>,
+    pub(super) note: Option<String>,
+    pub(super) warning: Option<&'static str>,
+}
+
+impl Media {
+    pub(super) fn prepare(
+        item: &Item,
+        change: &ImportChange,
+        files: &[ImportChange],
+        active: &impl Fn() -> bool,
+    ) -> Self {
+        if matches!(item.extension().as_str(), "gltf" | "glb") {
+            return model::prepare(item, change, files, active).unwrap_or(Self {
+                warning: Some("Model preview unavailable. Check the reviewed model and linked files, their hashes and the 128 MiB limit."),
+                ..Default::default()
+            });
+        }
+        match Pair::prepare(item, change, active) {
+            Ok(pair) => Self {
+                pair,
+                ..Default::default()
+            },
+            Err(_) => Self {
+                warning: Some(
+                    "File details only for Current. A/B needs two verified local audio files within 128 MiB.",
+                ),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub(super) fn proposed(&self) -> Option<&Path> {
+        self.pair
+            .as_ref()
+            .map(|p| p.path(false))
+            .or_else(|| self.single.as_ref().map(|(_, path)| path.as_path()))
+    }
+}
+
+fn copy_verified(
+    it: &Item,
+    expected: &IncludedFile,
+    folder: &Path,
+    active: &impl Fn() -> bool,
+) -> Result<PathBuf> {
+    ensure!(active(), "Selection changed");
+    let path = it.file()?;
+    let mut input = std::fs::File::open(path)?;
+    ensure!(input.metadata()?.len() == expected.bytes, "Media changed");
+    let target = folder.join(it.name());
+    let mut output = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&target)?;
+    let mut digest = Sha256::new();
+    let mut seen = 0u64;
+    let mut buf = [0u8; 65536];
+    loop {
+        ensure!(active(), "Selection changed");
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        seen += n as u64;
+        ensure!(seen <= expected.bytes, "Media changed");
+        digest.update(&buf[..n]);
+        output.write_all(&buf[..n])?;
+    }
+    output.flush()?;
+    drop(output);
+    ensure!(
+        seen == expected.bytes
+            && digest
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                == expected.sha256,
+        "Media changed"
+    );
+    if seen <= 4096 {
+        ensure!(
+            studio_core::gitops::inspection::lfs_pointer(&std::fs::read(&target)?).is_none(),
+            "Git LFS object unavailable"
+        );
+    }
+    Ok(target)
+}
+
 const LIMIT: u64 = 128 * 1024 * 1024;
 pub(super) struct Pair {
     _dir: tempfile::TempDir,
@@ -29,7 +124,6 @@ impl Pair {
             return Ok(None);
         };
         let kind = match item.extension().as_str() {
-            "glb" => AssetKind::Model,
             "wav" | "mp3" | "ogg" | "flac" => AssetKind::Audio,
             _ => return Ok(None),
         };
@@ -45,54 +139,9 @@ impl Pair {
         };
         let dir = tempfile::Builder::new().prefix("mags-review-").tempdir()?;
         let copy = |it: &Item, expected: &IncludedFile, side: &str| -> Result<PathBuf> {
-            ensure!(active(), "Selection changed");
-            let path = it.file()?;
-            let mut input = std::fs::File::open(path)?;
-            ensure!(input.metadata()?.len() == expected.bytes, "Media changed");
             let folder = dir.path().join(side);
             std::fs::create_dir(&folder)?;
-            let target = folder.join(it.name());
-            let mut output = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&target)?;
-            let mut digest = Sha256::new();
-            let mut seen = 0u64;
-            let mut buf = [0u8; 65536];
-            loop {
-                ensure!(active(), "Selection changed");
-                let n = input.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                seen += n as u64;
-                ensure!(seen <= expected.bytes, "Media changed");
-                digest.update(&buf[..n]);
-                output.write_all(&buf[..n])?;
-            }
-            output.flush()?;
-            drop(output);
-            ensure!(
-                seen == expected.bytes
-                    && digest
-                        .finalize()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                        == expected.sha256,
-                "Media changed"
-            );
-            if seen <= 4096 {
-                ensure!(
-                    studio_core::gitops::inspection::lfs_pointer(&std::fs::read(&target)?)
-                        .is_none(),
-                    "Git LFS object unavailable"
-                );
-            }
-            if kind == AssetKind::Model {
-                embedded_glb(&target)?;
-            }
-            Ok(target)
+            copy_verified(it, expected, &folder, &active)
         };
         let current = copy(&old, before, "current")?;
         let proposed = copy(item, &change.proposed, "proposed")?;
@@ -105,8 +154,7 @@ impl Pair {
     }
 }
 
-// The pair has no access to sibling dependencies. Keep external-buffer or
-// texture-based documents on the existing file-inspection path.
+// Other preview surfaces without an import manifest require embedded data.
 pub(in crate::app::editor) fn embedded_glb(path: &Path) -> Result<()> {
     let mut file = std::fs::File::open(path)?;
     let mut header = [0u8; 20];
@@ -143,7 +191,7 @@ impl StudioApp {
         }
         let change = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
         match cmd {
-            Command::Branch(next) if change.is_some_and(|c| c.pair.is_some()) => {
+            Command::Branch(next) if change.is_some_and(|c| c.media.pair.is_some()) => {
                 self.compare_media(!next, cx)
             }
             Command::Branch(next) if change.is_some_and(|c| c.current.is_some()) => {
@@ -168,7 +216,7 @@ impl StudioApp {
             .loaded
             .as_ref()
             .and_then(|l| l.comparison.as_ref())
-            .and_then(|c| c.pair.as_ref())
+            .and_then(|c| c.media.pair.as_ref())
         else {
             return;
         };

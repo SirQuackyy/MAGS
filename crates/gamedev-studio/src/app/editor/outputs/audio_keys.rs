@@ -137,7 +137,7 @@ impl Guard {
                     .ok_or_else(|| anyhow::anyhow!("missing-current"))?;
                 ensure!(
                     pair.destination == format!("Assets/_Project/Art/Models/pier/{target}")
-                        && c.pair.is_some()
+                        && c.media.pair.is_some()
                         && !b.loading
                         && !b.scan
                         && b.media_current == matches!(step, "proposed" | "newwave")
@@ -168,7 +168,7 @@ impl Guard {
                 ensure!(
                     item.proposed.sha256 == NEW
                         && item.current.as_ref().is_some_and(|v| v.sha256 == OLD)
-                        && c.pair.is_some()
+                        && c.media.pair.is_some()
                         && !b.loading
                         && b.media_current == (step == "swap-right"),
                     "changed-pair"

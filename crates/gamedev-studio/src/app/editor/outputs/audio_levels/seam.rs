@@ -129,7 +129,7 @@ fn observe(
         return Ok(Some((json!({"step":step,"sha":l.sha}), Some(hit))));
     }
     let item = c.selected();
-    let pair = c.pair.as_ref().context("Missing review audio")?;
+    let pair = c.media.pair.as_ref().context("Missing review audio")?;
     let viewer = b.viewer.as_ref().context("Missing preview")?;
     let view = viewer.read(cx);
     ensure!(
