@@ -73,6 +73,7 @@ impl Scope {
 pub(super) struct Attempt {
     ticket: Arc<()>,
     scope: Scope,
+    retired: bool,
     acknowledged: bool,
     conflict: bool,
     restricted: bool,
@@ -81,7 +82,24 @@ pub(super) struct Attempt {
 
 impl Attempt {
     pub(super) fn ready(&self, view: &Connection) -> bool {
-        self.scope.matches(view) && self.owns(view)
+        !self.retired && self.scope.matches(view) && self.owns(view)
+    }
+
+    // The adapter may update the checkpoint or conflict flag itself. Once it
+    // starts, validate ownership and generation without freezing those values.
+    // A missed owner check must remain fatal if the old Studio is reactivated.
+    pub(super) fn current<T>(
+        &mut self,
+        view: &Connection,
+        report: &workspace_status::Ticket,
+        owner: &Arc<T>,
+        active: Option<&Arc<T>>,
+    ) -> bool {
+        self.retired |= !(active.is_some_and(|s| Arc::ptr_eq(s, owner))
+            && view.reports.current(report)
+            && Arc::ptr_eq(&self.scope.version, &view.manual.version)
+            && self.owns(view));
+        !self.retired
     }
 
     fn owns(&self, view: &Connection) -> bool {
@@ -138,7 +156,7 @@ impl Attempt {
         view.manual.running = None;
         let same_scope = Arc::ptr_eq(&self.scope.version, &view.manual.version);
         view.manual.version = Arc::new(());
-        if !current || !same_scope {
+        if self.retired || !current || !same_scope {
             return None;
         }
         let result = self.outcome(started, success);
@@ -179,6 +197,7 @@ impl Connection {
         Some(Attempt {
             ticket,
             scope: Scope::new(self),
+            retired: false,
             acknowledged: false,
             conflict: false,
             restricted: false,
@@ -210,6 +229,11 @@ impl Ledger {
 
     pub(super) fn pending(&self) -> bool {
         self.running.is_some()
+    }
+    pub(super) fn leave_project(&mut self) {
+        // Invalidate even a queued click that has not yet claimed the slot.
+        // Keep completed evidence on the originating project.
+        self.version = Arc::new(());
     }
     pub(super) fn reset(&mut self) {
         // Rebinding retires evidence and queued work. Do not free a running
@@ -276,6 +300,68 @@ mod tests {
         let old = v.reserve_sync().unwrap();
         let _ = old.finish(&mut v, false, true, true);
         assert!(v.manual.last.is_none() && !v.manual.pending());
+    }
+
+    #[test]
+    fn prior_owner_cannot_dispatch_or_publish_when_replaced_even_at_the_same_root() {
+        for started in [false, true] {
+            for replacement in [None, Some(Arc::new("Other")), Some(Arc::new("Pier"))] {
+                let owner = Arc::new("Pier");
+                let mut v = Connection::default();
+                let mut sync = v.reserve_sync().unwrap();
+                let report = v.reports.issue("sync");
+                assert!(sync.current(&v, &report, &owner, Some(&owner)));
+                if started {
+                    sync.observe("MAGS_SYNCED");
+                }
+                assert!(!sync.current(&v, &report, &owner, replacement.as_ref()));
+                assert!(!sync.ready(&v));
+                assert!(!sync.current(&v, &report, &owner, Some(&owner)));
+                assert!(v.reserve_sync().is_none());
+                assert!(sync.finish(&mut v, true, started, true).is_none());
+                assert!(!v.manual.pending() && v.manual.last.is_none());
+                assert!(v.reserve_sync().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn switching_away_and_back_retires_rendered_and_queued_work_without_closing_watch() {
+        let mut v = Connection::default();
+        let button = Scope::new(&v);
+        v.manual.leave_project();
+        assert!(!button.matches(&v));
+        let owner = Arc::new(());
+        let watch = v.reports.issue("watch");
+        let mut sync = v.reserve_sync().unwrap();
+        let report = v.reports.issue("sync");
+        v.manual.leave_project();
+        assert!(v.reports.current(&watch));
+        assert!(!sync.ready(&v) && !sync.current(&v, &report, &owner, Some(&owner)));
+        assert!(sync.finish(&mut v, true, true, true).is_none());
+        assert!(v.manual.last.is_none());
+    }
+
+    #[test]
+    fn checkpoint_progress_is_valid_only_on_the_original_report() {
+        for superseded in [false, true] {
+            let owner = Arc::new(());
+            let mut v = Connection::default();
+            let mut sync = v.reserve_sync().unwrap();
+            let report = v.reports.issue("sync");
+            assert!(sync.current(&v, &report, &owner, Some(&owner)));
+            v.head = "Checkpoint 12".into();
+            sync.observe("MAGS_SYNCED");
+            if superseded {
+                v.reports.issue("sync");
+            }
+            assert_eq!(sync.current(&v, &report, &owner, Some(&owner)), !superseded);
+            assert_eq!(sync.finish(&mut v, true, true, true).is_some(), !superseded);
+            assert_eq!(
+                v.manual.last.map(|r| r.0),
+                (!superseded).then_some(Outcome::Confirmed)
+            );
+        }
     }
 
     #[test]
