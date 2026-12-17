@@ -125,7 +125,7 @@ namespace Studio.AgentBridge
             }
         }
 
-        /// <summary>The MainCamera-tagged camera in <paramref name="scene"/>, else <c>Camera.main</c>.</summary>
+        /// <summary>The MainCamera-tagged camera in <paramref name="scene"/> only. Never alter a different loaded scene.</summary>
         internal static Camera FindMainCamera(Scene scene)
         {
             foreach (GameObject r in scene.GetRootGameObjects())
@@ -135,7 +135,7 @@ namespace Studio.AgentBridge
                     if (c.CompareTag("MainCamera")) return c;
                 }
             }
-            return Camera.main;
+            return null;
         }
 
         static Transform FindOptional(SceneContainer c, string path, string what, JArray warnings)
@@ -295,6 +295,7 @@ namespace Studio.AgentBridge
                 throw new CliException("Another loaded director uses this Timeline. Give the cutscene its own asset before rebuilding.");
             if (CutsceneProvenance.Check(timelinePath, rootName) != asset)
                 throw new CliException("The generated Timeline changed. Review it in Unity.");
+            CutsceneProvenance.RequireRig(timelinePath, root);
             return root;
         }
 
@@ -318,6 +319,7 @@ namespace Studio.AgentBridge
             RequireCleanSave(scene, save);
             if (old != null)
             {
+                CutsceneProvenance.RequireReusableReactions(old);
                 SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
                 if (oldReceiver != null)
                 {
@@ -453,7 +455,7 @@ namespace Studio.AgentBridge
 
             EditorUtility.SetDirty(timeline);
             AssetDatabase.SaveAssetIfDirty(timeline);
-            bool recorded = CutsceneProvenance.Record(timeline, timelinePath, rootName, planHash);
+            bool recorded = CutsceneProvenance.Record(timeline, timelinePath, root, planHash);
             if (!recorded)
                 warnings.Add("Timeline built without a verified ownership record. Inspect the asset in Unity. An automatic replacement is blocked.");
             EditorSceneManager.MarkSceneDirty(scene);
@@ -1102,6 +1104,47 @@ namespace Studio.AgentBridge
             return best;
         }
 
+        // Reject the whole protected sheet before evaluating the Director if
+        // even one requested shot no longer resolves to its generated rig.
+        static Camera RequireShot(PlayableDirector director, string id, double time)
+        {
+            var timeline = director.playableAsset as TimelineAsset;
+            Transform group = director.transform.Find(CutsceneBuilder.CamerasName);
+            if (!timeline || !group || string.IsNullOrWhiteSpace(id) || id.Contains("/") ||
+                double.IsNaN(time) || time < 0 || time >= director.duration)
+                throw new CliException("Invalid shot or sample time. Check the cutscene script.");
+            Transform holder = group.Find("Shot_" + id);
+            Transform rig = holder ? holder.Find(CutsceneBuilder.RigName) : null;
+            if (!rig) throw new CliException("Missing camera rig for shot '" + id + "'. Check its Timeline in Unity.");
+            var tracks = timeline.GetOutputTracks().ToArray();
+            var move = tracks.OfType<AnimationTrack>().FirstOrDefault(t => t.name == "Move " + id);
+            if (move && (move.mutedInHierarchy || director.GetGenericBinding(move) != holder.GetComponent<Animator>()))
+                throw new CliException("The camera move for '" + id + "' is muted or bound to another object.");
+            bool Matches(TimelineClip clip) => clip.displayName == id && clip.start <= time && time < clip.end;
+#if STUDIO_HAS_CINEMACHINE3
+            var shots = tracks.OfType<CinemachineTrack>().FirstOrDefault(t => t.name == "Shots");
+            var brain = shots ? director.GetGenericBinding(shots) as CinemachineBrain : null;
+            var clip = shots ? shots.GetClips().FirstOrDefault(Matches) : null;
+            var vcam = rig.GetComponent<CinemachineCamera>();
+            var active = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Cameras active");
+            if (!brain || !brain.enabled || brain.gameObject.scene != director.gameObject.scene || shots.mutedInHierarchy ||
+                !active || active.mutedInHierarchy || director.GetGenericBinding(active) != group.gameObject ||
+                !vcam || !vcam.enabled || !(clip?.asset is CinemachineShot shot) ||
+                shot.VirtualCamera.Resolve(director) != vcam)
+                throw new CliException("Check the Cinemachine binding for shot '" + id + "' in Unity.");
+            var camera = brain.GetComponent<Camera>();
+#else
+            var track = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Shot " + id);
+            if (!track || track.mutedInHierarchy || director.GetGenericBinding(track) != holder.gameObject ||
+                !track.GetClips().Any(Matches))
+                throw new CliException("Check the camera activation or time for shot '" + id + "' in Unity.");
+            var camera = rig.GetComponent<Camera>();
+#endif
+            if (!camera || !camera.enabled)
+                throw new CliException("Missing or disabled camera for shot '" + id + "'.");
+            return camera;
+        }
+
         static string ShotAt(JToken t) => (string)t["shot"] ?? "";
 
         public static JObject Run(JObject args)
@@ -1113,6 +1156,8 @@ namespace Studio.AgentBridge
             if (!(args["times"] is JArray times) || times.Count == 0) throw new CliException("times must be a non-empty array of {t, shot}");
             string planHash = CutsceneProvenance.Plan(args);
             string timelinePath = planHash == null ? null : ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "timelinePath"));
+            if (planHash != null && times.Count > 100)
+                throw new CliException("A verified contact sheet supports up to 100 samples.");
             var prior = planHash == null ? null : CutsceneProvenance.Check(timelinePath, rootName, planHash);
             string scenePath = CliArgs.Str(args, "scenePath");
             SceneHandle handle = string.IsNullOrEmpty(scenePath) ? null : SceneHandle.Open(ProjectPaths.NormalizeAssetPath(scenePath));
@@ -1128,6 +1173,11 @@ namespace Studio.AgentBridge
                     !ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName, planHash), prior)))
                     throw new CliException("The director or playable changed. Check the current script in Unity.");
                 Camera main = CutsceneBuilder.FindMainCamera(scene);
+                Camera[] expected = planHash == null ? null : times.Select(tt =>
+                    RequireShot(director, ShotAt(tt), JUtil.Double(tt["t"], -1))).ToArray();
+#if STUDIO_HAS_CINEMACHINE3
+                if (expected != null) main = expected[0];
+#endif
                 Snapshot snap = Snapshot.Capture(director, root, main);
 #if STUDIO_HAS_CINEMACHINE3
                 CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
@@ -1143,7 +1193,7 @@ namespace Studio.AgentBridge
                 {
                     director.RebuildGraph();
                     int i = 0;
-                    foreach (JToken tt in times.Take(64))
+                    foreach (JToken tt in times.Take(expected == null ? 64 : 100))
                     {
                         double t = Math.Max(0, Math.Min(director.duration, JUtil.Double(tt["t"], 0)));
                         director.time = t;
@@ -1155,6 +1205,8 @@ namespace Studio.AgentBridge
 #else
                         cam = ActiveShotCamera(root) ?? main;
 #endif
+                        if (expected != null && (cam != expected[i] || !expected[i].isActiveAndEnabled))
+                            throw new CliException("The evaluated camera does not match shot '" + ShotAt(tt) + "'. Check the director in Unity.");
                         if (cam == null)
                         {
                             frames.Add(new JObject { ["t"] = t, ["shot"] = ShotAt(tt), ["error"] = "no camera to render" });

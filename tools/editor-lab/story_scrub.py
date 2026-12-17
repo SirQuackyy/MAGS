@@ -109,7 +109,7 @@ def run(args):
                        stderr=subprocess.STDOUT, timeout=50)
     need(snapshot(root) == before, "Storyboard preview wrote to the fixture")
     verify(log)
-    print("Passed 28 GPUI storyboard, Animator cue, subframe cue, waveform, marker navigation and focus observations")
+    print("Passed 30 GPUI storyboard, Animator cue, subframe cue, waveform, marker navigation and focus observations")
 
 
 if __name__ == "__main__":
