@@ -14,7 +14,7 @@ SHELF = PREFS / "editor-named-layouts.json"
 NAME = "Two screens"
 STEPS = ["down", "up", "w", "release", "ctrl-k", "shift-escape"]
 DISPLAYS = ("Scene", "Game")
-OPEN = {"initial": "00", "scene": "10", "scene-keys": "10", "pair": "11",
+OPEN = {"initial": "00", "scene": "10", "magnified": "10", "scene-keys": "10", "pair": "11",
         "game-keys": "11", "saved": "11"}
 RESTART = {"restarted": "11", "game-closed": "10", "both-closed": "00",
            "restored": "11", "scene-closed": "01", "finished": "00"}
@@ -33,7 +33,8 @@ def expected(phase):
         return [("PROBE", (i, action)) for action in actions]
 
     if phase == "open":
-        return (state("initial") + layout_keys("scene") + state("scene") + probes(0, STEPS)
+        return (state("initial") + layout_keys("scene") + state("scene")
+                + probes(0, ["zoom", "down", "pan", "up"]) + state("magnified") + probes(0, ["fit"]) + probes(0, STEPS)
                 + state("scene-keys") + layout_keys("game") + state("pair") + probes(1, STEPS)
                 + state("game-keys") + layout_keys("save") + state("saved"))
     need(phase == "restart", "Wrong phase")
@@ -85,7 +86,7 @@ def verify(raw, phase, saved=None):
             i, action = value
             need(row["window"] == DISPLAYS[i] + "Preview" and row["step"] == action and
                  row["capture"] is False and row["connected"] is False and type(row["mask"]) is int and
-                 row["mask"] == 0 and row["consumed"] is (None if action in ("down", "up", "release") else True),
+                 row["mask"] == 0 and row["consumed"] is (None if action in ("down", "up", "release", "zoom", "pan", "fit") else True),
                  f"Monitor input was delivered to the wrong panel at {action}")
             size = last["panes"][i]["size"]
             need(geometry(row["center"], 2) and all(abs(c*2-n) <= 1 for c, n in zip(row["center"], size)),
@@ -107,6 +108,12 @@ def verify(raw, phase, saved=None):
             if flag == "1":
                 need(placement(place), "Missing or inaccessible monitor placement")
                 visible(pane, i)
+                enlarged = value == "magnified"
+                need(geometry(pane["offset"], 2) and type(pane["zoom"]) in (float, int)
+                     and pane["zoom"] == (2 if enlarged else 1)
+                     and abs(pane["offset"][0] - (36 if enlarged else 0)) < 0.1
+                     and abs(pane["offset"][1]) <= (4 if enlarged else 0),
+                     "Missing pan, zoom escaped its window or Fit did not reset")
             else:
                 need(place is None and pane is None, "Closed monitor remained open")
         if value == "saved":

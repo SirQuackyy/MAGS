@@ -21,6 +21,8 @@ impl Editor {
         title: &'static str,
         detail: &str,
         image: bool,
+        zoom: f32,
+        offset: [f32; 2],
     ) -> Option<gpui::AnyElement> {
         if self.lab.is_none()
             || std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("preview-windows")
@@ -35,7 +37,7 @@ impl Editor {
                     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
                     let receipt = json!({
                         "title": title, "detail": detail, "image": image,
-                        "size": size, "platform": w.window_title()
+                        "size": size, "platform": w.window_title(), "zoom": zoom, "offset":offset
                     });
                     PAINT.with(|slot| slot.replace(Some((w.window_handle(), group, receipt))));
                 },
@@ -400,6 +402,29 @@ impl Lab {
                 let button = MouseButton::Left;
                 let modifiers = Default::default();
                 let consumed = match action {
+                    "zoom" | "fit" => {
+                        let dy = if action == "zoom" { 180. } else { -180. };
+                        w.dispatch_event(
+                            PlatformInput::Scroll(gpui::ScrollEvent {
+                                position,
+                                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        None
+                    }
+                    "pan" => {
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: gpui::point(position.x + px(36.), position.y),
+                                pressed_button: Some(button),
+                                modifiers,
+                            }),
+                            cx,
+                        );
+                        None
+                    }
                     "down" => {
                         w.dispatch_event(
                             PlatformInput::MouseDown(MouseDownEvent {
@@ -496,6 +521,11 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
         let controls = ["down", "up", "w", "release", "ctrl-k", "shift-escape"];
         lab.layout(cx, "scene").await?;
         lab.inspect(cx, "scene", scene).await?;
+        lab.input(cx, ScenePreview, &["zoom", "down", "pan", "up"])
+            .await?;
+        lab.inspect(cx, "magnified", scene).await?;
+        delay(cx, lab.hold).await;
+        lab.input(cx, ScenePreview, &["fit"]).await?;
         lab.input(cx, ScenePreview, &controls).await?;
         lab.inspect(cx, "scene-keys", scene).await?;
         delay(cx, lab.hold).await;

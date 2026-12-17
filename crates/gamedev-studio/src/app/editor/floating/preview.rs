@@ -95,7 +95,14 @@ pub(super) fn monitor(
         [size.width.into(), f32::from(size.height) - HEADER - FOOTER],
     );
     #[cfg(all(debug_assertions, target_os = "macos"))]
-    let stamp = e.preview_probe(group, title, &detail, image.is_some());
+    let stamp = e.preview_probe(
+        group,
+        title,
+        &detail,
+        image.is_some(),
+        lens.value().zoom,
+        lens.value().offset,
+    );
     let body = match image {
         Some(image) => image,
         None => div()
