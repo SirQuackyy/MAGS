@@ -105,6 +105,12 @@ def run(args):
 
     need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
     proofs = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_CHECK_PROOF ")]
+    if args.scenario == "apply":
+        preview, = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_REVIEW_PREVIEW ")]
+        initial = steps[0]["review"]
+        need(preview == {k: initial[k] for k in ("generation", "head", "base", "files")}
+             and initial["available"] is True and initial["previewing"] is False,
+             "Unverified preview and actionable diff did not agree")
     if args.scenario == "receipt":
         from review_receipt import verify
         evidence = verify(root, git, lines)

@@ -244,6 +244,7 @@ async fn replay(
             );
             match r.diff {
                 Load::Loading => Ok(false),
+                Load::Ready(_) if r.previewing => Ok(false),
                 Load::Failed(_) => Err(ReplayStop("diff").into()),
                 Load::Ready(_) => {
                     state(app, active, window, generation, false, false)?;

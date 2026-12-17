@@ -436,6 +436,7 @@ async fn replay(
             "finish",
         ]
     };
+    let mut saw_preview = false;
     for (i, &step) in steps.iter().enumerate() {
         let start = Instant::now();
         let (handle, hit, trace) = loop {
@@ -458,6 +459,18 @@ async fn replay(
                     .unwrap_or(Value::Null);
                 let mut hits = app.editor.lab_targets.borrow_mut();
                 if let Some(handle) = app.editor.windows.main {
+                    if trace["previewing"] == true && hits.contains_key("rv-close") {
+                        ensure!(trace["busy"] == true && trace["available"] == false
+                            && trace["id"] == id && trace["head"] == target.head
+                            && trace["base"] == target.base && trace["quick"] == true);
+                        ensure!(["rv-merge", "rv-revert", "rv-recheck", "rv-discard", "rv-discard-yes"]
+                            .iter().all(|key| !hits.contains_key(*key)), "Provisional diff offered a decision");
+                        if !saw_preview {
+                            saw_preview = true;
+                            println!("MAGS_REVIEW_PREVIEW {}", json!({"generation":trace["generation"],
+                                "head":trace["head"],"base":trace["base"],"files":trace["files"]}));
+                        }
+                    }
                     if matches!(step, "finish" | "reopen") && trace.is_null() {
                         return Ok(Some((handle, None, trace)));
                     }

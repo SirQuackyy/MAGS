@@ -84,6 +84,7 @@ pub struct ReviewUi {
     confirm_revert: Option<String>,
     busy: bool,
     pub(super) applying: bool,
+    previewing: bool,
     loading_stage: &'static str,
     rechecking: bool,
     retryable: bool,
@@ -111,7 +112,7 @@ impl ReviewUi {
                 })),_=>None,
             }),
             "image":image,"mode":format!("{:?}",self.image_mode),
-            "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
+            "id":self.idea,"generation":self.generation,"wide":self.full_width,"previewing":self.previewing,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
             "available":matches!(self.target,Some(Ok(_))),
             "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
@@ -179,6 +180,7 @@ impl AssetData {
 
 mod snapshot;
 mod apply;
+mod first_look;
 mod blocker;
 mod receipts;
 #[cfg(debug_assertions)]
@@ -532,6 +534,7 @@ impl StudioApp {
             confirm_revert: None,
             busy: false,
             applying: false,
+            previewing: false,
             loading_stage: "Comparing files and scene changes…",
             rechecking: false,
             retryable: false,
@@ -586,6 +589,7 @@ impl StudioApp {
             confirm_revert: None,
             busy: false,
             applying: false,
+            previewing: false,
             loading_stage: "Comparing files and scene changes…",
             rechecking: false,
             retryable: false,
@@ -604,11 +608,13 @@ impl StudioApp {
     ) {
         let Some(rv) = self.diff_review.as_ref() else { return };
         let (idea, generation) = (rv.idea.clone(), rv.generation);
+        let owner = rv.owner.clone();
         let h = self.backend.rt.spawn_blocking(work);
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                if let Some(rv) = app.diff_review.as_mut().filter(|r| r.idea == idea && r.generation == generation) {
+                if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
+                if let Some(rv) = app.diff_review.as_mut().filter(|r| r.idea == idea && r.generation == generation && owner.ptr_eq(&r.owner)) {
                     apply(rv, r);
                     cx.notify();
                 }
@@ -640,13 +646,24 @@ impl StudioApp {
         let idea = rv.idea.clone();
         let range = rv.range.clone();
         let generation = rv.generation;
-        rv.loading_stage = if range.is_some() { "Comparing files and scene changes…" } else { "Checking the reviewed commit and verification records…" };
-        let (progress, mut changes) = tokio::sync::mpsc::channel::<&'static str>(2);
+        let quick_preview = rv.quick && range.is_none();
+        let owner = rv.owner.clone();
+        rv.loading_stage = if range.is_some() || quick_preview { "Comparing files and scene changes…" } else { "Checking the reviewed commit and verification records…" };
+        let (progress, mut changes) = tokio::sync::mpsc::channel::<first_look::Progress>(3);
         cx.spawn(async move |this, cx| {
-            while let Some(label) = changes.recv().await {
+            while let Some(update) = changes.recv().await {
                 let active = this.update(cx, |app, cx| {
-                    let Some(r) = app.diff_review.as_mut().filter(|r| r.generation == generation && matches!(r.diff, Load::Loading)) else {return false};
-                    r.loading_stage = label;
+                    if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return false; }
+                    let Some(r) = app.diff_review.as_mut().filter(|r| r.generation == generation
+                        && owner.ptr_eq(&r.owner) && (matches!(r.diff, Load::Loading) || r.previewing)) else {return false};
+                    if let Some(diff) = update.preview {
+                        if !r.quick || r.busy || r.target.is_some() || r.range.is_some() { return false; }
+                        r.sel = r.sel.min(diff.files.len().saturating_sub(1));
+                        r.diff = Load::Ready(diff);
+                        r.previewing = true;
+                        r.busy = true;
+                    }
+                    r.loading_stage = update.label;
                     cx.notify();
                     true
                 });
@@ -659,10 +676,24 @@ impl StudioApp {
                 let (diff, target, history) = match range {
                     Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None, None),
                     None => {
+                        // Do not wait for hashing the complete Editor binary to read a patch.
+                        // Keep both independent proof checks around the authoritative diff.
+                        let preview = quick_preview.then(|| s.review_diff(&idea).ok().map(Arc::new)).flatten();
+                        if let Some(diff) = preview.as_ref() {
+                            let _ = progress.try_send(first_look::Progress {
+                                label: "Verifying the revision and compiler evidence…",
+                                preview: Some(diff.clone()),
+                            });
+                            #[cfg(debug_assertions)]
+                            if first_look::observe_preview() {
+                                // Only the disconnected replay delays this blocking worker.
+                                std::thread::sleep(std::time::Duration::from_millis(1350));
+                            }
+                        }
                         let before = s.checked_merge_review(&idea).ok();
-                        let _ = progress.try_send("Comparing files and scene changes…");
+                        let _ = progress.try_send(first_look::Progress { label: "Comparing files and scene changes…", preview: None });
                         let diff = s.review_diff(&idea);
-                        let _ = progress.try_send("Rechecking the branch and compiler evidence…");
+                        let _ = progress.try_send(first_look::Progress { label: "Rechecking the branch and compiler evidence…", preview: None });
                         let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
                             if before.as_ref().map(|(checked, _)| checked) == Some(&target)
                                 && diff.as_ref().is_ok_and(|d| d.head == target.head && d.base == target.base) {
@@ -672,6 +703,9 @@ impl StudioApp {
                             }
                         });
                         let history = before.filter(|_| target.is_ok()).and_then(|(_, history)| history);
+                        if let Ok(checked) = &diff {
+                            first_look::same_diff(preview.as_deref(), checked)?;
+                        }
                         (diff, Some(target), history)
                     }
                 };
@@ -679,6 +713,10 @@ impl StudioApp {
                 diff.map(|diff| (Arc::new(diff), target, retryable, history)).map_err(|e| format!("{e:#}"))
             },
             |rv, r| {
+                if rv.previewing {
+                    rv.busy = false;
+                    rv.previewing = false;
+                }
                 rv.diff = match r {
                     Ok((d, target, retryable, history)) => {
                         rv.previous_compile = history;
@@ -1025,7 +1063,7 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
-            .when(rv.busy && !rv.applying, |d| d.child(chip("reverting…", WARN)));
+            .when(rv.busy && !rv.applying && !rv.previewing, |d| d.child(chip("reverting…", WARN)));
         let partner = if f.path.ends_with(".meta") { f.path.trim_end_matches(".meta").to_owned() } else { format!("{}.meta", f.path) };
         let with_meta = self.review_ready().is_some_and(|d| d.files.iter().any(|x| x.path == partner));
         let confirm_row = confirm.then(|| {
@@ -1237,6 +1275,8 @@ impl StudioApp {
                         }
                     })))
             })
+            .when(rv.previewing, |d| d.child(chip("Read-only preview", WARN))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(rv.loading_stage)))
             .when(rv.applying, |d| d.child(chip(if rv.quick { "Checking and applying edit…" } else { "Checking and merging…" }, ACCENT)))
             .when(merged, |d| d.child(chip("merged into your project", OK)))
             .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(move |this, _, _, cx| {
@@ -1292,7 +1332,7 @@ impl StudioApp {
                     .occlude()
                     .child(top)
                     .when_some(rv.discard_error.as_ref(), |d, err| d.child(div().text_xs().text_color(rgb(ERR)).child(err.clone())))
-                    .when(!merged && !discarded && rv.confirm_discard && rv.quick && matches!(&rv.diff, Load::Ready(_)), |d|
+                    .when(!merged && !discarded && rv.confirm_discard && rv.quick && !rv.busy && matches!(&rv.diff, Load::Ready(_)), |d|
                         d.child(div().flex().flex_wrap().items_center().gap_2().p_2().bg(rgb(BG)).rounded_md()
                             .child(div().text_xs().text_color(rgb(TEXT)).child("Remove this edit’s worktrees and branches? Your project stays unchanged."))
                             .child(measure_review(self, "rv-discard-no", button("rv-discard-no", "Keep edit", MUTED))
