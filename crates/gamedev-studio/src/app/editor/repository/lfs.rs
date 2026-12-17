@@ -193,16 +193,22 @@ impl StudioApp {
         .detach();
     }
 
-    pub(super) fn lfs_panel(
-        &self,
-        mut panel: Div,
-        pointer: &Pointer,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let b = &self.editor.repo_browser;
-        if let Some(repo) = &self.editor.repo {
-            panel = b.transfers.panel(panel, repo, pointer);
+    pub(super) fn lfs_panel(&self, panel: Div, pointer: &Pointer, cx: &mut Context<Self>) -> Div {
+        // The confirmation must stay aligned with this exact pointer and
+        // origin. Older per-object receipts must never push it off screen.
+        let panel = self.lfs_controls(panel, pointer, cx);
+        match &self.editor.repo {
+            Some(repo) => self
+                .editor
+                .repo_browser
+                .transfers
+                .panel(panel, repo, pointer),
+            None => panel,
         }
+    }
+
+    fn lfs_controls(&self, mut panel: Div, pointer: &Pointer, cx: &mut Context<Self>) -> Div {
+        let b = &self.editor.repo_browser;
         if b.transfers.pending() && !b.download.busy() {
             return panel.child(label(
                 "One cache transfer in progress · other downloads paused",
@@ -262,6 +268,13 @@ impl StudioApp {
                         }
                     {
                         return;
+                    }
+                    #[cfg(debug_assertions)]
+                    if command == Command::FetchLfs
+                        && app.editor.lab.is_some()
+                        && std::env::var_os("MAGS_LFS_PARTIAL").is_some()
+                    {
+                        println!("MAGS_LFS_CONFIRM index={}", b.index);
                     }
                     w.focus(&app.pane_focus(w), cx);
                     app.editor.dock.scene_focus = false;
