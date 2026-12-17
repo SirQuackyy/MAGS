@@ -16,9 +16,9 @@ class OriginPreviewTests(unittest.TestCase):
             ('ctrl-0',None),('left',None),('preview',blank),('recheck',receipt),
             ('receipt',receipt),('right',None),('left',None),('return',blank)]]
 
-    def check(self, rows, extra='', refresh=False):
+    def check(self, rows, extra='', refresh=False, impact=False):
         data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(row) for row in rows)
-        return verify(data+'\n'+extra,*self.ids,refresh=refresh)
+        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact)
 
     def test_correct_local_branch_and_new_commits_including_true_recheck(self):
         self.assertEqual(self.check(self.rows),self.rows[4]['proof'])
@@ -50,6 +50,38 @@ class OriginPreviewTests(unittest.TestCase):
             sample[n]['proof'][key]=value
             with self.subTest(step=n,field=key),self.assertRaises(ValueError):
                 self.check(sample)
+
+    def test_net_path_requires_exact_blob_identity_visible_risk_and_no_cached_transfer(self):
+        impact = dict(title="Modified    Beacon.txt", count=1, cachedTransfer=False,
+                      before=[0o100644, "bf8ae45e4d1e200e1efbfb7edc77f9767c63b52b"],
+                      after=[0o100644, "235602b0c1cde532aac407e17bbcdc0248cd68d6"],
+                      evidence="File — staged and working edits at risk", warn=True)
+        rows = copy.deepcopy(self.rows)
+        for row in rows:
+            saved = row["proof"]
+            if saved is not None:
+                saved["net"] = copy.deepcopy(impact) if saved["tip"] else None
+        self.assertEqual(self.check(rows, impact=True)["net"], impact)
+        with self.assertRaises(ValueError):
+            self.check(self.rows, impact=True)
+        with self.assertRaises(ValueError):
+            self.check(rows)
+        for n,key,value in [(3, "count", 2), (4, "title", "Modified    Other.txt"),
+                            (3, "before", impact["after"]), (4, "after", [0o100755, impact["after"][1]]),
+                            (3, "warn", False), (4, "evidence", "File — no local change reported"),
+                            (4, "cachedTransfer", True)]:
+            altered = copy.deepcopy(rows)
+            altered[n]["proof"]["net"][key] = value
+            with self.subTest(step=n, key=key), self.assertRaises(ValueError):
+                self.check(altered, impact=True)
+        rows[5:5] = [dict(step=k, proof=copy.deepcopy(rows[i]["proof"])) for k,i in
+                     [("refresh", 4), ("refreshed", 2), ("preview", 2), ("updated", 4)]]
+        self.assertEqual(self.check(rows, refresh=True, impact=True)["net"], impact)
+        for i in (6, 7, 11):
+            altered = copy.deepcopy(rows)
+            altered[i]["proof"]["net"] = impact
+            with self.subTest(stale=i), self.assertRaises(ValueError):
+                self.check(altered, refresh=True, impact=True)
 
     def test_lost_extra_reordered_or_failed_input_is_not_accepted(self):
         for sample in [self.rows[:-1],self.rows+self.rows[-1:],list(reversed(self.rows))]:

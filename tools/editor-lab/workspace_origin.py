@@ -1,6 +1,6 @@
 """Check the real Transfer preview against a fresh, private bare sibling.
 
-Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh]
+Usage: python3 -Bu tools/editor-lab/workspace_origin.py DEBUG_DESKTOP FRESH_DIR [--refresh] [--impact]
 Each commit is created independently with Git plumbing. Neither the fixture nor
 the desktop runs a Git transport, fetch, checkout or push.
 """
@@ -18,7 +18,7 @@ def need(ok, why):
         raise ValueError(why)
 
 
-def verify(data, base, first, last, origin, refresh=False):
+def verify(data, base, first, last, origin, refresh=False, impact=False):
     need(len({base, first, last}) == 3 and all(len(v) == 40 for v in (base, first, last))
          and len(origin) == 64, 'Invalid fixture identities')
     lines = [line for line in data.splitlines() if line.startswith('MAGS_ORIGIN_')]
@@ -29,6 +29,13 @@ def verify(data, base, first, last, origin, refresh=False):
                    ahead=None, recent=None, summary=None)
     observed = dict(initial, tip=last, ahead=2, recent=[[last, 'Beacon'], [first, 'Ferry']],
                     summary='2 new commits at origin')
+    if impact:
+        def blob(data):
+            return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        initial["net"] = None
+        observed["net"] = dict(title="Modified    Beacon.txt", count=1, cachedTransfer=False,
+                                before=[0o100644, blob(b"Pier")], after=[0o100644, blob(b"Beacon")],
+                                evidence="File — staged and working edits at risk", warn=True)
     expected = [('ctrl-0', None), ('left', None), ('preview', initial), ('recheck', observed),
                 ('receipt', observed), ('right', None), ('left', None), ('return', initial)]
     if refresh:
@@ -51,7 +58,7 @@ def manifest(root):
     return ans
 
 
-def run(binary, out, refresh=False):
+def run(binary, out, refresh=False, impact=False):
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir(mode=0o700)
@@ -109,6 +116,8 @@ def run(binary, out, refresh=False):
                MAGS_CHECK_INPUT='workspace', MAGS_ORIGIN_PREVIEW=badge)
     if refresh:
         env['MAGS_ORIGIN_REFRESH'] = '1'
+    if impact:
+        env['MAGS_ORIGIN_NET'] = '1'
     log = out/'input.log'
     with log.open('xb') as output:
         with subprocess.Popen([binary], env=env, stdout=output, stderr=subprocess.STDOUT) as app:
@@ -122,7 +131,7 @@ def run(binary, out, refresh=False):
     need(check() == before, 'Repository, origin, index, objects or staged/working content changed')
     need(git(root, 'cat-file', '--batch-check', data=(last+'\n').encode()) == last+' missing',
          'Origin commit was unexpectedly present in local objects')
-    receipt = verify(log.read_text(), base, first, last, origin, refresh)
+    receipt = verify(log.read_text(), base, first, last, origin, refresh, impact)
     proof = dict(inputs=8, localReads=2, cachedHeadEqual=True,
                  checked=receipt, unchanged=True, receivedRemoteObjects=False)
     if refresh:
@@ -137,5 +146,7 @@ if __name__ == '__main__':
     parser.add_argument('out', type=Path)
     parser.add_argument('--refresh', action='store_true',
                         help='Click Check again and confirm that an equal local status retires the old origin preview')
+    parser.add_argument('--impact', action='store_true',
+                        help='Require the painted net path, before/after Git blob identities and local overwrite warning')
     args = parser.parse_args()
-    run(args.binary, args.out, args.refresh)
+    run(args.binary, args.out, args.refresh, args.impact)
