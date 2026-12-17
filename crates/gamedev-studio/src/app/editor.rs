@@ -440,6 +440,13 @@ async fn work(
                             .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
                     }
+                    Operation::Objects(args) if args["action"]=="editGroupLights" && args["stage"]=="apply"=>{
+                        if scene_focus.take_document(start) {
+                            editor.request("editor_objects",args.clone()).await
+                        } else {
+                            Err(anyhow::anyhow!("Window focus changed. Review the Lights again."))
+                        }
+                    }
                     Operation::Objects(args) if args["action"]=="deleteObject"=>{
                         match scene_focus.validate(args,start) {
                             Ok(())=>editor.request("editor_objects",args.clone()).await,
@@ -1052,6 +1059,9 @@ impl Editor {
                     );
                 }
                 if let Operation::Objects(args) = &op {
+                    if args["action"] == "editGroupLights" && args["stage"] == "apply" {
+                        self.document_watch = None;
+                    }
                     if args["action"] == "reviewDelete" {
                         self.delete_receipt(args, &result);
                     }
@@ -1129,6 +1139,9 @@ impl Editor {
                                         .and_then(|(a,b)| a.checked_sub(b)),
                                 }));
                             }
+                        }
+                        if args["action"] == "editGroupLights" {
+                            self.group_light_receipt(&args);
                         }
                         if args["action"] == "select" {
                             self.selection_receipt(&args);
