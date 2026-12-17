@@ -599,6 +599,7 @@ mod tests {
             scene_path: "Assets/Pier.unity".into(),
             plan_sha256: cutscene::plan_digest(&c.original).unwrap(),
             shot: c.original.shots[c.index].id.clone(),
+            position_curve: cutscene::CameraCurveRead::Unavailable,
             keys: c.frame.keys.clone(),
         }
     }

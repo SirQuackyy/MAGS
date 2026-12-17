@@ -499,7 +499,7 @@ public sealed class TimelineOwnershipTests
         ? text.Replace("{'t':2,'offset':[1,2,-3]}", "{'t':1,'offset':[0,2,-4]},{'t':2,'offset':[1,2,-3]}")
         : text;
 
-    object ReadOpening(string digest = null, string subject = null, bool middle = false, bool readTimes = false)
+    object ReadOpening(string digest = null, string subject = null, bool middle = false, bool readTimes = false, bool curve = false)
     {
         string body = @"{'root':'Cutscene_Ownership','timelinePath':'@PATH@','planSha256':'@PLAN@',
           'shot':{'id':'opening','clipStart':0,'end':2,'camera':{@SPACE@,
@@ -509,6 +509,7 @@ public sealed class TimelineOwnershipTests
         var parse = inspect.GetParameters()[1].ParameterType.GetMethod("Parse", new[] { typeof(string) });
         var text = WithMiddle(body, middle).Replace("@PATH@", path).Replace("@PLAN@", digest ?? Plan)
             .Replace("'root':", readTimes ? "'readKeyTimes':true,'root':" : "'root':")
+            .Replace("'root':", curve ? "'readInterpolation':true,'root':" : "'root':")
             .Replace("@SPACE@", subject == null ? "'space':'world'" : "'space':'subject','subject':'" + subject + "'");
         return inspect.Invoke(null, new object[] { scene, parse.Invoke(null, new object[] { text }) });
     }
@@ -623,6 +624,63 @@ public sealed class TimelineOwnershipTests
             RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
             RefusedWithoutChanges(root, () => Command("PreviewVerified", PreviewRequest()), "Timeline conflict");
         });
+    }
+
+    [TestCase("linear", false)]
+    [TestCase("hold", true)]
+    [TestCase("mixed", false)]
+    [TestCase("weighted", true)]
+    public void ReadCameraTransitionRequiresEveryPositionChannelAndPreservesArtistData(string edit, bool middle)
+    {
+        WithBuild((root, timeline, camera) => {
+            var original = ReadOpening(middle: middle, curve: true);
+            Assert.AreEqual("auto", Field(original, "positionCurve"));
+            var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
+            var clip = ((AnimationPlayableAsset)track.GetClips().Single().asset).clip;
+            var bindings = "xyz".Select(axis => EditorCurveBinding.FloatCurve("Rig", typeof(Transform),
+                "m_LocalPosition." + axis)).ToArray();
+            var curves = bindings.Select((binding, index) => {
+                var curve = AnimationUtility.GetEditorCurve(clip, binding);
+                var mode = edit == "hold" || (edit == "mixed" && index == 1) ?
+                    AnimationUtility.TangentMode.Constant : AnimationUtility.TangentMode.Linear;
+                for (int i = 0; i < curve.length; i++)
+                {
+                    AnimationUtility.SetKeyBroken(curve, i, true);
+                    AnimationUtility.SetKeyLeftTangentMode(curve, i, mode);
+                    AnimationUtility.SetKeyRightTangentMode(curve, i, mode);
+                }
+                if (edit == "weighted" && index == 0)
+                {
+                    var key = curve[0];
+                    key.weightedMode = WeightedMode.Out;
+                    key.outWeight = .27f;
+                    curve.MoveKey(0, key);
+                }
+                return curve;
+            }).ToArray();
+            AnimationUtility.SetEditorCurves(clip, bindings, curves);
+            var extra = timeline.CreateTrack<ActivationTrack>(null, "Artist-only lane");
+            EditorUtility.SetDirty(clip);
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            var hashes = Files().Select(Hash).ToArray();
+            int group = Undo.GetCurrentGroup();
+            var director = root.GetComponent<PlayableDirector>();
+            double time = director.time;
+            var old = ReadOpening(middle: middle, readTimes: true);
+            Assert.IsNull(old.GetType().GetProperty("Item", new[] { typeof(string) })
+                .GetValue(old, new object[] { "positionCurve" }), "Do not extend a legacy reply");
+            var receipt = ReadOpening(middle: middle, readTimes: true, curve: true);
+            Assert.AreEqual(edit == "mixed" || edit == "weighted" ? "custom" : edit, Field(receipt, "positionCurve"));
+            Assert.AreEqual(Field(original, "keys"), Field(receipt, "keys"));
+            Assert.AreNotEqual(Field(original, "revision"), Field(receipt, "revision"));
+            Assert.AreEqual(Field(old, "revision"), Field(receipt, "revision"));
+            Assert.IsTrue(timeline.GetRootTracks().Contains(extra));
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+            Assert.AreEqual(time, director.time);
+            CollectionAssert.AreEqual(hashes, Files().Select(Hash).ToArray());
+            RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
+        }, middle: middle);
     }
 
     [TestCase(1.375f, true)]
