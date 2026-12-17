@@ -726,6 +726,9 @@ impl Cards<'_> {
             };
             let exact = match (_tag, label) {
                 ("component-read", "Light") => Some("component-read-light"),
+                ("component-read", "Universal Additional Camera Data") => {
+                    Some("component-read-camera-data")
+                }
                 ("component-read", "Box Collider" | "BoxCollider") => Some("component-read-box"),
                 ("component-read", "Rigidbody" | "Rigid Body") => Some("component-read-rigidbody"),
                 ("component-add", "Light") => Some("component-add-light"),

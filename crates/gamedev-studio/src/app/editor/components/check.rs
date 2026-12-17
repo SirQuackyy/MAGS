@@ -2,6 +2,7 @@
 //! No simulated operating-system input, retries of gestures, saves or fallback.
 use super::ui::catalog::Spot;
 use super::*;
+mod find;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WeakEntity,
@@ -16,6 +17,7 @@ fn marked(root: &Path) -> bool {
         && std::env::var("MAGS_COMPONENT_DISPOSABLE").as_deref() == Ok("1")
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && root.canonicalize().ok().as_deref() == Some(root)
+        && (std::env::var_os("MAGS_COMPONENT_FIND").is_none() || find::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -60,6 +62,7 @@ struct Replay {
     root: PathBuf,
     session: EditorSession,
     id: String,
+    source_name: &'static str,
     window: gpui::AnyWindowHandle,
     owner: Arc<AtomicU8>,
     revision: Value,
@@ -82,8 +85,21 @@ impl Replay {
         cx: &mut AsyncApp,
         read: impl FnOnce(&StudioApp) -> Result<T>,
     ) -> Result<T> {
+        self.observe_selection(cx, None, read)
+    }
+
+    fn observe_selection<T>(
+        &self,
+        cx: &mut AsyncApp,
+        target: Option<&str>,
+        read: impl FnOnce(&StudioApp) -> Result<T>,
+    ) -> Result<T> {
         self.app.update(cx, |s, _| {
             let e = &s.editor;
+            let selection = &e.state["selection"];
+            let expected = selection["id"] == self.id && selection["name"] == self.source_name;
+            let followed = target
+                .is_some_and(|id| selection["id"] == id && selection["name"] == "Pier Lantern");
             ensure!(
                 s.backend.studio().is_none()
                     && marked(&self.root)
@@ -104,9 +120,8 @@ impl Replay {
                     && e.state["componentInspector"] == 1
                     && e.state["playing"] == false
                     && e.state["activeScene"] == SCENE
-                    && e.state["selection"]["id"] == self.id
-                    && e.state["selection"]["scene"] == SCENE
-                    && e.state["selection"]["name"] == "Bell"
+                    && selection["scene"] == SCENE
+                    && (expected || followed)
                     && e.state["epoch"].as_str() == self.session.epoch.as_deref()
                     && self.session.validate().is_ok_and(|h| !h.is_playing),
                 "lab owner, selection or session changed"
@@ -139,8 +154,17 @@ impl Replay {
     // Capture fresh paint geometry for each step. Scroll the Inspector only,
     // without ever clicking where a clipped control would have been.
     async fn click(&self, cx: &mut AsyncApp, name: &'static str) -> Result<()> {
+        self.click_with_hold(cx, name, 0).await
+    }
+
+    async fn click_with_hold(
+        &self,
+        cx: &mut AsyncApp,
+        name: &'static str,
+        mut hold_ms: u64,
+    ) -> Result<()> {
         let ticket = self.clean(cx, |c| Ok(c.token.clone()))?;
-        for attempt in 0..14 {
+        for attempt in 0..(14 + usize::from(hold_ms > 0)) {
             self.app.update(cx, |s, cx| {
                 s.editor.lab_targets.borrow_mut().clear();
                 cx.notify();
@@ -163,6 +187,7 @@ impl Replay {
             let Some(mask) = mask else {
                 continue;
             };
+            let mut hold_visible = false;
             let clicked = cx.update_window(self.window, |_, w, cx| -> Result<bool> {
                 ensure!(w.is_window_active(), "test window inactive");
                 let screen = w.viewport_size();
@@ -186,6 +211,10 @@ impl Replay {
                     );
                     let (u, v) = (f32::from(at.x), f32::from(at.y));
                     if u > x + 2. && u < x + width - 2. && v > y + 4. && v < y + height - 4. {
+                        if hold_ms != 0 {
+                            hold_visible = true;
+                            return Ok(false);
+                        }
                         println!("MAGS_COMPONENT_CLICK {name}");
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
@@ -230,6 +259,13 @@ impl Replay {
             })??;
             if clicked {
                 return Ok(());
+            }
+            if hold_visible {
+                // The next iteration remeasures and revalidates the original
+                // ticket after the optional capture delay.
+                println!("MAGS_FIND_CAPTURE source");
+                wait(cx, hold_ms).await;
+                hold_ms = 0;
             }
         }
         anyhow::bail!("no visible {name}")
@@ -417,6 +453,21 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
     let write = std::env::var("MAGS_COMPONENT_WRITE").as_deref() == Ok("1");
     let keys = std::env::var("MAGS_COMPONENT_KEYS").as_deref() == Ok("1");
     ensure!(!(write && keys), "keep the keyboard replay read only");
+    let find = std::env::var_os("MAGS_COMPONENT_FIND")
+        .map(|_| std::env::var("MAGS_COMPONENT_FIND"))
+        .transpose()?;
+    let source_name = if let Some(target) = &find {
+        ensure!(
+            !write
+                && !keys
+                && find::marked(&root)
+                && target.starts_with("GlobalObjectId_")
+                && target != &id
+        );
+        "Main Camera"
+    } else {
+        "Bell"
+    };
     ensure!(id.starts_with("GlobalObjectId_") && !epoch.is_empty() && pid > 0);
     let lab = root.clone();
     let session = app
@@ -438,14 +489,14 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         wait(cx, 120).await;
         ensure!(
             start.elapsed() < Duration::from_secs(15),
-            "no marked, clean scene with one saved Bell"
+            "no marked, clean scene with the expected saved source"
         );
         if let Some(value) = app.update(cx, |s, _| {
             let e = &mut s.editor;
             let mut rows = e
                 .rows
                 .iter()
-                .filter(|r| r["name"] == "Bell" && r["scene"] == SCENE);
+                .filter(|r| r["name"] == source_name && r["scene"] == SCENE);
             let row = rows.next()?;
             if s.backend.studio().is_some()
                 || e.lab.as_ref() != Some(&root)
@@ -462,6 +513,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                 || e.state["componentInspector"] != 1
                 || e.state["epoch"] != epoch
                 || row["id"] != id
+                || find
+                    .as_deref()
+                    .is_some_and(|target| !find::twins(&e.rows, target))
                 || rows.next().is_some()
                 || !session.validate().is_ok_and(|h| !h.is_playing)
             {
@@ -484,7 +538,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         wait(cx, 100).await;
         ensure!(
             start.elapsed() < Duration::from_secs(12),
-            "no component snapshot for selected Bell"
+            "no component snapshot for the selected source"
         );
         if !cx.update_window(window, |_, w, _| w.is_window_active() && pane.is_focused(w))? {
             continue;
@@ -511,6 +565,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         root,
         session,
         id,
+        source_name,
         window,
         owner,
         revision,
@@ -522,6 +577,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if let Some(target) = find {
+        return find::run(&test, cx, &target).await;
+    }
     let key = test.clean(cx, |c| {
         let entries = c.data["components"].as_array().unwrap();
         let mut boxes = entries
