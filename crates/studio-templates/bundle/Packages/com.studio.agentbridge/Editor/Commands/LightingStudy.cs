@@ -118,7 +118,7 @@ namespace Studio.AgentBridge
             return sun;
         }
 
-        static Camera View(Scene scene)
+        internal static Camera View(Scene scene)
         {
             var selected = Selection.activeGameObject ? Selection.activeGameObject.GetComponent<Camera>() : null;
             var cameras = LightingCommands.SceneComponents<Camera>(scene)
@@ -290,7 +290,7 @@ namespace Studio.AgentBridge
             file.Write(png, 0, png.Length);
         }
 
-        static byte[] Capture(Camera cam)
+        internal static byte[] Capture(Camera cam)
         {
             var previous = RenderTexture.active;
             var rt = RenderTexture.GetTemporary(Width, Height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);

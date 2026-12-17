@@ -79,6 +79,52 @@ class LightingSettings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "comparison file"):
                 check()
 
+    def test_fixed_exposure_requires_same_verified_camera_and_projection(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root/"Library/AgentBridge/shots"
+            directory.mkdir(parents=True)
+            ticket = self.applied["restoreTicket"]
+            path, fixed = (directory/(ticket + suffix) for suffix in ("-after.png", "-fixed-after.png"))
+            Image.new("RGB",(960,540),(22,45,78)).save(path)
+            Image.new("RGB",(960,540),(15,20,39)).save(fixed)
+            camera, projection = "a"*64, "c"*64
+            frame = dict(ticket=ticket,epoch="editor",camera=camera,scene=lab.NORTH,side="after",sha256=lab.digest(path))
+            meta = dict(version=1,pipeline="URP",postProcessing=False,postExposure=0,view="Main Camera",
+                        selected=True,sourcePost=True,camera=camera,projection=projection,sha256=lab.digest(fixed))
+            def check(**updates):
+                return lab.matched_frame(root,dict(frame,matched=dict(meta,**updates)),self.applied,"after",
+                                         camera,projection)
+            self.assertEqual(check(),fixed.read_bytes())
+            for key, value in [("projection","b"*64),("postExposure",1),("postProcessing",True),("selected",False),
+                               ("camera","d"*64),("sourcePost",False),("version",2),("pipeline","HDRP"),
+                               ("path",str(fixed)),("view","Other"),("sha256",lab.digest(path))]:
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    check(**{key:value})
+            Image.new("RGB",(2,2)).save(fixed)
+            with self.assertRaisesRegex(RuntimeError, "Changed"):
+                check()
+            with self.assertRaisesRegex(RuntimeError, "dimensions"):
+                check(sha256=lab.digest(fixed))
+            self.assertEqual(lab.verify_frame(root,frame,self.applied,"after",camera),path.read_bytes())
+
+    def test_fixed_exposure_requires_concordant_baseline_and_measurable_post_difference(self):
+        import io
+        def pixels(shade, flat=False):
+            im = Image.new("L", (960,540), shade)
+            if not flat:
+                im.paste(shade+40, (0,0,450,540))
+            stream = io.BytesIO()
+            im.save(stream, format="PNG")
+            return stream.getvalue()
+        source, result, fixed = (pixels(i) for i in (70,150,100))
+        measured = lab.exposure_evidence(source, result, source, fixed)
+        self.assertEqual(measured["changedPixels"], 960*540)
+        self.assertEqual(measured["brighterWithPost"], 50)
+        for before, after in [(fixed,source),(source,source),(source,result),(source,pixels(30,True))]:
+            with self.assertRaises(RuntimeError):
+                lab.exposure_evidence(source,result,before,after)
+
     def test_repeated_apply_must_copy_the_existing_profile_and_change_the_settings(self):
         new = lab.PROFILE[:-6] + "_" + "3"*32 + ".asset"
         staged = dict(self.staged,ticket="5"*32,settings=self.applied["settings"],isolatedProfiles=True)

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import time
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from lighting_sun import BUNDLE, NORTH, SUN, call, checked, digest, guard, need
 
@@ -18,7 +18,8 @@ VOLUME = "Studio Lighting Volume"
 APPLY = "lighting_apply_reviewed"
 RESTORE = "lighting_restore_reviewed"
 UNCHANGED = ("Assets/Lantern.prefab", "Assets/PierRenderer.asset", "Assets/PierPipeline.asset", "Assets/Oak.mat")
-SOURCES = ("Commands/LightingCommands.cs", "Commands/LightingReview.cs", "Commands/LightingProbes.cs")
+SOURCES = ("Commands/LightingCommands.cs", "Commands/LightingReview.cs", "Commands/LightingProbes.cs",
+           "Commands/LightingStudy.cs", "Commands/LightingMatched.cs")
 PLAN = dict(name="Pier Review", save=True, sun=SUN,
             ambient=dict(mode="trilight", sky=[.83, .3, .4, 1], equator=[.5, .2, .1, 1], ground=[.1, .2, .3, 1]),
             fog=dict(enabled=True, mode="linear", color=[.24, .51, .6, 1], start=6.125, end=90.25, density=.0367),
@@ -81,6 +82,40 @@ def verify_frame(root, frame, review, side, camera=None):
     return data
 
 
+def matched_frame(root, frame, review, side, camera, projection=None):
+    verify_frame(root, frame, review, side, camera)
+    fixed = frame["matched"]
+    need(fixed["version"] == 1 and fixed["pipeline"] == "URP" and fixed["postProcessing"] is False
+         and type(fixed["postExposure"]) is int and fixed["postExposure"] == 0
+         and fixed["camera"] == camera and fixed["view"] == "Main Camera" and fixed["selected"] is True
+         and fixed["sourcePost"] is (side == "after") and re.fullmatch("[0-9a-f]{64}", fixed["projection"])
+         and (projection is None or projection == fixed["projection"])
+         and re.fullmatch("[0-9a-f]{64}", fixed["sha256"]) and "path" not in fixed,
+         "Wrong source camera, projection, post processing or exposure")
+    path = checked(root, "Library/AgentBridge/shots/" + frame["ticket"] + "-fixed-" + side + ".png")
+    need(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size <= 3000000, "Invalid matched frame")
+    with path.open("rb") as f:
+        data = f.read(3_000_001)
+    need(len(data) <= 3_000_000 and hashlib.sha256(data).hexdigest() == fixed["sha256"], "Changed matched preview")
+    with Image.open(io.BytesIO(data)) as image:
+        need(image.format == "PNG" and image.size == (960, 540), "Invalid matched preview dimensions")
+        image.load()
+    return data
+
+
+def exposure_evidence(a, b, fixed_a, fixed_b):
+    def decode(frame):
+        with Image.open(io.BytesIO(frame)) as image:
+            return image.convert("L")
+    source, result, before, after = map(decode, (a, b, fixed_a, fixed_b))
+    need(all(ImageStat.Stat(i).stddev[0] > 4 for i in (source, result, before, after)), "Flat lighting frame")
+    stable = sum(ImageChops.difference(source, before).histogram()[:9]) / (960 * 540)
+    changed = sum(ImageChops.difference(before, after).histogram()[9:])
+    post = ImageStat.Stat(result).mean[0] - ImageStat.Stat(after).mean[0]
+    need(stable > .90 and changed > 2500 and post > 5, "Unmatched baseline, static pair or no measured post effect")
+    return dict(baselineWithinEight=stable, changedPixels=changed, brighterWithPost=post)
+
+
 def verify_repeat(previous, staged, result, epoch):
     target = result["volume"]["profile"]
     need(staged["isolatedProfiles"] is True and staged["settings"] == previous["settings"]
@@ -114,7 +149,7 @@ def sealed(root, pid):
         need(digest(checked(root,rel)) == digest(BUNDLE/rel), "Install current lighting bridge in a fresh clone")
 
 
-def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
+def run(root, pid, out, allow_disposable_save=False, repeat_profile=False, matched_exposure=False):
     need(allow_disposable_save is True, "Requires explicit --allow-disposable-save")
     guard(root,pid)
     sealed(root,pid)
@@ -163,14 +198,26 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
     refused("lighting_snapshot","explicit full preset", reviewPlan=dict(PLAN,restore={"fog": True}))
     refused("lighting_snapshot","Unexpected lighting Volume",
             reviewPlan=dict(PLAN,volume=dict(PLAN["volume"], name="Pier", enabled=False)))
-    old = send("lighting_snapshot", reviewPlan=PLAN)
-    staged = send("lighting_snapshot", reviewPlan=PLAN)
+    plan = PLAN
+    if matched_exposure:
+        selected = state("select", id=camera["id"], revision=state()["revision"])
+        need(selected["selection"]["id"] == camera["id"] and not selected["dirty"], "Cannot select the clean camera")
+        plan = dict(PLAN, volume=dict(PLAN["volume"], components=[
+            {"type":"ColorAdjustments","params":{"postExposure":1.5}}]))
+    old = send("lighting_snapshot", reviewPlan=plan)
+    staged = send("lighting_snapshot", reviewPlan=plan)
+    if matched_exposure:
+        need(staged["matchedExposureVersion"] == 1, "Use a URP Editor with matched preset frames")
     need(old["ticket"] != staged["ticket"] and old["settings"] == staged["settings"], "Stale plan was reused")
     need(staged["isolatedProfiles"] is True, "Updated lighting bridge required")
     refused(APPLY, "lighting changed", ticket=old["ticket"])
     refused("lighting_snapshot", "lighting changed", reviewFrame="before", ticket=old["ticket"])
-    first = send("lighting_snapshot", reviewFrame="before", ticket=staged["ticket"])
+    first = send("lighting_snapshot", reviewFrame="before", ticket=staged["ticket"],
+                 includeMatchedExposure=matched_exposure)
     first_pixels = verify_frame(root, first, staged, "before")
+    if matched_exposure:
+        fixed_a = matched_frame(root, first, staged, "before", first["camera"])
+        need(state()["selection"]["id"] == camera["id"], "Reading the first frame changed selection")
     refused("lighting_snapshot", "already captured", reviewFrame="before", ticket=staged["ticket"])
     need(state()["dirty"] is False and digest(checked(root,NORTH)) == before
          and not os.path.lexists(root/"Assets/_Project"), "Review or stale request changed the scene")
@@ -186,12 +233,26 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
     time.sleep(.4)
     need(state()["dirty"] is False and saved==digest(checked(root,NORTH))
          and profile==digest(checked(root,PROFILE)), "A deferred edit dirtied the saved preset")
-    second = send("lighting_snapshot", reviewFrame="after", ticket=applied["restoreTicket"])
+    second = send("lighting_snapshot", reviewFrame="after", ticket=applied["restoreTicket"],
+                  includeMatchedExposure=matched_exposure)
     second_pixels = verify_frame(root, second, applied, "after", first["camera"])
     need(first["sha256"] != second["sha256"], "The saved preset did not change any capture bytes")
     for side, pixels in (("before",first_pixels), ("after",second_pixels)):
         with (out/f"{side}.png").open("xb") as f:
             f.write(pixels)
+    measurement = None
+    if matched_exposure:
+        fixed_b = matched_frame(root, second, applied, "after", first["camera"], first["matched"]["projection"])
+        for side, pixels in (("before", fixed_a), ("after", fixed_b)):
+            with (out / f"fixed-{side}.png").open("xb") as f:
+                f.write(pixels)
+        measurement = exposure_evidence(first_pixels, second_pixels, fixed_a, fixed_b)
+        measurement.update(projection=first["matched"]["projection"], selectedCamera=True,
+                           fixedBefore=first["matched"]["sha256"], fixedAfter=second["matched"]["sha256"])
+        observed = state()
+        need(observed["selection"]["id"] == camera["id"] and not observed["dirty"] and
+             digest(checked(root, NORTH)) == saved and digest(checked(root, PROFILE)) == profile,
+             "Matched frame changed selection, saved profile or scene")
     refused("lighting_snapshot","lighting changed",reviewFrame="after",ticket=staged["ticket"])
     refused(APPLY,"plan expired",ticket=staged["ticket"])
     refused(RESTORE,"lighting changed",ticket=staged["ticket"])
@@ -242,7 +303,7 @@ def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
          "Restore overwrote a file or an unrelated asset changed")
     volume_receipts(root, len(proofs), proofs)
     proof = dict(scene=NORTH, before=before, saved=saved, profile=profile, stagedClean=True, volumeReceipts=len(proofs),
-                 firstSaved=original_saved, comparisonCamera=first["camera"], beforeFrame=first["sha256"],
+                 matchedExposure=measurement, firstSaved=original_saved, comparisonCamera=first["camera"], beforeFrame=first["sha256"],
                  afterFrame=second["sha256"], repeatedProfile=copy_hash, originalProfileUnchanged=repeat_profile,
                  staleFrameRefused=True, duplicateFrameRefused=True,
                  appliedSaved=True, appliedDirty=False, cleanAfterUpdate=True, changedSun=True, createdVolume=True, staleApplyRejected=True,
@@ -260,5 +321,7 @@ if __name__=="__main__":
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--allow-disposable-save", action="store_true", required=True)
     p.add_argument("--repeat-profile", action="store_true", help="Apply a second preset version, verify both profile assets and restore the earlier settings")
+    p.add_argument("--matched-exposure", action="store_true",
+                   help="Compare the selected URP camera at 0 EV with post effects off and as applied")
     args = p.parse_args()
-    print(json.dumps(run(args.root.absolute(),args.pid,args.out,args.allow_disposable_save,args.repeat_profile)))
+    print(json.dumps(run(args.root.absolute(),args.pid,args.out,args.allow_disposable_save,args.repeat_profile,args.matched_exposure)))
