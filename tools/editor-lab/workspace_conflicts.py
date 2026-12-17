@@ -11,7 +11,19 @@ import time
 from workspace_browser import require
 
 
-def run(desktop, out, recovery=None):
+def color_sample(pixel):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 24, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + bytes(pixel) * 32) * 24))
+            + chunk(b"IEND", b""))
+
+
+def run(desktop, out, recovery=None, paired=False):
     desktop = desktop.resolve(strict=True)
     out = out.resolve()
     require(sys.platform == "darwin", "Use a development Mac desktop")
@@ -64,6 +76,10 @@ def run(desktop, out, recovery=None):
         "Assets/C-Archive.bin": (b"\0old", None, b"\0updated"),
         "Assets/D-New.txt": (None, b"new entry", b"incoming entry"),
     }
+    if paired:
+        env["MAGS_CONFLICT_PAIR"] = "1"
+        stages["Assets/B-Map.bin"] = tuple(color_sample(rgb) for rgb in
+                                          [(80, 88, 160), (240, 166, 36), (67, 187, 140)])
     records = []
     for path, versions in stages.items():
         for i, blob in enumerate(versions, 1):
@@ -136,6 +152,10 @@ def run(desktop, out, recovery=None):
         verify_recovery(recovery, root, folders, rows, stages, before)
         return
     require(not folders, "Comparison alone created a recovery copy")
+    if paired:
+        verify_pair(rows)
+        print("PASS exact image and importer pair, six blob digests, both directions and no writes")
+        return
     require(len(rows) == 21, "Incomplete native input")
     require([row["offset"] for row in rows[4:10]] == [0, 6, 13, 6, 1, 6],
             "Next, previous or page navigation lost an aligned position")
@@ -159,6 +179,24 @@ def run(desktop, out, recovery=None):
     require(rows[19]["tab"] == rows[20]["tab"] == "Home" and trace.count("MAGS_GIT_COMPARE ") == 6,
             "Wrong focus or double comparison")
     print("PASS 21 GPUI observations, 5 conflicts, 13 index stages, unchanged index, HEAD and working files")
+
+
+def verify_pair(rows):
+    steps = ("ctrl-0 right right down ctrl-alt-i compare-identities compare-identities "
+             "compare-pair compare-identities compare-identities compare-pair finish").split()
+    require([r["step"] for r in rows] == steps and all(r["tab"] == "Workspace" and r["view"] == 2
+            for r in rows[3:]), "Incomplete paired comparison input")
+    for i, r in enumerate(rows):
+        expected = "text" if 8 <= i <= 10 else "image"
+        require(r["expanded"] == (i in (6, 9)), "Details did not open and close on the selected file")
+        if i < 5:
+            require(not r["receipt"] and r["reviewed"] is None, "Unexpected early comparison")
+        else:
+            require(r["receipt"] and r["reviewed"] == [3, 3] and r["stages"] == [expected] * 3,
+                    "Missing paired blob identity or preview")
+            require((r["index"], r["pair"]) == ((2, 1) if expected == "text" else (1, 2)),
+                    "Wrong file or companion")
+            require(r["recovery"][0] == "idle", "Unexpected recovery operation")
 
 
 def verify_recovery(mode, root, folders, rows, stages, before):
@@ -222,5 +260,8 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--recovery", choices=["save", "stale", "history"], help="Check an explicit recovery copy")
+    parser.add_argument("--pair", action="store_true", help="Inspect paired PNG and metadata in both directions")
     args = parser.parse_args()
-    run(args.desktop, args.out, args.recovery)
+    if args.pair and args.recovery:
+        parser.error("Each scenario needs a fresh output folder")
+    run(args.desktop, args.out, args.recovery, args.pair)

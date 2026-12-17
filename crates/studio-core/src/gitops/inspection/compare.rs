@@ -40,6 +40,9 @@ pub enum StagePreview {
 
 pub struct Comparison {
     pub stages: [StagePreview; 3],
+    /// SHA-256 of actual Git blob bytes. An LFS pointer and its referenced
+    /// object have different identities. Absent or oversized stages have no digest.
+    pub blob_sha256: [Option<String>; 3],
     pub first_difference: usize,
 }
 
@@ -94,6 +97,9 @@ fn check(
     }
     let mut index = repo.index().map_err(|_| Unavailable)?;
     index.read(true).map_err(|_| Unavailable)?;
+    if index.get_path(Path::new(path), 0).is_some() {
+        return Err(Stale);
+    }
     for (i, stage) in target.stages().into_iter().enumerate() {
         let candidate = index.get_path(Path::new(path), i as i32 + 1);
         match (stage, candidate) {
@@ -135,10 +141,13 @@ fn thumbnail(data: &[u8]) -> Option<StagePreview> {
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LINES: usize = 1024;
-fn load(odb: &git2::Odb<'_>, stage: Option<&Stage>) -> Result<StagePreview, CompareError> {
+fn load(
+    odb: &git2::Odb<'_>,
+    stage: Option<&Stage>,
+) -> Result<(StagePreview, Option<String>), CompareError> {
     use CompareError::*;
     let Some(stage) = stage else {
-        return Ok(StagePreview::Absent);
+        return Ok((StagePreview::Absent, None));
     };
     let oid = Oid::from_str(&stage.id).map_err(|_| Unavailable)?;
     let (bytes, kind) = odb.read_header(oid).map_err(|_| Unavailable)?;
@@ -146,7 +155,7 @@ fn load(odb: &git2::Odb<'_>, stage: Option<&Stage>) -> Result<StagePreview, Comp
         return Err(Unsupported);
     }
     if bytes > MAX_BYTES {
-        return Ok(StagePreview::Oversize { bytes });
+        return Ok((StagePreview::Oversize { bytes }, None));
     }
     let object = odb.read(oid).map_err(|_| Unavailable)?;
     let data = object.data();
@@ -157,7 +166,12 @@ fn load(odb: &git2::Odb<'_>, stage: Option<&Stage>) -> Result<StagePreview, Comp
     {
         return Err(Unavailable);
     }
-    preview_bytes(data)
+    let preview = preview_bytes(data)?;
+    let digest = match &preview {
+        StagePreview::Binary { sha256, .. } => sha256.clone(),
+        _ => crate::golden::sha256_hex(data),
+    };
+    Ok((preview, Some(digest)))
 }
 
 fn preview_bytes(data: &[u8]) -> Result<StagePreview, CompareError> {
@@ -225,7 +239,9 @@ pub fn compare_conflict(
     check(&repo, target, branch, head)?;
     let db = repo.odb().map_err(|_| Unavailable)?;
     let [base, local, incoming] = target.stages();
-    let stages = [load(&db, base)?, load(&db, local)?, load(&db, incoming)?];
+    let [(base, a), (local, b), (incoming, c)] =
+        [load(&db, base)?, load(&db, local)?, load(&db, incoming)?];
+    let stages = [base, local, incoming];
     check(&repo, target, branch, head)?;
     let texts = stages
         .iter()
@@ -244,7 +260,53 @@ pub fn compare_conflict(
     Ok(Comparison {
         stages,
         first_difference,
+        blob_sha256: [a, b, c],
     })
+}
+
+/// Compare the selected path and its exact conflicted companion as one
+/// observation. Never combine results from two different index revisions.
+pub fn compare_conflict_pair(
+    root: &Path,
+    branch: Option<&str>,
+    head: Option<&str>,
+    target: &Conflict,
+    pair: Option<&Conflict>,
+) -> Result<(Comparison, Option<Comparison>), CompareError> {
+    use CompareError::*;
+    let root = root.canonicalize().map_err(|_| Unavailable)?;
+    let repo = Repository::open(&root).map_err(|_| Unavailable)?;
+    if repo.workdir().and_then(|d| d.canonicalize().ok()).as_ref() != Some(&root) {
+        return Err(Unsupported);
+    }
+    let path = target.exact_path().ok_or(Unsupported)?;
+    let other = path
+        .strip_suffix(".meta")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{path}.meta"));
+    let confirm = || {
+        check(&repo, target, branch, head)?;
+        if let Some(paired) = pair {
+            if paired.exact_path() != Some(other.as_str()) {
+                return Err(Stale);
+            }
+            check(&repo, paired, branch, head)?;
+        } else {
+            let mut index = repo.index().map_err(|_| Unavailable)?;
+            index.read(true).map_err(|_| Unavailable)?;
+            if (1..=3).any(|i| index.get_path(Path::new(&other), i).is_some()) {
+                return Err(Stale);
+            }
+        }
+        Ok(())
+    };
+    confirm()?;
+    let first = compare_conflict(&root, branch, head, target)?;
+    let second = pair
+        .map(|entry| compare_conflict(&root, branch, head, entry))
+        .transpose()?;
+    confirm()?;
+    Ok((first, second))
 }
 
 #[cfg(test)]
@@ -351,9 +413,17 @@ mod tests {
             .unwrap();
         let (dir, _, branch, head, target) =
             conflict_fixture([Some(b"\0x"), Some(pointer.as_bytes()), Some(png.get_ref())]);
-        let [a, b, c] = compare_conflict(dir.path(), Some(&branch), Some(&head), &target)
-            .unwrap()
-            .stages;
+        let result = compare_conflict(dir.path(), Some(&branch), Some(&head), &target).unwrap();
+        assert_eq!(
+            result.blob_sha256,
+            [
+                b"\0x".as_slice(),
+                pointer.as_bytes(),
+                png.get_ref().as_slice()
+            ]
+            .map(|b| Some(crate::golden::sha256_hex(b)))
+        );
+        let [a, b, c] = result.stages;
         assert!(matches!(a, StagePreview::Binary { bytes: 2, sha256 } if sha256.len() == 64));
         assert!(matches!(b, StagePreview::Lfs { bytes: 17, sha256 } if sha256 == "ff".repeat(32)));
         assert!(matches!(
@@ -366,6 +436,48 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn require_the_exact_metadata_pair_before_and_after_comparison() {
+        let (dir, repo, branch, head, target) =
+            conflict_fixture([Some(b"one"), Some(b"two"), Some(b"three")]);
+        let compare = |pair: Option<&Conflict>| {
+            compare_conflict_pair(dir.path(), Some(&branch), Some(&head), &target, pair)
+        };
+        assert!(compare(None).unwrap().1.is_none());
+        let mut index = repo.index().unwrap();
+        let mut item = index.get_path(Path::new("Pier.txt"), 1).unwrap();
+        item.path = b"Pier.txt.meta".to_vec();
+        for (i, data) in [b"a", b"b", b"c"].into_iter().enumerate() {
+            item.flags = ((i + 1) as u16) << 12;
+            item.id = repo.blob(data).unwrap();
+            index.add(&item).unwrap();
+        }
+        index.write().unwrap();
+        assert!(matches!(compare(None), Err(CompareError::Stale)));
+        assert!(matches!(compare(Some(&target)), Err(CompareError::Stale)));
+        let list = inspect_workspace(dir.path())
+            .unwrap()
+            .details
+            .unwrap()
+            .conflicts
+            .unwrap();
+        let pair = &list[target.companion_index(&list).unwrap()];
+        let before = fs::read(repo.path().join("index")).unwrap();
+        let (selected, meta) = compare(Some(pair)).unwrap();
+        assert_eq!(
+            selected.blob_sha256[1],
+            Some(crate::golden::sha256_hex(b"two"))
+        );
+        assert_eq!(
+            meta.unwrap().blob_sha256[2],
+            Some(crate::golden::sha256_hex(b"c"))
+        );
+        assert_eq!(before, fs::read(repo.path().join("index")).unwrap());
+        item.id = repo.blob(b"d").unwrap();
+        index.add(&item).unwrap();
+        index.write().unwrap();
+        assert!(matches!(compare(Some(pair)), Err(CompareError::Stale)));
+    }
     #[test]
     fn bounds_contents_and_pairs_only_exact_asset_names() {
         let long = "long\n".repeat(MAX_LINES + 1);
