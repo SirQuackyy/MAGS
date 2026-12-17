@@ -57,6 +57,9 @@ impl Editor {
         // current selection. Reject injected command or target overrides.
         if !self.components.accepts(ticket)
             || !self.components.valid_field_request(&request)
+            || (request["op"] == ui_child::OP
+                && (!ui_child::reviewed(&self.components.catalog, &request)
+                    || !ui_child::owner(&self.state, &request)))
             || self.components.origin != identity(&self.state)
             // Editor::object fills in the current revision. Never let a
             // reviewed write acquire a different one at that boundary.

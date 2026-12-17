@@ -226,7 +226,7 @@ pub(super) fn review_target<'a>(
     let revert = action["op"] == "revert";
     let (source, rows, id) = if remove || revert {
         (data, "components", "key")
-    } else if action["op"] == "add" {
+    } else if action["op"] == "add" || action["op"] == ui_child::OP {
         (catalog, "items", "type")
     } else {
         return None;
@@ -257,7 +257,11 @@ pub(super) fn review_target<'a>(
         }
         Some(slot_number(data, index)?)
     } else {
-        if item["reason"] != "" {
+        if action["op"] == ui_child::OP {
+            if ui_child::request(catalog, item).as_ref() != Some(action) {
+                return None;
+            }
+        } else if item["reason"] != "" {
             return None;
         }
         None
@@ -502,6 +506,12 @@ impl Cards<'_> {
             return button;
         }
         let token = self.app.editor.components.token.clone();
+        // A project may be reopened at the same path before a click. Bind
+        // both the offer and its confirmation to the displayed owner.
+        let child_action = action["op"] == ui_child::OP
+            || (action["op"] == "confirm"
+                && self.app.editor.components.confirm.as_ref().is_some_and(|q| q["op"] == ui_child::OP));
+        let child_owner = child_action.then(|| self.app.backend.studio().map(|s| Arc::downgrade(&s)));
         let handoff = action.get("handoff").map(|_| {
             (
                 self.app.editor.keys.clone(),
@@ -521,8 +531,25 @@ impl Cards<'_> {
                 if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
-                if matches!(tag, "component-add" | "component-required") {
+                if matches!(tag, "component-add" | "component-required" | "component-ui-child") {
                     cx.stop_propagation();
+                }
+                if let Some(owner) = &child_owner {
+                    let current = s.backend.studio();
+                    let Some(link) = s.editor.link.as_ref() else { return };
+                    if !w.is_window_active()
+                        || w.pending_input().is_some()
+                        || matches!(ev, gpui::ClickEvent::Keyboard(_))
+                        || s.active_inspector_window(cx) != Some(w.window_handle())
+                        || !scene_dispatch::same_project(
+                            &link.root,
+                            s.editor.lab.as_deref(),
+                            owner.as_ref(),
+                            current.as_ref().map(|studio| (studio.paths.root.as_path(), studio)),
+                        )
+                    {
+                        return;
+                    }
                 }
                 if !s.editor_visible()
                     || !s.editor_unobstructed()
@@ -908,7 +935,10 @@ impl Cards<'_> {
             let menu = text(item, "menu");
             let reason = text(item, "reason");
             let allowed = !ty.is_empty() && !name.is_empty() && reason.is_empty();
-            let subtitle = if !reason.is_empty() {
+            let ui_child = ui_child::request(data, item).filter(|q| ui_child::owner(&self.app.editor.state, q));
+            let subtitle = if ui_child.is_some() {
+                "Needs a RectTransform".to_owned()
+            } else if !reason.is_empty() {
                 reason.to_owned()
             } else if ty.starts_with("UnityEngine.") && !menu.is_empty() && menu != name {
                 compact_name(menu)
@@ -940,6 +970,12 @@ impl Cards<'_> {
                     .flex_none()
                     .text_color(rgb(ACCENT)),
                 );
+            } else if let Some(request) = ui_child {
+                entry = entry.child(
+                    self.control("component-ui-child", index, "UI child…",
+                        "Review a new child with only a RectTransform. The parent stays unchanged.",
+                        request, cx).flex_none().text_color(rgb(ACCENT)),
+                );
             } else if let Some(request) = catalog::find_required(item) {
                 let hint = format!(
                     "Find {} · This opens its catalog entry without adding it.",
@@ -965,7 +1001,10 @@ impl Cards<'_> {
     fn confirm(&self, action: &Value, cx: &mut Context<StudioApp>) -> Stateful<Div> {
         let remove = action["op"] == "remove";
         let revert = action["op"] == "revert";
-        let verb = if remove {
+        let child = action["op"] == ui_child::OP;
+        let verb = if child {
+            "Create child"
+        } else if remove {
             "Remove"
         } else if revert {
             "Revert"
@@ -975,10 +1014,12 @@ impl Cards<'_> {
         let name = text(action, "label");
         let e = &self.app.editor;
         let (target, full_path) = confirmation_object(e);
-        let reviewed = review_target(action, &e.components.data, &e.components.catalog);
+        let reviewed = review_target(action, &e.components.data, &e.components.catalog)
+            .filter(|_| !child || ui_child::owner(&e.state, action));
         let heading = match reviewed {
             Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
             Some((Some(slot), _)) => format!("Remove component #{slot}?"),
+            Some((None, _)) if child => "Create empty UI child?".to_owned(),
             Some((None, _)) => "Add component?".to_owned(),
             None => "Component changed".to_owned(),
         };
@@ -996,6 +1037,21 @@ impl Cards<'_> {
                 } else {
                     review_identity(ty)
                 };
+                if child {
+                    let offer = &action["uiChild"];
+                    let new_name = text(offer, "name");
+                    let mut body = d.child(type_line("confirm-ui-child", new_name).text_color(rgb(ACCENT)))
+                        .child(explained_line("confirm-component-object", &format!("Parent · {}", target.strip_prefix("On ").unwrap_or(&target)), &full_path))
+                        .child(label(format!("100 × 100 · Center · Layer {}", offer["layer"])))
+                        .child(label("Creates and selects a RectTransform."))
+                        .child(label("The parent keeps its Transform."));
+                    if class != "UnityEngine.RectTransform" {
+                        body = body.child(explained_line("confirm-component-type",
+                            &format!("Review next · {}", compact_name(name)), ty))
+                            .child(label("No other components are added."));
+                    }
+                    return body.child(label("Undo in Unity"));
+                }
                 d.child(div().min_w_0().truncate().child(compact_name(name)))
                     .child(explained_line("confirm-component-type", class, ty))
                     .when_some(assembly, |d, assembly| {
@@ -1076,7 +1132,11 @@ impl Cards<'_> {
                                 "component-confirm",
                                 0,
                                 verb,
-                                format!("{verb} {}", compact_name(name)),
+                                if child {
+                                    format!("Create {} with only a RectTransform", text(&action["uiChild"], "name"))
+                                } else {
+                                    format!("{verb} {}", compact_name(name))
+                                },
                                 json!({"op":"confirm"}),
                                 cx,
                             )

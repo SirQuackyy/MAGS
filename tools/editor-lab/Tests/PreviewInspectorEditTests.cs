@@ -1004,6 +1004,109 @@ public class PreviewInspectorEditTests
         Assert.IsTrue(box);
     }
 
+    Type Picker => edit.Assembly.GetType("Studio.AgentBridge.InspectorCatalog",true);
+    JObject ChildRequest(Type purpose)
+    {
+        var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=purpose.FullName,["page"]=0 });
+        var item=page["items"][0];
+        Assert.AreEqual(purpose.AssemblyQualifiedName,(string)item["type"]);
+        Assert.IsNotEmpty((string)item["reason"]);
+        Assert.IsNull(item["prerequisite"]);
+        Assert.AreEqual(1,(int?)item["uiChild"]?["version"]);
+        return new JObject { ["op"]="createUiChild",["query"]=page["query"],["page"]=page["page"],
+            ["type"]=item["type"],["label"]=item["name"],["uiChild"]=item["uiChild"],
+            ["signature"]=page["signature"] };
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void UiChildCreatesOnlyAnEmptyRectTransformAndNeedsOneUndo(bool direct)
+    {
+        var target=direct ? typeof(RectTransform) : typeof(Canvas);
+        var original=go.transform;
+        go.layer=5;
+        original.localPosition=new Vector3(7,2,0);
+        original.localScale=new Vector3(1.25f,2,.5f);
+        var sibling=new GameObject("UI Element");
+        SceneManager.MoveGameObjectToScene(sibling,scene);
+        sibling.transform.SetParent(original,false);
+        var components=go.GetComponents<Component>();
+        var request=ChildRequest(target);
+        Assert.AreNotEqual(sibling.name,(string)request["uiChild"]["name"]);
+        Assert.AreEqual(1,original.childCount);
+        var child=(GameObject)Call(Picker,"CreateUiChild",go,request,null);
+        Assert.AreSame(original,go.transform);
+        Assert.AreEqual(2,original.childCount);
+        Assert.AreSame(sibling.transform,original.GetChild(0));
+        Assert.AreEqual((string)request["uiChild"]["name"],child.name);
+        CollectionAssert.AreEqual(components,go.GetComponents<Component>());
+        var rect=child.GetComponent<RectTransform>();
+        Assert.IsTrue(rect);
+        Assert.AreEqual(scene,child.scene);
+        Assert.AreSame(original,rect.parent);
+        Assert.AreEqual(go.layer,child.layer);
+        Assert.AreEqual(1,child.GetComponents<Component>().Length);
+        Assert.AreEqual(Vector2.one*100,rect.sizeDelta);
+        Assert.AreEqual(Vector2.one*.5f,rect.pivot);
+        Assert.AreEqual(Vector3.zero,rect.localPosition);
+        Assert.AreEqual(Vector3.one,rect.localScale);
+        Assert.IsFalse(child.GetComponent<Canvas>());
+        var page=(JObject)Call(Picker,"Page",child,new JObject { ["query"]=typeof(Canvas).FullName });
+        Assert.AreEqual(typeof(Canvas).AssemblyQualifiedName,(string)page["items"][0]["type"]);
+        Assert.IsEmpty((string)page["items"][0]["reason"]);
+        Assert.IsNull(page["items"][0]["uiChild"]);
+        Rejected(()=>Call(Picker,"CreateUiChild",go,request,null));
+        Assert.AreEqual(2,original.childCount);
+        Undo.PerformUndo();
+        Assert.IsFalse(child);
+        Assert.AreEqual(1,original.childCount);
+        Assert.AreSame(sibling.transform,original.GetChild(0));
+        Assert.AreEqual(new Vector3(7,2,0),original.localPosition);
+        Assert.AreEqual(new Vector3(1.25f,2,.5f),original.localScale);
+        CollectionAssert.AreEqual(components,go.GetComponents<Component>());
+        Assert.IsTrue(box);
+    }
+
+    [TestCase("review")]
+    [TestCase("parent")]
+    [TestCase("layout")]
+    [TestCase("late")]
+    public void UiChildRejectsStaleOrRedirectedReviewBeforeCreatingAnything(string cause)
+    {
+        var request=ChildRequest(typeof(Canvas));
+        var before=go.GetComponents<Component>();
+        int checks=0;
+        Action preflight=()=>
+        {
+            if (++checks==2 && cause=="late") go.name="Changed during Undo flush";
+        };
+        if (cause=="review")
+        {
+            // Each command still names the same parent and session.
+            foreach (var key in new[] { "type", "query", "label", "signature", "uiChild", "page" })
+            {
+                var changed=(JObject)request.DeepClone();
+                changed[key]=key=="page" ? new JValue(1) : new JValue("other");
+                Rejected(()=>Call(Picker,"CreateUiChild",go,changed,null));
+            }
+            request["uiChild"]["name"]="Unreviewed";
+        }
+        if (cause=="parent")
+        {
+            var twin=new GameObject(go.name);
+            SceneManager.MoveGameObjectToScene(twin,scene);
+            twin.AddComponent<BoxCollider>();
+            Rejected(()=>Call(Picker,"CreateUiChild",twin,request,null));
+            Assert.AreEqual(0,twin.transform.childCount);
+            go.hideFlags=HideFlags.NotEditable;
+        }
+        if (cause=="layout") go.transform.localPosition=Vector3.one;
+        Rejected(()=>Call(Picker,"CreateUiChild",go,request,preflight));
+        if (cause=="late") Assert.AreEqual(2,checks);
+        Assert.AreEqual(0,go.transform.childCount);
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+    }
+
     [Test]
     public void DependenciesTransformAndWrongTypesFailBeforeMutation()
     {

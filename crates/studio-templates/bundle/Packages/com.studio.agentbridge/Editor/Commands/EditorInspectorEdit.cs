@@ -60,6 +60,27 @@ namespace Studio.AgentBridge
             return HierarchyIssue(go);
         }
 
+        // Adding a RectTransform to an existing GameObject can replace its
+        // Transform. The only supported prerequisite is a separate empty child.
+        internal static JObject UiChildPreview(GameObject go)
+        {
+            if (ObjectIssue(go)!="" || go.transform is RectTransform ||
+                PrefabUtility.IsPartOfPrefabInstance(go) || go.GetComponents<Component>().Any(c=>!c) ||
+                go.transform.childCount>=2048 || go.name.Length==0 || go.name.Length>256 ||
+                go.name.Any(char.IsControl) || (!EditorSceneManager.IsPreviewScene(go.scene) &&
+                    (go.scene!=UnityEngine.SceneManagement.SceneManager.GetActiveScene() ||
+                     string.IsNullOrEmpty(go.scene.path)))) return null;
+            int depth=0;
+            for (var parent=go.transform;parent;parent=parent.parent)
+                if (++depth>64) return null;
+            return new JObject {
+                ["version"]=1, ["parent"]=EditorObjects.Id(go), ["parentName"]=go.name,
+                ["scene"]=go.scene.path, ["layer"]=go.layer, ["count"]=go.transform.childCount,
+                ["name"]=GameObjectUtility.GetUniqueNameForSibling(go.transform,"UI Element"),
+                ["transform"]=EditorInspector.Signature(go,EditorInspector.Key(go.transform))
+            };
+        }
+
         internal static string ComponentIssue(Component c)
         {
             if (!c || c is Transform || (c.hideFlags&Protected)!=0 || EditorUtility.IsPersistent(c))

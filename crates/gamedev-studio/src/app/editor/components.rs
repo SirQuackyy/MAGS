@@ -27,6 +27,7 @@ mod rotation;
 mod runtime;
 pub(super) mod scrub;
 mod toggle;
+mod ui_child;
 mod ui;
 
 /// Group comparisons use the same stored-channel, clipped preview as a single Light.
@@ -163,6 +164,25 @@ impl Components {
         self.pending = false;
         self.confirm = None;
         self.renew();
+        if args["op"] == ui_child::OP {
+            if let Ok(state) = result {
+                // checked_inspector_reply established that the new selection
+                // is exactly the newly created RectTransform, with no add.
+                *self = Self::default();
+                self.update(state, true);
+                self.catalog = state["catalog"].clone();
+                self.notice = if self.catalog.is_null() {
+                    "UI child created · Undo in Unity".into()
+                } else {
+                    "UI child created · Review the next component separately".into()
+                };
+            } else {
+                self.data = Value::Null;
+                self.catalog = Value::Null;
+                self.notice = "UI child unconfirmed. Check Unity before trying again.".into();
+            }
+            return;
+        }
         let Ok(state) = result else {
             self.notice = if result
                 .as_ref()
@@ -270,6 +290,12 @@ impl Components {
             self.protection.is_null(),
             "Show and unlock the object and its parents in Unity."
         );
+        if action == ui_child::OP {
+            ensure!(ui_child::reviewed(&self.catalog, &q)
+                && self.origin[1] == q["uiChild"]["parent"] && self.origin[2] == q["uiChild"]["scene"]
+                && self.origin[3] == false, "Parent or UI prerequisite changed. Reopen Add Component.");
+            return Ok(q);
+        }
         let detail = &self.data["detail"];
         if matches!(action.as_str(), "set" | "revert") && detail["fieldFind"].is_object() {
             ensure!(detail["fieldFind"]["index"].as_u64().is_some_and(|i| i < 12
@@ -524,10 +550,16 @@ impl StudioApp {
                 return;
             }
         };
-        if matches!(op.as_str(), "catalog" | "add") {
+        if request["op"] == ui_child::OP && !ui_child::owner(&e.state, &request) {
+            c.notice = "UI parent changed. Reopen Add Component.".into();
+            c.catalog = Value::Null;
+            c.renew();
+            return;
+        }
+        if matches!(op.as_str(), "catalog" | "add" | ui_child::OP) {
             c.picker_request(cx.active_window(), &request);
         }
-        if matches!(op.as_str(), "remove" | "add" | "revert") {
+        if matches!(op.as_str(), "remove" | "add" | "revert" | ui_child::OP) {
             // A prior success message must not describe this pending review.
             c.notice.clear();
             c.confirm = Some(request);

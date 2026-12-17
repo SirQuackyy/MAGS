@@ -394,13 +394,54 @@ namespace Studio.AgentBridge
                     Selection.count!=1 || Selection.gameObjects.Length!=1 || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                     throw new CliException("Select one loaded scene object on the main stage.");
                 string command=CliArgs.RequireStr(args,"op");
-                if (command=="catalog") state["catalog"]=InspectorCatalog.Page(go,args);
+                if (command=="catalog")
+                {
+                    var catalog=InspectorCatalog.Page(go,args);
+                    if (catalog["items"].Any(item=>item["uiChild"]!=null))
+                    {
+                        catalog["treeRevision"]=treeRevision;
+                        catalog["sceneSet"]=state["sceneSet"];
+                    }
+                    state["catalog"]=catalog;
+                }
                 else if (command=="read") state["inspector"]=EditorInspector.Read(go,args);
                 else
                 {
                     if (EditorApplication.isPlaying || EditorSceneManager.IsPreviewScene(go.scene) ||
                         ((go.hideFlags|go.transform.hideFlags)&HideFlags.NotEditable)!=0 || PrefabUtility.IsPartOfImmutablePrefab(go))
                         throw new CliException("The selection is read only.");
+                    if (command=="createUiChild")
+                    {
+                        var child=InspectorCatalog.CreateUiChild(go,args,()=>
+                        {
+                            if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
+                                go.scene!=SceneManager.GetActiveScene() || (string)args["id"]!=Id(go) ||
+                                (string)args["editorEpoch"]!=Bridge.Epoch || !JToken.DeepEquals(args["revision"],State()["revision"]) ||
+                                args["treeRevision"]?.Type!=JTokenType.Integer || (long)args["treeRevision"]!=treeRevision ||
+                                args["sceneSet"]?.Type!=JTokenType.String || string.IsNullOrEmpty((string)args["sceneSet"]) ||
+                                (string)args["sceneSet"]!=EditorSceneDocuments.Scope())
+                                throw new CliException("Parent or scene changed. Reopen Add Component.");
+                        });
+                        revision++; treeRevision++;
+                        if (!child || Selection.count!=1 || Selection.activeGameObject!=go)
+                            throw new CliException("UI child may have been created. Check the hierarchy before continuing.");
+                        Selection.activeGameObject=child;
+                        state=State();
+                        if (!child || !go || Selection.count!=1 || Selection.activeGameObject!=child ||
+                            child.transform.parent!=go.transform || !(child.transform is RectTransform))
+                            throw new CliException("UI child selection changed. Check Unity before continuing.");
+                        state["componentEdited"]=true;
+                        state["uiChildCreated"]=new JObject {["parent"]=Id(go),["child"]=Id(child),
+                            ["key"]=EditorInspector.Key(child.transform),["type"]=args["type"]};
+                        state["inspector"]=EditorInspector.Read(child,new JObject());
+                        state["inspectorStamp"]=InspectorCatalog.Stamp(child);
+                        // Reopen the requested type as a new read-only search.
+                        // It still needs its own review and may have dependencies.
+                        if ((string)args["type"]!=typeof(RectTransform).AssemblyQualifiedName)
+                            state["catalog"]=InspectorCatalog.Page(child,new JObject {
+                                ["query"]=((string)args["type"]).Split(',')[0], ["page"]=0 });
+                        return state;
+                    }
                     if (command!="add" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);

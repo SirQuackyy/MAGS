@@ -88,7 +88,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add")) {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP)) {
             return Some(result);
         }
         let panel = &self.components;
@@ -101,6 +101,22 @@ impl Editor {
             || args["id"] != self.state["selection"]["id"]
         {
             return None;
+        }
+        if args["op"] == ui_child::OP {
+            return Some(result.and_then(|state| {
+                // A new selection is only valid for this one checked redirect.
+                // Strip only the transport envelope before matching the review.
+                let mut source = args.clone();
+                if let Some(map) = source.as_object_mut() {
+                    for key in ["action", "id", "revision", "editorEpoch"] {
+                        map.remove(key);
+                    }
+                }
+                ensure!(ui_child::reviewed(&panel.catalog, &source)
+                    && ui_child::receipt(&self.state, args, &state),
+                    "UI child unconfirmed. Check Unity before trying again.");
+                Ok(state)
+            }));
         }
         if args["op"] == "add" {
             return Some(result.and_then(|mut state| {

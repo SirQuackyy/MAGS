@@ -135,9 +135,9 @@ impl Components {
                 self.picker.dismissed_read = false;
                 Spot::Row(0)
             }
-            "add" => Spot::Review,
+            "add" | ui_child::OP => Spot::Review,
             "cancel" => {
-                let Some(add) = self.confirm.as_ref().filter(|c| c["op"] == "add") else {
+                let Some(add) = self.confirm.as_ref().filter(|c| c["op"] == "add" || c["op"] == ui_child::OP) else {
                     return;
                 };
                 let Some(i) = rows(&self.catalog)
@@ -218,7 +218,9 @@ fn navigate(spot: Spot, key: &str, catalog: &Value) -> Option<Action> {
         (Row(i), _) if i >= n => Stay,
         (Row(i), "enter") => {
             let item = &items[i];
-            if let Some(read) = find_required(item) {
+            if let Some(child) = ui_child::request(catalog, item) {
+                Request(child)
+            } else if let Some(read) = find_required(item) {
                 Request(read)
             } else if item["reason"] != ""
                 || text(item, "type").is_empty()
@@ -279,7 +281,7 @@ impl StudioApp {
             return;
         }
         let target = match spot {
-            Spot::Review if c.confirm.as_ref().is_some_and(|q| q["op"] == "add") => Spot::Review,
+            Spot::Review if c.confirm.as_ref().is_some_and(|q| q["op"] == "add" || q["op"] == ui_child::OP) => Spot::Review,
             Spot::Row(i) if c.confirm.is_none() => {
                 let n = rows(&c.catalog).len();
                 if n == 0 {
@@ -425,6 +427,31 @@ mod tests {
             "type":"UnityEngine.FixedJoint, UnityEngine.PhysicsModule","name":"Fixed Joint",
             "reason":"Add Rigidbody first.","prerequisite":"UnityEngine.Rigidbody, UnityEngine.PhysicsModule"
         }]})
+    }
+
+    #[test]
+    fn ui_child_enter_opens_only_an_exact_review_and_escape_dismisses_it() {
+        let ty = "UnityEngine.Canvas, UnityEngine.UIModule";
+        let mut data = json!({"page":0,"pages":1,"query":"Canvas","signature":"a".repeat(64),
+            "sceneSet":"b".repeat(32),"treeRevision":5,"items":[{
+                "name":"Canvas","type":ty,"reason":"Needs a RectTransform.",
+                "uiChild":{"version":1,"parent":"parent","parentName":"Board","scene":"Assets/Board.unity",
+                    "name":"UI Element","layer":5,"count":0,"transform":"c".repeat(64),"forType":ty}}]});
+        let q = ui_child::request(&data, &data["items"][0]).unwrap();
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Request(q.clone())));
+        assert_eq!(navigate(Review, "enter", &data), Some(Stay));
+        assert_eq!(navigate(Review, "space", &data), Some(Stay));
+        assert_eq!(navigate(Review, "escape", &data), Some(Request(json!({"op":"cancel"}))));
+        let mut c = Components { origin:json!(["unity","parent","Assets/Board.unity",false]),
+            catalog:data.clone(), ..Default::default() };
+        assert_eq!(c.prepare(q.clone()).unwrap(),q);
+        assert_eq!(c.confirmed(q.clone()).unwrap(),q);
+        assert!(c.prepare(json!({"op":"add","type":ty,"label":"Canvas"})).is_err());
+        c.catalog["items"][0]["uiChild"]["layer"] = json!(6);
+        assert!(c.confirmed(q.clone()).is_err());
+        assert!(review_target(&q,&c.data,&c.catalog).is_none());
+        data["items"][0].as_object_mut().unwrap().remove("uiChild");
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Stay));
     }
 
     #[test]
