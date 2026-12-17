@@ -126,6 +126,11 @@ def run(root, pid, out, allow_disposable_save=False):
     applied_state = state("snapshot")
     need(before != saved and not applied_state["dirty"] and
          sum(r["name"]==VOLUME for r in applied_state["rows"]) == 1, "Apply did not save exactly one lighting Volume")
+    # A same-frame save can look clean until the end-of-frame Undo flush.
+    # Observe again after the Editor has processed a separate update.
+    time.sleep(.4)
+    need(state()["dirty"] is False and saved==digest(checked(root,NORTH))
+         and profile==digest(checked(root,PROFILE)), "A deferred edit dirtied the saved preset")
     refused(APPLY,"plan expired",ticket=staged["ticket"])
     refused(RESTORE,"lighting changed",ticket=staged["ticket"])
     selected = state("select", id=sun["id"], revision=state()["revision"])
@@ -149,7 +154,7 @@ def run(root, pid, out, allow_disposable_save=False):
          and protected == {name:digest(checked(root,name)) for name in UNCHANGED},
          "Restore overwrote a file or an unrelated asset changed")
     proof = dict(scene=NORTH, before=before, saved=saved, profile=profile, stagedClean=True,
-                 appliedSaved=True, appliedDirty=False, changedSun=True, createdVolume=True, staleApplyRejected=True,
+                 appliedSaved=True, appliedDirty=False, cleanAfterUpdate=True, changedSun=True, createdVolume=True, staleApplyRejected=True,
                  dirtyRestoreRejected=True, oneUndoToSaved=True, restoredExactly=True,
                  restoreSaved=False, finalDirty=True, unaffectedAssets=len(protected))
     with (out/"verified.json").open("x") as f:
