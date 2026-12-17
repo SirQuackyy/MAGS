@@ -78,13 +78,23 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                     if form {
                         let draft=&s.prompt.read(cx).text;
                         let pushed=concat!("Check the ability name\nMAGS tool · ability_build ",r#"{"name":"LanternDash"}"#);
-                        let trace=json!({"step":step, "form":e.tool_form.as_ref().map(|form|form.tray(cx)), "click":hit.is_some(),
+                        let trace=json!({"step":step, "composer":e.dock.context == tool_dock::ContextTab::Agent, "form":e.tool_form.as_ref().map(|form|form.tray(cx)), "click":hit.is_some(),
                             "draft":if draft==pushed {"inserted"}else if draft=="Check the ability name" {"initial"}else{"unexpected"}});
                         println!("MAGS_FORM {trace}");
                     }
                     let input=if step=="fill"{e.tool_form.as_ref()?.lab_input()?}else{s.palette_input.clone()};
                     Some((e.windows.main?,hit,input))
                 })else{break};
+        if form && matches!(step, "ctrl-z" | "ctrl-shift-z" | "finish") {
+            let prompt = this.update(cx, |s, _| s.prompt.clone()).unwrap();
+            let shown = cx.update_window(handle, |_, w, cx| {
+                prompt.read(cx).focus_handle().is_focused(w)
+            });
+            if !matches!(shown, Ok(true)) {
+                eprintln!("MAGS_CHECK_FAILED Missing draft focus");
+                break;
+            }
+        }
         if step == "finish" {
             break;
         }

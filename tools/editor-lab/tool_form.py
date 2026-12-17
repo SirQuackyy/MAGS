@@ -23,7 +23,7 @@ def verify(log):
         if i >= 3:
             need(view["tab"] == "Abilities" and view["detail"] == "ability_build", "Wrong tool dock")
         form = None if i < 4 else {"valid": i >= 5, "preview": i >= 6, "rows": 1}
-        expected = {"step": STEPS[i], "form": form, "click": i in (3, 5, 6),
+        expected = {"step": STEPS[i], "composer": i >= 7, "form": form, "click": i in (3, 5, 6),
                     "draft": "inserted" if i in (7, 9) else "initial"}
         need(json.dumps(state, sort_keys=True) == json.dumps(expected, sort_keys=True), f"Unexpected state at {STEPS[i]}")
     return inputs

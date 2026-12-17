@@ -92,6 +92,19 @@ fn hint(spec: &Value) -> String {
     label
 }
 
+// A successful insertion must leave its Undo target visible in this window.
+fn unavailable(app: &StudioApp) -> Option<&'static str> {
+    if app.editor.detached(Group::Inspector) {
+        Some("Dock Inspector to edit the request here.")
+    } else if app.tab == Tab::Review && !app.editor.review_with_scene() {
+        Some("Select With Scene to show the request beside Review.")
+    } else if app.tab == Tab::Home && (app.editor.maximized || app.editor.mode == Mode::Playtest) {
+        Some("Return to the Studio layout to edit this request.")
+    } else {
+        None
+    }
+}
+
 impl Form {
     #[cfg(debug_assertions)]
     pub(in crate::app::editor) fn lab_input(&self) -> Option<Entity<TextInput>> {
@@ -369,6 +382,8 @@ impl Form {
         let expected = prompt.text.clone();
         let blocked = if !ready && !lab {
             Some("Open a project to add inputs to a request.")
+        } else if let Some(why) = unavailable(app) {
+            Some(why)
         } else if prompt.composition_pending() {
             Some("Finish typing in the request.")
         } else if expected.trim().is_empty() {
@@ -389,7 +404,8 @@ impl Form {
                     let Some(form) = Self::current(app, &key) else {
                         return;
                     };
-                    if form.shown.as_ref() != Some(&payload)
+                    if unavailable(app).is_some()
+                        || form.shown.as_ref() != Some(&payload)
                         || form.payload(cx).as_ref() != Ok(&payload)
                         || !app.backend.studio().map_or(app.editor.lab.is_some(), |s| {
                             app.workspace_ui.owns_draft(&s)
@@ -414,6 +430,9 @@ impl Form {
                         };
                     }
                     if inserted {
+                        app.editor.dock.context = tool_dock::ContextTab::Agent;
+                        app.editor.dock.scene_focus = false;
+                        app.editor.dock.expanded = false;
                         w.focus(&app.prompt.read(cx).focus_handle(), cx);
                     }
                     cx.notify();
