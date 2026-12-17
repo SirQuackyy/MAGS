@@ -46,6 +46,7 @@ fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
 impl Transport {
     pub(super) fn park_trim(&mut self) -> Option<Self> {
         self.draft.as_ref()?;
+        self.park_camera_review();
         self.mix = mix::Monitor::default();
         self.waves = waves::Waves::default();
         self.activation = None;

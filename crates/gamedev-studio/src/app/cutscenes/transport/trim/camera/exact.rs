@@ -30,7 +30,7 @@ fn number(label: &str, text: &str) -> Result<f64> {
     Ok(value)
 }
 
-fn display(value: f64) -> String {
+pub(super) fn display(value: f64) -> String {
     let decimal = value.to_string();
     if decimal.len() > 22 {
         format!("{value:e}")

@@ -8,8 +8,25 @@ use cutscene::CameraValues;
 use gpui::{App, Window};
 
 const BUSY: &str = "reading Unity camera…";
-const CHANGED: &str = "Unity source changed. Keep the draft or undo the import and read again.";
+const CHECKING: &str = "Checking the saved Unity camera…";
+const INTERRUPTED: &str = "Camera check interrupted. Review the source and retry.";
+const CHANGED: &str = "Unity changed. Choose Back, then Read Unity XYZ to compare again.";
+const CHANGED_AT_SAVE: &str = "Unity changed. Your draft was kept. Undo the import to read again.";
 const UNAVAILABLE: &str = "Cannot read the camera. Check the open project and the saved Timeline.";
+
+// Activation belongs to a single camera editor and window. A parked draft's
+// observer can never cancel another project's request on the same StudioApp.
+pub(super) struct Watch {
+    window: gpui::AnyWindowHandle,
+    interrupted: Rc<Cell<bool>>,
+    _subscription: gpui::Subscription,
+}
+
+fn editor_matches(base: &Revision, document: &Revision, dirty: bool, composing: bool) -> bool {
+    // A restored text editor can own an earlier allocation of the same
+    // canonical project + document + exact saved bytes.
+    !dirty && !composing && base == document
+}
 
 pub(super) struct Review {
     pub(super) frame: Frame,
@@ -38,7 +55,7 @@ impl Session {
                     .iter()
                     .zip(&self.frame.keys)
                     .all(|(a, b)| a.t == b.t),
-            CHANGED
+            "The shot changed. Refresh the saved script before comparing again."
         );
         let changes: Vec<_> = self
             .frame
@@ -97,6 +114,32 @@ impl Session {
 }
 
 impl Transport {
+    pub(in crate::app::cutscenes::transport) fn park_camera_review(&mut self) {
+        let Some(Draft {
+            edit: Edit::Camera(c),
+            stale,
+        }) = &mut self.draft
+        else {
+            return;
+        };
+        // No unaccepted comparison or pending operation crosses an owner
+        // change. Keep accepted frames, Undo, Redo and exact text untouched.
+        let reviewing = c.review.take().is_some();
+        if reviewing || self.notice.as_deref() == Some(CHECKING) {
+            c.revision = Arc::new(());
+            if !*stale {
+                self.notice = Some(
+                    if c.imported().is_some() {
+                        "Camera draft kept. Recheck & save to verify Unity again."
+                    } else {
+                        "Camera check closed. Read Unity XYZ to compare again."
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
     pub(super) fn camera_read_button(
         &self,
         c: &Session,
@@ -125,7 +168,7 @@ impl Transport {
         let at = r.frame.selected;
         let source = r.frame.imported.as_ref().unwrap();
         let xyz = |label: &str, key: &CameraKey, color| {
-            let [x, y, z] = key.offset;
+            let [x, y, z] = key.offset.map(exact::display);
             div()
                 .text_color(rgb(color))
                 .child(format!("{label}    X {x}    Y {y}    Z {z}"))
@@ -211,7 +254,7 @@ fn report(error: anyhow::Error) -> String {
 }
 
 impl StudioApp {
-    fn camera_read_click(
+    pub(super) fn camera_read_click(
         &mut self,
         token: &Arc<()>,
         action: Act,
@@ -221,7 +264,7 @@ impl StudioApp {
         if !w.is_window_active() || !self.cutscene_ui.transport.current_camera(token) {
             return;
         }
-        if matches!(action, Act::ReadUnity(_)) {
+        if matches!(action, Act::ReadUnity(_) | Act::Command(Command::Save)) {
             // A quick switch away and back still invalidates pending reads,
             // including the final recheck before an explicit script save.
             let ui = &mut self.cutscene_ui;
@@ -235,22 +278,17 @@ impl StudioApp {
             else {
                 return;
             };
-            c.read_watch = Some(cx.observe_window_activation(w, |app, w, cx| {
-                let ui = &mut app.cutscene_ui;
-                if w.is_window_active() || ui.busy != Some(BUSY) {
-                    return;
-                }
-                if let Some(Draft {
-                    edit: Edit::Camera(c),
-                    ..
-                }) = &mut ui.transport.draft
-                {
-                    c.revision = Arc::new(());
-                    ui.transport.notice =
-                        Some("Camera check interrupted. Review the source and retry.".into());
-                    cx.notify();
-                }
-            }));
+            let interrupted = Rc::new(Cell::new(false));
+            let signal = interrupted.clone();
+            c.read_watch = Some(Watch {
+                window: w.window_handle(),
+                interrupted,
+                _subscription: cx.observe_window_activation(w, move |_, w, _| {
+                    if !w.is_window_active() {
+                        signal.set(true);
+                    }
+                }),
+            });
         }
         w.focus(&self.focus, cx);
         self.cue_action(action, cx);
@@ -275,9 +313,12 @@ impl StudioApp {
                 .as_ref()
                 .is_some_and(|draft| !draft.stale && draft.base() == &*document.bytes)
             && ui.editor.as_ref().is_none_or(|ed| {
-                Arc::ptr_eq(&ed.base, document)
-                    && !ed.dirty(cx)
-                    && !ed.field.read(cx).composition_pending()
+                editor_matches(
+                    &ed.base,
+                    document,
+                    ed.dirty(cx),
+                    ed.field.read(cx).composition_pending(),
+                )
             })
             && document.matches_disk()
     }
@@ -312,7 +353,7 @@ impl StudioApp {
                 self.cue_checked(Act::Command(Command::Save), Some(&snapshot), cx);
                 return;
             }
-            (Request::Save, _) => Err(anyhow::anyhow!(CHANGED)),
+            (Request::Save, _) => Err(anyhow::anyhow!(CHANGED_AT_SAVE)),
         };
         if let Err(e) = outcome {
             t.notice = Some(report(e));
@@ -344,6 +385,11 @@ impl StudioApp {
                 c.review_command(action);
                 if c.review.is_none() && !*stale {
                     ui.transport.notice = None;
+                } else if matches!(action, Act::Command(Command::Save))
+                    && ui.transport.notice.is_none()
+                {
+                    ui.transport.notice =
+                        Some("Use the positions in a draft before saving.".into());
                 }
                 cx.notify();
                 return true;
@@ -355,6 +401,16 @@ impl StudioApp {
         let Some(doc) = ui.revision.clone() else {
             return true;
         };
+        let Some(window) = cx.active_window() else {
+            return true;
+        };
+        let Some(watch) = c.read_watch.as_ref().filter(|watch| watch.window == window) else {
+            ui.transport.notice =
+                Some("Click Recheck & save in this window to verify Unity.".into());
+            cx.notify();
+            return true;
+        };
+        let interrupted = watch.interrupted.clone();
         let ticket = c.revision.clone();
         let index = c.index;
         let name = c.original.name.clone();
@@ -362,9 +418,6 @@ impl StudioApp {
             self.cutscene_ui.transport.notice =
                 Some("Open the project in Unity to inspect its saved camera keys.".into());
             cx.notify();
-            return true;
-        };
-        let Some(window) = cx.active_window() else {
             return true;
         };
         if !self.can_read_camera(&doc, &ticket, cx) {
@@ -380,7 +433,8 @@ impl StudioApp {
             return true;
         };
         ui.busy = Some(BUSY);
-        ui.transport.notice = Some("Checking the saved Unity camera…".into());
+        interrupted.set(false);
+        ui.transport.notice = Some(CHECKING.into());
         let epoch = ui.epoch.clone();
         let source = doc.clone();
         let task = self
@@ -403,10 +457,11 @@ impl StudioApp {
                     if !Arc::ptr_eq(&ui.epoch, &epoch) || !ui.transport.current_camera(&ticket) {
                         return false;
                     }
-                    ui.transport.notice =
-                        Some("Camera check interrupted. Review the source and retry.".into());
-                    app.cutscene_owner()
-                        .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                    ui.transport.notice = Some(INTERRUPTED.into());
+                    !interrupted.get()
+                        && app
+                            .cutscene_owner()
+                            .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
                         && cx.active_window() == Some(window)
                 })
                 .unwrap_or(false);
@@ -415,7 +470,8 @@ impl StudioApp {
             }
             let _ = window.update(cx, |_, w, cx| {
                 let _ = this.update(cx, |app, cx| {
-                    if !w.is_window_active()
+                    if interrupted.get()
+                        || !w.is_window_active()
                         || !app.can_read_camera(&doc, &ticket, cx)
                         || !Arc::ptr_eq(&epoch, &app.cutscene_ui.epoch)
                         || !app
@@ -455,6 +511,94 @@ mod tests {
             shot: c.original.shots[c.index].id.clone(),
             keys: c.frame.keys.clone(),
         }
+    }
+
+    #[test]
+    fn restored_clean_text_accepts_equal_revisions_but_never_new_bytes_or_a_different_root() {
+        let (dir, path, _t) = timeline(BODY, Lane::Camera);
+        let (other, _, _t) = timeline(BODY, Lane::Camera);
+        let read = |root: &Path| {
+            let entry = cutscene::list(root).remove(0);
+            Arc::new(Revision::read(root, &entry).unwrap())
+        };
+        let saved = read(dir.path());
+        let restored = read(dir.path());
+        assert!(!Arc::ptr_eq(&saved, &restored));
+        assert!(editor_matches(&saved, &restored, false, false));
+        assert!(!editor_matches(&saved, &restored, true, false));
+        assert!(!editor_matches(&saved, &restored, false, true));
+        assert!(!editor_matches(&saved, &read(other.path()), false, false));
+        fs::write(path, BODY.replace("retained", "external")).unwrap();
+        assert!(!editor_matches(&saved, &read(dir.path()), false, false));
+        assert!(!saved.matches_disk());
+    }
+
+    #[test]
+    fn switching_project_retires_late_requests_and_unaccepted_reviews_without_editing() {
+        let (_dir, path, mut t) = timeline(BODY, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let ticket = camera(&mut t).revision.clone();
+        t.notice = Some(CHECKING.into());
+        let mut t = t.park_trim().unwrap();
+        assert!(!t.current_camera(&ticket));
+        assert!(t.notice.as_deref().unwrap().contains("Read Unity XYZ"));
+        let c = camera(&mut t);
+        let ticket = c.revision.clone();
+        let mut fresh = receipt(c);
+        fresh.keys[0].offset[0] += 1.;
+        c.compare(fresh.clone()).unwrap();
+        let mut t = t.park_trim().unwrap();
+        assert!(!t.current_camera(&ticket));
+        let c = camera(&mut t);
+        assert!(c.review.is_none() && c.accept(&fresh).is_err());
+        assert!(c.undo.is_empty() && c.redo.is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+    }
+
+    #[test]
+    fn interrupted_recheck_keeps_accepted_keys_and_undo_while_still_requiring_a_fresh_proof() {
+        let (dir, path, mut t) = timeline(BODY, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut fresh = receipt(c);
+        fresh.keys[0].offset[0] += 1.;
+        c.compare(fresh.clone()).unwrap();
+        let ticket = c.revision.clone();
+        let plan = c.accept(&fresh).unwrap();
+        t.source.as_mut().unwrap().2 = plan;
+        t.notice = Some(CHECKING.into());
+        let mut t = t.park_trim().unwrap();
+        assert!(!t.current_camera(&ticket));
+        assert!(t.notice.as_deref().unwrap().contains("Recheck & save"));
+        assert_eq!(camera(&mut t).imported(), Some(&fresh));
+        assert!(t.commit(dir.path(), None).is_err());
+        t.adjust(Command::Undo).unwrap();
+        assert!(camera(&mut t).imported().is_none());
+        t.adjust(Command::Redo).unwrap();
+        assert_eq!(camera(&mut t).imported(), Some(&fresh));
+        assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+    }
+
+    #[test]
+    fn position_only_review_never_claims_to_know_artist_tangents() {
+        let keys = [0., 1.].map(|t| CameraKey {
+            t,
+            offset: [t, 0., 0.],
+        });
+        for mode in [
+            CameraInterpolation::Auto,
+            CameraInterpolation::Linear,
+            CameraInterpolation::Hold,
+        ] {
+            let guide = panel::guide(mode, &keys, true);
+            assert!(guide.contains("Script guide") && guide.contains("tangents are not imported"));
+            assert!(!guide.contains("Unity uses"));
+        }
+        assert!(panel::guide(CameraInterpolation::Auto, &keys, false)
+            .contains("Unity uses ease in/out"));
+        let tiny = 1.25e-300;
+        let text = exact::display(tiny);
+        assert!(text.len() < 24 && text.parse::<f64>().unwrap() == tiny);
     }
 
     #[test]

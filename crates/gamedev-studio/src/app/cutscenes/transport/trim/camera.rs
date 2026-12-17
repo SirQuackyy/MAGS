@@ -108,7 +108,7 @@ pub(super) struct Session {
     revision: Arc<()>,
     exact: Option<exact::Form>,
     review: Option<readback::Review>,
-    read_watch: Option<gpui::Subscription>,
+    read_watch: Option<readback::Watch>,
     ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 

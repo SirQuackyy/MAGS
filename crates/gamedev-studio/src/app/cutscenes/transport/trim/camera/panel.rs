@@ -78,6 +78,23 @@ pub(super) fn interpolation(keys: &[CameraKey]) -> &'static str {
     }
 }
 
+pub(super) fn guide(mode: CameraInterpolation, keys: &[CameraKey], imported: bool) -> String {
+    if imported {
+        // Position readback intentionally ignores artist-authored tangents.
+        let shape = match mode {
+            CameraInterpolation::Auto => "Auto · linear guide",
+            CameraInterpolation::Linear => "Linear",
+            CameraInterpolation::Hold => "Hold",
+        };
+        return format!("Script guide · {shape} · Unity tangents are not imported");
+    }
+    match mode {
+        CameraInterpolation::Auto => format!("Linear guide   ·   {}", interpolation(keys)),
+        CameraInterpolation::Linear => "Linear   ·   Move at a constant rate between keys".into(),
+        CameraInterpolation::Hold => "Hold   ·   Jump to each new position at its key".into(),
+    }
+}
+
 impl Transport {
     pub(in crate::app::cutscenes::transport) fn camera_button(
         &self,
@@ -144,6 +161,7 @@ impl Transport {
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(&c.frame);
         let enabled = !draft.stale && c.exact.is_none() && review.is_none();
+        let imported = f.imported.is_some();
         let control = |slot: usize, text: String, color, action: Act, active: bool| {
             let revision = c.revision.clone();
             button(("key-command", slot), text, color)
@@ -154,8 +172,12 @@ impl Transport {
                         if !s.cutscene_ui.transport.current_camera(&revision) {
                             return;
                         }
-                        w.focus(&s.focus, cx);
-                        s.cue_action(action, cx);
+                        if imported && matches!(action, Act::Command(Command::Save)) {
+                            s.camera_read_click(&revision, action, w, cx);
+                        } else {
+                            w.focus(&s.focus, cx);
+                            s.cue_action(action, cx);
+                        }
                     }))
                 })
                 .when(!active, |b| b.opacity(0.45).cursor_default())
@@ -165,13 +187,7 @@ impl Transport {
         } else {
             "Subject offset · X right, Y up, Z forward"
         };
-        let curve_hint = match f.interpolation {
-            CameraInterpolation::Auto => format!("Linear guide   ·   {}", interpolation(effective)),
-            CameraInterpolation::Linear => {
-                "Linear   ·   Move at a constant rate between keys".into()
-            }
-            CameraInterpolation::Hold => "Hold   ·   Jump to each new position at its key".into(),
-        };
+        let curve_hint = guide(f.interpolation, effective, imported);
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
