@@ -9,6 +9,44 @@ namespace Studio.AgentBridge
     // ordinary 32 layers. Rendering-layer masks and enum flags are unrelated.
     internal static class EditorInspectorLayers
     {
+#if UNITY_6000_0_OR_NEWER
+        // These bits index Rendering Layers, not the GameObject layer table.
+        // URP script fields use the dedicated serialized type. Some built-in
+        // Renderers still expose only their exact native uint field. Never
+        // infer this for arbitrary scripts with a matching field name.
+        internal static void DescribeRendering(SerializedProperty p,JObject row)
+        {
+            try
+            {
+                bool typed=p.propertyType==SerializedPropertyType.RenderingLayerMask;
+                if (!typed && !(p.propertyType==SerializedPropertyType.Integer &&
+                    p.numericType==SerializedPropertyNumericType.UInt32 &&
+                    p.propertyPath=="m_RenderingLayerMask" && p.serializedObject.targetObject is Renderer)) return;
+                if (p.hasMultipleDifferentValues || p.serializedObject.isEditingMultipleObjects ||
+                    (bool?)row["editable"]!=false || row["numberEdit"]!=null || row["layerMaskEdit"]!=null) return;
+                // Preserve holes. Defined names alone are a compact list, so
+                // its index does not necessarily match the serialized bit.
+                int count=RenderingLayerMask.GetRenderingLayerCount();
+                if (count<0 || count>32) return;
+                var slots=new JArray();
+                for (int bit=0;bit<32;bit++)
+                {
+                    string name=bit<count ? RenderingLayerMask.RenderingLayerToName(bit) ?? "" : "";
+                    if (name.Length>96) return;
+                    foreach (char c in name) if (char.IsControl(c)) return;
+                    slots.Add(name);
+                }
+                row["renderingMaskPreview"]=new JObject {
+                    ["version"]=1,["mask"]=p.uintValue,["slots"]=slots
+                };
+            }
+            catch (Exception)
+            {
+                // The original summary and all edit restrictions remain intact.
+            }
+        }
+#endif
+
         static bool Supported(SerializedProperty p)
         {
             if (p.propertyType!=SerializedPropertyType.LayerMask || p.depth!=0 ||

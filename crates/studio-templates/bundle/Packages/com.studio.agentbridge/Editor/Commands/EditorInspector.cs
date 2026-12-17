@@ -739,6 +739,9 @@ namespace Studio.AgentBridge
                     string number = EditorInspectorEdit.ScriptNumberKind(p);
                     if (number != null) field["numberEdit"] = number;
                 }
+#if UNITY_6000_0_OR_NEWER
+                EditorInspectorLayers.DescribeRendering(p, field);
+#endif
             }
             if (reference != null)
             {

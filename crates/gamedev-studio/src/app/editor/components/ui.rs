@@ -13,6 +13,7 @@ mod curve;
 mod gradient;
 mod prefab;
 mod properties;
+mod rendering;
 
 pub(super) fn summary_edit(p: &Value) -> Option<&str> {
     if p["value"] == layers::KIND {

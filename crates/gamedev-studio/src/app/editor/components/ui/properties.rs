@@ -296,7 +296,10 @@ impl Cards<'_> {
             let preview = coordinates::read(p);
             let ramp = gradient::read(p);
             let curve = curve::read(p);
-            let value = if let Some(curve) = &curve {
+            let mask = rendering::read(p);
+            let value = if let Some(mask) = &mask {
+                mask.copy_text()
+            } else if let Some(curve) = &curve {
                 curve.copy_text()
             } else if let Some(ramp) = &ramp {
                 ramp.copy_text()
@@ -328,6 +331,7 @@ impl Cards<'_> {
             }
             let wide = preview.is_some()
                 || curve.is_some()
+                || mask.is_some()
                 || browse.is_some()
                 || matches!(kind, "vector3" | "vector4" | "color" | "reference")
                 || value.chars().count() > 18
@@ -365,10 +369,11 @@ impl Cards<'_> {
                     .overflow_scroll()
                     .py_1()
                     .text_color(rgb(if missing { WARN } else { MUTED }))
-                    .child(match (&curve, &ramp, &preview) {
-                        (Some(curve), _, _) => curve.paint(index, &self.app.editor),
-                        (_, Some(gradient), _) => gradient.paint(index, &self.app.editor),
-                        (_, _, Some(display)) => display.paint(),
+                    .child(match (&curve, &ramp, &preview, &mask) {
+                        (_, _, _, Some(mask)) => mask.paint(index, &self.app.editor),
+                        (Some(curve), _, _, _) => curve.paint(index, &self.app.editor),
+                        (_, Some(gradient), _, _) => gradient.paint(index, &self.app.editor),
+                        (_, _, Some(display), _) => display.paint(),
                         _ => div().whitespace_nowrap().child(caption),
                     });
                 field = field.child(read);
@@ -651,6 +656,17 @@ mod tests {
             bad[key] = changed;
             assert!(request("component", &bad, true).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn rendering_layer_preview_never_offers_a_culling_mask_edit() {
+        let mut p = json!({"path":"lights","depth":0,"kind":"summary","value":"RenderingLayerMask",
+            "editable":false,"renderingMaskPreview":{"version":1,"mask":0x80000001_u32,"slots":vec!["";32]}});
+        assert!(rendering::read(&p).is_some());
+        assert!(request("component", &p, true).is_none());
+        p["layerMaskEdit"] = json!(1);
+        assert!(rendering::read(&p).is_none());
+        assert!(request("component", &p, true).is_none());
     }
 
     #[test]
