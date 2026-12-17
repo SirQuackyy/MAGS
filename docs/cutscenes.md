@@ -147,6 +147,15 @@ director in Edit Mode, renders the live camera at the middle of every shot, and
 then restores the scene. Overlay UI such as the letterbox does not appear in
 camera renders.
 
+In the new editor, **Inspect Unity frame** on a shot opens the corresponding
+camera render in Preview. Browse the other shots in cut order. The last item
+is the complete sheet. **Inspect full contact sheet** opens just the overview.
+The editor keeps temporary copies so that routine bridge cleanup cannot
+silently replace an image. A new Build or Contact Sheet request retires
+the previous sheet, even if the new operation fails. A failed save leaves
+the scene available in Unity for recovery. A build with saving disabled
+requires an already open scene.
+
 **Storyboards:** *Generate storyboard* makes one concept frame per shot that
 has none (≤ 12 per click). It uses the OpenAI Images API with your
 `OPENAI_API_KEY` (each image is a paid call) and the style bible. Frames are

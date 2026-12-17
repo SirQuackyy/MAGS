@@ -440,6 +440,8 @@ Light intensity and Undo passed on a prefab fixture. The saved storyboard plays 
 - [x] Recheck the exact camera, move binding, time and enabled state in the attached plain-camera fixture. Restore the Director time and camera state after a failed evaluation.
 - [x] Reject replacement of an edited playable, a generated rig with an additional component or child, a copied scene and a listener whose target would be destroyed.
 - [x] Build and reopen a saved Timeline using the animation role in a disposable Editor. Confirm the scene hierarchy, source files, requested time and visual framing. The first comparison found a one-pixel difference in the close shot. See the shutdown incident in the ledger.
+- [x] Navigate the diamond Trigger marker and simultaneous Audio and Dialogue events using real GPUI keys. Click Go to Shot to jump from 4.800 s to the exact Beacon cut at 2.400 s with Scene alongside.
+- [x] Repeat the protected two-shot build with a role-scoped server and close both Editors cleanly. Render again after restart without a second Build. A second read in the reopened session matched both PNGs exactly. The cross-restart close shot still differed by one pixel.
 - [ ] Add actual blended camera output, audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device.
