@@ -86,7 +86,7 @@ impl Report {
         })
     }
 
-    pub fn apply(&mut self, change: Change) -> bool {
+    pub(super) fn apply(&mut self, change: Change) -> bool {
         match change {
             Change::Preset(index) if self.preset.is_some() => {
                 let Ok(mut next) = Self::example(index) else {

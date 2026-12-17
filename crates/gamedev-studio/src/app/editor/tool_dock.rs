@@ -138,6 +138,12 @@ pub(super) struct Dock {
     pub(super) snap: Option<shell::snap::Pin>,
 }
 impl Dock {
+    // Focus callbacks can both run between two paints. A later activation
+    // must never make the original drag eligible for a layout write again.
+    pub(super) fn cancel_tool_drag(&mut self) -> bool {
+        self.moving.take().is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn show_asset_row(&mut self, tab: Option<Tab>) {
         self.show_asset_placement(tab, false);
@@ -299,6 +305,21 @@ mod direction_tests {
             left.resize(vertical, f32::NAN, 1000., start);
             assert_eq!(left, before);
         }
+    }
+
+    #[test]
+    fn focus_round_trip_invalidates_a_held_drop_without_closing_the_tab() {
+        let mut d = Dock::default();
+        d.visit(Tab::Materials);
+        let visit = d.visit_token.clone();
+        let old = std::sync::Arc::new(());
+        d.moving = Some(old.clone());
+        assert!(d.cancel_tool_drag());
+        assert!(!d.cancel_tool_drag());
+        assert!(std::sync::Arc::ptr_eq(&visit, &d.visit_token));
+        assert_eq!(d.history.first(), Some(&Tab::Materials));
+        d.moving = Some(std::sync::Arc::new(()));
+        assert!(!d.moving.as_ref().is_some_and(|live| std::sync::Arc::ptr_eq(live, &old)));
     }
 
     #[test]

@@ -101,6 +101,9 @@ impl StudioApp {
                 active.changed(w.is_window_active(), Instant::now());
                 if !w.is_window_active() {
                     app.editor.release_movement();
+                    if app.editor.dock.cancel_tool_drag() {
+                        cx.notify();
+                    }
                 }
                 if !w.is_window_active() && app.editor.delete_review.take().is_some() {
                     app.editor.message =
@@ -109,8 +112,11 @@ impl StudioApp {
                     cx.notify();
                 }
             }),
-            cx.on_blur(&self.focus, w, move |app, w, _| {
+            cx.on_blur(&self.focus, w, move |app, w, cx| {
                 app.editor.release_movement();
+                if app.editor.dock.cancel_tool_drag() {
+                    cx.notify();
+                }
                 blur.changed(w.is_window_active(), Instant::now());
             }),
         ]);
