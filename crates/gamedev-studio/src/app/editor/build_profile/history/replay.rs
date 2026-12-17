@@ -16,6 +16,18 @@ pub(in crate::app::editor::build_profile) struct Lab {
     pub(super) studio: Arc<Studio>,
     root: PathBuf,
     paint: Mutex<Option<(Option<Arc<()>>, Value)>>,
+    output: Mutex<Option<Observed>>,
+}
+
+struct Observed {
+    token: Arc<()>,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    title: &'static str,
+    text: String,
+}
+
+pub(super) fn footprint_lab() -> bool {
+    std::env::var("MAGS_RECEIPT_FOOTPRINT").as_deref() == Ok("1")
 }
 
 fn allowed(root: &Path) -> bool {
@@ -51,6 +63,33 @@ pub(super) fn owner(s: &StudioApp) -> Option<Arc<Lab>> {
 }
 
 impl Lab {
+    pub(super) fn observe_field(
+        self: &Arc<Self>,
+        field: Div,
+        check: &Read,
+        title: &'static str,
+        text: String,
+    ) -> Div {
+        let lab = self.clone();
+        let token = check.token.clone();
+        field.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, _| {
+                    *lab.output.lock().unwrap() = Some(Observed {
+                        token,
+                        bounds,
+                        title,
+                        text,
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
     pub(super) fn mark(
         self: &Arc<Self>,
         panel: Div,
@@ -115,13 +154,34 @@ fn seed(studio: &Studio) -> Result<(PathBuf, String)> {
     manifest.extend(name);
     manifest.extend((GOOD.len() as u64).to_le_bytes());
     manifest.extend(GOOD);
-    let receipt =
-        json!({"id":"generated-lab-receipt","target":"webgl","development":true,"runner":false,
+    let mut data = json!({"id":"generated-lab-receipt","target":"webgl","development":true,"runner":false,
         "integration":false,"started_ms":studio_core::db::now_ms()-1350,"elapsed_ms":1350,
         "outcome":"Succeeded","start":source,"end":source,"errors":0,"warnings":2,
         "unity_bytes":GOOD.len(),"output":{"files":1,"bytes":GOOD.len(),"sha256":digest(&manifest)},
-        "path_hash":digest(folder.as_os_str().as_encoded_bytes())})
-        .to_string();
+        "path_hash":digest(folder.as_os_str().as_encoded_bytes())});
+    if footprint_lab() {
+        // Deliberately synthetic historical measurements. Never create or
+        // execute another player. Both observations belong to this checkout.
+        let mut previous = Vec::new();
+        let mut bytes = 0;
+        for (name, contents) in [
+            ("index.html", "previous web fixture, never executed"),
+            ("player.data", "data"),
+        ] {
+            previous.extend((name.len() as u64).to_le_bytes());
+            previous.extend(name.as_bytes());
+            previous.extend((contents.len() as u64).to_le_bytes());
+            previous.extend(contents.as_bytes());
+            bytes += contents.len();
+        }
+        data["previous"] = json!({
+            "target":"webgl","development":true,"integration":false,
+            "head":head.trim(),"path_hash":data["path_hash"],"checkout":source["checkout"],
+            "ended_ms":data["started_ms"].as_i64().unwrap()-60_000,
+            "output":{"bytes":bytes,"files":2,"sha256":digest(&previous)}
+        });
+    }
+    let receipt = data.to_string();
     ensure!(studio.db.meta_get(KEY)?.is_none());
     studio
         .db
@@ -154,6 +214,7 @@ impl StudioApp {
                     studio: studio.clone(),
                     root,
                     paint: Mutex::new(None),
+                    output: Mutex::new(None),
                 });
                 if let Err(error) = replay(&this, cx, &lab, dir.path()).await {
                     eprintln!("MAGS_LOG_REPLAY_FAILED {error}");
@@ -249,6 +310,34 @@ async fn replay(
         ensure!(file.canonicalize()? == file && file.symlink_metadata()?.is_file());
         let expected = if step == 2 { OTHER } else { GOOD };
         ensure!(fs::read(&file)? == expected);
+        if footprint_lab() && step > 0 {
+            let bounds = {
+                let field = lab.output.lock().unwrap();
+                let visible = field
+                    .as_ref()
+                    .filter(|v| token.as_ref().is_some_and(|t| Arc::ptr_eq(t, &v.token)))
+                    .ok_or_else(|| anyhow::anyhow!("missing current output row at {step}"))?;
+                state["outputLabel"] = json!(visible.title);
+                state["outputValue"] = json!(visible.text);
+                visible.bounds
+            };
+            cx.update_window(handle, |_, w, cx| -> Result<()> {
+                let view = w.viewport_size();
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(handle)
+                        && bounds.origin.x > px(4.)
+                        && bounds.origin.y > px(8.)
+                        && bounds.size.width > px(210.)
+                        && bounds.size.height > px(18.)
+                        && bounds.right() <= view.width
+                        && bounds.bottom() < view.height - px(24.),
+                    "clipped or unfocused output row at step {step}"
+                );
+                Ok(())
+            })??;
+            state["inView"] = json!(true);
+        }
         state["step"] = json!(step);
         state["observed"] = json!(digest(expected));
         // A capture helper may be slower than an arbitrary frame hold under load.
@@ -303,6 +392,7 @@ async fn replay(
             );
             s.editor.lab_targets.borrow_mut().clear();
             *lab.paint.lock().unwrap() = None;
+            *lab.output.lock().unwrap() = None;
             Ok(())
         })??;
         if step > 0 {

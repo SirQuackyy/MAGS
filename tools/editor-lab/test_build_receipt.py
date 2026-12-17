@@ -7,7 +7,7 @@ import unittest
 import build_receipt as lab
 
 
-def trace(change=None):
+def trace(change=None, footprint=False):
     records = []
     for step, phase in enumerate(lab.PHASES):
         row = dict(phase=phase, target="webgl", step=step,
@@ -18,6 +18,10 @@ def trace(change=None):
                        development=True, runner=False,
                        notice="Output bytes or file list changed after the build." if step == 2
                        else "Git head and output contents matched at this check. Signing is separate.")
+            if footprint:
+                row.update(inView=True, outputLabel="Output check" if step == 2 else "vs prior build",
+                           outputValue=row["notice"] if step == 2 else
+                           "-18 B · -1 file · from 40 B in 2 files · " + row["head"])
         if change and step == change[0]:
             row[change[1]] = change[2]
         records.append(lab.PREFIX + json.dumps(row))
@@ -29,6 +33,25 @@ class BuildReceipt(unittest.TestCase):
         result = lab.verify("\n".join(trace()))
         self.assertEqual(result["painted"], ["ready", "Matched", "Changed", "Matched"])
         self.assertEqual(result["clicks"], 3)
+
+    def test_footprint_restores_only_when_current_source_and_artifact_match(self):
+        result = lab.verify("\n".join(trace(footprint=True)), footprint=True)
+        self.assertEqual((result["previousRecordedBytes"], result["bytesChanged"], result["filesChanged"]),
+                         (40, -18, -1))
+        with self.assertRaises(ValueError):
+            lab.verify("\n".join(trace()), footprint=True)
+        with self.assertRaises(ValueError):
+            lab.verify("\n".join(trace(footprint=True)))
+        for change in [(1, "inView", False), (1, "outputValue", "+18 B"),
+                       (2, "outputLabel", "vs prior build"), (2, "outputValue", "Unchanged manifest"),
+                       (2, "inView", 1), (3, "outputValue", "-18 B · -1 file · from 40 B in 2 files · " + "2"*40)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                lab.verify("\n".join(trace(change, footprint=True)), footprint=True)
+
+    def test_duplicate_verification_label_rejected(self):
+        data = "\n".join(trace(footprint=True)).replace('"inView": true', '"inView": false, "inView": true')
+        with self.assertRaises(ValueError):
+            lab.verify(data, footprint=True)
 
     def test_same_length_change_and_actual_recovery(self):
         self.assertEqual(len(lab.GOOD), len(lab.OTHER))

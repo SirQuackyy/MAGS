@@ -98,7 +98,14 @@ fn footprint_label(change: &build_log::FootprintChange<'_>) -> String {
     )
 }
 
-fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) -> Div {
+fn display(
+    panel: Div,
+    row: &Receipt,
+    evidence: Evidence,
+    cached: Option<&str>,
+    _app: &StudioApp,
+    _check: &Read,
+) -> Div {
     let mode = if row.development {
         "Development"
     } else {
@@ -129,7 +136,7 @@ fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) 
         format!("{} · {mode} · {route}", status(row.outcome)),
         if proof == Evidence::Matched { OK } else { WARN },
     ));
-    if proof == Evidence::Matched {
+    let (title, value, color) = if proof == Evidence::Matched {
         let title = if matches!(row.target, BuildTarget::Windows64 | BuildTarget::Linux64) {
             "Exe vs prior"
         } else {
@@ -140,9 +147,20 @@ fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) 
             .as_ref()
             .map(footprint_label)
             .unwrap_or_else(|| "No comparable prior local record".to_owned());
-        panel = panel.child(field(title, comparison, 0x9fbfff));
-    }
+        (title, comparison, 0x9fbfff)
+    } else {
+        // Keep the current result visible beside the historical attempt, even
+        // when the rest of the build report extends below the tool viewport.
+        ("Output check", explanation(proof).to_owned(), WARN)
+    };
+    let result = field(title, value.clone(), color);
+    #[cfg(debug_assertions)]
+    let result = match replay::owner(_app).filter(|_| replay::footprint_lab()) {
+        Some(lab) => lab.observe_field(result, _check, title, value),
+        None => result,
+    };
     panel = panel
+        .child(result)
         .child(field(
             "Timing",
             format!("Started {age}s ago · {elapsed}"),
@@ -191,13 +209,11 @@ fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) 
             panel = panel.child(field("Manifest SHA", hash.clone(), 0xadb8c9));
         }
     }
-    panel.child(
-        label(explanation(proof)).text_color(rgb(if proof == Evidence::Matched {
-            0xadb8c9
-        } else {
-            WARN
-        })),
-    )
+    if proof == Evidence::Matched {
+        panel.child(label(explanation(proof)).text_color(rgb(0xadb8c9)))
+    } else {
+        panel
+    }
 }
 
 impl StudioApp {
@@ -341,6 +357,8 @@ impl StudioApp {
                 row,
                 *proof,
                 self.editor.repo.as_ref().and_then(|r| r.head.as_deref()),
+                self,
+                check,
             ),
             Some(Ok(None)) => panel.child(label(
                 "No recorded profile build for this target. Earlier outputs are unverified.",

@@ -19,6 +19,7 @@ DONE = "MAGS_LOG_REPLAY_DONE"
 GOOD = b"unloaded web fixture A"
 OTHER = b"unloaded web fixture B"
 PHASES = ("ready", "Matched", "Changed", "Matched")
+PRIOR_BYTES = len(b"previous web fixture, never executed") + len(b"data")
 
 
 def digest(data):
@@ -30,12 +31,15 @@ def manifest():
     return digest(struct.pack("<Q", len(name)) + name + struct.pack("<Q", len(GOOD)) + GOOD)
 
 
-def validate(line, index, revision):
+def validate(line, index, revision, footprint=False):
     if index == 4:
         need(line == DONE, "Missing completion receipt")
         return revision
     need(index < 4 and line.startswith(PREFIX), "Unexpected replay activity")
-    data = json.loads(line[len(PREFIX):])
+    def unique(pairs):
+        need(len(pairs) == len(dict(pairs)), "Duplicate receipt fields")
+        return dict(pairs)
+    data = json.loads(line[len(PREFIX):], object_pairs_hook=unique)
     phase = PHASES[index]
     expected = dict(phase=phase, target="webgl", step=index,
                     observed=digest(OTHER if index == 2 else GOOD))
@@ -49,20 +53,30 @@ def validate(line, index, revision):
                         development=True, runner=False,
                         notice="Output bytes or file list changed after the build." if index == 2
                         else "Git head and output contents matched at this check. Signing is separate.")
+        if footprint:
+            if index == 2:
+                expected.update(outputLabel="Output check", outputValue=expected["notice"], inView=True)
+            else:
+                expected.update(outputLabel="vs prior build", inView=True,
+                                outputValue=f"{len(GOOD)-PRIOR_BYTES:+} B · -1 file · from {PRIOR_BYTES} B in 2 files · {revision}")
     need(json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
          f"Unexpected painted state for step {index}")
     return revision
 
 
-def verify(log):
+def verify(log, footprint=False):
     lines = log.splitlines()
     need(len(lines) == 5, "Missing or repeated observations")
     revision = None
     for index, line in enumerate(lines):
-        revision = validate(line, index, revision)
-    return dict(head=revision, clicks=3, painted=list(PHASES), manifest=manifest(),
+        revision = validate(line, index, revision, footprint)
+    report = dict(head=revision, clicks=3, painted=list(PHASES), manifest=manifest(),
                 scope="GPUI read-only checks against a synthetic historical receipt, "
                       "local Git and SQLite. No Unity build, player, signing, runner or publish.")
+    if footprint:
+        report.update(previousRecordedBytes=PRIOR_BYTES, bytesChanged=len(GOOD)-PRIOR_BYTES,
+                      filesChanged=-1, visibleOnExactMatch=True, replacedByWarningOnDrift=True)
+    return report
 
 
 def prepare(out):
@@ -116,7 +130,7 @@ def acknowledge(root, step, line):
     tmp.unlink()
 
 
-def desktop(binary):
+def desktop(binary, footprint=False):
     need(binary.is_file() and os.access(binary, os.X_OK), "Expected executable desktop")
     with binary.open("rb") as f:
         need(f.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
@@ -124,19 +138,23 @@ def desktop(binary):
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for marker in (MARK, DONE, "MAGS_LOG_REPLAY_FAILED"):
                 need(data.find(marker.encode()) >= 0, "Expected a guarded Build Log development desktop")
+            if footprint:
+                need(data.find(b"MAGS_RECEIPT_FOOTPRINT") >= 0, "Expected Build Profiles footprint replay")
             return digest(data)
 
 
-def run(binary, out, helper):
+def run(binary, out, helper, footprint=False):
     need(sys.platform == "darwin", "This replay uses the macOS development desktop")
     binary = binary.resolve(strict=True)
-    binary_hash = desktop(binary)
+    binary_hash = desktop(binary, footprint)
     if helper:
         helper = helper.resolve(strict=True)
         need(helper.is_file() and os.access(helper, os.X_OK), "Expected a PID capture helper")
     need(not out.is_symlink(), "Refusing a linked output directory")
     out = out.resolve()
     env = prepare(out)
+    if footprint:
+        env["MAGS_RECEIPT_FOOTPRINT"] = "1"
     if helper:
         env["MAGS_RECEIPT_CAPTURE"] = "1"
     log = out / "input.log"
@@ -149,7 +167,7 @@ def run(binary, out, helper):
         try:
             for line in child.stdout:
                 if line.startswith("MAGS_LOG_REPLAY"):
-                    revision = validate(line.rstrip("\n"), count, revision)
+                    revision = validate(line.rstrip("\n"), count, revision, footprint)
                     stream.write(line)
                     stream.flush()
                     if helper and count in (1, 2):
@@ -166,7 +184,7 @@ def run(binary, out, helper):
                 child.kill()
     if helper:
         need(len(frames) == 2 and len(set(frames.values())) == 2, "Missing or repeated frame")
-    result = verify(log.read_text())
+    result = verify(log.read_text(), footprint)
     closed(out / "Lab")
     result.update(captures=frames, binarySha256=binary_hash, logSha256=digest(log.read_bytes()))
     with (out / "verified.json").open("x") as f:
@@ -179,5 +197,6 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True, help="Fresh evidence folder")
     parser.add_argument("--capture-helper", type=Path, help="Optional PID + PNG helper")
+    parser.add_argument("--footprint", action="store_true", help="Check the in-view size delta and replaced-output warning")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper)
+    run(args.binary, args.out, args.capture_helper, args.footprint)
