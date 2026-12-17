@@ -34,6 +34,29 @@ def require_transfer_input(data, risk=False):
     require(len(keys) == len(steps), 'Extra Workspace key observation')
 
 
+def require_transfer_intervals(data, risk=False, dirty=False):
+    # GPUI dispatch and worker ordering can put a result on either side
+    # of the post-key sample. It must still arrive inside that exact row.
+    lines = data.splitlines()
+    markers = [i for i, line in enumerate(lines) if line.startswith('MAGS_REPOSITORY key=')]
+    start = 1 if risk else 16
+    require(len(markers) == start + (10 if risk else 12), 'Incomplete Workspace intervals')
+    kinds = ['MAGS_TRANSFER_READ']
+    if risk:
+        kinds.insert(0, 'MAGS_TRANSFER_RISK')
+    if dirty:
+        kinds.insert(0, 'MAGS_TRANSFER_SCENE')
+    for i in range(4):
+        lo = markers[start + 2*i]
+        hi = markers[start + 2*i + 2]
+        observed = [line.split(' ', 1)[0] for line in lines[lo+1:hi] if line.startswith('MAGS_TRANSFER_')]
+        expected = ['MAGS_TRANSFER_DELTA'] + kinds if risk and i == 0 else kinds
+        require(observed == expected, f'Wrong evidence order or stale Transfer result for row {i}')
+    outside = lines[:markers[start]+1] + lines[markers[start+8]:]
+    require(not any(line.startswith('MAGS_TRANSFER_') for line in outside),
+            'Transfer evidence arrived outside the selected row')
+
+
 def swatch(rgb):
     """Create a tiny deterministic PNG texture for the index conflict."""
     def chunk(kind, payload):
@@ -141,6 +164,7 @@ def run(desktop, destination, transfer=False, risk=False, dirty=False):
                 ('LFS', 0, 1), ('Conflicts', 0, 2)]
     if transfer:
         require_transfer_input(data)
+        require_transfer_intervals(data)
         start = expected.index(('Transfer', 0, 4))
         expected[start:start+2] = [('Transfer', i, 4) for i in range(4) for _ in range(2)]
         shared = git('merge-base', 'HEAD', 'refs/remotes/origin/pier').decode().strip()

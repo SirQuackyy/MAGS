@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 
-from workspace_browser import require, require_transfer_input
+from workspace_browser import require, require_transfer_input, require_transfer_intervals
 
 
 def run_risk(git, desktop, destination, root, env, swatch, dirty=False):
@@ -82,6 +82,7 @@ def verify_risk(data, proof, dirty=False):
         return [json.loads(line.removeprefix(prefix)) for line in data.splitlines() if line.startswith(prefix)]
 
     require_transfer_input(data, risk=True)
+    require_transfer_intervals(data, risk=True, dirty=dirty)
     require(observations('MAGS_TRANSFER_DELTA ') == [dict(incoming=4, outgoing=0, deleted=1, modified=1, types=0)],
             'Incoming destructive change total was not shown correctly')
     require(observations('MAGS_TRANSFER_READ ') == proof, 'Preview included local edits or stale blob versions')
