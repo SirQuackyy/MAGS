@@ -418,6 +418,7 @@ fn selecting_linear_on_a_preset_materializes_keys_and_undo_restores_procedural_m
 #[test]
 fn camera_hit_uses_the_visible_channel_when_distinct_keys_share_a_horizontal_pixel() {
     let f = Frame {
+        ease_span: None,
         keys: vec![
             CameraKey {
                 t: 60.,
@@ -653,5 +654,61 @@ fn camera_ruler_grid_stays_bounded_and_matches_bidirectional_frame_steps() {
                 assert!(!panel::frame_badge(pair[0].0).ends_with('+'));
             }
         }
+    }
+}
+
+#[test]
+fn interval_probe_preserves_history_and_insert_uses_the_visible_auto_pose() {
+    let body = BODY.replace(
+        "subject=\"Tower\"",
+        "subject=\"Tower\"\ncamera_keys=[{t=0.0,offset=[0,0,0]},{t=3.0,offset=[64,0,0]}]",
+    );
+    let (_dir, path, mut t) = timeline(&body, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    let revision = camera(&t).revision.clone();
+    let (_, times) = camera(&t).frame.interval().unwrap();
+    t.adjust_camera(Action::Seek(times[0])).unwrap();
+    assert!(!t.current_camera(&revision));
+    assert!(camera(&t).undo.is_empty());
+    assert_eq!(camera(&t).frame.selected, 0);
+    assert_eq!(camera(&t).frame.sample(times[0]), [10., 0., 0.]);
+    t.adjust_camera(Action::Insert).unwrap();
+    let added = &camera(&t).frame.keys[1];
+    assert_eq!((added.t, added.offset), (0.75, [10., 0., 0.]));
+    assert!(!camera(&t).frame.eased());
+    assert_eq!(camera(&t).undo.len(), 1);
+    t.adjust(Command::Undo).unwrap();
+    assert!(camera(&t).frame.eased());
+    t.adjust_camera(Action::Seek(times[2])).unwrap();
+    assert_eq!(camera(&t).frame.sample(times[2]), [54., 0., 0.]);
+    assert_eq!(camera(&t).redo.len(), 1);
+    t.adjust(Command::Redo).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].offset, [10., 0., 0.]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), body);
+}
+
+#[test]
+fn artist_and_legacy_tangents_keep_the_linear_guide() {
+    let (_dir, _path, mut t) = timeline(BODY, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    let mut f = camera(&t).frame.clone();
+    f.keys[0].offset = [0., 0., 0.];
+    f.keys[1].offset = [64., 0., 0.];
+    assert!(f.eased());
+    for position_curve in [
+        cutscene::CameraCurveRead::Custom,
+        cutscene::CameraCurveRead::Unavailable,
+    ] {
+        f.imported = Some(Arc::new(cutscene::CameraValues {
+            epoch: "unity".into(),
+            revision: "a".repeat(64),
+            scene_path: "Assets/Pier.unity".into(),
+            plan_sha256: cutscene::plan_digest(&camera(&t).original).unwrap(),
+            shot: "first".into(),
+            keys: f.keys.clone(),
+            position_curve,
+        }));
+        assert!(!f.eased());
+        assert_eq!(f.sample(0.75), [16., 0., 0.]);
     }
 }

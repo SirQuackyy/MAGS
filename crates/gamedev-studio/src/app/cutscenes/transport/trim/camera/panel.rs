@@ -262,7 +262,15 @@ impl Transport {
             .as_ref()
             .is_some_and(|source| source.position_curve.interpolation().is_none());
         let partial = review.is_some_and(|r| r.partial());
-        let curve_hint = if f.imported.as_ref().is_some_and(|source| {
+        let curve_hint = if f.eased() {
+            let t = f.cursor / c.duration;
+            let distance = easing::ease(t);
+            format!(
+                "Auto · Ease in/out preview   ·   {:.1}% time   ·   {:.1}% travel",
+                t * 100.,
+                distance * 100.
+            )
+        } else if f.imported.as_ref().is_some_and(|source| {
             source
                 .position_curve
                 .interpolation()
@@ -277,6 +285,41 @@ impl Transport {
         } else {
             guide(f.interpolation, effective, unknown_curve)
         };
+        let mut motion = div().flex().items_center().min_w_0().gap_1();
+        if let Some((i, times)) = f.interval().filter(|_| enabled) {
+            motion = motion.child(div().flex_none().child(format!("{}→{}", i + 1, i + 2)));
+            for (n, label) in ["¼", "½", "¾"].into_iter().enumerate() {
+                let time = times[n];
+                let [x, y, z] = f.sample(time);
+                let revision = c.revision.clone();
+                let current = (time - f.cursor).abs() < 1e-9;
+                motion = motion.child(
+                    button(("camera-interval", n), label, if current { ACCENT } else { MUTED })
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(0.))
+                        .tooltip(tip(format!(
+                            "Inspect {}% between keys {} and {} at {} s\nDraft preview · X {x:.3}   Y {y:.3}   Z {z:.3}",
+                            25 * (n + 1), i + 1, i + 2, exact::display(time)
+                        )))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.cutscene_ui.transport.current_camera(&revision) {
+                                w.focus(&s.focus, cx);
+                                s.cue_action(Act::Key(Action::Seek(time)), cx);
+                            }
+                        })),
+                );
+            }
+        }
+        motion = motion.child(
+            div()
+                .id("camera-curve-hint")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .tooltip(tip(curve_hint.clone()))
+                .child(curve_hint),
+        );
         let drag_hint = drag.and_then(|d| d.hint(&c.frame.keys[c.frame.selected]));
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
@@ -614,7 +657,7 @@ impl Transport {
                 .child(if let Some((hint, color)) = drag_hint {
                     div().text_color(rgb(color)).child(hint)
                 } else {
-                    div().child(curve_hint)
+                    motion
                 })
                 .child(controls),
         )
@@ -696,6 +739,7 @@ impl Session {
             .and_then(|d| d.preview.as_ref())
             .map(|_| self.frame.keys[self.frame.selected].clone());
         let changes = self.graph_changes();
+        let pose = frame.sample(frame.cursor);
         let frame = frame.clone();
         let cues = self.cues.clone();
         let selected_cue = self.current_cue();
@@ -739,20 +783,35 @@ impl Session {
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
                             let mut path = PathBuilder::stroke(px(1.5));
                             path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));
-                            let mut previous = frame.keys[0].offset[axis];
-                            for k in &frame.keys {
-                                if frame.interpolation == CameraInterpolation::Hold {
+                            if frame.eased() {
+                                // Two zero endpoint slopes and a linear time coordinate.
+                                let first = y(frame.keys[0].offset[axis]);
+                                let last = y(frame.keys[1].offset[axis]);
+                                path.cubic_bezier_to(
+                                    at(x(duration), last),
+                                    at(x(duration / 3.), first),
+                                    at(x(duration * 2. / 3.), last),
+                                );
+                            } else {
+                                let mut previous = frame.keys[0].offset[axis];
+                                for k in &frame.keys {
+                                    if frame.interpolation == CameraInterpolation::Hold {
+                                        path.line_to(at(x(k.t), y(previous)));
+                                    }
+                                    previous = k.offset[axis];
                                     path.line_to(at(x(k.t), y(previous)));
                                 }
-                                previous = k.offset[axis];
-                                path.line_to(at(x(k.t), y(previous)));
+                                path.line_to(at(x(duration), y(previous)));
                             }
-                            path.line_to(at(
-                                x(duration),
-                                y(frame.keys.last().unwrap().offset[axis]),
-                            ));
                             if let Ok(path) = path.build() {
                                 w.paint_path(path, rgb(color));
+                            }
+                            // The gold cursor marker is never a draggable key. Leave
+                            // nearby key squares and comparison marks unobstructed.
+                            let sx = x(frame.cursor);
+                            if frame.keys.iter().all(|k| (x(k.t) - sx).abs() > 7.) {
+                                w.paint_quad(rect(sx - 3., y(pose[axis]) - 3., 6., 6., 0x121925));
+                                w.paint_quad(rect(sx - 2., y(pose[axis]) - 2., 4., 4., 0xffcb75));
                             }
                             // Rings mark script points and crosses mark saved Unity
                             // points. Never infer a Unity tangent between samples.

@@ -8,6 +8,7 @@ mod cues;
 mod drag;
 #[cfg(debug_assertions)]
 pub(super) mod drag_replay;
+mod easing;
 mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
@@ -37,6 +38,7 @@ pub(super) enum Action {
 
 #[derive(Clone)]
 struct Frame {
+    ease_span: Option<f64>,
     keys: Vec<CameraKey>,
     custom: bool,
     interpolation: CameraInterpolation,
@@ -58,20 +60,6 @@ impl Frame {
         self.cursor = self.keys.get(i).context("Key no longer available.")?.t;
         self.selected = i;
         Ok(())
-    }
-
-    // The automatic tangent mode uses a straight guide between authored points.
-    fn sample(&self, t: f64) -> [f64; 3] {
-        let i = self.keys.partition_point(|k| k.t <= t);
-        let a = &self.keys[i.saturating_sub(1)];
-        let Some(b) = self.keys.get(i) else {
-            return a.offset;
-        };
-        if i == 0 || self.interpolation == CameraInterpolation::Hold {
-            return a.offset;
-        }
-        let f = (t - a.t) / (b.t - a.t);
-        std::array::from_fn(|axis| a.offset[axis] + (b.offset[axis] - a.offset[axis]) * f)
     }
 
     fn free(&self, time: f64, moving: bool) -> bool {
@@ -148,6 +136,12 @@ impl Session {
             "No editable camera path."
         );
         let mut frame = Frame {
+            ease_span: easing::ease_span(
+                planned.start,
+                planned.clip_start,
+                planned.end,
+                shot.duration,
+            ),
             keys,
             custom: !shot.camera_keys.is_empty(),
             interpolation: shot.camera_interpolation,
