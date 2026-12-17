@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from inspector_enum import EPOCH, KEY, SOURCE, run_peer
+from inspector_enum import EPOCH, KEY, SOURCE, ReplayInterrupted, check_completion, guard_stop, run_peer
 from inspector_render_edit import AFTER, BEFORE, RendererPeer, expected, grant, verify
 
 
@@ -43,6 +43,55 @@ class RendererReplay(unittest.TestCase):
         names = panel["detail"]["properties"][0]["renderingMaskPreview"]["slots"]
         self.assertEqual([names[5], names[13], names[31]], ["Bloom", "Bloom", ""])
         self.assertFalse(self.peer.sets)
+
+    def interrupted(self, reason, count=14):
+        ordered = self.trace[:count]
+        for i in (16, 13, 2):
+            if count >= i:
+                ordered.insert(i, 'MAGS_RECEIPT "inspect" ok=true ms=35')
+        ordered.append("MAGS_ENUM_FAILED " + reason)
+        return "\n".join(ordered)
+
+    def test_exact_bd_prefix_and_specific_guard_failures_are_never_a_pass(self):
+        self.review()
+        legacy = self.interrupted("Unexpected focus before fresh-toggle")
+        with self.assertRaisesRegex(ReplayInterrupted, r"fresh-toggle .*specific cause unavailable.*14/17.*2 reads, 0 accepted writes"):
+            check_completion(verify, self.peer, legacy)
+        for cause in ("inactive-window", "active-window-changed", "keyboard-focus",
+                      "ime", "pending-input", "modifier", "inspector-window", "overlay"):
+            with self.subTest(cause=cause), self.assertRaisesRegex(ReplayInterrupted, cause):
+                verify(self.peer, self.interrupted(f"Input guard before fresh-toggle: {cause}"))
+        self.assertFalse(self.peer.sets)
+
+    def test_wrong_edit_or_extra_request_cannot_be_labeled_as_just_an_interruption(self):
+        self.review()
+        good = self.interrupted("Unexpected focus before fresh-toggle")
+        for bad in (good.replace("Bloom", "Glow"), good.replace("ok=true", "ok=false"),
+                    good.replace("fresh-toggle", "apply"), good.replace("MAGS_ENUM_FAILED", "MAGS_ENUM_DONE\nMAGS_ENUM_FAILED"),
+                    good + "\nMAGS_ENUM_DONE", good + "\nMAGS_ENUM_FAILED another",
+                    good.replace("MAGS_ENUM_FAILED", 'MAGS_RECEIPT "inspect" ok=true ms=35\nMAGS_ENUM_FAILED')):
+            with self.assertRaises(ValueError) as error:
+                check_completion(verify, self.peer, bad)
+            self.assertNotIsInstance(error.exception, ReplayInterrupted)
+        self.ask(self.edit, 16)
+        with self.assertRaises(ValueError) as error:
+            verify(self.peer, good)
+        self.assertNotIsInstance(error.exception, ReplayInterrupted)
+        with self.assertRaisesRegex(ReplayInterrupted, "1 accepted write"):
+            verify(self.peer, self.interrupted("Input guard before finish: modifier", 16))
+        self.assertEqual(self.peer.sets, [AFTER])
+
+    def test_related_replays_preserve_original_failure_and_do_not_log_unrecognized_text(self):
+        self.assertIsNone(guard_stop("MAGS_ENUM_FAILED Unexpected active window at /private/example"))
+        self.assertIsNone(guard_stop("MAGS_ENUM_FAILED Clipped or disordered MAGS_RENDERING"))
+        self.assertIsNone(guard_stop("MAGS_ENUM_FAILED Fixture owner changed before down"))
+        def failed(peer, log):
+            raise ValueError("Missing reviewed pair")
+        with self.assertRaisesRegex(ValueError, "Input gate before review") as error:
+            check_completion(failed, self.peer, "MAGS_ENUM_FAILED Unexpected active window at review")
+        self.assertEqual(str(error.exception.__cause__), "Missing reviewed pair")
+        with self.assertRaises(ValueError):
+            check_completion(lambda _p, _l: True, self.peer, "MAGS_ENUM_FAILED anything")
 
     def test_only_exact_bit_with_unchanged_unnamed_high_slot_survives(self):
         self.review()

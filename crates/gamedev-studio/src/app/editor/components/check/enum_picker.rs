@@ -142,6 +142,33 @@ fn clear_for_picker(s: &StudioApp) -> bool {
         && e.components.catalog.is_null()
 }
 
+// Diagnose which part of the input gate stopped the replay. Do not print
+// the draft, keys, modifiers or an unrelated window's identity.
+fn input_block(
+    active: bool,
+    owner: bool,
+    focused: bool,
+    composing: bool,
+    pending: bool,
+    modified: bool,
+) -> Option<&'static str> {
+    if !active {
+        Some("inactive-window")
+    } else if !owner {
+        Some("active-window-changed")
+    } else if !focused {
+        Some("keyboard-focus")
+    } else if composing {
+        Some("ime")
+    } else if pending {
+        Some("pending-input")
+    } else if modified {
+        Some("modifier")
+    } else {
+        None
+    }
+}
+
 async fn replay(
     this: &WeakEntity<StudioApp>,
     cx: &mut AsyncApp,
@@ -286,8 +313,9 @@ async fn replay(
                 ensure!(session(s, root, nonce) && e.windows.main == Some(window)
                     && channel.upgrade().is_some_and(|tx| e.link.as_ref().is_some_and(|l| tx.same_channel(&l.send))),
                     "Fixture owner changed before {step}");
-                ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
-                    "Unexpected active window or overlay before {step}");
+                ensure!(s.active_inspector_window(cx) == Some(window),
+                    "Input guard before {step}: inspector-window");
+                ensure!(clear_for_picker(s), "Input guard before {step}: overlay");
                 let command = c.field.as_ref().map(|d| &d.command);
                 if physics {
                     ensure!(physics_input::marked(root, nonce) && e.state["physicsEditFixture"] == true
@@ -404,18 +432,25 @@ async fn replay(
             owner = None;
         }
         cx.update_window(window, |_, w, cx| -> Result<()> {
-            let focused = field.as_ref().map_or_else(
-                || pane.is_focused(w),
-                |f| f.read(cx).focus_handle().is_focused(w) && !f.read(cx).composition_pending(),
+            let (focused, composing) = field.as_ref().map_or_else(
+                || (pane.is_focused(w), false),
+                |f| {
+                    (
+                        f.read(cx).focus_handle().is_focused(w),
+                        f.read(cx).composition_pending(),
+                    )
+                },
             );
-            ensure!(
-                w.is_window_active()
-                    && cx.active_window() == Some(window)
-                    && focused
-                    && w.pending_input().is_none()
-                    && !w.modifiers().modified(),
-                "Unexpected focus before {step}"
-            );
+            if let Some(reason) = input_block(
+                w.is_window_active(),
+                cx.active_window() == Some(window),
+                focused,
+                composing,
+                w.pending_input().is_some(),
+                w.modifiers().modified(),
+            ) {
+                anyhow::bail!("Input guard before {step}: {reason}");
+            }
             row["focus"] = json!(if field.is_some() { "field" } else { "pane" });
             println!("MAGS_ENUM {row}");
             std::io::stdout().flush()?;
@@ -496,4 +531,37 @@ fn replay_only_accepts_the_original_menu_until_the_stale_draft_is_closed() {
         wrong[key] = Value::Null;
         assert!(!expected_picker(3, Some(&wrong)));
     }
+}
+
+#[test]
+fn inspector_replay_preserves_every_input_gate_and_reports_the_first_blocker() {
+    for bits in 0..64 {
+        let set = |bit: i32| bits & (1 << bit) != 0;
+        let reason = input_block(set(0), set(1), set(2), set(3), set(4), set(5));
+        assert_eq!(reason.is_none(), bits == 0b000111);
+    }
+    assert_eq!(
+        input_block(false, true, true, false, false, false),
+        Some("inactive-window")
+    );
+    assert_eq!(
+        input_block(true, false, true, false, false, false),
+        Some("active-window-changed")
+    );
+    assert_eq!(
+        input_block(true, true, false, false, false, false),
+        Some("keyboard-focus")
+    );
+    assert_eq!(
+        input_block(true, true, true, true, false, false),
+        Some("ime")
+    );
+    assert_eq!(
+        input_block(true, true, true, false, true, false),
+        Some("pending-input")
+    );
+    assert_eq!(
+        input_block(true, true, true, false, false, true),
+        Some("modifier")
+    );
 }

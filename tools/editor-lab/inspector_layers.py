@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 import re
 
-from inspector_enum import EPOCH, KEY, Peer, SOURCE, STEPS as ENUM, events, run_peer, same
+from inspector_enum import (EPOCH, KEY, Peer, SOURCE, STEPS as ENUM, ReplayInterrupted,
+                            events, guard_stop, run_peer, same)
 from review_inputs import need
 
 BEFORE = -2147483647
@@ -118,9 +119,41 @@ class LayerPeer(Peer):
         return dict(self.state(expanded=True), componentEdited=True)
 
 
+def interrupted_prefix(peer, log, rows):
+    stop = guard_stop(log)
+    if not stop:
+        return
+    step, reason = stop
+    plan = peer.expected()
+    n = len(rows)
+    # A failed guard may also follow a bad edit. Only classify it as an
+    # isolated input interruption when *all* earlier evidence is exact.
+    need(n < len(plan) and plan[n]["step"] == step and same(rows, plan[:n]),
+         "Wrong mask observation before input interruption")
+    reads = [value for count, value in ((2, 1), (13, 2)) if n >= count]
+    writes = [peer.after] if n >= 16 else []
+    need(peer.handshake and peer.snapshots == 1 and same(peer.reads, reads)
+         and same(peer.sets, writes) and same(peer.revision, plan[n]["revision"]),
+         "Unexpected mask peer state at input interruption")
+    markers = [s for s in log.splitlines() if s.startswith("MAGS_")][:-1]
+    order = []
+    for i in range(n):
+        order.append("row")
+        if i + 1 in (2, 13, 16):
+            order.append("receipt")
+    observed = ["row" if line.startswith("MAGS_ENUM ") else
+                "receipt" if re.fullmatch(r'MAGS_RECEIPT "inspect" ok=true ms=[0-9]+', line) else
+                "unknown" for line in markers]
+    need(observed == order, "Unexpected mask receipts at input interruption")
+    raise ReplayInterrupted(f"Inspector replay interrupted before {step} ({reason}). "
+                            f"{n}/{len(plan)} observations matched, {len(reads)} reads, "
+                            f"{len(writes)} accepted write{'s' if len(writes) != 1 else ''}. No complete proof.")
+
+
 def verify(peer, log):
     peer.isolated()
     rows = events(log)
+    interrupted_prefix(peer, log, rows)
     need(peer.handshake and peer.snapshots == 1 and peer.reads == [1, 2] and peer.sets == [peer.after] and
          peer.revision == 3 and same(rows, peer.expected()), "Missing, repeated or incorrect mask edit proof")
     markers = [line for line in log.splitlines() if line.startswith(("MAGS_ENUM", "MAGS_RECEIPT "))]

@@ -34,6 +34,46 @@ def same(a, b):
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+class ReplayInterrupted(ValueError):
+    """Still a failed run. Only issued with a fully matched prefix and peer state."""
+
+
+def guard_stop(log):
+    """Return only a known guard and a bounded step name, never raw fixture data."""
+    markers = [s for s in log.splitlines() if s.startswith("MAGS_")]
+    failures = [s for s in markers if s.startswith("MAGS_ENUM_FAILED ")]
+    if len(failures) != 1 or markers[-1] != failures[0] or "MAGS_ENUM_DONE" in markers:
+        return None
+    cause = failures[0].removeprefix("MAGS_ENUM_FAILED ")
+    match = re.fullmatch(r"Input guard before ([a-z0-9-]{1,48}): "
+                         r"(inactive-window|active-window-changed|keyboard-focus|ime|pending-input|modifier|inspector-window|overlay)", cause)
+    if match:
+        return match.groups()
+    # Historical binaries don't distinguish window activity, keyboard focus,
+    # pending chords, composition and held modifiers. Never guess which failed.
+    match = re.fullmatch(r"(?:Unexpected focus before|Unexpected active window or overlay before|"
+                         r"Unexpected active window at|Unexpected attached focus at|Unexpected picker focus at|"
+                         r"Focus lost before|Wrong focus at|Lost handoff focus at) ([a-z0-9-]{1,48})", cause)
+    return (match[1], "combined input guard, specific cause unavailable") if match else None
+
+
+def check_completion(check, peer, log):
+    # Keep every scenario's strict verifier in charge of success. Surface the
+    # input guard separately even in drivers whose verifier reports a short log.
+    try:
+        result = check(peer, log)
+    except ReplayInterrupted:
+        raise
+    except ValueError as error:
+        stop = guard_stop(log)
+        if stop:
+            step, reason = stop
+            raise ValueError(f"Inspector proof failed. Input gate before {step} ({reason}).") from error
+        raise
+    need("MAGS_ENUM_FAILED" not in log, "Native Inspector reported failure after its proof")
+    return result
+
+
 class Refused(Exception):
     """One expected negative protocol reply from the opt-in pipeline fixture."""
 
@@ -246,7 +286,7 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and not any((peer.bridge / "inbox").glob("*.json")), "Desktop failed or left a request")
-    observed = check(peer, log.read_text())
+    observed = check_completion(check, peer, log.read_text())
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
