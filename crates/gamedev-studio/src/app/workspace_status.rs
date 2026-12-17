@@ -20,9 +20,118 @@ pub(super) struct SessionUi {
 
 const PAGE: usize = 6;
 
+// Responses belong to the Studio instance and connection that requested
+// them. In particular Test connection can target an unrelated workspace.
+// No adapter protocol fields or secrets are part of these local tickets.
+#[derive(Default, Clone)]
+pub(super) struct Reports {
+    session: Arc<()>,
+    latest: [Option<Arc<()>>; 3],
+}
+
+pub(super) struct Ticket {
+    session: Arc<()>,
+    latest: Option<(usize, Arc<()>)>,
+}
+
+impl Reports {
+    pub(super) fn issue(&mut self, action: &str) -> Ticket {
+        let kind = match action {
+            "phone-test" => Some(0),
+            "verify" => Some(1),
+            "sync" => Some(2),
+            _ => None,
+        };
+        let latest = kind.map(|i| {
+            let token = Arc::new(());
+            self.latest[i] = Some(token.clone());
+            (i, token)
+        });
+        Ticket {
+            session: self.session.clone(),
+            latest,
+        }
+    }
+
+    pub(super) fn current(&self, ticket: &Ticket) -> bool {
+        Arc::ptr_eq(&ticket.session, &self.session)
+            && ticket.latest.as_ref().is_none_or(|(i, ticket)| {
+                self.latest[*i]
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, ticket))
+            })
+    }
+}
+
+// The paired watch owns the live route. A manual sync may report the
+// folder's checkpoint if there is no watch. A Test connection result,
+// even from a valid account, is never a new paired-project binding.
+pub(super) fn scoped_line(action: &str, watch_open: bool, line: &str) -> bool {
+    let watch = matches!(action, "watch" | "pair-local" | "pair-cloud");
+    let sync = watch || (action == "sync" && !watch_open);
+    match line.split(' ').next().unwrap_or_default() {
+        "MAGS_HEAD"
+        | "MAGS_ROUTE"
+        | "MAGS_JOBS"
+        | "MAGS_SYNC_LIMIT"
+        | "MAGS_ACTIVITY_LIMIT"
+        | "MAGS_ACTIVITY_CURRENT"
+        | "MAGS_ACTIVITY_DELAYED"
+        | "MAGS_LINKED_PAUSED"
+        | "MAGS_LINKED_CURRENT" => sync,
+        "MAGS_CONNECTED" | "MAGS_TOOLS" => watch,
+        "MAGS_PHONE" | "MAGS_PHONE_OK" => action == "phone-test",
+        "MAGS_CONFLICT" | "MAGS_SYNCED" => watch || action == "sync",
+        _ => true,
+    }
+}
+
+impl Connection {
+    pub(super) fn bind_reports(&mut self, studio: &Arc<Studio>) {
+        let next = Arc::downgrade(studio);
+        if self
+            .report_owner
+            .as_ref()
+            .is_some_and(|owner| !owner.ptr_eq(&next))
+        {
+            self.reset_reports();
+            self.pending_pair = None;
+            self.message.clear();
+            self.submitted = None;
+            self.connected = false;
+            self.queue.suspend();
+            self.retry_at = None;
+            self.resume_checked = false;
+            self.conflicting = false;
+            if self.watch_open {
+                self.message =
+                    "Previous session still open. Disconnect it before reconnecting this folder."
+                        .into();
+            }
+        }
+        self.report_owner = Some(next);
+    }
+
+    pub(super) fn reports_for(&self, studio: &Arc<Studio>) -> bool {
+        self.report_owner
+            .as_ref()
+            .is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+    }
+
+    pub(super) fn note_sync(&mut self, action: &str, line: &str) {
+        match line {
+            "MAGS_CONFLICT" => self.conflicting = true,
+            // A concurrent one-shot response can predate a conflict already
+            // observed by the live watch. Only the active source can clear it.
+            "MAGS_SYNCED" if action != "sync" || !self.watch_open => self.conflicting = false,
+            _ => {}
+        }
+    }
+}
+
 impl Connection {
     pub(super) fn status(&self, live: bool) -> (&'static str, u32) {
-        if self.message.starts_with("Conflicting") {
+        if self.conflicting || self.message.starts_with("Conflicting") {
             ("Conflict · review copies", WARN)
         } else if self.disconnected {
             ("Disconnected", MUTED)
@@ -67,6 +176,8 @@ impl Connection {
     // A new watch or binding must not display the earlier workspace's
     // checkpoint, action catalog, device proof, or cloud review choices.
     pub(super) fn reset_reports(&mut self) {
+        self.reports = Reports::default();
+        self.pending_pair = None;
         self.job_session = Some(Arc::new(()));
         self.head.clear();
         self.jobs.clear();
@@ -146,7 +257,10 @@ impl StudioApp {
         let Ok(map) = self.settings.connections.lock() else {
             return unknown();
         };
-        let Some(view) = map.get(&studio.paths.root) else {
+        let Some(view) = map
+            .get(&studio.paths.root)
+            .filter(|v| v.reports_for(&studio))
+        else {
             return unknown();
         };
         let live = view.queue_live(&studio);
@@ -318,5 +432,70 @@ mod tests {
         assert!(c.route.is_empty() && c.head.is_empty() && c.jobs.is_empty() && c.phone.is_empty());
         assert!(c.checkpoint_at.is_none() && c.tools.is_empty() && c.repeat_job.is_none());
         assert_eq!(c.submitted, Some((3, 1)));
+    }
+    #[test]
+    fn a_new_check_supersedes_only_the_same_kind_and_new_binding_retires_all_checks() {
+        let mut c = Connection::default();
+        let watch = c.reports.issue("watch");
+        let phone = c.reports.issue("phone-test");
+        let verify = c.reports.issue("verify");
+        let sync = c.reports.issue("sync");
+        assert!(
+            c.reports.current(&phone) && c.reports.current(&verify) && c.reports.current(&sync)
+        );
+        let later = c.reports.issue("phone-test");
+        assert!(!c.reports.current(&phone));
+        assert!(
+            c.reports.current(&later) && c.reports.current(&verify) && c.reports.current(&watch)
+        );
+        c.reset_reports();
+        for old in [watch, phone, verify, sync, later] {
+            assert!(!c.reports.current(&old));
+        }
+    }
+
+    #[test]
+    fn a_test_for_another_workspace_cannot_overwrite_the_live_checkpoint() {
+        for line in [
+            "MAGS_HEAD 3",
+            "MAGS_ROUTE local External",
+            "MAGS_JOBS 2 1",
+            "MAGS_CONNECTED",
+            "MAGS_TOOLS lead/tool",
+        ] {
+            for one_shot in ["verify", "phone-test", "submit", "export", "sync"] {
+                assert!(!scoped_line(one_shot, true, line));
+            }
+            for watch in ["watch", "pair-cloud", "pair-local"] {
+                assert!(scoped_line(watch, true, line));
+            }
+        }
+        assert!(scoped_line("sync", false, "MAGS_HEAD 4"));
+        assert!(!scoped_line("verify", false, "MAGS_HEAD 4"));
+        assert!(scoped_line("verify", true, "MAGS_VERIFIED"));
+        assert!(scoped_line("phone-test", true, "MAGS_PHONE_OK"));
+        assert!(!scoped_line("watch", true, "MAGS_PHONE_OK"));
+    }
+
+    #[test]
+    fn job_and_device_reports_cannot_dismiss_a_sync_conflict() {
+        let mut c = Connection::default();
+        c.note_sync("watch", "MAGS_CONFLICT");
+        for line in [
+            "MAGS_PHONE_OK",
+            "MAGS_HEAD 3",
+            "MAGS_JOBS 0 0",
+            "MAGS_CONNECTED",
+            "MAGS_ACTIVITY_CURRENT",
+        ] {
+            c.message = "Project checked".into();
+            c.note_sync("watch", line);
+            assert_eq!(c.status(true).0, "Conflict · review copies");
+        }
+        c.watch_open = true;
+        c.note_sync("sync", "MAGS_SYNCED");
+        assert_eq!(c.status(true).0, "Conflict · review copies");
+        c.note_sync("watch", "MAGS_SYNCED");
+        assert_eq!(c.status(true).0, "Session connected");
     }
 }

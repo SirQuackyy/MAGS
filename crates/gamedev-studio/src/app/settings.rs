@@ -18,6 +18,9 @@ use studio_core::events::Level;
 
 #[derive(Default, Clone)]
 struct Connection {
+    report_owner: Option<std::sync::Weak<studio_core::engine::Studio>>,
+    reports: workspace_status::Reports,
+    conflicting: bool,
     message: String,
     phone: String,
     head: String,
@@ -156,6 +159,7 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
     let device = if view.phone.starts_with("Both phone replies verified") {
         format!("iPhone test   ·   Both replies verified   ·   {}", super::workspace::sections::age(view.phone_at))
     } else if view.phone.is_empty() { "iPhone test   ·   Not verified".to_owned() }
+      else if view.phone.starts_with("Test incomplete") { "iPhone test   ·   Incomplete".to_owned() }
       else { "iPhone test   ·   Awaiting both verified replies".to_owned() };
     let receipt = match view.submitted {
         Some((known, unknown)) => format!("Local requests   ·   {known} with job IDs   ·   {unknown} awaiting confirmation"),
@@ -163,10 +167,10 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
     };
     div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181b20)).text_xs()
         .child(div().text_color(rgb(tone)).child(session))
-        .child(fact("Last route", &view.route, view.route_at))
+        .child(fact("Adapter route", &view.route, view.route_at))
         .child(device)
-        .child(fact("Checkpoint", &view.head, view.checkpoint_at))
-        .child(fact("Cloud jobs", &view.jobs, view.jobs_at))
+        .child(fact("Adapter checkpoint", &view.head, view.checkpoint_at))
+        .child(fact("Adapter jobs", &view.jobs, view.jobs_at))
         .child(div().text_color(rgb(if view.submitted.is_some_and(|(_,n)|n>0) {WARN} else {MUTED})).child(receipt))
         .child(div().text_color(rgb(MUTED)).child("Manifest digest and device acknowledgement unavailable from this adapter"))
 }
@@ -264,6 +268,7 @@ impl StudioApp {
         {
             let Ok(mut connections) = self.settings.connections.lock() else { return };
             let connection = connections.entry(root.clone()).or_default();
+            connection.bind_reports(&studio);
             if !connection.claim_resume(std::time::SystemTime::now()) { return; }
             connection.submitted = cloud_submission::counts(&studio.db).ok();
         }
@@ -288,10 +293,12 @@ impl StudioApp {
         if review.as_ref().is_some_and(|r| !r.owns(&studio)) { return; }
         let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
         let state = self.settings.connections.clone();
+        state.lock().unwrap().entry(root.to_owned()).or_default().bind_reports(&studio);
         if action == "stop" {
             let mut map = state.lock().unwrap();
             let view = map.entry(root.to_owned()).or_default();
             view.disconnected = true;
+            view.reset_reports();
             view.close_queue();
             view.retry_at = None;
             if let Err(error) = studio.db.meta_set("mags-sync-paused","yes") {
@@ -378,7 +385,16 @@ impl StudioApp {
         }
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
-        state.lock().unwrap().entry(root.clone()).or_default().message = start.into();
+        let mut report = {
+            let mut map = state.lock().unwrap();
+            let view = map.entry(root.clone()).or_default();
+            if action == "phone-test" {
+                view.phone.clear();
+                view.phone_at=None;
+            }
+            view.message=start.into();
+            view.reports.issue(action)
+        };
         b.log(Level::Info, "sync", start);
         self.backend.spawn("sync", async move {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -433,6 +449,7 @@ impl StudioApp {
                     if line == "MAGS_CONNECTED" {
                         let mut map = state.lock().unwrap();
                         let entry = map.entry(root.clone()).or_default();
+                        if !watch || !entry.reports_for(&studio) || !entry.reports.current(&report) {continue;}
                         if entry.disconnected { return Ok(()); }
                         entry.failures = 0;
                         watching = true;
@@ -568,12 +585,21 @@ impl StudioApp {
                     if let Some(raw)=line.strip_prefix("MAGS_TOOLS ") {
                         let tools:Vec<&str>=raw.split(',').filter(|t| !t.is_empty()).collect();
                         if tools.len()<=512 && tools.iter().all(|t| t.split_once('/').is_some_and(|(r,n)|valid_workspace(r)&&valid_workspace(n))) {
-                            state.lock().unwrap().entry(root.clone()).or_default().tools=tools.into_iter().map(str::to_owned).collect();
+                            let mut map=state.lock().unwrap();
+                            if let Some(view)=map.get_mut(&root).filter(|v|watch && v.reports_for(&studio) && v.reports.current(&report)) {
+                                view.tools=tools.into_iter().map(str::to_owned).collect();
+                            }
                         }
                         continue;
                     }
                     if let Some((level, text)) = session_message(&line) {
                         if matches!(line.as_str(), "MAGS_STORAGE_UNAVAILABLE" | "MAGS_SIGNIN_FAILED") { reported_error = true; }
+                        // Validate before reading records and again after awaiting that read.
+                        // Submission acknowledgements always reach their original database
+                        // claim first, even when their UI is no longer active.
+                        if !line.starts_with("MAGS_QUEUED ") && !state.lock().unwrap().get(&root).is_some_and(|v|
+                            v.reports_for(&studio) && v.reports.current(&report)
+                            && workspace_status::scoped_line(action,v.watch_open,&line)) {continue;}
                         let reports = if line.starts_with("MAGS_HEAD ") {
                             let path=root.clone();
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
@@ -586,6 +612,9 @@ impl StudioApp {
                         }
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
+                        if !view.reports_for(&studio) || !view.reports.current(&report)
+                            || !workspace_status::scoped_line(action,view.watch_open,&line) {continue;}
+                        view.note_sync(action,&line);
                         if line=="MAGS_CONNECTED" {
                             if !view.connected { view.job_session=Some(std::sync::Arc::new(())); }
                             view.connected=!view.disconnected;
@@ -624,7 +653,12 @@ impl StudioApp {
                             view.jobs = text.clone();
                         }
                         else if line.starts_with("MAGS_ROUTE ") {
-                            if !view.route.is_empty() && view.route != text { view.reset_reports(); }
+                            if !view.route.is_empty() && view.route != text {
+                                view.reset_reports();
+                                view.conflicting=false;
+                                view.queue.close();
+                                report=view.reports.issue(action);
+                            }
                             view.route_at = Some(std::time::Instant::now());
                             view.route = text.clone();
                         }
@@ -637,6 +671,7 @@ impl StudioApp {
                 anyhow::ensure!(submission.is_none() || acknowledged, "No submission receipt. Check the original job feed.");
                 let mut map = state.lock().unwrap();
                 let view = map.entry(root.clone()).or_default();
+                if !view.reports_for(&studio) || !view.reports.current(&report) {return Ok(())}
                 if action=="stop" || watching {view.connected=false;}
                 if action == "stop" || (watching && !view.message.starts_with("Conflicting")) {
                     view.message = "Disconnected".into();
@@ -649,30 +684,50 @@ impl StudioApp {
                 let counts = cloud_submission::counts(&studio.db).ok();
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
-                entry.submitted = counts;
-                if safe_failure {
-                    entry.message = "The service adapter did not start. No request was sent.".into();
-                } else if !acknowledged {
-                    entry.message = "No verified job receipt. Check the original job feed. Resubmission blocked.".into();
+                if entry.reports_for(&studio) { entry.submitted = counts; }
+                // Keep the durable submission result without repainting a different binding.
+                if entry.reports_for(&studio) && entry.reports.current(&report) {
+                    if safe_failure {
+                        entry.message = "The service adapter did not start. No request was sent.".into();
+                    } else if !acknowledged {
+                        entry.message = "No verified job receipt. Check the original job feed. Resubmission blocked.".into();
+                    }
                 }
             }
             if result.is_err() {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
-                if action=="watch" || action=="stop" || watching {entry.connected=false;}
-                if !reported_error { match action {
-                    "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
-                    "submit" => {},
-                    "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
-                    _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
-                }}
+                if entry.reports_for(&studio) && entry.reports.current(&report) {
+                    if action=="watch" || action=="stop" || watching {entry.connected=false;}
+                    if !reported_error { match action {
+                        "phone-test" => entry.phone = "Test incomplete. Check pairing and sign-in, then try again.".into(),
+                        "submit" => {},
+                        "export" => entry.message = "Pair this folder first and choose a folder without an existing phone profile.".into(),
+                        _ => entry.message = "Connection failed. Check the adapter, trusted profile, sign-in and workspace.".into(),
+                    }}
+                }
             }
             // Retry interrupted startup too, including a short-lived lock from
             // the previous process. Never repeat pairing or submit an action.
             if watch {
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
+                if !entry.reports_for(&studio) || !entry.reports.current(&report) {
+                    // Disconnect or a reopened Studio retired these reports. Release just
+                    // this watch slot on exit, leaving any newer connection untouched.
+                    if entry.disconnected || entry.queue_owner.ptr_eq(&std::sync::Arc::downgrade(&studio)) {
+                        entry.close_queue();
+                        entry.watch_open=false;
+                        entry.connected=false;
+                    }
+                    return result;
+                }
                 entry.close_queue();
+                entry.reports=Default::default();
+                if entry.phone.starts_with("On iPhone, enter ") {
+                    entry.phone.clear();
+                    entry.phone_at=None;
+                }
                 entry.watch_open = false;
                 entry.connected = false;
                 entry.linked_paused = false;
@@ -683,7 +738,7 @@ impl StudioApp {
                 entry.jobs.clear();
                 if entry.disconnected {
                     entry.message = "Disconnected".into();
-                } else if !needs_user && (watching || action=="watch") && !entry.message.starts_with("Conflicting")
+                } else if !needs_user && (watching || action=="watch") && !entry.conflicting && !entry.message.starts_with("Conflicting")
                     && studio.db.meta_get("mags-sync-paused").is_ok_and(|v| v.as_deref()!=Some("yes")) {
                     entry.retry_later(std::time::SystemTime::now());
                 }
@@ -697,16 +752,16 @@ impl StudioApp {
         let unknown = "Checkpoint    Unknown".to_string();
         let Some(studio)=self.backend.studio() else { return unknown };
         let Ok(map)=self.settings.connections.lock() else { return unknown };
-        let Some(view)=map.get(&studio.paths.root).filter(|v|!v.head.is_empty()) else {return unknown};
+        let Some(view)=map.get(&studio.paths.root).filter(|v|v.reports_for(&studio) && !v.head.is_empty()) else {return unknown};
         format!("Last report   ·   {}",view.head)
     }
 
     pub(super) fn sync_label(&self) -> String {
         let Some(studio) = self.backend.studio() else { return "Sync".into() };
         let map = self.settings.connections.lock().unwrap();
-        let Some(view) = map.get(&studio.paths.root) else { return "Set up sync".into() };
+        let Some(view) = map.get(&studio.paths.root).filter(|v| v.reports_for(&studio)) else { return "Set up sync".into() };
         if view.retry_at.is_some() || view.message.starts_with("Checkpoint incomplete") { return "Reconnecting…".into(); }
-        if view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
+        if view.conflicting || view.message.starts_with("Conflicting") || view.message.starts_with("Connection failed") || view.message.starts_with("Sign-in did not finish") { return "Check sync".into(); }
         if view.connected && (view.sync_limited || view.activity_limited) { return "Cloud limit · retrying".into(); }
         if view.connected && view.activity_delayed { return "Activity delayed".into(); }
         if view.connected && view.linked_paused { return "Check worktree sync".into(); }
@@ -730,11 +785,13 @@ impl StudioApp {
         if in_workspace && self.output_root().as_ref()!=Some(&root) {
             return panel.child("Service controls are unavailable for this folder.");
         }
-        let view = self.settings.connections.lock().unwrap().get(&root).cloned().unwrap_or_default();
+        let view = self.settings.connections.lock().unwrap().get(&root).filter(|v|v.reports_for(&studio)).cloned().unwrap_or_default();
         let live = view.queue_live(&studio);
         let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
             let path = root.clone();
+            let action_owner=studio.clone();
             button(id, label, if verb == "watch" { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                if retry_session(&action_owner,this.backend.studio()).is_none() {return}
                 let name = this.settings.workspace.read(cx).text.trim().to_string();
                 let arg = if verb.starts_with("pair-") || (verb == "verify" && !name.is_empty()) {
                     if !valid_workspace(&name) {
@@ -806,7 +863,9 @@ impl StudioApp {
             panel.child(row).child(div().text_xs().text_color(rgb(MUTED)).child("Shared with Companion for this workspace. Running jobs continue."))
         } else { panel };
         let import_root = root.clone();
+        let import_owner = studio.clone();
         let export_root = root.clone();
+        let export_owner = studio.clone();
         let repeat_root = root.clone();
         let manual = (self.editor_visible() && (!in_workspace || jobs_only))
             .then(|| self.manual_job_controls(&studio, &view, cx));
@@ -823,11 +882,16 @@ impl StudioApp {
             .child(div().flex().gap_2().items_center()
                 .child(button("sync-import", "Import profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                     let folder = import_root.clone();
+                    let owner = import_owner.clone();
                     let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select trusted service JSON".into()) });
                     cx.spawn(async move |this, cx| {
                         if let Ok(Ok(Some(paths))) = rx.await {
                             if let Some(path) = paths.into_iter().next().filter(|p| p.extension().is_some_and(|s| s == "json")) {
-                                let _ = this.update(cx, |app, _| app.project_session(&folder, "import", Some(path.into_os_string())));
+                                let _ = this.update(cx, |app, _| {
+                                    if retry_session(&owner,app.backend.studio()).is_some() {
+                                        app.project_session(&folder, "import", Some(path.into_os_string()));
+                                    }
+                                });
                             }
                         }
                     }).detach();
@@ -844,12 +908,15 @@ impl StudioApp {
             .when_some(view.pending_pair.clone(), |panel, (verb, name)| {
                 let folder = root.clone();
                 let cancel_folder = root.clone();
+                let pair_owner=studio.clone();
+                let cancel_owner=studio.clone();
                 let label = if verb == "pair-cloud" { "cloud first" } else { "local first" };
                 panel.child(div().flex().flex_col().gap_1()
                     .child(format!("Pair {} with {} ({label})?", root.display(), name))
                     .child("This links the folder to that workspace and starts two-way file sync.")
                     .child(div().flex().gap_2()
                         .child(button("confirm-project-pair", "Confirm pairing", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                            if retry_session(&pair_owner,this.backend.studio()).is_none() {return}
                             let pending = this.settings.connections.lock().unwrap().entry(folder.clone()).or_default().pending_pair.take();
                             if pending.as_ref().is_some_and(|(v, n)| *v == verb && n == &name)
                                 && this.settings.workspace.read(cx).text.trim() == name {
@@ -858,6 +925,7 @@ impl StudioApp {
                             cx.notify();
                         })))
                         .child(button("cancel-project-pair", "Cancel", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                            if retry_session(&cancel_owner,this.backend.studio()).is_none() {return}
                             this.settings.connections.lock().unwrap().entry(cancel_folder.clone()).or_default().pending_pair = None;
                             cx.notify();
                         })))))
@@ -865,11 +933,16 @@ impl StudioApp {
             .child(div().flex().gap_2().flex_wrap()
                 .child(button("sync-phone-profile", "Export iPhone profile…", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                     let folder = export_root.clone();
+                    let owner = export_owner.clone();
                     let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save iPhone profile here".into()) });
                     cx.spawn(async move |this, cx| {
                         if let Ok(Ok(Some(paths))) = rx.await {
                             if let Some(path) = paths.into_iter().next() {
-                                let _ = this.update(cx, |app, _| app.project_session(&folder, "export", Some(path.into_os_string())));
+                                let _ = this.update(cx, |app, _| {
+                                    if retry_session(&owner,app.backend.studio()).is_some() {
+                                        app.project_session(&folder, "export", Some(path.into_os_string()));
+                                    }
+                                });
                             }
                         }
                     }).detach();
@@ -1204,6 +1277,6 @@ mod project_session_tests {
 impl StudioApp {
     pub(super) fn movie_cloud_sources(&self)->(bool,Vec<super::cloud_records::CloudFlow>){
         let Some(s)=self.backend.studio() else{return Default::default()};
-        self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).map(|v|(v.connected,v.cloud_flows.clone()))).unwrap_or_default()
+        self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).filter(|v|v.reports_for(&s)).map(|v|(v.queue_live(&s),v.cloud_flows.clone()))).unwrap_or_default()
     }
 }
