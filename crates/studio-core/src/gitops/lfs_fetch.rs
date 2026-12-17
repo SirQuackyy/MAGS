@@ -558,3 +558,6 @@ mod tests {
         assert_eq!(fs::read(repo.path().join("index")).unwrap(), staged);
     }
 }
+
+#[cfg(all(test, unix))]
+mod workspace;
