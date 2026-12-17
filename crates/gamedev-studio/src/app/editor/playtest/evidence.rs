@@ -179,6 +179,7 @@ fn thumbnail(image: &RenderImage) -> Option<Arc<RenderImage>> {
 
 impl Editor {
     pub(in crate::app::editor) fn record_play(&mut self, event: Event) {
+        self.check_play_origin();
         let room = self.journal.room();
         let frames = Frames::observe(self, now(), room);
         self.journal.push(event, frames);

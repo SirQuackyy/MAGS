@@ -194,3 +194,26 @@ fn playtest_qa_failure_names_and_rows_are_bounded() {
         .iter()
         .all(|s| s.chars().count() == 240 && s.starts_with("a �")));
 }
+
+#[test]
+fn playtest_qa_a_visit_to_another_scene_cannot_be_attributed_to_the_original_one() {
+    let mut e = stopped();
+    e.journal.push(Event::Sent, Frames::default());
+    e.qa_receipt(
+        &Operation::Play("enter"),
+        Some(&json!({"isPlaying":true})),
+        pin(),
+    );
+    assert!(e.journal.qa.playing.is_some());
+    e.state["playing"] = json!(true);
+    e.state["activeScene"] = json!("Assets/Transient.unity");
+    e.record_play(Event::Input(1, true));
+    e.state["activeScene"] = json!("Assets/Test.unity");
+    e.qa_receipt(
+        &Operation::Play("exit"),
+        Some(&json!({"isPlaying":false})),
+        pin(),
+    );
+    assert!(e.journal.qa.playing.is_none());
+    assert!(e.journal.qa.stopped.is_none());
+}

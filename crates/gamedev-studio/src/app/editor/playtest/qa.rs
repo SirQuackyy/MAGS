@@ -107,6 +107,22 @@ impl ContextLink {
 }
 
 impl Editor {
+    pub(in crate::app::editor) fn check_play_origin(&mut self) {
+        // A game can visit another scene and come back before Stop. Matching
+        // only the endpoints would associate those inputs with the wrong scene.
+        let Some(run) = self.journal.qa.playing.as_ref() else {
+            return;
+        };
+        if self
+            .peer
+            .as_ref()
+            .is_none_or(|peer| peer.pid != run.origin.pid || peer.project != run.origin.root)
+            || self.state["activeScene"].as_str() != Some(run.origin.scene.as_str())
+        {
+            self.journal.clear_context();
+        }
+    }
+
     pub(in crate::app::editor) fn qa_request(&mut self) {
         // Freeze selection on dispatch, not on receipt. No test is dispatched
         // from selection, seeking or an acknowledgement.
