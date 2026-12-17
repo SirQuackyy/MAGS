@@ -131,6 +131,25 @@ impl Db {
     }
 }
 
+pub(super) fn phone_intake_policy(c: &Connection, binding: &str) -> Result<RegistrationPolicy> {
+    identity(binding)?;
+    ensure!(durable::bound(c, binding)?, RegistrationHold);
+    let (raw, checksum): (String, String) = c.query_row(
+        "SELECT policy,checksum FROM workflow_policy_v2 WHERE singleton=1 AND binding=?1",
+        [binding],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    ensure!(checksum == hash(("workflow-policy-cache-v1", binding, &raw))?, BAD);
+    let policy = parse_policy(&raw)?;
+    // The service delivery proves phone enrollment. The desktop cache
+    // advertises only legacy sources and must still pin the same policy.
+    ensure!(
+        policy.expires > now_ms() / 1000 && policy.approvals.iter().any(|value| value == "reviewed"),
+        RegistrationHold
+    );
+    Ok(policy)
+}
+
 struct Intake {
     birth: String,
     binding: String,

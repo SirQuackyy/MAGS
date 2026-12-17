@@ -7,6 +7,8 @@ pub(crate) mod publication;
 mod pause;
 pub(crate) mod durable;
 pub(crate) mod registration;
+mod phone_intake;
+pub use phone_intake::{PhoneWorkflowDelivery, PhoneWorkflowIdentity};
 pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;
@@ -383,6 +385,7 @@ impl Db {
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         conn.execute_batch(include_str!("db/registration.sql"))?;
+        conn.execute_batch(include_str!("db/phone_intake.sql"))?;
         Self::with_scheduler_readers(conn, path)
     }
 
@@ -437,6 +440,7 @@ impl Db {
         crate::coordination::store::migrate(&conn)?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         conn.execute_batch(include_str!("db/registration.sql"))?;
+        conn.execute_batch(include_str!("db/phone_intake.sql"))?;
         Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
@@ -511,7 +515,7 @@ impl Db {
                 return Ok(None);
             }
         }
-        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
+        let seq = phone_intake::next_sequence(&tx)?;
         let now = now_ms();
         let class = if source.is_none() && ticket.is_none() { class } else { "legacy" };
         let (id,existing) = registration::allocate(&tx, class, backlog, seq, now, prompt, kind)?

@@ -296,6 +296,33 @@ impl Studio {
         self.wake.notify_waiters();
     }
 
+    /// Reserve the identity from a verified account delivery. The caller
+    /// supplies the current desktop owner independently of the response.
+    /// This does not create a runnable workflow or start the planner.
+    pub fn reserve_phone_workflow(
+        &self,
+        account_project: &str,
+        feed: &str,
+        session: &str,
+        generation: i64,
+        delivery: &crate::db::PhoneWorkflowDelivery,
+    ) -> Result<crate::db::PhoneWorkflowIdentity> {
+        anyhow::ensure!(
+            !self.draining() && !self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                && binding(&self.paths.root)?.as_deref() == Some(account_project)
+                && delivery.feed == feed && delivery.session == session
+                && delivery.generation == generation,
+            "The phone request's desktop session changed"
+        );
+        let state = self.dispatch_control.read();
+        anyhow::ensure!(
+            state.durable && matches!(&state.enrollment, Enrollment::Required(current) if current == account_project)
+                && state.integrations_ready(crate::db::now_ms()),
+            "Reconnect the original account before reserving a phone workflow"
+        );
+        self.db.reserve_phone_workflow(account_project, delivery)
+    }
+
     /// Losing an account session stops new starts without cancelling workers.
     pub fn set_session_ready(&self, ready: bool) {
         let now = crate::db::now_ms();
