@@ -249,3 +249,44 @@ async fn integration_is_compared_with_its_own_checkout_even_after_main_advances(
     studio.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn local_profile_delta_tracks_exact_bytes_across_revisions_and_disappears_on_drift(
+) -> Result<()> {
+    let dir = repository()?;
+    let root = dir.path().canonicalize()?;
+    let (tx, _rx) = crate::events::channel();
+    let studio = Studio::open(&root, crate::config::StudioConfig::default(), tx).await?;
+    let output = studio.webgl_build_dir();
+    fs::create_dir_all(&output)?;
+    studio
+        .db
+        .meta_set("build-out:webgl", output.to_str().unwrap())?;
+    let record = |bytes: &[u8]| -> Result<()> {
+        let mut a = begin(&studio.db);
+        a.dispatched(Some(&root));
+        fs::write(output.join("index.html"), bytes)?;
+        a.unity_report(&report(&output), &output);
+        a.finish(&studio, Some(&output));
+        Ok(())
+    };
+    record(b"first")?;
+    let check = || inspect(&studio, BuildTarget::Webgl).map(|v| v.unwrap());
+    let (first, proof) = check()?;
+    assert_eq!(proof, Evidence::Matched);
+    assert!(first.footprint_change(proof).is_none());
+    commit(&root, "second")?;
+    record(b"changed")?;
+    let (next, proof) = check()?;
+    assert_eq!(proof, Evidence::Matched);
+    let change = next.footprint_change(proof).unwrap();
+    assert_eq!(Some(change.previous_head), first.head());
+    assert_ne!(next.head(), first.head());
+    assert_eq!((change.bytes, change.files), (2, 0));
+    fs::write(output.join("index.html"), b"altered")?;
+    let (now, proof) = check()?;
+    assert_eq!(proof, Evidence::Changed);
+    assert!(now.footprint_change(proof).is_none());
+    studio.shutdown().await;
+    Ok(())
+}
