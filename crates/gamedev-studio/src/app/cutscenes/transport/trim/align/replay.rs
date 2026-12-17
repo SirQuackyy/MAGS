@@ -7,6 +7,7 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 enum Input {
     Marker(Lane),
+    CameraMark,
     Click(usize),
     Key(&'static str),
     Observe,
@@ -29,6 +30,15 @@ fn measure(
     let doc = app.cutscene_ui.revision.as_ref()?;
     let d = t.draft.as_ref();
     let timing = d.and_then(Draft::timing);
+    let camera = d.and_then(Draft::camera);
+    let lane = step.starts_with("lane-");
+    if std::env::var_os("MAGS_CUE_LANE").is_some() {
+        app.story_lab_window(".mags-cue-lane")?;
+        let marker = root.join(".mags-cue-lane").symlink_metadata().ok()?;
+        if !marker.is_file() || marker.len() != 0 {
+            return None;
+        }
+    }
     if !scene
         || app.palette_open
         || app.cutscene_ui.busy.is_some()
@@ -66,12 +76,14 @@ fn measure(
         || shot.clip_start != 2.
         || shot.end != 7.4
         || d.is_some_and(|d| d.stale)
-        || timing.is_some() != d.is_some()
+        || camera.is_some() != matches!(step, "lane-editor" | "lane-close")
+        || d.is_some() != (camera.is_some() || timing.is_some())
         || timing.is_none()
-            != matches!(
-                step,
-                "voice" | "edit-voice" | "animation" | "edit-motion" | "finish"
-            )
+            != (lane
+                || matches!(
+                    step,
+                    "voice" | "edit-voice" | "animation" | "edit-motion" | "finish"
+                ))
         || timing.is_some_and(|d| d.review.is_some() || d.frame.imported.is_some())
         || plan.audio.len() != 2
         || plan.animations.len() != 1
@@ -83,6 +95,19 @@ fn measure(
     }
     let mut point = gpui::point(px(0.), px(0.));
     let (input, xy) = match action {
+        Input::CameraMark => {
+            let b = t.ruler.get()?;
+            // Use the independent expected projection (400 ms pre-roll).
+            // Deriving the hit from the selection would mask clock errors.
+            point = gpui::point(
+                b.origin.x + b.size.width * (2.984 / plan.duration) as f32,
+                b.origin.y + px(t.tracks.row(Lane::Camera) + 14.),
+            );
+            (
+                serde_json::json!("key-tick"),
+                Some([f32::from(point.x), f32::from(point.y)]),
+            )
+        }
         Input::Marker(lane) => {
             let b = t.ruler.get()?;
             let m = t.tracks.events.iter().find(|m| m.lane == lane)?;
@@ -142,6 +167,8 @@ fn measure(
         point,
         serde_json::json!({
             "before":step,"scene":scene,"shot":t.shot(),"action":input,"xy":xy,
+            "key":t.key_lane.current().map(|m| serde_json::json!([m.shot,m.index,m.time,m.local,m.offset])),
+            "editor":camera.and_then(camera::check::lane_editor),
             "draft":draft,"selected":t.selected_event().map(|m|m.style().0),
             "voice":voice.time,"line":line.time,"light":light.time,"motion":motion.time,
             "duration":motion.duration,"keys":shot.camera.keys,"position":t.position(),
@@ -159,7 +186,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(4)
         .clamp(1, 15);
-    let steps = [
+    let mut steps = vec![
         ("voice", Marker(Lane::Voice)),
         ("edit-voice", Click(0)),
         ("show-voice", Click(8)),
@@ -183,13 +210,32 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
         ("discard-motion", Key("escape")),
         ("finish", Observe),
     ];
+    if let Some(value) = std::env::var_os("MAGS_CUE_LANE") {
+        if value != "1" {
+            eprintln!("MAGS_CUE_ALIGN_ABORT lane flag");
+            return;
+        }
+        steps.extend([
+            ("lane-hit", CameraMark),
+            ("lane-preview", Observe),
+            ("lane-next", Click(29)),
+            ("lane-back", Click(28)),
+            ("lane-open", Click(8)),
+            ("lane-editor", Observe),
+            ("lane-close", Key("escape")),
+            ("lane-first", Click(28)),
+            ("lane-cue", Key("down")),
+            ("lane-frame", Key("right")),
+            ("lane-finish", Observe),
+        ]);
+    }
     let mut owner = None;
     for (step, action) in steps {
         cx.background_executor()
             .timer(Duration::from_millis(match step {
                 "voice" => 2650,
                 "animation" => 1050,
-                "undo" | "undo-limit" => 1000 * preview,
+                "undo" | "undo-limit" | "lane-next" | "lane-close" => 1000 * preview,
                 _ => 640,
             }))
             .await;
@@ -226,7 +272,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 || cx.active_window() != Some(window)
                 || w.modifiers().modified()
                 || w.pending_input().is_some()
-                || (matches!(action, Click(_) | Marker(_))
+                || (matches!(action, Click(_) | Marker(_) | CameraMark)
                     && (point.x <= px(10.)
                         || point.x >= size.width - px(10.)
                         || point.y <= px(10.)
@@ -240,7 +286,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
                 Key(k) => {
                     w.dispatch_keystroke(Keystroke::parse(k).unwrap(), cx);
                 }
-                Click(_) | Marker(_) => super::super::check::click(point, w, cx),
+                Click(_) | Marker(_) | CameraMark => super::super::check::click(point, w, cx),
                 Observe => {}
             }
             true

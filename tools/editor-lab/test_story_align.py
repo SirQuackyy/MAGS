@@ -30,7 +30,45 @@ def trace():
     return rows
 
 
+def lane_trace():
+    rows = trace()
+    for step, action, position, selected, slot in align.LANE:
+        editor = None
+        if step in ("lane-editor", "lane-close"):
+            editor = dict(shot=1, index=1, cursor=.5837, offset=[2,3,4], undo=0, redo=0,
+                          custom=True, dirty=False, review=False, exact=False, drag=False)
+        key = None if slot is None else [
+            1, slot, position, [.117, .5837, 1.1][slot], [slot+1, slot+2, slot+3]]
+        rows.append(dict(rows[len(align.STEPS)-1], before=step, action=action,
+                         xy=[211,421] if type(action) is int or action == "key-tick" else None,
+                         key=key, editor=editor, selected=selected, position=position))
+    return rows
+
+
 class Alignment(unittest.TestCase):
+    def test_optional_lane_keeps_default_receipt_strict(self):
+        rows = lane_trace()
+        align.verify(rows, True)
+        for records, extra in ((rows, False), (rows[:-1], True), (trace(), True)):
+            with self.assertRaises(ValueError):
+                align.verify(records, extra)
+
+    def test_rejects_wrong_hit_stale_key_rounded_editor_and_reordered_cue(self):
+        for step, field, value in [
+                ("lane-hit", "xy", None), ("lane-next", "action", 28),
+                ("lane-back", "key", [1,2,3.5,1.1,[2,3,4]]), ("lane-editor", "editor.cursor", .584),
+                ("lane-close", "editor.undo", 1), ("lane-editor", "editor.review", True),
+                ("lane-first", "key", None), ("lane-cue", "position", 2.5),
+                ("lane-frame", "selected", "Audio"), ("lane-finish", "position", 2.517)]:
+            with self.subTest(step=step, field=field), self.assertRaises(ValueError):
+                rows = lane_trace()
+                changed = next(row for row in rows if row["before"] == step)
+                if field.startswith("editor."):
+                    changed = changed["editor"]
+                    field = field.split(".")[1]
+                changed[field] = value
+                align.verify(rows, True)
+
     def test_success_and_exact_receipt_order(self):
         rows = trace()
         with tempfile.TemporaryDirectory() as d:
