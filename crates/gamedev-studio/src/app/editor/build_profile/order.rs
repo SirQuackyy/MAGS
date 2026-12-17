@@ -261,7 +261,7 @@ impl Editor {
             self.message = "Build scene list updated. No build started.".into();
         } else {
             p.notice = None;
-            p.issue = Some(preflight::Issue::Changed);
+            p.issue = Some(preflight::Issue::Unconfirmed);
             self.message =
                 "Scene list unconfirmed. Recheck in Unity before changing it again.".into();
             if result.is_err_and(|e| e.to_string().contains("timed out")) {

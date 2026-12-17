@@ -12,7 +12,11 @@ from hierarchy_groups import publish
 from review_inputs import need
 
 
-def run(out, binary, capture):
+def run(out, binary, capture, case=""):
+    peer = None
+    if case:
+        from inclusion import InclusionPeer
+        peer = InclusionPeer(case == "inclusion-stale")
     root = out / "Scene order"
     bridge = root / "Library/AgentBridge"
     for path in (bridge / "inbox", bridge / "outbox", root / "Assets"):
@@ -41,6 +45,8 @@ def run(out, binary, capture):
         if name == "editor_objects":
             need(args["action"] in ("snapshot", "status"), "Unexpected edit")
             return dict(**state, rows=[], limited=False)
+        if peer is not None:
+            return peer.respond(name, args, log.read_text().splitlines())
         issued.append(name)
         stamp = ("a" if scenes == original else "b") * 64
         if name == "build_scene_order":
@@ -61,6 +67,9 @@ def run(out, binary, capture):
                MAGS_CHECK_INPUT="build-order", MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1",
                MAGS_ORDER_CAPTURE="1" if capture else "0",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if case:
+        env["MAGS_ORDER_CASE"] = case
+    cancel = "MAGS_ORDER 4 order-cancel" if case else "MAGS_ORDER 3 order-cancel"
     log = out / "input.log"
     beat = bridge / "heartbeat.json"
     publish(beat, dict(**identity, protocol=1, utcMs=time.time_ns() // 1000000))
@@ -79,13 +88,21 @@ def run(out, binary, capture):
                     path.unlink()
                     publish(bridge / "outbox" / path.name, dict(protocol=1, id=path.stem, ok=True,
                                                               result=respond(request)))
-                if capture and not (out / "order.png").exists() and "MAGS_ORDER 3 order-cancel" in log.read_text():
-                    need(not stamps, "Write before review")
+                if capture and not (out / "order.png").exists() and cancel in log.read_text():
+                    need(not stamps and (peer is None or len(peer.operations) == 1), "Write before review")
                     subprocess.run([capture, str(proc.pid), str(out / "order.png")], timeout=5, check=True)
                 time.sleep(.01)
         finally:
             if proc.poll() is None:
                 proc.kill()
+    if peer is not None:
+        need(proc.returncode == 0, "Check the input log")
+        proof = peer.verify(log.read_text().splitlines())
+        need(not list((bridge / "studio-receipts").iterdir()) and not list((root / "Assets").iterdir()),
+             "Unresolved operation or asset change")
+        (out / "verified.json").write_text(json.dumps(proof))
+        print("PASS", case, proof)
+        return
     need(proc.returncode == 0 and "MAGS_ORDER 8 finish" in log.read_text(), "Check native input log")
     need(issued == ["build_preflight", "build_scene_order", "build_preflight",
                     "build_scene_order", "build_preflight"] and scenes == original and len(stamps) == 2,
@@ -102,6 +119,9 @@ if __name__ == "__main__":
     p.add_argument("out", type=Path)
     p.add_argument("--binary", required=True, type=Path)
     p.add_argument("--capture", type=Path)
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--inclusion", dest="case", action="store_const", const="inclusion")
+    modes.add_argument("--inclusion-stale", dest="case", action="store_const", const="inclusion-stale")
     args = p.parse_args()
     args.out.mkdir()
-    run(args.out.resolve(), args.binary.resolve(strict=True), args.capture)
+    run(args.out.resolve(), args.binary.resolve(strict=True), args.capture, args.case or "")

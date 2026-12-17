@@ -99,6 +99,7 @@ pub(super) enum Issue {
     Unsupported,
     Busy,
     Changed,
+    Unconfirmed,
     Invalid,
 }
 impl Issue {
@@ -109,6 +110,7 @@ impl Issue {
             }
             Self::Busy => "Unity did not finish the check. Check Editor status, then retry.",
             Self::Changed => "Editor or project changed. Run a new check.",
+            Self::Unconfirmed => "Scene list change unconfirmed. Check Unity before making another change.",
             Self::Invalid => {
                 "Unity returned an incomplete profile. Inspect Build Profiles in Unity."
             }
