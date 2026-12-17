@@ -61,7 +61,7 @@ namespace Studio.AgentBridge
             {
                 if (!renderer || renderer != other.renderer || !filter || filter != other.filter ||
                     !mesh || mesh != other.mesh || !material || material != other.material ||
-                    parent != other.parent || !matrix.Equals(other.matrix) ||
+                    !ReferenceEquals(parent, other.parent) || !matrix.Equals(other.matrix) ||
                     source != other.source || pickable != other.pickable ||
                     vertices.Length != other.vertices.Length || indices.Length != other.indices.Length)
                     return false;
@@ -206,7 +206,7 @@ namespace Studio.AgentBridge
             if (!camera || !selected || camera != fresh.camera || selected != fresh.selected ||
                 scene != fresh.scene || revision != fresh.revision || stamp != fresh.stamp ||
                 !view.Equals(fresh.view) || !projection.Equals(fresh.projection) ||
-                mask != fresh.mask || sourceParent != fresh.sourceParent || !sourceMatrix.Equals(fresh.sourceMatrix) ||
+                mask != fresh.mask || !ReferenceEquals(sourceParent, fresh.sourceParent) || !sourceMatrix.Equals(fresh.sourceMatrix) ||
                 parts.Count != fresh.parts.Count) return false;
             for (int i = 0; i < parts.Count; i++) if (!parts[i].Matches(fresh.parts[i])) return false;
             return true;
@@ -296,8 +296,16 @@ namespace Studio.AgentBridge
             {
                 var hit = Trace(c.uv, source, ref remaining);
                 if (hit.Issue == "limit" || hit.Issue == "ambiguous") return hit;
+                if (hit.Renderer != c.part.renderer || hit.Triangle < 0) continue;
+                // A coplanar back face can contribute a vertex at exactly
+                // the same depth as a visible wall in the same MeshFilter.
+                // The actual winning front triangle must own this index.
+                int first = hit.Triangle * 3;
+                var indices = c.part.indices;
+                if (indices[first] != c.vertex && indices[first+1] != c.vertex &&
+                    indices[first+2] != c.vertex) continue;
                 var point = c.part.vertices[c.vertex];
-                if (hit.Renderer == c.part.renderer && (hit.Point - point).sqrMagnitude <= 1e-8f)
+                if ((hit.Point - point).sqrMagnitude <= 1e-8f)
                     return new Hit(c.part.renderer, point, hit.Triangle, c.vertex);
             }
             return new Hit(candidates.Count == 0 ? "miss" : "occluded");

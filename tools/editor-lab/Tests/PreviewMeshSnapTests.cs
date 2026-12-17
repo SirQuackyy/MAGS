@@ -143,6 +143,20 @@ public sealed class PreviewMeshSnapTests
     }
 
     [Test]
+    public void SameMeshAndDepthCannotExposeACoplanarBackFaceVertex()
+    {
+        var mesh = target.GetComponent<MeshFilter>().sharedMesh;
+        var points = mesh.vertices.ToList();
+        points.AddRange(new[]{Vector3.zero, new Vector3(.15f,0,0), new Vector3(.15f,.1f,0)});
+        mesh.vertices = points.ToArray();
+        mesh.triangles = new[]{0,1,2,3,4,5};
+        var center = target.transform.position;
+        var captured = Capture();
+        Confirmed(Probe(captured,"Surface",UV(center)),target,center);
+        Rejected(Probe(captured,"TargetVertex",UV(center)),"occluded");
+    }
+
+    [Test]
     public void NearestFrontFacingTriangleWinsAndCoincidentTargetsAreAmbiguous()
     {
         var front = Face("Closer",new Vector3(.8f,0,2));
