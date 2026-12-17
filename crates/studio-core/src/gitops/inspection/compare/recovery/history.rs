@@ -243,6 +243,28 @@ pub fn scan(root: &Path) -> Checked<Catalog> {
     Ok(Catalog { entries, limited })
 }
 
+impl Catalog {
+    /// A second export of the same conflict can have an identical manifest.
+    /// Do not silently substitute it if the requested private copy disappeared.
+    pub fn position_for_receipt(&self, receipt: &Receipt) -> Checked<usize> {
+        let (at, entry) = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.folder == receipt.directory)
+            .ok_or(if self.limited {
+                Issue::Unavailable
+            } else {
+                Issue::Missing
+            })?;
+        let summary = entry.summary.as_ref().map_err(|issue| *issue)?;
+        if summary.digest != receipt.sha256() {
+            return Err(Issue::Replaced);
+        }
+        Ok(at)
+    }
+}
+
 impl Entry {
     pub fn same_copy(&self, other: &Self) -> bool {
         self.folder == other.folder && self.summary == other.summary
@@ -309,6 +331,36 @@ mod tests {
             .export()
             .unwrap();
         (dir, receipt)
+    }
+
+    #[test]
+    fn requested_copy_must_match_the_exact_folder_and_manifest_even_with_a_twin() {
+        let (dir, _repo, branch, head, target) =
+            conflict_fixture([Some(b"base"), Some(b"mine"), Some(b"other")]);
+        let root = dir.path();
+        let plan = prepare(root, Some(&branch), Some(&head), &target, None).unwrap();
+        let original = plan.export().unwrap();
+        let twin = plan.export().unwrap();
+        assert_eq!(original.sha256(), twin.sha256());
+        let catalog = scan(root).unwrap();
+        assert_eq!(catalog.entries.len(), 2);
+        let first = catalog.position_for_receipt(&original).unwrap();
+        let second = catalog.position_for_receipt(&twin).unwrap();
+        assert_ne!(first, second);
+        let mut changed: serde_json::Value = serde_json::from_slice(&original.manifest).unwrap();
+        changed["branch"] = "changed".into();
+        rewrite(&original.directory, &changed);
+        let catalog = scan(root).unwrap();
+        assert_eq!(
+            catalog.position_for_receipt(&original),
+            Err(Issue::Replaced)
+        );
+        assert!(catalog.position_for_receipt(&twin).is_ok());
+        fs::rename(&original.directory, root.join(".git/removed-copy")).unwrap();
+        let catalog = scan(root).unwrap();
+        assert_eq!(catalog.position_for_receipt(&original), Err(Issue::Missing));
+        assert_eq!(catalog.position_for_receipt(&twin), Ok(0));
+        twin.verify().unwrap();
     }
 
     #[test]

@@ -109,7 +109,7 @@ impl Compare {
         let panel = col().gap_1().flex_none();
         match &self.resolution {
             Resolution::Idle => {
-                let recovery = self.recovery.panel(owner, cx);
+                let recovery = self.recovery.panel(owner, target, cx);
                 if !matches!(self.recovery, recovery::Recovery::Idle)
                     || !target.exact_path().is_some_and(stage::supported)
                     || cards.companion.is_some()
@@ -154,7 +154,7 @@ impl Compare {
                         )
                     },
                 )
-                .child(self.recovery.panel(owner, cx)),
+                .child(self.recovery.panel(owner, target, cx)),
             Resolution::Ready(plan) => {
                 let (side, explanation) = if plan.edited() {
                     ("Merged text", "Keep all three originals and the reviewed result privately. Add this text to Git and stage only this file. No overwrite or commit.")

@@ -15,7 +15,8 @@ pub(super) enum Recovery {
 
 #[derive(Clone)]
 enum Action {
-    Review,
+    Review(bool),
+    Inspect(Arc<Receipt>),
     Cancel(Arc<Plan>),
     Save(Arc<Plan>),
     Verify(Arc<Receipt>, bool),
@@ -24,26 +25,49 @@ enum Action {
 impl Action {
     fn button(self, owner: &Arc<()>, cx: &mut Context<StudioApp>) -> impl IntoElement {
         let (name, caption) = match &self {
-            Self::Review => ("recovery-review", "Review recovery copy"),
+            Self::Review(true) => ("recovery-review", "Preserve both…"),
+            Self::Review(false) => ("recovery-review", "Review recovery copy"),
+            Self::Inspect(_) => ("recovery-inspect", "Inspect saved versions"),
             Self::Cancel(_) => ("recovery-cancel", "Cancel"),
             Self::Save(_) => ("recovery-save", "Save private copies"),
             Self::Verify(_, false) => ("recovery-verify", "Verify again"),
             Self::Verify(_, true) => ("recovery-reveal", "Show manifest"),
         };
         let source = owner.clone();
+        let key_owner = owner.clone();
+        let key_action = self.clone();
         let primary = matches!(self, Self::Save(_));
         let button = div()
             .id(name)
+            .tab_index(0)
             .rounded_sm()
+            .focus(|d| d.border_1().border_color(rgb(0xaad0ff)))
             .px_2()
             .py_1()
             .cursor_pointer()
             .bg(rgb(if primary { 0x2858c9 } else { 0x26364c }))
             .hover(|d| d.bg(rgb(0x415c93)))
             .child(caption)
+            .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.modifiers != Default::default() {
+                    return;
+                }
+                let action = match (ev.keystroke.key.as_str(), &key_action) {
+                    ("enter", action) => action.clone(),
+                    ("escape", Self::Save(plan) | Self::Cancel(plan)) => Self::Cancel(plan.clone()),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if !ev.is_held && !ev.prefer_character_input && w.is_window_active() {
+                    w.focus(&app.pane_focus(w), cx);
+                    app.run_recovery(action, &key_owner, cx);
+                }
+            }))
             .on_click(cx.listener(move |app, _, w, cx| {
-                w.focus(&app.pane_focus(w), cx);
-                app.run_recovery(self.clone(), &source, cx);
+                if w.is_window_active() {
+                    w.focus(&app.pane_focus(w), cx);
+                    app.run_recovery(self.clone(), &source, cx);
+                }
             }));
         measure(name, button, cx)
     }
@@ -68,7 +92,12 @@ impl Recovery {
             Self::Failed(_) => ("failed", 0, None),
         }
     }
-    pub(super) fn panel(&self, owner: &Arc<()>, cx: &mut Context<StudioApp>) -> Div {
+    pub(super) fn panel(
+        &self,
+        owner: &Arc<()>,
+        target: &Conflict,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
         let panel = col().gap_1().flex_none();
         if !cfg!(unix) {
             return panel.child(label(
@@ -76,7 +105,12 @@ impl Recovery {
             ));
         }
         match self {
-            Self::Idle => panel.child(row().child(Action::Review.button(owner, cx))),
+            Self::Idle => panel.child(
+                row().child(
+                    Action::Review(target.local.is_some() && target.incoming.is_some())
+                        .button(owner, cx),
+                ),
+            ),
             Self::Pending(_, what) => panel.child(label(*what)),
             Self::Failed(err) => panel.child(label(err.to_string()).text_color(rgb(0xffbe75))),
             Self::Review(plan) => {
@@ -86,13 +120,17 @@ impl Recovery {
                     .child(label(format!("{} versions   ·   {} bytes   ·   Private folder in .git",plan.count(),plan.bytes())))
                     .when(!asset.is_empty(),|d|d.child(label(format!("Asset   ·   {}",asset.join(", ")))))
                     .when(!meta.is_empty(),|d|d.child(label(format!("Metadata   ·   {}",meta.join(", ")))))
-                    .child(label("Copies Git blobs only. LFS pointers stay pointers. No conflict resolution."))
+                    .child(label("Keep Git versions outside Assets. LFS pointers stay pointers. This leaves the conflict open."))
                     .child(row().flex_wrap()
                         .child(Action::Save(plan.clone()).button(owner,cx))
                         .child(Action::Cancel(plan.clone()).button(owner,cx)))
             }
             Self::Saved(receipt, again) => {
-                let status = if *again { "Last checked" } else { "Verified at save" };
+                let status = if *again {
+                    "Last checked"
+                } else {
+                    "Verified at save"
+                };
                 panel
                     .rounded_sm()
                     .bg(rgb(0x152f2b))
@@ -110,6 +148,7 @@ impl Recovery {
                     .child(
                         row()
                             .flex_wrap()
+                            .child(Action::Inspect(receipt.clone()).button(owner, cx))
                             .child(Action::Verify(receipt.clone(), false).button(owner, cx))
                             .child(Action::Verify(receipt.clone(), true).button(owner, cx)),
                     )
@@ -123,13 +162,21 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
+        if !self.editor_unobstructed() || !self.workspace_ui.browsing_repository() {
+            return;
+        }
         let e = &mut self.editor;
         let b = &mut e.repo_browser;
         if self.tab != Tab::Workspace
             || b.archive.is_some()
             || b.staging.is_some()
-            || !matches!(b.compare.resolution, super::resolve::Resolution::Idle | super::resolve::Resolution::Denied(_))
-            || self.palette_open
+            || !matches!(
+                b.compare.resolution,
+                super::resolve::Resolution::Idle | super::resolve::Resolution::Denied(_)
+            )
+            || e.capture
+            || !matches!(b.save, save_point::Save::Idle)
+            || b.download.busy()
             || e.drag.is_some()
             || e.repo_pending
             || e.repo_checked.is_none()
@@ -148,7 +195,11 @@ impl StudioApp {
             return;
         };
         let status = match (&b.compare.recovery, &action) {
-            (Recovery::Idle, Action::Review) => "Checking the selected Git versions…",
+            (Recovery::Idle, Action::Review(_)) => "Checking the selected Git versions…",
+            (Recovery::Saved(live, _), Action::Inspect(shown)) if Arc::ptr_eq(live, shown) => {
+                self.inspect_saved_backup(shown.clone(), cx);
+                return;
+            }
             (Recovery::Review(live), Action::Cancel(shown)) if Arc::ptr_eq(live, shown) => {
                 b.compare.recovery = Recovery::Idle;
                 cx.notify();
@@ -182,7 +233,7 @@ impl StudioApp {
                         return Err(Failure::Unsupported);
                     }
                     let (next, reveal) = match action {
-                        Action::Review => {
+                        Action::Review(_) => {
                             let p = recovery::prepare(
                                 &here,
                                 branch.as_deref(),
@@ -202,7 +253,7 @@ impl StudioApp {
                                 (reveal && !fixture).then_some(manifest),
                             )
                         }
-                        Action::Cancel(_) => return Err(Failure::Changed),
+                        Action::Cancel(_) | Action::Inspect(_) => return Err(Failure::Changed),
                     };
                     Ok((next, reveal))
                 })
