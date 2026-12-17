@@ -89,15 +89,37 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
       'signals':[{'time':0.5,'name':'Lamp.Dim',@KIND@}],
       'audio':[],'animations':[],'fadeKeys':[],'letterbox':0}}";
 
+    static string Describe(Scene scene) => !scene.IsValid() ? "invalid" :
+        $"handle={scene.handle} loaded={scene.isLoaded} preview={EditorSceneManager.IsPreviewScene(scene)} " +
+        $"untitled={string.IsNullOrEmpty(scene.path)} dirty={scene.isDirty}";
+
+    static void Activate(Scene target, string phase)
+    {
+        var before = EditorSceneManager.GetActiveScene();
+        Assert.That(target.IsValid() && target.isLoaded && !EditorSceneManager.IsPreviewScene(target),
+            $"{phase} invalid target [{Describe(target)}], active [{Describe(before)}]");
+        // NewScene(Additive) can already have selected this scene. A redundant
+        // SetActiveScene can return false. Verify the resulting scene identity.
+        bool? requested = before == target ? (bool?)null : EditorSceneManager.SetActiveScene(target);
+        var actual = EditorSceneManager.GetActiveScene();
+        string message = $"{phase} before [{Describe(before)}], target [{Describe(target)}], " +
+            $"switch={requested?.ToString() ?? "unnecessary"}, active [{Describe(actual)}], count={SceneManager.sceneCount}";
+        Debug.Log("MAGS_PLAYBACK_SCENE " + message);
+        Assert.That(actual == target && actual.isLoaded, message);
+    }
+
     static void BuildScene(string folder, string take, AnimatorController controller)
     {
-        var previous = SceneManager.GetActiveScene();
+        var previous = EditorSceneManager.GetActiveScene();
         var scratch = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
         try
         {
-            Assert.That(SceneManager.SetActiveScene(scratch));
-            Assert.That(scratch.path, Is.Empty);
+            Assert.That(scratch != previous && scratch.IsValid() && scratch.isLoaded &&
+                string.IsNullOrEmpty(scratch.path) && scratch.rootCount == 0,
+                $"{take} expected a new empty scene [{Describe(scratch)}], bootstrap [{Describe(previous)}]");
+            Activate(scratch, take + " setup");
             var output = new GameObject("Playback output", typeof(Camera));
+            Assert.That(output.scene, Is.EqualTo(scratch), take + " output created in a different scene");
             output.tag = "MainCamera";
             output.GetComponent<Camera>().enabled = false;
             foreach (string name in new[] { "Lamp", "OtherLamp" })
@@ -116,6 +138,8 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             var kind = take == Triggered ? "'kind':'trigger','target':'Lamp','trigger':'Dim'" : "'kind':'signal'";
             var text = Request.Replace("@DIR@", folder).Replace("@CASE@", take).Replace("@KIND@", kind);
             var args = parse.Invoke(null, new object[] { text });
+            Assert.That(EditorSceneManager.GetActiveScene() == scratch && scratch.rootCount == 3,
+                $"{take} target drift before Build [{Describe(EditorSceneManager.GetActiveScene())}]");
             var result = build.Invoke(null, new[] { args });
             var item = result.GetType().GetProperty("Item", new[] { typeof(string) });
             string Field(string key) => item.GetValue(result, new object[] { key }).ToString();
@@ -124,13 +148,27 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             Assert.That(Field("signals"), Is.EqualTo("1"));
             Assert.That(bool.Parse(Field("saved")), Is.False);
             string path = folder + "/" + take + ".unity";
-            Assert.That(!File.Exists(path) && !File.Exists(path + ".meta"));
-            Assert.That(EditorSceneManager.SaveScene(scratch, path));
+            Assert.That(!File.Exists(path) && !File.Exists(path + ".meta") &&
+                EditorSceneManager.GetActiveScene() == scratch && scratch.isLoaded &&
+                scratch.GetRootGameObjects().Count(o => o.name == "Cutscene_" + take) == 1,
+                $"{take} unsafe save target or missing director [{Describe(scratch)}]");
+            bool saved = EditorSceneManager.SaveScene(scratch, path);
+            Assert.That(saved && scratch.path == path && !scratch.isDirty && File.Exists(path),
+                $"{take} SaveScene returned {saved}, actual [{Describe(scratch)}]");
         }
         finally
         {
-            SceneManager.SetActiveScene(previous);
-            Assert.That(EditorSceneManager.CloseScene(scratch, true));
+            // Close only our new scene. Keep the test runner's original scene
+            // active, including when activation failed before object creation.
+            if (scratch != previous && scratch.IsValid() && scratch.isLoaded)
+            {
+                if (EditorSceneManager.GetActiveScene() == scratch && previous.IsValid() && previous.isLoaded)
+                    EditorSceneManager.SetActiveScene(previous);
+                bool closed = EditorSceneManager.CloseScene(scratch, true);
+                Assert.That(!scratch.IsValid() || !scratch.isLoaded,
+                    $"{take} CloseScene returned {closed}, actual [{Describe(scratch)}]");
+            }
+            Activate(previous, take + " restore");
         }
     }
 
