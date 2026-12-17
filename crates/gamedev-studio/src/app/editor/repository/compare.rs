@@ -7,6 +7,7 @@ mod input;
 mod recovery;
 mod resolve;
 mod text;
+mod transfer;
 use super::*;
 use align::Aligned;
 use gpui::ObjectFit;
@@ -44,6 +45,7 @@ pub(super) struct Compare {
 
 struct Cards {
     data: Comparison,
+    commits: Option<Conflict>,
     companion: Option<(Conflict, Box<Cards>)>,
     aligned: Option<Aligned>,
     ticket: Arc<()>,
@@ -88,6 +90,7 @@ impl Cards {
         };
         Self {
             data,
+            commits: None,
             companion: None,
             pictures,
             aligned,
@@ -118,7 +121,7 @@ impl Cards {
             .child(label(stage.map_or("Absent", |v| short(&v.id)).to_owned()).truncate());
         card = card.child(heading).child(label(relation(target, idx)));
         match &self.data.stages[idx] {
-            StagePreview::Absent => card.child(label("No version in index")),
+            StagePreview::Absent => card.child(label("No version at this path")),
             StagePreview::Image {
                 width,
                 height,
@@ -175,6 +178,10 @@ impl Cards {
 
 impl StudioApp {
     pub(in crate::app::editor) fn compare_git_versions(&mut self, cx: &mut Context<Self>) {
+        if self.editor.repo_browser.view == 4 {
+            self.compare_transfer(cx);
+            return;
+        }
         let Some(root) = self.output_root() else {
             return;
         };
@@ -438,44 +445,60 @@ impl Compare {
             Some(Ok(cards)) => {
                 panel = panel.child(self.identities(cards, target, cx));
                 panel = panel.child(self.resolution_controls(cards, target, cx));
-                let footer = "Git index snapshot   ·   Working files unchanged";
-                if let Some(aligned) = &cards.aligned {
-                    return cards
-                        .text_panel(panel, target, aligned, self.offset, cx)
-                        .child(label(footer));
-                }
-                let total = (0..3)
-                    .map(|i| cards.lines(i).len())
-                    .max()
-                    .unwrap_or_default();
-                let start = self.offset;
-                if total > LINES {
-                    let end = (start + LINES).min(total);
-                    panel = panel.child(
-                        row()
-                            .child(label(format!("Lines {}–{end} of {total}", start + 1)))
-                            .child(div().flex_1())
-                            .when(start > 0, |d| {
-                                d.child(jump(
-                                    cx,
-                                    "Previous lines",
-                                    start.saturating_sub(LINES),
-                                    cards,
-                                ))
-                            })
-                            .when(end < total, |d| d.child(jump(cx, "Next lines", end, cards))),
-                    );
-                }
-                panel
-                    .child(cards.card(target, 0, start).flex_none())
-                    .child(
-                        row()
-                            .items_start()
-                            .child(cards.card(target, 1, start))
-                            .child(cards.card(target, 2, start)),
-                    )
-                    .child(label(footer))
+                self.preview_body(
+                    panel,
+                    cards,
+                    target,
+                    "Git index snapshot   ·   Working files unchanged",
+                    cx,
+                )
             }
         }
+    }
+
+    fn preview_body(
+        &self,
+        mut panel: Div,
+        cards: &Cards,
+        target: &Conflict,
+        footer: &'static str,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        if let Some(aligned) = &cards.aligned {
+            return cards
+                .text_panel(panel, target, aligned, self.offset, cx)
+                .child(label(footer));
+        }
+        let total = (0..3)
+            .map(|i| cards.lines(i).len())
+            .max()
+            .unwrap_or_default();
+        let start = self.offset;
+        if total > LINES {
+            let end = (start + LINES).min(total);
+            panel = panel.child(
+                row()
+                    .child(label(format!("Lines {}–{end} of {total}", start + 1)))
+                    .child(div().flex_1())
+                    .when(start > 0, |d| {
+                        d.child(jump(
+                            cx,
+                            "Previous lines",
+                            start.saturating_sub(LINES),
+                            cards,
+                        ))
+                    })
+                    .when(end < total, |d| d.child(jump(cx, "Next lines", end, cards))),
+            );
+        }
+        panel
+            .child(cards.card(target, 0, start).flex_none())
+            .child(
+                row()
+                    .items_start()
+                    .child(cards.card(target, 1, start))
+                    .child(cards.card(target, 2, start)),
+            )
+            .child(label(footer))
     }
 }

@@ -237,12 +237,22 @@ pub fn compare_conflict(
         return Err(Unsupported);
     }
     check(&repo, target, branch, head)?;
-    let db = repo.odb().map_err(|_| Unavailable)?;
+    let preview = compare_objects(&repo, target)?;
+    check(&repo, target, branch, head)?;
+    Ok(preview)
+}
+
+// Called only after the caller verifies every selected object identity
+// against its own source (conflicted index or tracked commit trees).
+pub(super) fn compare_objects(
+    repo: &Repository,
+    target: &Conflict,
+) -> Result<Comparison, CompareError> {
+    let db = repo.odb().map_err(|_| CompareError::Unavailable)?;
     let [base, local, incoming] = target.stages();
     let [(base, a), (local, b), (incoming, c)] =
         [load(&db, base)?, load(&db, local)?, load(&db, incoming)?];
     let stages = [base, local, incoming];
-    check(&repo, target, branch, head)?;
     let texts = stages
         .iter()
         .filter_map(|s| match s {
