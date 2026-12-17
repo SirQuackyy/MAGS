@@ -1,0 +1,71 @@
+"""Synthetic verifier tests only. Never start the desktop or open the clipboard."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import pinned_rgba as pin
+
+
+def synthetic(lab):
+    hashes = pin.manifest(lab)
+    left = ["A  ·  3, 3  ·  #145BBB  ·  A 0", "B  ·  6, 6  ·  #4C71B0  ·  A 96"]
+    right = ["B  ·  24, 9  ·  #828668  ·  A 156", "A  ·  12, 4  ·  #2F6297  ·  A 105"]
+    last = ["C  ·  24, 9  ·  #B18769  ·  A 161", right[1]]
+    lines = []
+    source = 0
+    pair = copied = None
+    pan = [0, 0]
+    for step in pin.STEPS:
+        if step == "guard":
+            lines.append("MAGS_PIN_GUARDS " + json.dumps(dict.fromkeys(pin.GUARDS, True)))
+        row = dict(before=step, file=source, sha=hashes[source], dimensions=pin.SIZES[source],
+                   reference=step not in ("pin-a", "finish"), wipe=source > 0 and step != "finish",
+                   split=.5, zoom=1, pan=pan, drag=False, colors=pair, copied=copied)
+        lines.append("MAGS_PIN_RGBA " + json.dumps(row))
+        if step.startswith("copy-"):
+            copied = int(step == "copy-b")
+            lines.append("MAGS_PIN_SINK " + {"copy-a": "#145BBB00", "copy-b": "#4C71B060",
+                                            "copy-c": "#B18769A1"}[step])
+        if step == "pan":
+            pan = [18, -11]
+        if step.startswith("next-"):
+            source += 1
+            pan, pair, copied = [0, 0], None, None
+        if step in ("shift-left", "repin", "shift-right", "capture-c", "unpin", "clear-a"):
+            pair = {"shift-left": left, "repin": left, "shift-right": right, "capture-c": last}.get(step)
+            copied = None
+    return "\n".join(lines)
+
+
+class PinnedColorTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.lab = Path(tmp.name) / "pins"
+        pin.create(self.lab)
+        self.log = synthetic(self.lab)
+
+    def test_complete_offline_trace(self):
+        self.assertEqual(pin.check(self.lab, self.log)["observations"], 15)
+        with self.assertRaises(FileExistsError):
+            pin.create(self.lab)
+
+    def test_missing_wrong_and_late_results_fail(self):
+        for source, replacement in [
+            ("MAGS_PIN_SINK #145BBB00", "MAGS_PIN_SINK #145BBBFF"),
+            ('"clearIgnored": true', '"clearIgnored": false'), ('"pan": [18, -11]', '"pan": [0, 0]'),
+            ('"copied": 0', '"copied": 1'), ("#B18769", "#828668"),
+            ('"file": 2', '"file": 1'), ('"finish"', '"old"'),
+            ("MAGS_PIN_SINK #B18769A1", ""), ('"drag": false', '"drag": true'),
+        ]:
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                pin.check(self.lab, self.log.replace(source, replacement, 1))
+        for extra in ("MAGS_PIN_BLOCKED isolation", "MAGS_PIN_SINK #B18769A1", "MAGS_INPUT_TIMEOUT"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                pin.check(self.lab, self.log + "\n" + extra)
+
+    def test_fixture_replacement_never_passes(self):
+        (self.lab / "Assets" / pin.NAMES[0]).write_bytes(pin.png(1))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            pin.check(self.lab, self.log)

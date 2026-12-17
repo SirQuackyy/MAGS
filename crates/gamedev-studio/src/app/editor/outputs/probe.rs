@@ -1,6 +1,8 @@
 //! Read the displayed preview buffer. Sampling never reopens an asset, changes a
 //! review, or mistakes a downscaled thumbnail for the original file.
 use super::*;
+#[cfg(debug_assertions)]
+mod pin_input;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sample {
@@ -163,6 +165,7 @@ impl Pick {
                 let _ = s.editor.outputs.pick_action(&ticket, None);
                 cx.notify();
             }));
+        let clear = repeat::measure("pixel-clear", clear, cx);
         let mut chips = row().id("pinned-colors").flex_1().overflow_x_scroll();
         for (i, value) in self.samples.iter().enumerate() {
             let Some(sample) = *value else { continue };
@@ -175,22 +178,26 @@ impl Pick {
             } else {
                 "pixel-paired"
             };
-            chips = chips.child(
-                tool(id, title, copied)
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(sample.swatch())
-                    .tooltip(tip(format!("{} · Copy as #RRGGBBAA", sample.label())))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if s.tab != Tab::Review || !s.editor_visible() || !s.editor_unobstructed() {
+            let chip = tool(id, title, copied)
+                .flex_none()
+                .whitespace_nowrap()
+                .child(sample.swatch())
+                .tooltip(tip(format!("{} · Copy as #RRGGBBAA", sample.label())))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if s.tab != Tab::Review || !s.editor_visible() || !s.editor_unobstructed() {
+                        return;
+                    }
+                    if let Some(text) = s.editor.outputs.pick_action(&ticket, Some(i)) {
+                        #[cfg(debug_assertions)]
+                        if pin_input::intercept(s, &text) {
+                            cx.notify();
                             return;
                         }
-                        if let Some(text) = s.editor.outputs.pick_action(&ticket, Some(i)) {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                            cx.notify();
-                        }
-                    })),
-            );
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        cx.notify();
+                    }
+                }));
+            chips = chips.child(repeat::measure(id, chip, cx));
         }
         row().flex_1().child(clear).child(chips)
     }

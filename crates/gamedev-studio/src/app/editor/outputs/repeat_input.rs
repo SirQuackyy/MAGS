@@ -28,7 +28,7 @@ pub(super) fn measure(
     )
 }
 
-fn safe(app: &StudioApp) -> bool {
+pub(super) fn safe(app: &StudioApp) -> bool {
     app.backend.studio().is_none()
         && !app.editor.connected
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
@@ -99,6 +99,10 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
 
 impl StudioApp {
     pub(in crate::app::editor) fn check_repeat(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_PINNED_RGBA").is_some() {
+            self.check_pinned_rgba(cx);
+            return;
+        }
         if !safe(self) {
             eprintln!("MAGS_REPEAT_BLOCKED isolation");
             return;

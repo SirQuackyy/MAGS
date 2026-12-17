@@ -2101,12 +2101,13 @@ impl StudioApp {
                 if next {
                     heading = heading.child(label(format!("{} / {count}", i + 1)))
                 }
-                heading = heading.child(tool(id, txt, false).on_click(cx.listener(
+                let button = tool(id, txt, false).on_click(cx.listener(
                     move |s, _, _, cx| {
                         s.select_output(it.clone(), cx);
                         cx.notify()
                     },
-                )));
+                ));
+                heading = heading.child(repeat::measure(id, button, cx));
             }
         }
         if compact && !b.confirm {
