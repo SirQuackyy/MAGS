@@ -859,7 +859,7 @@ struct LiveRunView:View {
                         if let hold=node.recovery {RecoveryNotice(hold:hold)}
                         if let context=requestContext,context==timeline.context,
                            let feed=initial.origin.feed, let idea=context.run.split(separator:"/").last {
-                            TaskExecutionCheck(studio:studio,context:context,feed:feed,idea:String(idea),task:node.id)
+                            TaskExecutionCheck(studio:studio,scope:context.scope,feed:feed,idea:String(idea),task:node.id,liveContext:context)
                                 .id(node.id)
                         }
                         if !node.deps.isEmpty { Text("Depends on "+node.deps.joined(separator:", ")) }
@@ -996,12 +996,16 @@ extension LiveNode {
 
 /// A running task may still carry its last failed attempt until the worker
 /// finishes. Keep the history accessible without presenting stale instructions.
-private struct TaskExecutionCheck: View {
-    let studio: Studio
-    let context: LiveDetailContext
+struct TaskExecutionCheck: View {
+    @ObservedObject var studio: Studio
+    let scope: String
     let feed: String
     let idea: String
     let task: String
+    var liveContext: LiveDetailContext?
+    private var binding: [String] {
+        [scope,feed,idea,task,studio.foregroundEpoch.uuidString]
+    }
     @State private var request: UUID?
     @State private var message: String?
 
@@ -1015,9 +1019,10 @@ private struct TaskExecutionCheck: View {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
         }
-        .onChange(of:context) {_,_ in request=nil; message=nil}
+        .onChange(of:binding) {_,_ in request=nil; message=nil}
+        .onChange(of:liveContext) {_,_ in request=nil; message=nil}
         .task(id:request) {
-            if let id=request { await read(id,in:context) }
+            if let id=request { await read(id) }
         }
     }
 
@@ -1026,11 +1031,10 @@ private struct TaskExecutionCheck: View {
         let attempt: UInt32?
     }
 
-    private func read(_ id: UUID, in source: LiveDetailContext) async {
+    private func read(_ id: UUID) async {
         defer { if request==id { request=nil } }
         do {
-            let row=try await studio.client().repository(scope:source.scope,
-                query:["action":"task-execution","feed":feed,"idea":idea,"task":task])
+            let row=try await studio.taskExecution(scope:scope,feed:feed,idea:idea,task:task)
             let record=try JSONDecoder().decode(Execution.self,from:JSONSerialization.data(withJSONObject:row))
             try Task.checkCancellation()
             guard request==id else { return }

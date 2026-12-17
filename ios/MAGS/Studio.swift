@@ -1013,6 +1013,17 @@ struct BoardTiming {
     }
 
     #endif
+    func taskExecution(scope:String,feed:String,idea:String,task:String) async throws -> [String:Any] {
+        let account=generation,epoch=foregroundEpoch
+        guard paired,space?.scope==scope else {throw Issue.stale}
+        let api=try await client()
+        guard generation==account,foregroundEpoch==epoch,space?.scope==scope else {throw Issue.stale}
+        let row=try await api.repository(scope:scope,
+            query:["action":"task-execution","feed":feed,"idea":idea,"task":task])
+        guard generation==account,foregroundEpoch==epoch,space?.scope==scope else {throw Issue.stale}
+        return row
+    }
+
     func client() async throws -> Transport {
         #if DEBUG && targetEnvironment(simulator)
         if SimulatorStudy.enabled {return SimulatorStudy.transport()}

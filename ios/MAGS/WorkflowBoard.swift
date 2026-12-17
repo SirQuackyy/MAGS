@@ -3805,6 +3805,9 @@ struct DesktopTaskSummary:View {
                     Text(Date(timeIntervalSince1970:Double(point.stamp)/1000),style:.relative).font(.caption2)
                 }
             }.textSelection(.enabled)
+            if let scope=studio.space?.scope,["running","failed"].contains(task.status) {
+                TaskExecutionCheck(studio:studio,scope:scope,feed:feed,idea:run.id,task:task)
+            }
             if current { DesktopWorkflowControl(run:run,feed:feed,task:task) }
             if let offer=studio.devices.first(where:{$0.feed==feed})?.pickups?.first(where:{$0.attempt==task.attempt}) {
                 TaskPickup(feed:feed,run:run,task:task,offer:offer)
