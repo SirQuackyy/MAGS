@@ -73,6 +73,98 @@ impl StudioApp {
         self.open_workspace_section(self.workspace_ui.section.step(forward), cx);
     }
 
+    pub(in crate::app) fn workspace_offline_services(
+        &self,
+        jobs: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (headline, help, rows) = if jobs {
+            (
+                "Open a project to see its cloud jobs",
+                "Job history follows the paired project. You can still inspect files and Git changes here.",
+                [
+                    ("Job feed", "No service report"),
+                    (
+                        "Submission receipts",
+                        "Open a project to read its local history",
+                    ),
+                    ("Queue and budget", "No service settings available"),
+                ],
+            )
+        } else {
+            (
+                "Choose a project to connect",
+                "Open a project, then pair it with the same workspace on your phone.",
+                [
+                    ("Checkpoint", "No accepted revision reported"),
+                    ("Companion", "Device replies have not been checked"),
+                    (
+                        "Snapshot archive",
+                        "Separate from your Git branch and LFS objects",
+                    ),
+                ],
+            )
+        };
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(div().text_sm().text_color(rgb(TEXT)).child(headline))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(help));
+        for (title, detail) in rows {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(rgb(0x141921))
+                    .child(
+                        div()
+                            .w(px(144.))
+                            .text_xs()
+                            .text_color(rgb(TEXT))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(detail),
+                    ),
+            );
+        }
+        let link = |id, text, section, color, cx: &mut Context<Self>| {
+            crate::widgets::button(id, text, color).on_click(cx.listener(move |app, _, _, cx| {
+                app.open_workspace_section(section, cx);
+            }))
+        };
+        content.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(link(
+                    "offline-projects",
+                    "Browse projects",
+                    Section::Projects,
+                    ACCENT,
+                    cx,
+                ))
+                .child(link(
+                    "offline-branch",
+                    "View Git & LFS",
+                    Section::Repository,
+                    MUTED,
+                    cx,
+                )),
+        )
+    }
+
     pub(in crate::app) fn workspace_rail(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.tab != Tab::Workspace || !self.editor_visible() {
             return None;

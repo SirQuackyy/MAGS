@@ -683,6 +683,9 @@ impl StudioApp {
         let jobs_only = in_workspace && self.workspace_ui.section == Section::Jobs;
         let panel = self.nav.sections.panel(if jobs_only { "Cloud jobs" } else { "Project sync" });
         let Some(studio) = self.backend.studio() else {
+            if in_workspace {
+                return panel.child(self.workspace_offline_services(jobs_only, cx));
+            }
             return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Open or create the desktop project, then connect it here. Use the same pairing name on iPhone."));
         };
         let root = studio.paths.root.clone();
