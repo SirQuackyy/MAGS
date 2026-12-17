@@ -71,6 +71,33 @@ fn source_moved(integration: bool, recorded: Option<&str>, current: Option<&str>
     !integration && matches!((recorded,current),(Some(a),Some(b)) if a != b)
 }
 
+fn footprint_label(change: &build_log::FootprintChange<'_>) -> String {
+    let summary = if !change.manifest_changed {
+        "Unchanged manifest".to_owned()
+    } else if change.bytes == 0 && change.files == 0 {
+        "Same size · Different content or names".to_owned()
+    } else {
+        let unit = if change.files.unsigned_abs() == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        format!("{:+} B · {:+} {unit}", change.bytes, change.files)
+    };
+    // The same value is available in full on hover, including the prior commit.
+    format!(
+        "{summary} · from {} B in {} {} · {}",
+        change.previous_bytes,
+        change.previous_files,
+        if change.previous_files == 1 {
+            "file"
+        } else {
+            "files"
+        },
+        change.previous_head
+    )
+}
+
 fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) -> Div {
     let mode = if row.development {
         "Development"
@@ -97,12 +124,25 @@ fn display(panel: Div, row: &Receipt, evidence: Evidence, cached: Option<&str>) 
         || "No duration".into(),
         |ms| format!("{:.1}s", ms as f64 / 1000.),
     );
-    let mut panel = panel
-        .child(field(
-            "Last attempt",
-            format!("{} · {mode} · {route}", status(row.outcome)),
-            if proof == Evidence::Matched { OK } else { WARN },
-        ))
+    let mut panel = panel.child(field(
+        "Last attempt",
+        format!("{} · {mode} · {route}", status(row.outcome)),
+        if proof == Evidence::Matched { OK } else { WARN },
+    ));
+    if proof == Evidence::Matched {
+        let title = if matches!(row.target, BuildTarget::Windows64 | BuildTarget::Linux64) {
+            "Exe vs prior"
+        } else {
+            "vs prior build"
+        };
+        let comparison = row
+            .footprint_change(proof)
+            .as_ref()
+            .map(footprint_label)
+            .unwrap_or_else(|| "No comparable prior local record".to_owned());
+        panel = panel.child(field(title, comparison, 0x9fbfff));
+    }
+    panel = panel
         .child(field(
             "Timing",
             format!("Started {age}s ago · {elapsed}"),
@@ -315,6 +355,26 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn footprint_explains_equal_sizes_and_reports_decreases() {
+        let mut change = build_log::FootprintChange {
+            previous_head: "0123456789",
+            previous_bytes: 23,
+            previous_files: 2,
+            bytes: -7,
+            files: -1,
+            manifest_changed: true,
+        };
+        assert_eq!(
+            footprint_label(&change),
+            "-7 B · -1 file · from 23 B in 2 files · 0123456789"
+        );
+        change.bytes = 0;
+        change.files = 0;
+        assert!(footprint_label(&change).starts_with("Same size · Different content or names"));
+        change.manifest_changed = false;
+        assert!(footprint_label(&change).starts_with("Unchanged manifest"));
+    }
     #[test]
     fn integration_never_compares_to_an_unrelated_primary_head() {
         assert!(source_moved(false, Some("abc"), Some("def")));

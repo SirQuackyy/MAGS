@@ -1,9 +1,11 @@
 //! Last profile attempt per target. The DB row records observations, never a
 //! grant to run or publish. Keep private paths, command output and runner names
 //! out of the receipt. Re-check both source and local output on explicit demand.
+mod footprint_change;
 use super::{BuildTarget, Studio};
 use crate::db::{now_ms, Db};
 use anyhow::{ensure, Context, Result};
+pub use footprint_change::FootprintChange;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -59,6 +61,8 @@ pub struct Receipt {
     pub unity_bytes: Option<u64>,
     pub output: Option<Footprint>,
     path_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<footprint_change::Previous>,
 }
 
 impl Receipt {
@@ -181,6 +185,7 @@ pub(super) struct Attempt {
     row: Receipt,
     started: Instant,
     initial: Option<String>,
+    previous: Option<footprint_change::Previous>,
     project: Option<PathBuf>,
     dispatched: bool,
 }
@@ -209,14 +214,17 @@ impl Attempt {
             unity_bytes: None,
             output: None,
             path_hash: None,
+            previous: None,
         };
-        let initial = serde_json::to_string(&row)
-            .ok()
-            .filter(|s| db.meta_set(&row.key(), s).is_ok());
+        let (initial, previous) = match footprint_change::replace(db, &row) {
+            Ok((initial, previous)) => (Some(initial), previous),
+            Err(_) => (None, None),
+        };
         Self {
             row,
             started: Instant::now(),
             initial,
+            previous,
             project: None,
             dispatched: false,
         }
@@ -274,7 +282,13 @@ impl Attempt {
         let Some(initial) = &self.initial else {
             return Ok(false);
         };
-        let end = serde_json::to_string(&self.row)?;
+        let mut row = self.row.clone();
+        row.previous = self
+            .previous
+            .as_ref()
+            .filter(|old| old.comparable(&row))
+            .cloned();
+        let end = serde_json::to_string(&row)?;
         // Never let an older completion replace a newer attempt, even when
         // they selected the same target and returned exactly the same path.
         Ok(db.with(|c| {
