@@ -1033,6 +1033,22 @@ impl Cards<'_> {
                             )
                             .text_color(rgb(ACCENT)),
                         )
+                        .when_some(
+                            layers::change_lines(&action["layerReview"]),
+                            |d, [on, off]| {
+                                d.when_some(on, |d, line| {
+                                    d.child(
+                                        type_line("confirm-layers-on", &line).text_color(rgb(TEXT)),
+                                    )
+                                })
+                                .when_some(off, |d, line| {
+                                    d.child(
+                                        type_line("confirm-layers-off", &line)
+                                            .text_color(rgb(WARN)),
+                                    )
+                                })
+                            },
+                        )
                         .child(label("Only this instance changes."))
                     })
                     .child(label("Undo in Unity"))

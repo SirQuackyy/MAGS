@@ -401,11 +401,13 @@ impl Components {
         if request["op"] == "revert" {
             // Keep the comparison text local. Unity obtains both values from
             // SerializedProperty and checks the proof before changing anything.
-            return Ok(
-                json!({"op":"revert", "key":request["key"], "path":request["path"],
+            let mut command = json!({"op":"revert", "key":request["key"], "path":request["path"],
                 "proof":request["proof"], "signature":request["signature"],
-                "page":request["page"], "propertyPage":request["propertyPage"]}),
-            );
+                "page":request["page"], "propertyPage":request["propertyPage"]});
+            if let Some(layers) = request.get("layerReview") {
+                command["layerReview"] = layers.clone();
+            }
+            return Ok(command);
         }
         // Unity removes exactly one slot and uses page only for readback.
         // If the reviewed card was alone on the last page, that page will no
@@ -549,6 +551,39 @@ mod tests {
             data,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn prefab_mask_confirmation_pins_the_full_table_and_only_sends_the_verified_pair() {
+        let mut c = prefab_panel();
+        let mut table = vec![""; 32];
+        table[0] = "Default";
+        table[5] = "UI";
+        let grant = json!({"version":1,"previousMask":-1,"sourceMask":32,"layerTable":table});
+        c.data["detail"]["properties"][0] = json!({"label":"Culling Mask","path":"m_CullingMask",
+            "kind":"summary","editable":false,"value":"LayerMask","displayValues":[-1],"layerMaskEdit":1,
+            "layerTable":table,"depth":0,"prefabOrigin":"override","override":true,
+            "revert":{"value":[32],"source":"Lantern.prefab","proof":"a".repeat(64),"layerReview":grant}});
+        let review = ui::revert_request(&c.data, "m_CullingMask").unwrap();
+        assert_eq!(review["before"], "0xFFFFFFFF · All");
+        assert_eq!(review["after"], "0x00000020 · 5 UI");
+        assert_eq!(
+            c.confirmed(review.clone()).unwrap(),
+            json!({"op":"revert","key":"A.42","path":"m_CullingMask","page":0,"propertyPage":2,
+                "proof":"a".repeat(64),"signature":"instance-A","layerReview":grant})
+        );
+        let row = &mut c.data["detail"]["properties"][0];
+        row["layerTable"][15] = json!("World");
+        row["revert"]["layerReview"]["layerTable"][15] = json!("World");
+        assert!(c.confirmed(review).is_err());
+        c.data["detail"]["properties"][0]["revert"]
+            .as_object_mut()
+            .unwrap()
+            .remove("layerReview");
+        assert!(ui::revert_request(&c.data, "m_CullingMask").is_none());
+        let mut plain = prefab_panel();
+        plain.data["detail"]["properties"][0]["revert"]["layerReview"] = grant;
+        assert!(ui::revert_request(&plain.data, "m_Intensity").is_none());
     }
 
     #[test]
