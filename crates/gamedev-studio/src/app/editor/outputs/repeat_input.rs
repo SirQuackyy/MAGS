@@ -1,6 +1,7 @@
 //! Read-only GPUI input replay for the two PNGs from tools/editor-lab/outputs.py.
 //! Run with MAGS_CHECK_INPUT=repeat; verify using tools/editor-lab/check_repeat.py.
 use super::*;
+mod json_report;
 use gpui::{AppContext, MouseUpEvent, PlatformInput};
 
 pub(super) fn measure(
@@ -113,6 +114,10 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
 
 impl StudioApp {
     pub(in crate::app::editor) fn check_repeat(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_JSON_REPORT").is_some() {
+            self.check_json_report(cx);
+            return;
+        }
         if texture_impact::input::enabled() {
             self.check_texture_impact(cx);
             return;

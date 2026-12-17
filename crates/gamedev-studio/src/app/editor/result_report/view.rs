@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(debug_assertions)]
+mod input;
 use crate::app::StudioApp;
 use crate::widgets::{button, theme::*};
 use gpui::{div, prelude::*, rgb, Context, Div};
@@ -33,10 +35,11 @@ impl Document {
                 continue;
             }
             let request = self.request(action);
-            controls = controls.child(
-                button(("result-navigation", index), title, MUTED)
-                    .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx))),
-            );
+            let control = button(("result-navigation", index), title, MUTED)
+                .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx)));
+            #[cfg(debug_assertions)]
+            let control = input::measure(control, action, cx);
+            controls = controls.child(control);
         }
         let heading = if self.mode == Mode::History {
             "Recorded result"
@@ -102,35 +105,36 @@ impl Document {
                 };
                 let request = self.request(Action::Open(i));
                 let detail = summary(child);
-                card = card.child(
-                    div()
-                        .id(("result-field", i))
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .gap_px()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(BG))
-                        .hover(|d| d.bg(rgb(PANEL2)))
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(ACCENT))
-                                        .child(key),
-                                )
-                                .child("›"),
-                        )
-                        .child(div().truncate().child(detail))
-                        .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx))),
-                );
+                let field = div()
+                    .id(("result-field", i))
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap_px()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(BG))
+                    .hover(|d| d.bg(rgb(PANEL2)))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(ACCENT))
+                                    .child(key),
+                            )
+                            .child("›"),
+                    )
+                    .child(div().truncate().child(detail))
+                    .on_click(cx.listener(move |s, _, _, cx| dispatch(s, &request, cx)));
+                #[cfg(debug_assertions)]
+                let field = input::measure(field, Action::Open(i), cx);
+                card = card.child(field);
             }
         }
         card.child(div().text_color(rgb(MUTED)).child(if self.mode==Mode::History {
