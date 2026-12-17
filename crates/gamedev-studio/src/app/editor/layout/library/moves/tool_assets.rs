@@ -41,6 +41,38 @@ impl Layouts {
     }
 }
 
+impl Move {
+    pub(super) fn restores_rail(self) -> bool {
+        matches!(
+            self,
+            Move::Tool(_)
+                | Move::LeadingTool(_)
+                | Move::Stack(_)
+                | Move::TabPosition(..)
+                | Move::KeepTab(_, true)
+        )
+    }
+
+    // Preview the result of Enter, including the rail restored by a side
+    // change. A temporarily expanded Scene must not promise space we lose.
+    pub(super) fn projected_tool(
+        self,
+        after: &Layouts,
+        width: f32,
+        height: f32,
+        expanded: bool,
+    ) -> tool_dock::Geometry {
+        let rail = if (expanded && !self.restores_rail())
+            || after.placement(after.active, Group::Hierarchy).is_some()
+        {
+            0.
+        } else {
+            (width * after.current().left).clamp(155., 390.) + 5.
+        };
+        after.tools[after.active as usize].measure(width, height, rail)
+    }
+}
+
 impl Editor {
     fn has_tool_row_owner(&self, tab: Tab) -> bool {
         self.enabled
@@ -523,6 +555,41 @@ mod tests {
         }
         assert_eq!(std::fs::read(&path).unwrap(), active_bytes);
         assert_eq!(std::fs::read(&names).unwrap(), named_bytes);
+    }
+
+    #[test]
+    fn tool_column_preview_accounts_for_restoring_the_rail_and_disconnected_displays() {
+        let mut initial = Layouts::default();
+        initial.tool_assets = true;
+        initial.tools[0].side_fraction = 0.65;
+        let column = Move::ToolColumn(true);
+        let right = column.preview(initial, None);
+        let side = Move::LeadingTool(false);
+        let left = side.preview(right, None);
+        let fits = |action: Move, layout: &Layouts| {
+            layout.column_for(
+                Tab::Materials,
+                &action.projected_tool(layout, 1040., 860., true),
+            )
+        };
+        assert!(fits(column, &right));
+        assert!(!fits(side, &left)); // Enter also brings back the Hierarchy.
+        let floating = Move::Window(Group::Hierarchy, true).preview(left, None);
+        assert!(fits(side, &floating));
+        assert_eq!(Move::DockAll.preview(floating, None), left);
+        let mut on_another_screen = left;
+        let offscreen: floating::Placement =
+            serde_json::from_value(json!([-2400., 350., 550., 380.])).unwrap();
+        on_another_screen.place(Mode::Studio, Group::Assets, Some(offscreen));
+        assert!(!fits(column, &on_another_screen));
+        let mut recovered = Layouts::default();
+        Snapshot::new("Second display".into(), on_another_screen).apply(&mut recovered);
+        assert_eq!(recovered, on_another_screen);
+        assert_eq!(Move::DockAll.preview(recovered, None), left);
+        assert!(left.column_for(
+            Tab::Lighting,
+            &side.projected_tool(&left, 1440., 860., false)
+        ));
     }
 
     #[test]

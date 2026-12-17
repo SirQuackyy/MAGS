@@ -319,14 +319,9 @@ impl Menu {
         if matches!(target, Move::Tool(_) | Move::LeadingTool(_) | Move::ToolAssets(_) | Move::ToolColumn(_)) {
             let width = f32::from(w.viewport_size().width);
             let height = f32::from(w.viewport_size().height);
-            let rail = if e.dock.expanded || e.detached(Group::Hierarchy) {
-                0.
-            } else {
-                (width * e.split).clamp(155., 390.) + 5.
-            };
-            let geometry = after.tools[slot].measure(width, height, rail);
+            let geometry = target.projected_tool(&after, width, height, e.dock.expanded);
             let show = after.tool_assets && after.can_offer_tool_row(self.tab)
-                && !e.maximized && tool_assets::height_for(width, height, e.bottom).is_some();
+                && tool_assets::height_for(width, height, e.bottom).is_some();
             let column = show && after.column_for(self.tab, &geometry);
             let tool = if column {
                 div().flex().flex_col().flex_1().gap_1()
@@ -581,14 +576,7 @@ impl StudioApp {
         let old = e.layouts;
         e.layouts = choice.preview(old, None);
         e.maximized = false;
-        if matches!(
-            choice,
-            Move::Tool(_)
-                | Move::LeadingTool(_)
-                | Move::Stack(_)
-                | Move::TabPosition(..)
-                | Move::KeepTab(_, true)
-        ) {
+        if choice.restores_rail() {
             e.dock.expanded = false;
         }
         e.windows.retire_pending_bounds();
