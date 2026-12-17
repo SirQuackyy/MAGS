@@ -6,7 +6,7 @@ mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
 mod panel;
-mod readback;
+pub(super) mod readback;
 #[cfg(test)]
 mod tests;
 use super::*;

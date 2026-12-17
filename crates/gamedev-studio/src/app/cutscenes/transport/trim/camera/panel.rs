@@ -173,7 +173,7 @@ impl Transport {
                             return;
                         }
                         if imported && matches!(action, Act::Command(Command::Save)) {
-                            s.camera_read_click(&revision, action, w, cx);
+                            s.timeline_read_click(&revision, action, w, cx);
                         } else {
                             w.focus(&s.focus, cx);
                             s.cue_action(action, cx);

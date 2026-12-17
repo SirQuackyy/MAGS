@@ -3,6 +3,7 @@
 mod camera;
 #[cfg(debug_assertions)]
 mod check;
+mod cue_read;
 pub(in crate::app::cutscenes) mod source;
 pub(super) fn script_bytes(root: &Path, rel: &str) -> Option<Arc<str>> {
     source::read(root, rel).ok()
@@ -24,12 +25,21 @@ enum Edit {
     Camera(camera::Session),
 }
 
+#[derive(Clone, Default)]
+struct TimingFrame {
+    delta: [i32; 2],
+    imported: Option<Arc<cutscene::CueValues>>,
+}
+
 struct Timing {
     source: Source,
-    delta: [i32; 2],
+    frame: TimingFrame,
     length: bool,
-    undo: Vec<[i32; 2]>,
-    redo: Vec<[i32; 2]>,
+    undo: Vec<TimingFrame>,
+    redo: Vec<TimingFrame>,
+    review: Option<Arc<cutscene::CueValues>>,
+    revision: Arc<()>,
+    read_watch: Option<camera::readback::Watch>,
 }
 
 impl Draft {
@@ -117,7 +127,10 @@ impl Transport {
         )?;
         self.start_draft(Edit::Timing(Timing {
             source,
-            delta: [0; 2],
+            frame: TimingFrame::default(),
+            review: None,
+            revision: Arc::new(()),
+            read_watch: None,
             length: false,
             undo: vec![],
             redo: vec![],
@@ -165,49 +178,56 @@ impl Transport {
         let Edit::Timing(d) = &d.edit else {
             return self.adjust_camera(camera::Action::Command(cmd));
         };
-        let mut delta = d.delta;
+        let mut frame = d.frame.clone();
         match cmd {
-            Command::Branch(right) => delta[d.length as usize] += if right { 1 } else { -1 },
+            Command::Branch(right) => frame.delta[d.length as usize] += if right { 1 } else { -1 },
             Command::Undo => {
                 if let Some(v) = d.undo.last() {
-                    delta = *v;
+                    frame = v.clone();
                 } else {
                     return Ok(());
                 }
             }
             Command::Redo => {
                 if let Some(v) = d.redo.last() {
-                    delta = *v;
+                    frame = v.clone();
                 } else {
                     return Ok(());
                 }
             }
             _ => return Ok(()),
         }
-        let (_, plan) = d.source.render(delta)?;
+        self.install_timing(frame, Some(cmd))
+    }
+
+    fn install_timing(&mut self, frame: TimingFrame, cmd: Option<Command>) -> Result<()> {
+        let d = self.draft.as_ref().and_then(Draft::timing).context(STALE)?;
+        let (_, plan) = d.render(&frame)?;
         let key = d.source.key.clone();
         self.project(plan, &key)?;
         let Edit::Timing(d) = &mut self.draft.as_mut().unwrap().edit else {
             unreachable!()
         };
         match cmd {
-            Command::Undo => {
+            Some(Command::Undo) => {
                 d.undo.pop();
-                d.redo.push(d.delta);
+                d.redo.push(d.frame.clone());
             }
-            Command::Redo => {
+            Some(Command::Redo) => {
                 d.redo.pop();
-                d.undo.push(d.delta);
+                d.undo.push(d.frame.clone());
             }
             _ => {
-                d.undo.push(d.delta);
+                d.undo.push(d.frame.clone());
                 d.redo.clear();
                 if d.undo.len() > 256 {
                     d.undo.remove(0);
                 }
             }
         }
-        d.delta = delta;
+        d.frame = frame;
+        d.revision = Arc::new(());
+        d.review = None;
         self.notice = None;
         Ok(())
     }
@@ -222,6 +242,16 @@ impl Transport {
         editor: Option<&str>,
         proof: Option<&cutscene::CameraValues>,
     ) -> Result<()> {
+        self.commit_reviewed(owner, editor, proof, None)
+    }
+
+    fn commit_reviewed(
+        &mut self,
+        owner: &Path,
+        editor: Option<&str>,
+        proof: Option<&cutscene::CameraValues>,
+        cue: Option<&cutscene::CueValues>,
+    ) -> Result<()> {
         let (root, rel, p) = self.source.as_ref().context(STALE)?;
         ensure!(owner.canonicalize()? == *root, STALE);
         let d = self.draft.as_ref().context(STALE)?;
@@ -232,8 +262,14 @@ impl Transport {
         );
         let (text, plan) = match &d.edit {
             Edit::Timing(d) => {
-                ensure!(d.delta != [0; 2], "No timing changes to save.");
-                d.source.render(d.delta)?
+                ensure!(
+                    d.review.is_none() && d.frame.imported.as_deref() == cue,
+                    "Recheck the saved Unity cue before saving."
+                );
+                ensure!(d.modified(), "No timing changes to save.");
+                let (text, plan) = d.render(&d.frame)?;
+                ensure!(text != d.source.base.as_ref(), "No timing changes to save.");
+                (text, plan)
             }
             Edit::Camera(c) => {
                 ensure!(
@@ -290,7 +326,8 @@ impl Transport {
         let draft = self.draft.as_ref().unwrap();
         let d = draft.timing().unwrap();
         let (orig, old_length) = d.source.times([0; 2]);
-        let (time, length) = d.source.times(d.delta);
+        let (time, length) = d.times();
+        let time = d.review.as_ref().map_or(time, |v| v.offset);
         let m = self.selected_event().unwrap();
         let p = &self.source.as_ref().unwrap().2;
         let (kind, colour) = m.style();
@@ -327,7 +364,11 @@ impl Transport {
                     )),
             )
             .child(text);
+        if let Some(review) = &d.review {
+            return self.cue_review(header, d, review, draft.stale, cx);
+        }
         if length.is_some() {
+            let ticket = d.revision.clone();
             header = header.child(
                 button(
                     "trim-mode",
@@ -340,9 +381,8 @@ impl Transport {
                 )
                 .relative()
                 .child(self.target(1))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.cue_action(Act::Mode, cx);
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.timeline_read_click(&ticket, Act::Mode, w, cx);
                 })),
             );
         }
@@ -370,14 +410,20 @@ impl Transport {
             ),
             ("Cancel".into(), Command::Cancel, true),
             (
-                "Save timing".into(),
+                if d.frame.imported.is_some() {
+                    "Recheck & save"
+                } else {
+                    "Save timing"
+                }
+                .into(),
                 Command::Save,
-                !draft.stale && d.delta != [0; 2],
+                !draft.stale && d.modified(),
             ),
         ]
         .into_iter()
         .enumerate()
         {
+            let ticket = d.revision.clone();
             actions = actions.child(
                 button(
                     SharedString::from(format!("trim-action-{slot}")),
@@ -388,20 +434,21 @@ impl Transport {
                 .child(self.target(slot + 2))
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |s, _, w, cx| {
-                        if s.cutscene_ui
-                            .transport
-                            .draft
-                            .as_ref()
-                            .and_then(Draft::timing)
-                            .is_none()
-                        {
-                            return;
-                        }
-                        w.focus(&s.focus, cx);
-                        s.cue_action(Act::Command(cmd), cx);
+                        s.timeline_read_click(&ticket, Act::Command(cmd), w, cx);
                     }))
                 })
                 .when(!enabled, |b| b.opacity(0.45).cursor_default()),
+            );
+        }
+        if !d.modified() && !d.length && !draft.stale {
+            let ticket = d.revision.clone();
+            actions = actions.child(
+                button("trim-read", "Read Unity start", LILAC)
+                    .relative()
+                    .child(self.target(26))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.timeline_read_click(&ticket, Act::ReadUnity(false), w, cx);
+                    })),
             );
         }
         div().flex().flex_col().gap_1().child(header).child(actions)
@@ -422,13 +469,14 @@ impl StudioApp {
     }
 
     fn cue_action(&mut self, action: Act, cx: &mut Context<Self>) {
-        self.cue_checked(action, None, cx);
+        self.cue_checked(action, None, None, cx);
     }
 
     fn cue_checked(
         &mut self,
         action: Act,
         proof: Option<&cutscene::CameraValues>,
+        cue: Option<&cutscene::CueValues>,
         cx: &mut Context<Self>,
     ) {
         if self.tab != crate::app::Tab::Cutscenes || self.palette_open {
@@ -445,7 +493,7 @@ impl StudioApp {
         if ui.loaded_root != root || ui.busy.is_some() {
             return;
         }
-        if proof.is_none() && self.route_camera_read(action, cx) {
+        if proof.is_none() && cue.is_none() && self.route_timeline_read(action, cx) {
             return;
         }
         let ui = &mut self.cutscene_ui;
@@ -472,8 +520,9 @@ impl StudioApp {
                     stale: false,
                 }) = &mut t.draft
                 {
-                    if d.source.times(d.delta).1.is_some() {
+                    if d.times().1.is_some() {
                         d.length = !d.length;
+                        d.revision = Arc::new(());
                         t.notice = None;
                     }
                 }
@@ -496,7 +545,9 @@ impl StudioApp {
                         && owner.join(".mags-trim-test").is_file()
                         && !owner.join("ProjectSettings").exists());
                 if allowed {
-                    let result = if let Some(proof) = proof {
+                    let result = if let Some(cue) = cue {
+                        t.commit_reviewed(&owner, editor, None, Some(cue))
+                    } else if let Some(proof) = proof {
                         t.commit_checked(&owner, editor, Some(proof))
                     } else {
                         t.commit(&owner, editor)

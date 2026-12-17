@@ -147,7 +147,7 @@ enum Kind {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Key {
-    shot: String,
+    pub(super) shot: String,
     kind: Kind,
     lane: Lane,
 }
@@ -204,6 +204,7 @@ struct Token {
 pub(super) struct Source {
     pub base: Arc<str>,
     pub key: Key,
+    pub unity: cutscene::CueSource,
     name: String,
     start: Token,
     duration: Option<Token>,
@@ -213,6 +214,18 @@ pub(super) struct Source {
 impl Source {
     pub fn open(base: Arc<str>, p: &CutscenePlan, m: &tracks::Marker) -> Result<Self> {
         let key = Key::for_event(p, m).context("Select an event marker to edit a cue.")?;
+        let unity = match m.lane {
+            Lane::Camera => bail!("Select a timing cue."),
+            Lane::Animation => cutscene::CueSource::Animation(m.index),
+            Lane::Signal | Lane::Dialogue => cutscene::CueSource::Signal(m.index),
+            Lane::Voice => {
+                let voice = p.audio.get(m.index).context(STALE)?;
+                let name = format!("Line.{}", voice.line);
+                cutscene::CueSource::Signal(unique(&p.signals, |s| {
+                    s.shot == voice.shot && s.name == name && s.kind == "line"
+                })?)
+            }
+        };
         let sc = cutscene::parse(&base)?;
         ensure!(&cutscene::plan(&sc, &p.name)? == p, STALE);
         let i = unique(&sc.shots, |s| s.id == key.shot)?;
@@ -268,6 +281,7 @@ impl Source {
         Ok(Self {
             base,
             key,
+            unity,
             start,
             duration,
             name: p.name.clone(),
@@ -275,8 +289,12 @@ impl Source {
         })
     }
     pub fn times(&self, delta: [i32; 2]) -> (f64, Option<f64>) {
+        self.times_from(delta, None)
+    }
+
+    pub fn times_from(&self, delta: [i32; 2], imported: Option<f64>) -> (f64, Option<f64>) {
         (
-            self.start.value + f64::from(delta[0]) / RATE,
+            imported.unwrap_or(self.start.value) + f64::from(delta[0]) / RATE,
             self.duration
                 .as_ref()
                 .map(|d| d.value + f64::from(delta[1]) / RATE),
@@ -284,13 +302,21 @@ impl Source {
     }
 
     pub fn render(&self, delta: [i32; 2]) -> Result<(String, CutscenePlan)> {
-        let (at, length) = self.times(delta);
+        self.render_from(delta, None)
+    }
+
+    pub fn render_from(
+        &self,
+        delta: [i32; 2],
+        imported: Option<f64>,
+    ) -> Result<(String, CutscenePlan)> {
+        let (at, length) = self.times_from(delta, imported);
         ensure!(
             at >= -1e-10 && at <= self.shot_length + 1e-10,
             "Cue must stay inside this shot."
         );
         let mut edits = vec![];
-        if delta[0] != 0 {
+        if delta[0] != 0 || imported.is_some() {
             edits.push((&self.start, at.clamp(0., self.shot_length)));
         }
         if delta[1] != 0 {
