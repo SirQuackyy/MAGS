@@ -79,5 +79,12 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--write", action="store_true", required=True)
+    parser.add_argument("--inclusion", action="store_true",
+                        help="Only test slot inclusion on a new prepare_inclusion.py fixture")
     args = parser.parse_args()
-    run(args.root, args.pid)
+    if args.inclusion:
+        sys.path.insert(0, str(HERE))
+        from attached_inclusion import run_inclusion
+        run_inclusion(args.root, args.pid, call)
+    else:
+        run(args.root, args.pid)
