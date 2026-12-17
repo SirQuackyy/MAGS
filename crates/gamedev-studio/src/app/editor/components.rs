@@ -19,6 +19,7 @@ mod handoff;
 mod layers;
 mod nested;
 mod reference;
+mod render_mask;
 mod reply;
 mod rotation;
 mod runtime;
@@ -321,6 +322,14 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if q["kind"] == render_mask::KIND
+                                || q.get("renderingReview").is_some()
+                                || v.get("renderingMaskEdit").is_some()
+                                || v.get("renderingMaskPreview").is_some()
+                            {
+                                render_mask::valid_set(v, &q)
+                                    && self.data["page"].is_u64()
+                                    && detail["page"].is_u64()
                             } else if q["kind"] == rotation::KIND
                                 || q.get("previousRotation").is_some()
                                 || v["coordinateEdit"] == rotation::KIND
@@ -550,6 +559,31 @@ mod tests {
         assert!(c.confirmed(review).is_err());
         c.data["detail"]["properties"][0]["revert"]["value"] = json!(9007199254740992_u64);
         assert!(ui::revert_request(&c.data, "identifier").is_none());
+    }
+
+    #[test]
+    fn renderer_mask_requires_reviewed_sparse_names_and_member_page() {
+        let mut c = prefab_panel();
+        let mut slots = vec![""; 32];
+        slots[0] = "Main";
+        slots[5] = "Glow";
+        let row = json!({"path":"m_RenderingLayerMask","depth":0,"kind":"summary","value":"2147483649",
+            "editable":false,"renderingMaskEdit":1,"renderingMaskPreview":{
+            "version":1,"mask":0x80000001u32,"slots":slots}});
+        c.data["components"][0]["type"] = json!("UnityEngine.MeshRenderer");
+        c.data["detail"]["properties"][0] = row.clone();
+        let d = render_mask::draft("A.42",&row).unwrap();
+        let set = render_mask::finish(&c.data,&d,"5").unwrap();
+        let sent = c.prepare(set.clone()).unwrap();
+        assert_eq!(sent["value"], 0x80000020u32);
+        assert_eq!(sent["propertyPage"], 2);
+        assert_eq!(sent["signature"], "instance-A");
+        assert_eq!(sent["page"], 0);
+        c.data["detail"]["properties"][0]["renderingMaskPreview"]["slots"][5] = json!("Changed");
+        assert!(c.prepare(set.clone()).is_err());
+        c.data["detail"]["properties"][0] = row;
+        c.data["detail"]["page"] = Value::Null;
+        assert!(c.prepare(set).is_err());
     }
 
     #[test]

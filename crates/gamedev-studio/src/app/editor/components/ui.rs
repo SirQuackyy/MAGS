@@ -15,8 +15,14 @@ mod prefab;
 mod properties;
 mod rendering;
 
+pub(super) fn renderer_bits(p: &Value) -> Option<u32> {
+    rendering::read(p).map(|preview| preview.bits)
+}
+
 pub(super) fn summary_edit(p: &Value) -> Option<&str> {
-    if p.get("flagEdit").is_some() {
+    if p.get("renderingMaskPreview").is_some() || p.get("renderingMaskEdit").is_some() {
+        render_mask::current(p).map(|_| render_mask::KIND)
+    } else if p.get("flagEdit").is_some() {
         flags::current(p).map(|_| flags::KIND)
     } else if p["value"] == layers::KIND {
         layers::current(p).map(|_| layers::KIND)

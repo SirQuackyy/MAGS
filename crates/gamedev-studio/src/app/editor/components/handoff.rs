@@ -38,6 +38,7 @@ pub(super) fn preview_field(p: &Value) -> bool {
         && p["numberEdit"].is_null()
         && p["coordinateEdit"].is_null()
         && p["layerMaskEdit"].is_null()
+        && p["renderingMaskEdit"].is_null()
         && p["revert"].is_null()
 }
 
@@ -139,6 +140,7 @@ impl Editor {
                     || !field["numberEdit"].is_null()
                     || !field["coordinateEdit"].is_null()
                     || !field["layerMaskEdit"].is_null()
+                    || !field["renderingMaskEdit"].is_null()
                     || !field["revert"].is_null()
                     || fields.iter().filter(|f| f["path"] == path).count() != 1
                 {

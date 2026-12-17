@@ -413,11 +413,12 @@ namespace Studio.AgentBridge
         // but still need to compare their actual numbers, not a type label.
         internal static string EditKind(JObject row) =>
             (bool?)row["editable"] == true ? (string)row["kind"] :
+                (int?)row["renderingMaskEdit"] == 1 ? "RenderingLayerMask" :
                 row["flagEdit"] != null ? "ScriptFlags" :
                 (int?)row["layerMaskEdit"] == 1 ? "LayerMask" :
                 (string)row["coordinateEdit"] ?? (string)row["numberEdit"];
         internal static JToken EditValue(JObject row) =>
-            row["flagEdit"]?["bits"] ?? row["displayValues"] ?? row["value"];
+            row["renderingMaskPreview"]?["mask"] ?? row["flagEdit"]?["bits"] ?? row["displayValues"] ?? row["value"];
 
         // Match the desktop in double precision after narrowing each component
         // to Unity's native float. Do not repair or normalize serialized data.
@@ -769,7 +770,7 @@ namespace Studio.AgentBridge
                     if (number != null) field["numberEdit"] = number;
                 }
 #if UNITY_6000_0_OR_NEWER
-                EditorInspectorLayers.DescribeRendering(p, field);
+                EditorInspectorLayers.DescribeRendering(p, field, writable);
 #endif
             }
             if (reference != null)

@@ -81,6 +81,84 @@ public class PreviewInspectorEditTests
         Assert.AreEqual(before,box.center);
     }
 
+#if UNITY_6000_0_OR_NEWER
+    [Test]
+    public void RendererLayerReviewKeepsUnsignedBitsAndRejectsChangedTablesBeforeOneUndo()
+    {
+        var renderer=go.AddComponent<MeshRenderer>();
+        const string path="m_RenderingLayerMask";
+        renderer.renderingLayerMask=0x80000001u;
+        uint original=renderer.renderingLayerMask;
+        Assert.AreEqual(0x80000001u,original);
+        JObject patch=null;
+        for (int n=0;;n++)
+        {
+            var panel=(JObject)Call(read,"Read",go,new JObject {
+                ["page"]=0,["key"]=Key(renderer),["propertyPage"]=n
+            });
+            var detail=panel["detail"];
+            var row=detail["properties"].SingleOrDefault(p=>(string)p["path"]==path);
+            if (row!=null)
+            {
+                Assert.AreEqual(1,(int?)row["renderingMaskEdit"]);
+                Assert.IsFalse((bool)row["editable"]);
+                Assert.IsNull(row["layerTable"]);
+                Assert.IsNull(row["layerMaskEdit"]);
+                var preview=row["renderingMaskPreview"];
+                Assert.AreEqual(original,(uint)preview["mask"]);
+                Assert.IsNotEmpty((string)preview["slots"][0]);
+                patch=(JObject)Request(renderer,"set");
+                patch["path"]=path;
+                patch["kind"]="RenderingLayerMask";
+                patch["page"]=0;
+                patch["propertyPage"]=n;
+                patch["renderingReview"]=preview.DeepClone();
+                patch["value"]=original^1u;
+                break;
+            }
+            Assert.Less(n+1,(int)detail["pages"],"Missing Renderer mask");
+        }
+        int group=Undo.GetCurrentGroup();
+        void Refuse(string key,JToken value)
+        {
+            var stale=(JObject)patch.DeepClone();
+            if (value==null) stale.Remove(key); else stale[key]=value;
+            Rejected(()=>Apply(stale));
+        }
+        Refuse("renderingReview",null);
+        Refuse("page",null);
+        Refuse("propertyPage",null);
+        Refuse("propertyPage",99);
+        Refuse("kind","LayerMask");
+        Refuse("previousMask",unchecked((int)original));
+        Refuse("layerTable",patch["renderingReview"]["slots"].DeepClone());
+        Refuse("value",-2147483648L);
+        Refuse("value",4294967296L);
+        Refuse("value",0.5);
+        Refuse("value",original);
+        var wrong=(JObject)patch["renderingReview"].DeepClone();
+        wrong["slots"][0]="Replaced";
+        Refuse("renderingReview",wrong);
+        wrong=(JObject)patch["renderingReview"].DeepClone();
+        wrong["mask"]=1u;
+        Refuse("renderingReview",wrong);
+        for (int bit=1;bit<32;bit++)
+            if (string.IsNullOrWhiteSpace((string)patch["renderingReview"]["slots"][bit]))
+            {
+                Refuse("value",original^(1u<<bit));
+                break;
+            }
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(original,renderer.renderingLayerMask);
+        Apply(patch);
+        Assert.AreEqual(0x80000000u,renderer.renderingLayerMask);
+        Rejected(()=>Apply(patch));
+        Undo.PerformUndo();
+        Assert.AreEqual(original,renderer.renderingLayerMask);
+        Assert.IsTrue(box.enabled);
+    }
+#endif
+
     JObject ColorRequest(SpriteRenderer renderer,Color next)
     {
         int page=Array.IndexOf(go.GetComponents<Component>(),renderer)/8;

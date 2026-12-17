@@ -271,7 +271,7 @@ impl StudioApp {
             f
         });
         let preview_input = matches!(command["kind"].as_str(), Some("color" | rotation::KIND));
-        if preview_input || choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND)) {
+        if preview_input || choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND | render_mask::KIND)) {
             // Clear a previous parse error only when the same live draft
             // actually changes. A focus notification must not hide a refusal.
             let mut preview_text = preview_input.then(|| input.read(cx).text.clone());
@@ -344,7 +344,7 @@ impl StudioApp {
         let c = &self.editor.components;
         let Some(d) = &c.field else { return };
         if &d.input != field
-            || !matches!(d.command["kind"].as_str(), Some(layers::KIND | flags::KIND))
+            || !matches!(d.command["kind"].as_str(), Some(layers::KIND | flags::KIND | render_mask::KIND))
             || self.active_inspector_window(cx) != Some(d.window)
             || !c.accepts(&d.ticket)
             || self.editor.state["playing"] != false
@@ -353,7 +353,9 @@ impl StudioApp {
             return;
         }
         let raw = &field.read(cx).text;
-        let staged = if d.command["kind"] == flags::KIND {
+        let staged = if d.command["kind"] == render_mask::KIND {
+            render_mask::mapping(&d.command["renderingReview"]).and_then(|table| table.stage(raw, action))
+        } else if d.command["kind"] == flags::KIND {
             flags::mapping(&d.command["flagEdit"]).and_then(|table| table.stage(raw, action))
         } else {
             layers::stage(raw, action)
@@ -434,7 +436,9 @@ impl StudioApp {
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."
                 );
-                if request["kind"] == layers::KIND {
+                if request["kind"] == render_mask::KIND {
+                    request = render_mask::finish(&c.data, &request, &text)?;
+                } else if request["kind"] == layers::KIND {
                     request = layers::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == flags::KIND {
                     request = flags::finish(&c.data, &request, &text)?;
@@ -563,6 +567,7 @@ impl StudioApp {
                 Some("vector4") => "X, Y, Z, W",
                 Some(rotation::KIND) => "Absolute · X 90, Y -45 or Z 180 · Or unit X, Y, Z, W",
                 Some("color") => "R, G, B, A floats · #RRGGBB · #RRGGBBAA",
+                Some(render_mask::KIND) => "Rendering layers · Only named slots change",
                 Some(flags::KIND) => "Toggle named flags or enter bit numbers · Enter applies",
                 Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
                 Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
