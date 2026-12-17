@@ -22,6 +22,33 @@ impl Preview {
         })
     }
 
+    pub(super) fn measure_change(&self, row: Div, evidence: Value) -> Div {
+        let proof = self.change_paint.clone();
+        let ticket = self.generation.clone();
+        row.relative().child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let mask = window.content_mask().bounds;
+                    let size = window.viewport_size();
+                    let visible = bounds.size.width > px(48.)
+                        && bounds.size.height > px(16.)
+                        && bounds.origin.x >= mask.origin.x.max(px(0.))
+                        && bounds.origin.y >= mask.origin.y.max(px(0.))
+                        && bounds.origin.x + bounds.size.width
+                            <= (mask.origin.x + mask.size.width).min(size.width)
+                        && bounds.origin.y + bounds.size.height
+                            <= (mask.origin.y + mask.size.height).min(size.height);
+                    *proof.borrow_mut() = visible.then_some((ticket, evidence));
+                },
+            )
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0(),
+        )
+    }
+
     pub(in crate::app::editor::repository) fn measure_refresh(
         &self,
         button: gpui::Stateful<Div>,
@@ -79,6 +106,7 @@ pub(in crate::app::editor::repository) async fn run(
     let mut previous = None;
     let mut activated = false;
     let refresh = std::env::var("MAGS_ORIGIN_REFRESH").as_deref() == Ok("1");
+    let impact = std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1");
     let mut previously_checked = None;
     let mut steps = vec!["ctrl-0", "left", "preview", "recheck", "receipt"];
     if refresh {
@@ -89,6 +117,12 @@ pub(in crate::app::editor::repository) async fn run(
         this.update(cx, |app, cx| {
             app.editor.repo_browser.origin.painted.borrow_mut().take();
             app.editor.repo_browser.origin.refresh_bounds.take();
+            app.editor
+                .repo_browser
+                .origin
+                .change_paint
+                .borrow_mut()
+                .take();
             cx.notify();
         })?;
         let start = Instant::now();
@@ -160,9 +194,25 @@ pub(in crate::app::editor::repository) async fn run(
                     if b.origin.pending.is_some() {
                         return Ok(None);
                     }
-                    let Some((bounds, data)) = b.origin.painted.borrow_mut().take() else {
+                    let Some((bounds, mut data)) = b.origin.painted.borrow_mut().take() else {
                         return Ok(None);
                     };
+                    if impact {
+                        let painted = b.origin.change_paint.borrow_mut().take();
+                        data["net"] = if data["tip"].is_null() {
+                            ensure!(painted.is_none(), "Stale path warning after origin reset");
+                            Value::Null
+                        } else {
+                            let Some((ticket, evidence)) = painted else {
+                                return Ok(None);
+                            };
+                            ensure!(
+                                Arc::ptr_eq(&ticket, &b.origin.generation),
+                                "Impact rows belong to an earlier origin read"
+                            );
+                            evidence
+                        };
+                    }
                     if key == "refresh" {
                         let Some(refresh) = b.origin.refresh_bounds.take() else {
                             return Ok(None);

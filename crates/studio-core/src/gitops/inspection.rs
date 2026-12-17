@@ -7,7 +7,7 @@ pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareEr
 mod details;
 mod transfer;
 mod origin;
-pub use origin::{OriginIssue, OriginReview, OriginSnapshot};
+pub use origin::{OriginChange, OriginIssue, OriginReview, OriginSnapshot};
 pub use transfer::{BranchPreview, BranchRisk, LocalRisk, TransferFile, TransferRisk};
 pub use cache::{check_cached_pointer, CacheCheck};
 pub use details::{Change, Conflict, Details, Pointer, Revision, Stage};

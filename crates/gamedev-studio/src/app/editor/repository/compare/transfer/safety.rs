@@ -171,6 +171,35 @@ fn detail(risk: LocalRisk) -> &'static str {
     }
 }
 
+impl Compare {
+    pub(in crate::app::editor::repository) fn origin_warnings(
+        repo: &RepositoryStatus,
+        e: &Editor,
+    ) -> Div {
+        warnings(repo, e)
+    }
+
+    pub(in crate::app::editor::repository) fn origin_file_evidence(
+        risk: TransferRisk,
+        path: &str,
+    ) -> (String, bool) {
+        let mut details = format!("File — {}", detail(risk.file));
+        if let Some(other) = risk.companion {
+            let pair = if path.ends_with(".meta") {
+                "Asset"
+            } else {
+                ".meta"
+            };
+            details.push_str(&format!("   ·   {pair} — {}", detail(other)));
+        }
+        let blocked = risk.file != LocalRisk::NoReportedChange
+            || risk
+                .companion
+                .is_some_and(|p| p != LocalRisk::NoReportedChange);
+        (details, blocked)
+    }
+}
+
 pub(super) fn local_warning(value: Option<(TransferRisk, Instant)>, path: &str) -> Div {
     let Some((risk, when)) = value else {
         return label("Local overwrite risks are unknown. Compare again.").text_color(rgb(AMBER));
@@ -182,19 +211,8 @@ pub(super) fn local_warning(value: Option<(TransferRisk, Instant)>, path: &str) 
                 .text_color(rgb(AMBER)),
         );
     }
-    let mut details = format!("At comparison   ·   File — {}", detail(risk.file));
-    if let Some(other) = risk.companion {
-        let pair = if path.ends_with(".meta") {
-            "Asset"
-        } else {
-            ".meta"
-        };
-        details.push_str(&format!("   ·   {pair} — {}", detail(other)));
-    }
-    let blocked = risk.file != LocalRisk::NoReportedChange
-        || risk
-            .companion
-            .is_some_and(|p| p != LocalRisk::NoReportedChange);
+    let (status, blocked) = Compare::origin_file_evidence(risk, path);
+    let details = format!("At comparison   ·   {status}");
     panel = panel.child(label(details).when(blocked, |d| d.text_color(rgb(AMBER))));
     if when.elapsed() > Duration::from_secs(15) {
         panel = panel

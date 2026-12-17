@@ -328,3 +328,167 @@ fn foreign_storage_and_unverified_commit_bytes_never_enter_an_origin_receipt() {
         );
     }
 }
+
+fn replace_tree(p: &Pair, tree_id: Oid) -> Oid {
+    let who = Signature::now("Workspace Lab", "studio@example.invalid").unwrap();
+    let base = p.bare.find_commit(p.base).unwrap();
+    let tree = p.bare.find_tree(tree_id).unwrap();
+    p.bare
+        .commit(Some(BRANCH), &who, &who, "Tree change", &tree, &[&base])
+        .unwrap()
+}
+
+#[test]
+fn verified_origin_reports_one_net_modified_file_and_both_local_edits_without_importing_objects() {
+    use super::super::LocalRisk;
+    let p = Pair::new();
+    let file = p.root.join("Beacon.txt");
+    fs::write(&file, "Staged edit").unwrap();
+    let mut index = p.local.index().unwrap();
+    index.add_path(Path::new("Beacon.txt")).unwrap();
+    index.write().unwrap();
+    fs::write(&file, "Working changes stay local").unwrap();
+    let plan = p.plan();
+    p.advance("Ferry");
+    let tip = p.advance("Beacon");
+    let before = tree(p.root.parent().unwrap());
+    let result = plan.preview(&p.root).unwrap();
+    assert_eq!(result.linear_ahead, Some(2));
+    let files = result.changes.unwrap();
+    assert_eq!(files.len(), 1);
+    let f = &files[0];
+    assert_eq!(f.path, "Beacon.txt");
+    assert_eq!(f.change, "Modified");
+    assert_eq!(f.risk.file, LocalRisk::StagedAndWorking);
+    assert_eq!(f.risk.companion, None);
+    let version = |id| {
+        let tree = p.bare.find_commit(id).unwrap().tree().unwrap();
+        let entry = tree.get_name("Beacon.txt").unwrap();
+        Some((0o100644, entry.id().to_string()))
+    };
+    assert_eq!(f.before, version(p.base));
+    assert_eq!(f.after, version(tip));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+    assert!(!p.local.odb().unwrap().exists(tip));
+}
+
+#[test]
+fn incoming_asset_flags_an_edited_meta_without_following_filters_or_external_tools() {
+    use super::super::LocalRisk;
+    let p = Pair::new();
+    let mut assets = p.bare.treebuilder(None).unwrap();
+    let mut top = p.bare.treebuilder(None).unwrap();
+    assets
+        .insert("Beacon.png", p.bare.blob(b"candidate").unwrap(), 0o100644)
+        .unwrap();
+    top.insert("Assets", assets.write().unwrap(), 0o040000)
+        .unwrap();
+    replace_tree(&p, top.write().unwrap());
+    fs::create_dir(p.root.join("Assets")).unwrap();
+    let meta = Path::new("Assets/Beacon.png.meta");
+    fs::write(p.root.join(meta), "staged settings").unwrap();
+    let mut index = p.local.index().unwrap();
+    index.add_path(meta).unwrap();
+    index.write().unwrap();
+    fs::write(p.root.join(meta), "private import settings").unwrap();
+    fs::write(p.root.join(".gitattributes"), "*.meta filter=fixture\n").unwrap();
+    p.local
+        .config()
+        .unwrap()
+        .set_str(
+            "filter.fixture.clean",
+            "mags-invalid-filter-should-never-run",
+        )
+        .unwrap();
+    let plan = p.plan();
+    let before = tree(p.root.parent().unwrap());
+    let changes = plan.preview(&p.root).unwrap().changes.unwrap();
+    assert_eq!(changes.len(), 2);
+    let asset = changes
+        .iter()
+        .find(|f| f.path == "Assets/Beacon.png")
+        .unwrap();
+    assert_eq!(asset.change, "Added");
+    assert_eq!(asset.risk.companion, Some(LocalRisk::StagedAndWorking));
+    assert!(changes
+        .iter()
+        .any(|f| f.path == "Beacon.txt" && f.change == "Deleted"));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+}
+
+#[test]
+fn net_zero_and_non_linear_or_rebound_heads_are_distinct() {
+    let p = Pair::new();
+    let plan = p.plan();
+    assert!(plan.preview(&p.root).unwrap().changes.is_none());
+    let first = p.advance("Ferry");
+    p.advance("Pier");
+    let restored = plan.preview(&p.root).unwrap();
+    assert_eq!(restored.linear_ahead, Some(2));
+    assert_eq!(restored.changes, Some(Vec::new()));
+    let other = commit(&p.local, "Local fork", &[p.base]);
+    p.local.reference(BRANCH, other, true, "fixture").unwrap();
+    assert_eq!(plan.preview(&p.root), Err(OriginIssue::Changed));
+    assert!(p.plan().preview(&p.root).unwrap().changes.is_none());
+    p.local.reference(BRANCH, p.base, true, "fixture").unwrap();
+    let fork = commit(&p.bare, "Other history", &[]);
+    let merge = commit(&p.bare, "Merge", &[first, fork]);
+    p.bare.reference(BRANCH, merge, true, "fixture").unwrap();
+    assert!(p.plan().preview(&p.root).unwrap().changes.is_none());
+}
+
+#[test]
+fn unsupported_tree_entries_or_limits_do_not_publish_a_partial_list() {
+    for case in 0..4 {
+        let p = Pair::new();
+        let mut builder = p.bare.treebuilder(None).unwrap();
+        let file = p.bare.blob(b"sample").unwrap();
+        builder.insert("A", file, 0o100644).unwrap();
+        match case {
+            0 => {
+                builder.insert("link", file, 0o120000).unwrap();
+            }
+            1 => {
+                builder.insert("a", file, 0o100644).unwrap();
+            }
+            2 => {
+                builder.insert("hidden\nname", file, 0o100644).unwrap();
+            }
+            _ => {
+                for n in 0..33 {
+                    builder.insert(format!("path-{n}"), file, 0o100644).unwrap();
+                }
+            }
+        }
+        replace_tree(&p, builder.write().unwrap());
+        let result = p.plan().preview(&p.root).unwrap();
+        assert_eq!(result.linear_ahead, Some(1));
+        assert!(result.changes.is_none(), "case {case}");
+    }
+}
+
+#[test]
+fn late_origin_tree_replacement_or_local_risk_change_retires_the_whole_receipt() {
+    for case in 0..3 {
+        let p = Pair::new();
+        let plan = p.plan();
+        let id = p.advance("New file contents");
+        let tree_object = |id| {
+            let hex = p.bare.find_commit(id).unwrap().tree_id().to_string();
+            p.path.join("objects").join(&hex[..2]).join(&hex[2..])
+        };
+        let tip = tree_object(id);
+        let result = plan.read(&p.root, || match case {
+            0 => {
+                fs::copy(tree_object(p.base), &tip).unwrap();
+            }
+            1 => {
+                let linked = p.path.join("retained-tree");
+                fs::rename(&tip, &linked).unwrap();
+                symlink(&linked, &tip).unwrap();
+            }
+            _ => fs::write(p.local.path().join("mags-save.pending"), b"paused").unwrap(),
+        });
+        assert_eq!(result, Err(OriginIssue::Changed), "case {case}");
+    }
+}
