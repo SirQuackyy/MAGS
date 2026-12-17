@@ -959,8 +959,39 @@ impl StudioApp {
                 })))
         });
         let mut body = div().flex().flex_col().gap_2();
+        let selectable = f.yaml.is_some() && !f.hunks.is_empty()
+            && !matches!(f.kind, FileKind::Meta | FileKind::Material);
+        let raw = selectable && rv.raw_yaml.contains(&fi);
         if let Some(y) = &f.yaml {
-            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(self,rv,y,cx));
+            // Place both views at the same scroll position, even for large prefab changes.
+            // An old painted control cannot toggle a different file or a refreshed candidate.
+            let title = if raw { "RAW YAML DIFF" } else if f.kind == FileKind::Meta {
+                "IMPORT SETTINGS"
+            } else {
+                "WHAT CHANGED"
+            };
+            let generation = rv.generation;
+            let heading = div().flex().flex_wrap().items_center().gap_2().child(section(title))
+                .when(selectable, |d| {
+                    let label = if raw { "Show object changes" } else { "Show raw YAML diff" };
+                    d.child(measure_review(self, "rv-raw", button("rv-raw", label, ACCENT))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(r) = this.diff_review.as_mut() else { return };
+                            if r.generation != generation || r.sel != fi || r.raw_yaml.contains(&fi) != raw {
+                                return;
+                            }
+                            if raw {
+                                r.raw_yaml.remove(&fi);
+                            } else {
+                                r.raw_yaml.insert(fi);
+                            }
+                            cx.notify();
+                        })))
+                });
+            body = body.child(heading);
+            if !raw {
+                body = body.child(yaml_panel(self, rv, y, cx));
+            }
         }
         if f.kind.is_media() {
             body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {
@@ -969,18 +1000,7 @@ impl StudioApp {
                 _ => div().text_xs().text_color(rgb(MUTED)).child("rendering preview…"),
             });
         }
-        let show_text = !f.hunks.is_empty() && (f.yaml.is_none() || rv.raw_yaml.contains(&fi) || f.kind == FileKind::Meta || f.kind == FileKind::Material);
-        if f.yaml.is_some() && !f.hunks.is_empty() && f.kind != FileKind::Meta && f.kind != FileKind::Material {
-            let on = rv.raw_yaml.contains(&fi);
-            body = body.child(measure_review(self,"rv-raw",button("rv-raw", if on { "Hide raw YAML diff" } else { "Show raw YAML diff" }, MUTED)).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(r) = this.diff_review.as_mut() {
-                    if !r.raw_yaml.remove(&fi) {
-                        r.raw_yaml.insert(fi);
-                    }
-                }
-                cx.notify();
-            })));
-        }
+        let show_text = !f.hunks.is_empty() && (!selectable || raw);
         if show_text {
             body = body.child(self.review_hunks(fi, f, rv, cx));
         } else if f.hunks.is_empty() && !f.kind.is_media() && f.yaml.is_none() {

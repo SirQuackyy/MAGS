@@ -431,6 +431,15 @@ async fn replay(
             "MAGS_CHECK_REVIEW {}",
             json!({"index":i,"step":step,"review":trace})
         );
+        if scene_review() && step != "finish" {
+            // Only advance when the previous click took effect. A missed raw
+            // switch or clipped size control must stop the run before Merge.
+            let previous = i.checked_sub(1).and_then(|j| steps.get(j)).copied();
+            let first_toggle = previous == Some("rv-raw") && step == "rv-raw";
+            let first_resize = previous == Some("rv-size") && step == "rv-size";
+            ensure!(trace["raw"] == first_toggle, "Unexpected raw view at {step}");
+            ensure!(trace["wide"] == first_resize, "Unexpected review width at {step}");
+        }
         if (axes && step == "rv-axis-before") || (model_review() && step == "rv-model-before") {
             // Allow a capture of the painted overlay in this disposable replay.
             cx.background_executor()
