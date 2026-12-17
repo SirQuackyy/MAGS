@@ -235,7 +235,13 @@ impl Studio {
         idea: &str,
         wait: &mut RegistrationWait,
     ) {
+        // Subscribe before checking the terminal flags. The scheduler may
+        // have raced a shutdown or handoff after reading its last view.
+        // notify_waiters() cannot wake a future created after that notification.
         let notified = self.wake.notified();
+        if self.draining() || self.shutting_down.load(gate_atomic::Ordering::Acquire) {
+            return;
+        }
         let marker = format!("mags-registration-review:{idea}");
         let waiting = if matches!(self.db.meta_get(&marker), Ok(Some(_))) {
             REVIEW

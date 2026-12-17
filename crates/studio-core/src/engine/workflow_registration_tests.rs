@@ -271,3 +271,30 @@ async fn registration_lost_reply_reopens_on_a_second_desktop_without_duplicate_w
     b.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn registration_shutdown_before_wait_releases_the_reservation_immediately() -> Result<()> {
+    let root = init_repo();
+    bundle(root.path())?;
+    let studio = open_copy(root.path()).await?;
+    // The run loop checked shutdown, read its scheduler view and dropped it.
+    // Shutdown can notify all waiters before this call subscribes to wakeups.
+    studio.start_drain()?;
+    let mut wait = RegistrationWait::default();
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        studio.await_registration("idea-0001", &mut wait),
+    )
+    .await
+    .context("registration slept after handoff had already signalled")?;
+    studio.abort_drain();
+    studio.shutdown().await;
+    assert!(!studio.draining());
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        studio.await_registration("idea-0001", &mut wait),
+    )
+    .await
+    .context("registration slept after shutdown had already signalled")?;
+    Ok(())
+}
