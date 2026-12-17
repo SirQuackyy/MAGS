@@ -610,3 +610,65 @@ fn manual_result_lost_acknowledgement_needs_an_intact_fourth_copy() {
         assert_eq!(fs::read(repo.path().join("index")).unwrap(), before);
     }
 }
+
+#[test]
+fn archive_reads_exact_merged_bytes_after_the_worktree_moves_without_replaying() {
+    let (dir, repo, original) = ready(true);
+    let root = dir.path();
+    let plan = edited_plan(root, &original);
+    let receipt = plan.stage(root).unwrap();
+    let index_before = fs::read(repo.path().join("index")).unwrap();
+    fs::write(root.join(plan.path()), "later work").unwrap();
+    let entry = super::super::history::scan(root).unwrap().entries.remove(0);
+    for _ in 0..2 {
+        let versions = entry.inspect(root).unwrap();
+        assert_eq!(versions.len(), 4);
+        let result = &versions[3];
+        assert_eq!(result.identity.role, "merged");
+        assert_eq!(result.identity.blob, receipt.blob);
+        assert_eq!(result.identity.bytes, MERGED_TEXT.len());
+        assert_eq!(result.identity.sha256, plan.sha256());
+        assert!(result.preview.is_ok());
+    }
+    assert_eq!(fs::read(root.join(plan.path())).unwrap(), b"later work");
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), index_before);
+    assert!(!repo.path().join(PENDING).exists());
+}
+
+#[test]
+fn archive_withholds_tampered_result_but_keeps_each_independently_verified_original() {
+    for target in [MERGED, "resolution.json", BEFORE, AFTER] {
+        let (dir, repo, original) = ready(true);
+        let root = dir.path();
+        let plan = edited_plan(root, &original);
+        plan.stage(root).unwrap();
+        let entry = super::super::history::scan(root).unwrap().entries.remove(0);
+        let folder = fs::read_dir(repo.path())
+            .unwrap()
+            .flatten()
+            .find(|f| f.file_name().to_string_lossy().starts_with(PREFIX))
+            .unwrap()
+            .path();
+        fs::write(folder.join(target), b"changed").unwrap();
+        let versions = entry.inspect(root).unwrap();
+        assert_eq!(versions.len(), 4);
+        assert!(versions[3].preview.is_err(), "{target}");
+        assert!(versions[3].identity.blob.is_empty());
+        assert!(versions[..3].iter().all(|item| item.preview.is_ok()));
+    }
+}
+
+#[test]
+fn archive_v1_side_resolution_does_not_invent_a_fourth_version() {
+    let (dir, _, plan) = ready(true);
+    let root = dir.path();
+    plan.stage(root).unwrap();
+    let versions = super::super::history::scan(root)
+        .unwrap()
+        .entries
+        .remove(0)
+        .inspect(root)
+        .unwrap();
+    assert_eq!(versions.len(), 3);
+    assert!(versions.iter().all(|item| item.preview.is_ok()));
+}

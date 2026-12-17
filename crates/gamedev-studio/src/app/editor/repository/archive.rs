@@ -49,6 +49,13 @@ impl Version {
     }
     fn card(&self) -> Div {
         let id = &self.data.identity;
+        if id.role == "merged" {
+            if let Err(err) = &self.data.preview {
+                return col()
+                    .child(warn(format!("Merged text unavailable · {err}")))
+                    .child(label("The original versions are checked separately."));
+            }
+        }
         let mut card = col()
             .gap_1()
             .p_2()
@@ -61,6 +68,11 @@ impl Version {
             )))
             .child(hash("Git blob", &id.blob))
             .child(hash("SHA-256", &id.sha256));
+        if id.role == "merged" {
+            card = card.child(label(
+                "Reviewed result from the saved index. Current staging may differ.",
+            ));
+        }
         match &self.data.preview {
             Err(issue) => card.child(warn(format!("{issue} · Preview withheld"))),
             Ok(StagePreview::Image { width, height, .. }) => {
@@ -291,7 +303,7 @@ impl History {
             .child(div().min_w_0().truncate().child(summary.selected.clone()))
             .child(
                 label(format!(
-                    "{}   ·   {}   ·   {} B",
+                    "{}   ·   {}   ·   {} B original files",
                     summary.branch.as_deref().unwrap_or("Detached"),
                     short(&summary.head),
                     summary.bytes
@@ -335,7 +347,9 @@ impl History {
         let mut choices = row().flex_wrap();
         for (i, v) in versions.iter().enumerate() {
             let id = &v.data.identity;
-            let group = if id.path.ends_with(".meta") {
+            let group = if id.role == "merged" {
+                "Result"
+            } else if id.path.ends_with(".meta") {
                 "Meta"
             } else {
                 "Asset"

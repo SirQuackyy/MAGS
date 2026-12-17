@@ -674,6 +674,66 @@ fn observe(root: &Path) -> Option<Interrupted> {
         return None;
     }
     let folder = git.join(&j.folder);
+    if sha256_hex(&working(&root, &j.path).ok()?) != j.work {
+        return None;
+    }
+    if let Some(merged) = verify_backup(&folder, &j, &raw)? {
+        let id = Oid::from_str(&j.blob).ok()?;
+        if repo.odb().ok()?.read_header(id).ok()? != (merged.len(), git2::ObjectType::Blob)
+            || repo.find_blob(id).ok()?.content() != merged
+        {
+            return None;
+        }
+    }
+    if read_file(&git.join(PENDING), 8192, true).ok()? != raw
+        || sha256_hex(&working(&root, &j.path).ok()?) != j.work
+        || operation(&repo).ok()? != j.merge
+    {
+        return None;
+    }
+    let head = repo.head().ok()?;
+    if !head.is_branch()
+        || head.shorthand().ok()? != j.branch
+        || head.target()?.to_string() != j.head
+    {
+        return None;
+    }
+    let index = sha256_hex(&read_file(&git.join("index"), MAX_INDEX, false).ok()?);
+    if index == j.original {
+        if !absent(&git.join("index.lock"))
+            && sha256_hex(&read_file(&git.join("index.lock"), MAX_INDEX, true).ok()?) != j.candidate
+        {
+            return None;
+        }
+        return Some(Interrupted::Prepared);
+    }
+    if index != j.candidate || !absent(&git.join("index.lock")) {
+        return None;
+    }
+    let mut current = repo.index().ok()?;
+    current.read(true).ok()?;
+    let path = Path::new(&j.path);
+    let item = current.get_path(path, 0)?;
+    if item.path != j.path.as_bytes()
+        || item.id.to_string() != j.blob
+        || (1..=3).any(|i| current.get_path(path, i).is_some())
+    {
+        return None;
+    }
+    Some(Interrupted::Installed)
+}
+
+// These checks also run when inspecting a past resolution. The saved index
+// pair, copies and receipt describe one candidate. They cannot establish the
+// current state of the repository or prove that the candidate was installed.
+fn verify_backup(folder: &Path, j: &Journal, raw: &[u8]) -> Option<Option<Vec<u8>>> {
+    if !matches!(j.version, 1 | 2)
+        || folder.file_name()?.to_str()? != j.folder
+        || !supported(&j.path)
+        || !directory(folder)
+    {
+        return None;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -687,7 +747,6 @@ fn observe(root: &Path) -> Option<Interrupted> {
         || sha256_hex(&read_file(&folder.join(BEFORE), MAX_INDEX, true).ok()?) != j.original
         || sha256_hex(&read_file(&folder.join(AFTER), MAX_INDEX, true).ok()?) != j.candidate
         || sha256_hex(&manifest_raw) != j.manifest
-        || sha256_hex(&working(&root, &j.path).ok()?) != j.work
     {
         return None;
     }
@@ -757,49 +816,25 @@ fn observe(root: &Path) -> Option<Interrupted> {
             || Oid::hash_object_ext(git2::ObjectType::Blob, &merged, chosen.id.object_format())
                 .ok()?
                 != chosen.id
-            || repo.odb().ok()?.read_header(chosen.id).ok()?
-                != (merged.len(), git2::ObjectType::Blob)
-            || repo.find_blob(chosen.id).ok()?.content() != merged
         {
             return None;
         }
+        return Some(Some(merged));
     } else if matched_sides != 1 || !absent(&folder.join(MERGED)) {
         return None;
     }
-    if read_file(&git.join(PENDING), 8192, true).ok()? != raw
-        || sha256_hex(&working(&root, &j.path).ok()?) != j.work
-        || operation(&repo).ok()? != j.merge
-    {
+    Some(None)
+}
+
+pub(super) fn archived_merge(
+    folder: &Path,
+    manifest: &str,
+    raw: &[u8],
+) -> Option<(Vec<u8>, String)> {
+    let j: Journal = serde_json::from_slice(raw).ok()?;
+    if j.version != 2 || j.manifest != manifest {
         return None;
     }
-    let head = repo.head().ok()?;
-    if !head.is_branch()
-        || head.shorthand().ok()? != j.branch
-        || head.target()?.to_string() != j.head
-    {
-        return None;
-    }
-    let index = sha256_hex(&read_file(&git.join("index"), MAX_INDEX, false).ok()?);
-    if index == j.original {
-        if !absent(&git.join("index.lock"))
-            && sha256_hex(&read_file(&git.join("index.lock"), MAX_INDEX, true).ok()?) != j.candidate
-        {
-            return None;
-        }
-        return Some(Interrupted::Prepared);
-    }
-    if index != j.candidate || !absent(&git.join("index.lock")) {
-        return None;
-    }
-    let mut current = repo.index().ok()?;
-    current.read(true).ok()?;
-    let path = Path::new(&j.path);
-    let item = current.get_path(path, 0)?;
-    if item.path != j.path.as_bytes()
-        || item.id.to_string() != j.blob
-        || (1..=3).any(|i| current.get_path(path, i).is_some())
-    {
-        return None;
-    }
-    Some(Interrupted::Installed)
+    let bytes = verify_backup(folder, &j, raw)??;
+    Some((bytes, j.blob))
 }

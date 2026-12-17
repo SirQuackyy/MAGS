@@ -41,6 +41,9 @@ pub struct Summary {
 #[derive(Clone, Debug)]
 pub struct Entry {
     folder: PathBuf,
+    // Pin the supplemental resolution separately. It is never a file path
+    // source, and a corrupt result must not hide the three original versions.
+    resolution: Checked<Option<String>>,
     pub modified: Option<SystemTime>,
     pub summary: Checked<Summary>,
 }
@@ -234,6 +237,7 @@ pub fn scan(root: &Path) -> Checked<Catalog> {
         .map(|(modified, folder)| {
             let summary = record(&folder).map(|(s, _)| s);
             Entry {
+                resolution: resolution(&folder).map(|doc| doc.map(|data| sha256_hex(&data))),
                 folder,
                 modified,
                 summary,
@@ -267,7 +271,9 @@ impl Catalog {
 
 impl Entry {
     pub fn same_copy(&self, other: &Self) -> bool {
-        self.folder == other.folder && self.summary == other.summary
+        self.folder == other.folder
+            && self.summary == other.summary
+            && self.resolution == other.resolution
     }
     pub fn inspect(&self, root: &Path) -> Checked<Vec<Inspected>> {
         let root = root.canonicalize().map_err(|_| Issue::Unavailable)?;
@@ -280,17 +286,87 @@ impl Entry {
         if &now != expected {
             return Err(Issue::Replaced);
         }
-        let results = versions
+        let mut results: Vec<Inspected> = versions
             .into_iter()
             .map(|identity| {
                 let preview = inspect_one(&self.folder, &identity);
                 Inspected { identity, preview }
             })
             .collect();
+        if let Some(merged) = self.merged_result(expected) {
+            results.push(merged);
+        }
         if &record(&self.folder)?.0 != expected {
             return Err(Issue::Replaced);
         }
         Ok(results)
+    }
+}
+
+// A version-one receipt selects a side already in the original manifest.
+// Only bounded local metadata is read until the user opens this backup.
+fn resolution(folder: &Path) -> Checked<Option<Vec<u8>>> {
+    private_dir(folder)?;
+    let merged = folder.join("reviewed-merge.txt");
+    let has_file = !matches!(meta(&merged), Err(Issue::Missing));
+    let raw = match private_file(&folder.join("resolution.json"), 8192) {
+        Err(Issue::Missing) if !has_file => return Ok(None),
+        other => other?,
+    };
+    let header: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| Issue::Invalid)?;
+    if header["version"] == 1 && !has_file {
+        return Ok(None);
+    }
+    Ok(Some(raw))
+}
+
+impl Entry {
+    fn merged_result(&self, expected: &Summary) -> Option<Inspected> {
+        // The v2 journal is for exactly three versions of one document.
+        if expected.count != 3 || !resolve::supported(&expected.selected) {
+            return None;
+        }
+        let mut id = Identity {
+            path: expected.selected.clone(),
+            role: "merged".into(),
+            stage: 0,
+            mode: 0o100644,
+            blob: String::new(),
+            bytes: 0,
+            file: String::new(),
+            sha256: String::new(),
+            lfs_pointer: false,
+        };
+        let read = || -> Checked<Option<(Vec<u8>, String)>> {
+            let raw = resolution(&self.folder)?;
+            let pinned = self.resolution.as_ref().map_err(|e| *e)?;
+            if raw.as_ref().map(|bytes| sha256_hex(bytes)).as_ref() != pinned.as_ref() {
+                return Err(Issue::Replaced);
+            }
+            let Some(raw) = raw else {
+                return Ok(None);
+            };
+            let checked = resolve::archived_merge(&self.folder, &expected.digest, &raw)
+                .ok_or(Issue::Mismatch)?;
+            if resolution(&self.folder)?.as_deref() != Some(raw.as_slice()) {
+                return Err(Issue::Replaced);
+            }
+            Ok(Some(checked))
+        };
+        let preview = match read() {
+            Ok(None) => return None,
+            Ok(Some((bytes, blob))) => {
+                id.blob = blob;
+                id.bytes = bytes.len();
+                id.sha256 = sha256_hex(&bytes);
+                preview_bytes(&bytes).map_err(|_| Issue::Invalid)
+            }
+            Err(issue) => Err(issue),
+        };
+        Some(Inspected {
+            identity: id,
+            preview,
+        })
     }
 }
 
