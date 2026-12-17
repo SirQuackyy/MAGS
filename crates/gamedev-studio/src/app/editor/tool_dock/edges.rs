@@ -116,6 +116,11 @@ pub(in crate::app::editor) fn grip(
                 }
                 s.editor.dock.scene_focus = false;
                 if source.current(s, w) {
+                    let panel = s.pane_focus(w);
+                    w.focus(&panel, cx);
+                    if !panel.is_focused(w) {
+                        return;
+                    }
                     s.editor.release();
                     s.editor.dock.moving = Some(token.clone());
                     cx.notify();
@@ -147,6 +152,12 @@ pub(in crate::app::editor) fn overlay(
     wide: bool,
     cx: &Context<StudioApp>,
 ) -> Option<Div> {
+    // The focus listener can schedule another paint between samples. Keep
+    // only the drop rectangles emitted by this frame, including an empty set.
+    #[cfg(debug_assertions)]
+    if e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag") {
+        e.lab_targets.borrow_mut().retain(|key, _| !key.starts_with("tool-edge-"));
+    }
     let token = e.dock.moving.clone()?;
     let edge = |id: &'static str, title: &'static str, below: bool, leading: bool| {
         let token = token.clone();
@@ -168,7 +179,7 @@ pub(in crate::app::editor) fn overlay(
             .children(mark(e, id))
             .drag_over::<Drag>(|style, _, _, _| style.bg(rgb(0x2858c9)).border_color(rgb(0x9cc1ff)))
             .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
-                if !source.current(app, w)
+                if !app.pane_focus(w).is_focused(w) || !source.current(app, w)
                     || !app
                         .editor
                         .dock
@@ -225,7 +236,7 @@ pub(in crate::app::editor) fn overlay(
                     style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
                 })
                 .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
-                    if !source.current(app, w)
+                    if !app.pane_focus(w).is_focused(w) || !source.current(app, w)
                         || source.tab != tab
                         || !app
                             .editor

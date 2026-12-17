@@ -231,7 +231,8 @@ impl Owner {
             "start" | "placed" | "reopened" => {
                 ensure!(
                     shown == 0 && title.is_some() && gesture.start.is_none(),
-                    "drag surface still open"
+                    "incomplete drop at {step}: {shown} edges, title={}, grip={}, token={}",
+                    title.is_some(), gesture.start.is_some(), e.dock.moving.is_some()
                 );
                 None
             }

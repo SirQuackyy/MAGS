@@ -426,6 +426,9 @@ impl StudioApp {
             {
                 e.cancel_camera();
                 if !w.is_window_active() || !self.focus.is_focused(w) || self.palette_open {
+                    // GPUI emits blur listeners after painting. Never draw an
+                    // actionable drop target on the first frame without focus.
+                    e.dock.cancel_tool_drag();
                     e.vertex_held = false;
                 }
             }
