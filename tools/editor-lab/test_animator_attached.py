@@ -13,14 +13,22 @@ import animator_input
 from storyboard.actor_fixture import check as fixture
 
 
-def trace():
+def trace(blends=False):
     rows = ["untrusted stderr /secret/token"]
     for clicks, step, stage, cues in animator_input.STEPS:
         if step == "filled":
             clicks = ["target", "time", "lookup", "choice"]
+            if blends:
+                clicks[3:3] = ["blends", "blends"]
+                expanded = True
         for target in clicks:
             rows.append("MAGS_ANIMATOR_CLICK " + json.dumps(
                 dict(id="cs-trigger-" + target, x=25, y=26, viewport=[0, 0, 50, 50])))
+            if target == "blends":
+                rows.append("MAGS_ANIMATOR_BLEND " + json.dumps(
+                    dict(expanded=expanded, painted=expanded, slot=1, ordered=True,
+                         offset="0.125", source="DestinationThenSource")))
+                expanded = False
             if target in ("lookup", "choice"):
                 rows.append("MAGS_ANIMATOR_PICKER " + target)
         rows.append("MAGS_ANIMATOR_STATE " + json.dumps(
@@ -43,6 +51,33 @@ class PickerTrace(unittest.TestCase):
         self.assertEqual(result, dict(clicks=11, observations=12, shot="gate", picker=["lookup", "choice"]))
         self.assertNotIn("secret", log.getvalue())
         self.assertEqual(animator_input.STEPS[2][0], ["target", "name", "time"])
+
+    def test_blend_replay_requires_ordered_clicks_exact_offset_and_both_paints(self):
+        result = driver.verify(io.StringIO(trace(True)), io.StringIO(), True)
+        self.assertEqual(result["clicks"], 13)
+        self.assertEqual([r["expanded"] for r in result["blends"]], [True, False])
+        with self.assertRaises(driver.Refusal):
+            driver.verify(io.StringIO(trace(True)), io.StringIO())
+        with self.assertRaises(driver.Refusal):
+            driver.verify(io.StringIO(trace()), io.StringIO(), True)
+        for before, after in [
+            ("cs-trigger-blends", "cs-trigger-choice"),
+            ('"offset": "0.125"', '"offset": 0.125'),
+            ("DestinationThenSource", "SourceThenDestination"),
+            ('"ordered": true', '"ordered": 1'),
+            ('"slot": 1', '"slot": 2'),
+            ('"painted": true', '"painted": false'),
+            ('"painted": false', '"painted": true'),
+            ('"expanded": false', '"expanded": true'),
+            ('"ordered": true', '"ordered": true, "ordered": true'),
+            ('"slot": 1', '"slot": 1, "path": "/secret/token"'),
+        ]:
+            with self.subTest(before=before, after=after):
+                changed = trace(True).replace(before, after, 1)
+                log = io.StringIO()
+                with self.assertRaises(driver.Refusal):
+                    driver.verify(io.StringIO(changed), log, True)
+                self.assertNotIn("secret", log.getvalue())
 
     def test_refuses_missing_wrong_extra_or_untrusted_receipts(self):
         for find, replacement in [
@@ -157,6 +192,25 @@ class PickerLauncher(unittest.TestCase):
         with self.assertRaises(driver.Refusal):
             self.replay()
         self.assertEqual(self.start.call_count, 2)
+
+    def test_blend_replay_requires_saved_variant_and_matching_native_binary(self):
+        with self.assertRaises(driver.Refusal):
+            driver.run(self.lab, self.pid, self.binary, self.out, blends=True)
+        self.binary.write_bytes(self.binary.read_bytes() + b" MAGS_ANIMATOR_BLENDS cs-trigger-expanded")
+        with self.assertRaises(driver.Refusal):
+            driver.run(self.lab, self.pid, self.binary, self.out, blends=True)
+        for name in ["prepared.json", "ready.json"]:
+            path = self.lab / fixture.RECORD / name
+            path.write_text(json.dumps({**json.loads(path.read_text()), "blends": True}))
+        with self.assertRaises(driver.Refusal):
+            self.replay()
+        self.assertFalse(self.script.exists() or self.marker.exists() or self.out.exists())
+        self.start.assert_not_called()
+        self.text = trace(True)
+        result = driver.run(self.lab, self.pid, self.binary, self.out, blends=True)
+        self.assertEqual(result["clicks"], 13)
+        self.assertEqual(self.start.call_args.kwargs["env"]["MAGS_ANIMATOR_BLENDS"], "1")
+        self.assertEqual(result["blends"][0]["source"], "DestinationThenSource")
 
     def test_gate_before_any_fixture_writes(self):
         initial = json.loads(self.heartbeat.read_text())

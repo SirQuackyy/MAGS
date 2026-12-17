@@ -92,6 +92,11 @@ impl Picker {
         )
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn lab_blends(&self) -> Option<(Rc<AnimatorInspection>, bool)> {
+        Some((self.snapshot.clone()?, self.show_blends))
+    }
+
     pub(super) fn running(&self) -> bool {
         self.job.upgrade().is_some()
     }
@@ -400,6 +405,14 @@ impl Draft {
                 option.name.clone()
             };
             let routes = route_rows(option, self.picker.show_blends);
+            #[cfg(debug_assertions)]
+            let routes = if slot == 0 && self.picker.show_blends && check::blends() {
+                routes
+                    .relative()
+                    .child(check::marker("cs-trigger-expanded", cx))
+            } else {
+                routes
+            };
             let choose = button(
                 ("cs-trigger-use", slot as u64),
                 label,

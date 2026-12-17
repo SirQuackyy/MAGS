@@ -68,7 +68,8 @@ def inputs(root):
     return before
 
 
-def prepare(root):
+def prepare(root, blends=False):
+    need(type(blends) is bool, "Invalid blend fixture request")
     before = inputs(root)
     fresh(root, "Temp/UnityLockfile")
     heartbeat = checked(root, "Library/AgentBridge/heartbeat.json")
@@ -81,7 +82,7 @@ def prepare(root):
     code = HERE / Path(SCRIPT).name
     ticket = uuid.uuid4().hex
     intent = dict(ticket=ticket, rootHash=encoded_hash(root.as_posix()), hashes=before,
-                  script=digest(code))
+                  script=digest(code), blends=blends)
     folder.mkdir(mode=0o700)
     with (folder / "prepared.json").open("x", encoding="utf-8") as stream:
         json.dump(intent, stream)
@@ -100,6 +101,9 @@ def verify(root, pid):
     intent = load(RECORD + "/prepared.json")
     result = load(RECORD + "/ready.json")
     ticket = intent["ticket"]
+    blends = intent.get("blends", False)
+    need(type(blends) is bool and result.get("blends", False) is blends,
+         "Wrong blend fixture receipt")
     need(uuid.UUID(hex=ticket).hex == ticket and checked(root, RECORD + "/issued").read_text() == ticket
          and intent["rootHash"] == encoded_hash(root.as_posix()) and intent["hashes"] == before
          and intent["script"] == digest(checked(root, SCRIPT)) == digest(HERE / Path(SCRIPT).name),
@@ -117,7 +121,7 @@ def verify(root, pid):
          and 0 <= time.time_ns() // 1_000_000 - heartbeat["utcMs"] < 6000
          and all(heartbeat[k] is False for k in ("isCompiling", "isPlaying", "isUpdating"))
          and heartbeat["busyJobId"] is None, "Wrong, stale or busy Editor")
-    return dict(scope="saved fixture and fresh Editor heartbeat", pid=pid,
+    return dict(scope="saved fixture and fresh Editor heartbeat", pid=pid, blends=blends,
                 request=dict(target=TARGET, scenePath=SCENE), inputsUnchanged=True,
                 sceneHash=result["sceneHash"], controllerHash=result["controllerHash"])
 
@@ -127,9 +131,12 @@ if __name__ == "__main__":
     cli.add_argument("action", choices=["prepare", "verify"])
     cli.add_argument("root", type=Path)
     cli.add_argument("--pid", type=int)
+    cli.add_argument("--blends", action="store_true", help="Prepare the ordered blend replay variant")
     args = cli.parse_args()
+    if args.blends and args.action != "prepare":
+        cli.error("--blends is a preparation option")
     lab = args.root.absolute()
     if args.action == "prepare":
-        print(prepare(lab))
+        print(prepare(lab, args.blends))
     else:
         print(json.dumps(verify(lab, args.pid)))

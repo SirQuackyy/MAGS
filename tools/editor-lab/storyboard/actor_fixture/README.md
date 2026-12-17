@@ -67,3 +67,32 @@ Offline checks use opaque temporary files and no Unity process.
 ```sh
 python3 -B tools/editor-lab/storyboard/actor_fixture/test_check.py -v
 ```
+
+## Inspect interruption settings in the native picker
+
+Use a fresh copy and the same guarded launch above. Add the flag to the
+**preparation** command before launching Unity once.
+
+~~~sh
+ticket=$(python3 -B "$fixture/check.py" prepare "$lab" --blends) || exit 1
+~~~
+
+This variant sets a 0.25 second fixed blend, ordered interruption from the
+destination then source and a destination offset of 0.125 cycles on the
+new Beacon controller. The setup verifies those values after reopening.
+When the attached verification succeeds, use an instrumented development
+desktop and a new output folder outside the lab.
+
+~~~sh
+python3 -B tools/editor-lab/animator_attached.py --blends \
+    --lab "$lab" --pid "$pid" --binary "$desktop" --out "$out" --preview-seconds 4
+~~~
+
+The 13-click replay opens and closes Blend details on the first checked
+snapshot before choosing LightUp. A verified marker with `expanded` and
+`painted` both true in `MAGS_ANIMATOR_BLEND` starts the optional capture
+pause. The chooser still rechecks the actual snapshot. Its remaining
+steps use the in-memory cue draft. The verifier checks unchanged script,
+scene, controller and source trees after replay. This checks authored
+settings and their display. It does not run an Animator or predict
+which interruption wins during playback.
