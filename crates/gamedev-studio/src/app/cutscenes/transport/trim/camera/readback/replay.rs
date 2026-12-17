@@ -230,7 +230,7 @@ impl Lab<'_> {
         changed: bool,
         step: &str,
         slot: usize,
-        key: &str,
+        key: &'static str,
     ) -> Result<()> {
         if !key.is_empty() {
             self.inspect(cx, changed, |_| ())?;
