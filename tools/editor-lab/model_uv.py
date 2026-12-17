@@ -1,6 +1,6 @@
 """Replay Outputs UV controls in a new, disconnected GPUI lab.
 
-    python3 -Bu model_uv.py NEW_OUT --model after.glb --binary DEBUG_APP --capture PID_PNG_HELPER
+    python3 -Bu model_uv.py NEW_OUT --model after.glb --binary DEBUG_APP --capture PID_PNG_HELPER [--maps]
 
 The capture helper must scope by process ID and write its second argument
 as a fresh PNG. Neither the desktop nor the helper receives the source path.
@@ -129,6 +129,15 @@ def run(args):
     binary, capture = (p.resolve(strict=True) for p in (args.binary, args.capture))
     blob = model_bytes(source)
     diagnostics = counts(blob)
+    maps = getattr(args, "maps", False)
+    if maps:
+        import model_maps
+        preview = model_maps.derivative(blob)
+        pin = model_maps.HASH
+        frames_requested = model_maps.FRAMES
+        need(len(preview) == 78224 and hashlib.sha256(preview).hexdigest() == pin, "Wrong material fixture")
+    else:
+        preview, pin, frames_requested = blob, HASH, FRAMES
     need(all(p.is_file() and os.access(p, os.X_OK) for p in (binary, capture))
          and out == out.resolve() and not out.is_relative_to(source.parent), "Use fresh isolated output and executables")
     out.mkdir(mode=0o700)
@@ -139,11 +148,14 @@ def run(args):
         (lab / marker).touch(exist_ok=False)
     copy = lab / "Assets/Lantern.glb"
     with copy.open("xb") as f:
-        f.write(blob)
+        f.write(preview)
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", HOME=str(home),
                XDG_CONFIG_HOME=str(home / "preferences"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_CHECK_INPUT="outputs", MAGS_CHECK_DRAW="1",
                MAGS_CHECK_MODEL_UV="1", MAGS_DISABLE_STREAM="1")
+    if maps:
+        (lab / ".mags-model-maps").touch(exist_ok=False)
+        env["MAGS_CHECK_MODEL_MAPS"] = "1"
     log = out / "input.log"
     frames = {}
     with log.open("xb") as output, (out / "capture.log").open("xb") as screen, subprocess.Popen(
@@ -154,7 +166,7 @@ def run(args):
                 need(time.monotonic() < deadline, "Timed out waiting for UV input")
                 names = [line.split(" ", 1)[1] for line in log.read_text().splitlines()
                          if line.startswith("MAGS_UV_CAPTURE ")]
-                need(names == FRAMES[:len(names)], "Unexpected frame request")
+                need(names == frames_requested[:len(names)], "Unexpected frame request")
                 if len(names) > len(frames):
                     name = names[-1]
                     target = out / f"{name}.png"
@@ -169,21 +181,28 @@ def run(args):
         finally:
             if app.poll() is None:
                 app.kill()
-    need(app.returncode == 0 and list(frames) == FRAMES
-         and len({f["sha256"] for f in frames.values()}) == 4
+    need(app.returncode == 0 and list(frames) == frames_requested
+         and len({f["sha256"] for f in frames.values()}) == len(frames_requested)
          and len({(f["width"], f["height"]) for f in frames.values()}) == 1, "Missing or repeated window capture")
-    rows = verify(log.read_text())
-    need(model_bytes(source) == blob == model_bytes(copy) and list((lab / "Assets").iterdir()) == [copy]
+    rows = model_maps.verify(log.read_text(), vector) if maps else verify(log.read_text())
+    need(model_bytes(source) == blob and copy.resolve(strict=True) == copy and copy.is_file()
+         and copy.stat().st_size == len(preview) and copy.read_bytes() == preview
+         and list((lab / "Assets").iterdir()) == [copy]
          and not (lab / "ProjectSettings").exists(), "Model or fixture changed")
     with (out / "verified.json").open("x") as proof:
-        json.dump(dict(scope="native GPUI, offline GLB copy", sha256=HASH, observations=rows,
+        scope = "native GPUI, offline GLB with synthetic material maps" if maps else "native GPUI, offline GLB copy"
+        json.dump(dict(scope=scope, sha256=pin, sourceSha256=HASH, observations=rows,
                        frames=frames, collapsedAndTiled=diagnostics), proof, indent=2)
-    print("PASS GPUI UV preview · 7 observations · 4 window captures · original orbit restored")
+    if maps:
+        print("PASS GPUI material maps · 10 observations · 6 captures · 4 exact channel buffers · orbit restored")
+    else:
+        print("PASS GPUI UV preview · 7 observations · 4 window captures · original orbit restored")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--maps", action="store_true", help="Exercise a pinned derivative with two materials")
     for option in ("model", "binary", "capture"):
         parser.add_argument("--" + option, type=Path, required=True)
     run(parser.parse_args())

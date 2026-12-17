@@ -8,11 +8,22 @@ use std::io::Write;
 const MODEL: &str = "Assets/Lantern.glb";
 const HASH: &str = "6946f3d61f5f7380afb82656309f1b211e26ece2e36a3705de0db0a699591597";
 
+const MAP_HASH: &str = "37ea6ee6f2ff798cc181a7510519facd2e41f384b840421581ab87faa34406cf";
+
+fn maps() -> bool {
+    std::env::var("MAGS_CHECK_MODEL_MAPS").as_deref() == Ok("1")
+}
+
+fn pin() -> &'static str {
+    if maps() { MAP_HASH } else { HASH }
+}
+
 fn isolated(s: &StudioApp) -> bool {
     repeat_input::safe(s)
         && std::env::var("MAGS_CHECK_MODEL_UV").as_deref() == Ok("1")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("outputs")
         && std::env::var_os("MAGS_REVIEW_FIXTURE").is_none()
+        && (std::env::var_os("MAGS_CHECK_MODEL_MAPS").is_none() || maps())
         && s.editor.lab.as_ref().is_some_and(|root| {
             root.canonicalize().as_ref().ok() == Some(root)
                 && !root.join(".git").exists()
@@ -22,9 +33,15 @@ fn isolated(s: &StudioApp) -> bool {
                         .symlink_metadata()
                         .is_ok_and(|m| m.is_file() && m.len() == 0)
                 })
+                && (!maps()
+                    || root
+                        .join(".mags-model-maps")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() == 0))
                 && project_path(root, Path::new(MODEL)).is_ok_and(|path| {
-                    path.metadata().is_ok_and(|m| m.len() == 26320)
-                        && studio_core::review::sha256_file(&path).is_ok_and(|h| h == HASH)
+                    path.metadata()
+                        .is_ok_and(|m| m.len() == if maps() { 78224 } else { 26320 })
+                        && studio_core::review::sha256_file(&path).is_ok_and(|h| h == pin())
                 })
         })
 }
@@ -57,7 +74,7 @@ fn observe(s: &StudioApp, cx: &gpui::App, owner: &mut Option<Owner>) -> Option<V
         || file.source != "Project"
         || file.rel != Path::new(MODEL)
         || file.review.is_some()
-        || data.sha != HASH
+        || data.sha != pin()
         || data.path != file.file().ok()?
         || data.comparison.is_some()
         || render.path.as_ref() != Some(&data.path)
@@ -94,15 +111,31 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
     let root = this
         .read_with(cx, |s, _| s.editor.lab.clone())?
         .context("Missing UV lab")?;
-    for (step, mode, target, frame) in [
-        ("orbit", "model", "canvas", ""),
-        ("uv0", "model", "uv0", ""),
-        ("flag", "uv0", "flagged", "uv0"),
-        ("unflag", "uv0", "flagged", "flagged"),
-        ("uv1", "uv0", "uv1", ""),
-        ("return", "uv1", "model", "uv1"),
-        ("finish", "model", "", "model"),
-    ] {
+    let plan: &[(&str, &str, &str, &str)] = if maps() {
+        &[
+            ("orbit", "model", "canvas", ""),
+            ("maps", "model", "material-maps", ""),
+            ("metal", "normal0", "map-metallic", "normal"),
+            ("rough", "metallic0", "map-roughness", "metallic"),
+            ("next", "roughness0", "material-next", "roughness"),
+            ("prev", "roughness1", "material-prev", "second"),
+            ("uv", "roughness0", "uv1", ""),
+            ("back", "uv1", "material-maps", "uv1"),
+            ("return", "roughness0", "model", ""),
+            ("finish", "model", "", "model"),
+        ]
+    } else {
+        &[
+            ("orbit", "model", "canvas", ""),
+            ("uv0", "model", "uv0", ""),
+            ("flag", "uv0", "flagged", "uv0"),
+            ("unflag", "uv0", "flagged", "flagged"),
+            ("uv1", "uv0", "uv1", ""),
+            ("return", "uv1", "model", "uv1"),
+            ("finish", "model", "", "model"),
+        ]
+    };
+    for &(step, mode, target, frame) in plan {
         let started = Instant::now();
         let sample = loop {
             ensure!(
@@ -160,7 +193,7 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
             let size = [f32::from(viewport.width), f32::from(viewport.height)];
             println!(
                 "MAGS_UV {}",
-                json!({"before":step,"sha":HASH,"sameLoad":true,"window":size,"sample":sample})
+                json!({"before":step,"sha":pin(),"sameLoad":true,"window":size,"sample":sample})
             );
             if target.is_empty() {
                 return Ok(());

@@ -407,8 +407,16 @@ impl AssetPreview {
         }
         let set = panel.view.set;
         let current = panel.current();
+        let (mode, map) = if let Some(choice) = panel.view.material {
+            panel.material_sample(choice)?
+        } else {
+            (
+                set.map_or_else(|| "model".to_string(), |n| format!("uv{n}")),
+                Value::Null,
+            )
+        };
         Some(serde_json::json!({
-            "mode":set.map_or_else(||"model".to_string(), |n|format!("uv{n}")),
+            "mode":mode,"map":map,
             "flagged":panel.view.flagged,"orbit":[m.params.yaw_deg,m.params.pitch_deg,m.params.zoom],
             "hits":&*panel.hits.borrow(),"mapped":current.map(|l|l.stats.mapped),"faces":current.map(|l|l.stats.faces),
             "tiled":current.map(|l|l.stats.tiled),"collapsed":current.map(|l|l.stats.collapsed),

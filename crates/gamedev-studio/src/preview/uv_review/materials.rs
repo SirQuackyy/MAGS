@@ -188,6 +188,8 @@ impl Panel {
         } else {
             surface = surface.child("Reading embedded map…");
         }
+        #[cfg(debug_assertions)]
+        let surface = surface.relative().children(self.measure("material-image"));
         let explanation = match choice.channel {
             Channel::Normal => format!("Tangent normal RGB  ·  Scale {factor}"),
             Channel::Metallic => format!("Metallic B  ·  Factor {factor}"),
@@ -211,5 +213,35 @@ impl Panel {
                         .child("Partial view · 16 materials or 16 MiB of embedded data."),
                 )
             })
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Panel {
+    pub(super) fn material_sample(&self, choice: Choice) -> Option<(String, Value)> {
+        let maps = self.source.as_ref()?.materials()?;
+        let material = maps.items().get(choice.slot)?;
+        let (id, factor) = material.binding(choice.channel)?;
+        let (key, result) = self.surface.last.as_ref()?;
+        if *key != choice
+            || self.surface.pending.is_some()
+            || !self.hits.borrow().contains_key("material-image")
+        {
+            return None;
+        }
+        let frame = result.as_ref().ok()?;
+        let pixels = frame.image.as_bytes(0)?;
+        let channel = match choice.channel {
+            Channel::Normal => "normal",
+            Channel::Metallic => "metallic",
+            Channel::Roughness => "roughness",
+        };
+        Some((
+            format!("{channel}{}", material.index),
+            serde_json::json!({
+                "material":material.index,"name":material.name,"source":id,"factor":factor,
+                "original":frame.original,"bgra":studio_core::golden::sha256_hex(pixels),"partial":maps.partial()
+            }),
+        ))
     }
 }
