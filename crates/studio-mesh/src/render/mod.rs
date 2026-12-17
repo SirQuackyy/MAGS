@@ -8,6 +8,7 @@
 
 mod cpu;
 mod gpu;
+mod grid;
 
 use std::collections::HashMap;
 
@@ -35,7 +36,8 @@ pub struct RenderParams {
     /// Show material and vertex factors without their embedded image.
     pub hide_maps: bool,
     pub show_skeleton: bool,
-    /// 1 m ground grid on y = 0 plus a 1 m ruler bar.
+    /// 1 m ground grid on y = 0 plus a 1 m ruler bar. Oversized frames
+    /// keep just the ruler. Imprecise or invalid bounds omit both guides.
     pub show_grid: bool,
     pub clip: Option<usize>,
     pub time_s: f32,
@@ -321,44 +323,7 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
 
     let mut overlay = Overlay::default();
     if p.show_grid {
-        let (bmin, bmax) = bounds;
-        let ext_min = (bmin.min(Vec3::splat(-2.0)) - Vec3::ONE).floor();
-        let ext_max = (bmax.max(Vec3::splat(2.0)) + Vec3::ONE).ceil();
-        let grid = rgba([90, 94, 104, 255]);
-        let x_axis = rgba([170, 80, 80, 255]);
-        let z_axis = rgba([80, 110, 190, 255]);
-        let mut x = ext_min.x;
-        while x <= ext_max.x + 1e-3 {
-            let col = if x.abs() < 1e-3 { z_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(x, 0.0, ext_min.z)), color: col });
-            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(x, 0.0, ext_max.z)), color: col });
-            x += 1.0;
-        }
-        let mut z = ext_min.z;
-        while z <= ext_max.z + 1e-3 {
-            let col = if z.abs() < 1e-3 { x_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(ext_min.x, 0.0, z)), color: col });
-            geom.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(Vec3::new(ext_max.x, 0.0, z)), color: col });
-            z += 1.0;
-        }
-        // 1 m ruler beside the asset with 10 cm ticks.
-        let size = (bmax - bmin).max_element().max(0.1);
-        let rx = bmax.x + (0.15 * size).max(0.1);
-        let rz = (bmin.z + bmax.z) * 0.5;
-        let ruler = rgba([235, 200, 80, 255]);
-        let push = |g: &mut FrameGeometry, a: Vec3, b: Vec3| {
-            g.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(a), color: ruler });
-            g.depth_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(b), color: ruler });
-        };
-        push(&mut geom, Vec3::new(rx, 0.0, rz), Vec3::new(rx, 1.0, rz));
-        for i in 0..=10 {
-            let y = i as f32 * 0.1;
-            let half = if i % 5 == 0 { 0.06 } else { 0.03 };
-            push(&mut geom, Vec3::new(rx - half, y, rz), Vec3::new(rx + half, y, rz));
-        }
-        if let Some(s) = project_screen(&cam, Vec3::new(rx, 1.0, rz), p.width, p.height) {
-            overlay.labels.push(([s[0] + 4.0, s[1] - 4.0], "1M".to_string(), [235, 200, 80, 255]));
-        }
+        grid::append(&mut geom, &mut overlay, &cam, p, bounds);
     }
 
     if p.show_skeleton {
