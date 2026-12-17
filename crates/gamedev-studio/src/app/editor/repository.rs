@@ -516,7 +516,9 @@ impl StudioApp {
         let Some(data) = &repo.details else {
             return panel.child(label("Loading local history…"));
         };
-        if let Some(interrupted) = &data.interrupted {
+        if let Some(proof) = &data.interruption_proof {
+            panel = panel.child(self.interruption_card(proof, cx));
+        } else if let Some(interrupted) = &data.interrupted {
             panel = panel.child(
                 label(format!(
                 "{} Inspect .git/mags-resolve.pending and index.lock in Git. No retry was made.",

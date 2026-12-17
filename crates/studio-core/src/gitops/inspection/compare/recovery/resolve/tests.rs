@@ -713,3 +713,105 @@ fn interrupted_side_cannot_claim_a_missing_or_substituted_git_blob_even_if_index
         }
     }
 }
+
+#[test]
+fn interruption_link_reopens_only_the_exact_private_result_without_index_or_lock_writes() {
+    use super::super::history;
+    for phase in [Phase::Prepared, Phase::Installed] {
+        for role in ["ours", "theirs", "merged"] {
+            let (dir, repo, original) = ready(role != "theirs");
+            let root = dir.path();
+            let plan = if role == "merged" {
+                edited_plan(root, &original)
+            } else {
+                original
+            };
+            let other = plan.copy.export().unwrap();
+            assert_eq!(plan.stage_until(root, |p| p == phase), Err(Pending));
+            let stored = fs::read(repo.path().join(PENDING)).unwrap();
+            let index = fs::read(repo.path().join("index")).unwrap();
+            let lock = fs::read(repo.path().join("index.lock")).ok();
+            let work = fs::read(root.join(plan.path())).unwrap();
+            let current = inspect_workspace(root).unwrap().details.unwrap();
+            let proof = current.interruption_proof.unwrap();
+            assert_eq!(current.interrupted, Some(proof.state.clone()));
+            assert_eq!(proof.candidate_lock, phase == Phase::Prepared);
+            assert_eq!(proof.blob, plan.blob());
+            assert_eq!(proof.working_sha256, plan.sha256());
+            assert_eq!(proof.path, plan.path());
+            assert_eq!(proof.manifest, other.sha256());
+            assert_eq!(
+                sha256_hex(&index),
+                if proof.candidate_lock {
+                    proof.original_index.clone()
+                } else {
+                    proof.reviewed_index.clone()
+                }
+            );
+            let catalog = history::scan(root).unwrap();
+            assert_eq!(catalog.entries.len(), 2);
+            let duplicate = catalog.position_for_receipt(&other).unwrap();
+            for _ in 0..2 {
+                let at = catalog.position_for_interruption(root, &proof).unwrap();
+                assert_ne!(at, duplicate);
+                let data = catalog.entries[at].inspect(root).unwrap();
+                let matching: Vec<_> = data
+                    .iter()
+                    .filter(|v| {
+                        v.identity.stage != 1
+                            && v.identity.blob == proof.blob
+                            && v.identity.sha256 == proof.working_sha256
+                            && v.preview.is_ok()
+                    })
+                    .collect();
+                assert_eq!(matching.len(), 1);
+                assert_eq!(matching[0].identity.role, role);
+            }
+            assert_eq!(stored, fs::read(repo.path().join(PENDING)).unwrap());
+            assert_eq!(index, fs::read(repo.path().join("index")).unwrap());
+            assert_eq!(lock, fs::read(repo.path().join("index.lock")).ok());
+            assert_eq!(work, fs::read(root.join(plan.path())).unwrap());
+        }
+    }
+}
+
+#[test]
+fn interruption_link_withholds_stale_or_damaged_evidence_without_selecting_another_copy() {
+    use super::super::history;
+    for change in 0..6 {
+        let (dir, repo, plan) = ready(true);
+        let root = dir.path();
+        let other = plan.copy.export().unwrap();
+        assert_eq!(
+            plan.stage_until(root, |p| p == Phase::Installed),
+            Err(Pending)
+        );
+        let index = fs::read(repo.path().join("index")).unwrap();
+        let proof = interruption(root).1.unwrap();
+        let catalog = history::scan(root).unwrap();
+        let at = catalog.position_for_interruption(root, &proof).unwrap();
+        let folder = repo.path().join(&proof.folder);
+        match change {
+            0 => fs::write(folder.join("resolution.json"), "changed").unwrap(),
+            1 => fs::write(folder.join("asset-ours.bin"), "changed").unwrap(),
+            2 => fs::rename(&folder, repo.path().join("retained-other-copy")).unwrap(),
+            3 => fs::write(root.join(plan.path()), "new user edits").unwrap(),
+            4 => fs::write(repo.path().join("index.lock"), "another operation").unwrap(),
+            _ => {
+                let tip = repo.head().unwrap().peel_to_commit().unwrap();
+                repo.branch("same-tip", &tip, false).unwrap();
+                repo.set_head("refs/heads/same-tip").unwrap();
+            }
+        }
+        let (state, evidence) = interruption(root);
+        assert_eq!(state, Some(Interrupted::Unknown));
+        assert!(evidence.is_none());
+        assert_eq!(
+            catalog.position_for_interruption(root, &proof),
+            Err(history::Issue::Replaced)
+        );
+        assert_ne!(catalog.position_for_receipt(&other).unwrap(), at);
+        assert_eq!(plan.stage(root), Err(Pending));
+        assert_eq!(index, fs::read(repo.path().join("index")).unwrap());
+    }
+}

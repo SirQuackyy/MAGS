@@ -5,6 +5,7 @@ use gpui::ObjectFit;
 use studio_core::gitops::inspection::{
     recovery::{
         history::{self, Catalog, Inspected, Issue},
+        resolve::InterruptionProof,
         Receipt,
     },
     StagePreview,
@@ -27,6 +28,7 @@ struct Page {
     copies: Result<Vec<Version>, Issue>,
     when: Instant,
     prior_missing: bool,
+    selected_result: Option<usize>,
 }
 
 struct Version {
@@ -116,6 +118,11 @@ fn hash(name: &'static str, digest: &str) -> impl IntoElement {
 }
 fn warn(text: impl Into<SharedString>) -> Div {
     label(text).text_color(rgb(WARN))
+}
+
+enum Requested {
+    Saved(Arc<Receipt>),
+    Interrupted(InterruptionProof),
 }
 
 #[derive(Clone, Copy)]
@@ -406,15 +413,118 @@ impl History {
 }
 
 impl StudioApp {
+    pub(super) fn interruption_card(
+        &self,
+        proof: &InterruptionProof,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let session = self.editor.keys.clone();
+        let observed = self.editor.repo_checked;
+        let owner = self.backend.studio().as_ref().map(Arc::downgrade);
+        let shown = proof.clone();
+        let inspect =
+            move |app: &mut StudioApp, window: &mut Window, cx: &mut Context<StudioApp>| {
+                let e = &app.editor;
+                let Some(link) = &e.link else { return };
+                let published = app.backend.studio();
+                let active = app.backend.engines.active();
+                if !window.is_window_active()
+                    || Some(window.window_handle()) != e.windows.main
+                    || !app.editor_unobstructed()
+                    || !Arc::ptr_eq(&session, &e.keys)
+                    || observed.is_none()
+                    || e.repo_pending
+                    || e.repo_checked != observed
+                    || !scene_dispatch::same_project(
+                        &link.root,
+                        e.lab.as_deref(),
+                        owner.as_ref(),
+                        published.as_ref().map(|s| (s.paths.root.as_path(), s)),
+                    )
+                    || (e.lab.is_none()
+                        && !published
+                            .as_ref()
+                            .zip(active.as_ref())
+                            .is_some_and(|(a, b)| Arc::ptr_eq(a, b)))
+                    || e.repo
+                        .as_ref()
+                        .and_then(|r| r.details.as_ref())
+                        .and_then(|d| d.interruption_proof.as_ref())
+                        != Some(&shown)
+                {
+                    return;
+                }
+                window.focus(&app.pane_focus(window), cx);
+                app.open_backup(
+                    Action::Open,
+                    None,
+                    Some(Requested::Interrupted(shown.clone())),
+                    cx,
+                );
+            };
+        let key = inspect.clone();
+        let button = div()
+            .id("inspect-interrupted-copy")
+            .tab_index(0)
+            .text_color(rgb(0xb3cdff))
+            .cursor_pointer()
+            .px_1()
+            .rounded_sm()
+            .hover(|d| d.bg(rgb(0x354661)))
+            .focus(|d| d.border_1().border_color(rgb(0x739fff)))
+            .child("Inspect reviewed copy")
+            .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers == Default::default()
+                {
+                    cx.stop_propagation();
+                    if !event.is_held && !event.prefer_character_input {
+                        key(s, w, cx);
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |s, _, w, cx| inspect(s, w, cx)));
+        let lock = if proof.candidate_lock {
+            "Candidate lock present"
+        } else {
+            "No index lock observed"
+        };
+        let evidence = format!(
+            "File   {}\nHEAD   {}\nReviewed Git blob   {}\nWorking SHA-256   {}\nOriginal index SHA-256   {}\nReviewed index SHA-256   {}\nBackup SHA-256   {}\n{}",
+            proof.path, proof.head, proof.blob, proof.working_sha256, proof.original_index,
+            proof.reviewed_index, proof.manifest, lock);
+        col()
+            .flex_none()
+            .gap_1()
+            .child(warn(proof.state.message()))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .id("interrupted-evidence")
+                            .truncate()
+                            .tooltip(crate::app::perf::tip(evidence))
+                            .child(format!(
+                                "{}   ·   Blob {}   ·   {}",
+                                proof.path,
+                                short(&proof.blob),
+                                lock
+                            )),
+                    )
+                    .child(compare::measure("inspect-interrupted-copy", button, cx)),
+            )
+            .child(label("Read only. No commit, lock cleanup or retry."))
+    }
+
     pub(super) fn inspect_saved_backup(&mut self, receipt: Arc<Receipt>, cx: &mut Context<Self>) {
-        self.open_backup(Action::Open, None, Some(receipt), cx);
+        self.open_backup(Action::Open, None, Some(Requested::Saved(receipt)), cx);
     }
 
     fn open_backup(
         &mut self,
         action: Action,
         owner: Option<&Arc<()>>,
-        requested: Option<Arc<Receipt>>,
+        requested: Option<Requested>,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.output_root() else {
@@ -503,8 +613,15 @@ impl StudioApp {
                         Some((catalog, at)) => (catalog, at, false),
                         None => {
                             let catalog = Arc::new(history::scan(&dir)?);
-                            let position = if let Some(receipt) = requested {
-                                Some(catalog.position_for_receipt(&receipt)?)
+                            let position = if let Some(target) = &requested {
+                                Some(match target {
+                                    Requested::Saved(receipt) => {
+                                        catalog.position_for_receipt(receipt)?
+                                    }
+                                    Requested::Interrupted(proof) => {
+                                        catalog.position_for_interruption(&dir, proof)?
+                                    }
+                                })
                             } else {
                                 prior.as_ref().and_then(|shown| {
                                     catalog.entries.iter().position(|e| e.same_copy(shown))
@@ -517,7 +634,7 @@ impl StudioApp {
                             )
                         }
                     };
-                    let copies = catalog.entries.get(at).map_or_else(
+                    let copies: Result<Vec<Version>, Issue> = catalog.entries.get(at).map_or_else(
                         || Ok(Vec::new()),
                         |entry| {
                             entry
@@ -525,7 +642,29 @@ impl StudioApp {
                                 .map(|rows| rows.into_iter().map(Version::new).collect())
                         },
                     );
+                    let selected_result = if let Some(Requested::Interrupted(proof)) = &requested {
+                        if catalog.position_for_interruption(&dir, proof)? != at {
+                            return Err(Issue::Replaced);
+                        }
+                        let versions = copies.as_ref().map_err(|issue| *issue)?;
+                        let mut selected = versions.iter().enumerate().filter(|(_, version)| {
+                            let file = &version.data.identity;
+                            file.path == proof.path
+                                && file.stage != 1
+                                && file.blob == proof.blob
+                                && file.sha256 == proof.working_sha256
+                                && version.data.preview.is_ok()
+                        });
+                        let (i, _) = selected.next().ok_or(Issue::Replaced)?;
+                        if selected.next().is_some() {
+                            return Err(Issue::Mismatch);
+                        }
+                        Some(i)
+                    } else {
+                        None
+                    };
                     Ok::<_, Issue>(Page {
+                        selected_result,
                         catalog,
                         at,
                         copies,
@@ -552,6 +691,9 @@ impl StudioApp {
                         .as_ref()
                         .ok()
                         .and_then(|page| {
+                            if let Some(i) = page.selected_result {
+                                return Some(i);
+                            }
                             let file = &page
                                 .catalog
                                 .entries
