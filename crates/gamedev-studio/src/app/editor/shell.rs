@@ -1693,6 +1693,7 @@ impl StudioApp {
                 .history
                 .iter()
                 .skip(1)
+                .filter(|t| !placement.tabs.has(**t))
                 .take(if reviewing && geometry.tool_width < 550. { 0 }
                     else if geometry.tool_width > 630. { 2 } else { 1 })
             {
@@ -1749,7 +1750,7 @@ impl StudioApp {
                     },
                     false,
                 ));
-            let tool = col().when(!changes, |tool| tool.child(header)).child(
+            let tool = col().when(!changes, |tool| tool.child(header).children(tool_dock::tabs::strip(e, self.tab, cx))).child(
                 div()
                     .flex()
                     .flex_col()
@@ -1807,7 +1808,7 @@ impl StudioApp {
                     .child(label(single).truncate()),
             );
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
-            let camera = camera.relative().children(tool_dock::edges::overlay(e, width - rail >= 730., cx));
+            let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
             let mut panes = row()
                 .flex_1()
                 .min_h_0()

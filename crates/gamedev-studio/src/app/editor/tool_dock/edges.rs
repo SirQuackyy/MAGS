@@ -105,7 +105,7 @@ pub(in crate::app::editor) fn grip(
         .child(div().truncate().child(title))
         .children(mark(e, "tool-drag-title"))
         .tooltip(crate::app::perf::tip(
-            "Drag to a Scene edge or use Manage layouts",
+            "Drag to an edge to move or to the center to keep a tab",
         ))
         .on_drag(drag, move |source, _, w, cx| {
             let app = app.clone();
@@ -143,6 +143,7 @@ pub(in crate::app::editor) fn grip(
 
 pub(in crate::app::editor) fn overlay(
     e: &Editor,
+    tab: Tab,
     wide: bool,
     cx: &Context<StudioApp>,
 ) -> Option<Div> {
@@ -193,16 +194,55 @@ pub(in crate::app::editor) fn overlay(
     if wide {
         middle = middle.child(edge("tool-edge-left", "← Left", false, true));
     }
-    middle = middle.child(
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_xs()
-            .text_color(rgb(0xb3bed0))
-            .child("Keep here"),
-    );
+    let saved = e.layouts.tools[e.mode as usize].tabs;
+    let center = div()
+        .id("tool-edge-center")
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_xs();
+    middle = if saved.can_add(tab) {
+        let ticket = token.clone();
+        middle.child(
+            center
+                .bg(rgb(0x20314c))
+                .text_color(rgb(0xb8d6ff))
+                .child("Keep as tab")
+                .drag_over::<Drag>(|style, _, _, _| {
+                    style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
+                })
+                .on_drop(cx.listener(move |app, source: &Drag, w, cx| {
+                    if !source.current(app, w)
+                        || source.tab != tab
+                        || !app
+                            .editor
+                            .dock
+                            .moving
+                            .as_ref()
+                            .is_some_and(|v| Arc::ptr_eq(v, &ticket))
+                    {
+                        return;
+                    }
+                    let e = &mut app.editor;
+                    e.dock.moving = None;
+                    if e.layouts.tools[e.mode as usize].tabs.set(tab, true) {
+                        e.save_layout();
+                    }
+                    w.focus(&app.pane_focus(w), cx);
+                    cx.notify();
+                })),
+        )
+    } else {
+        middle.child(center.text_color(rgb(0xb3bed0)).child(if saved.has(tab) {
+            "Tab kept"
+        } else if matches!(tab, Tab::Home | Tab::Lane(_)) {
+            "Keep here"
+        } else {
+            "Six tabs open"
+        }))
+    };
     if wide {
         middle = middle.child(edge("tool-edge-right", "Right →", false, false));
     }
