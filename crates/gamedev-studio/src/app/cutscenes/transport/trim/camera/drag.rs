@@ -144,8 +144,17 @@ impl Drag {
     }
 }
 
+// The lab can lose an actual native focus or button event while holding
+// the synthetic pointer for a screenshot. Report only the cancellation path.
+#[cfg(debug_assertions)]
+fn trace_cancel(reason: &'static str) {
+    if std::env::var("MAGS_CAMERA_CUES").as_deref() == Ok("drag") {
+        eprintln!("MAGS_CAMERA_CANCEL {reason}");
+    }
+}
+
 impl Transport {
-    pub(in crate::app::cutscenes::transport) fn cancel_key_drag(&mut self) -> bool {
+    pub(in crate::app::cutscenes::transport) fn cancel_key_drag(&mut self, _reason: &'static str) -> bool {
         let Some(Draft {
             edit: Edit::Camera(c),
             ..
@@ -156,6 +165,8 @@ impl Transport {
         if c.drag.take().is_none() {
             return false;
         }
+        #[cfg(debug_assertions)]
+        trace_cancel(_reason);
         c.revision = Arc::new(());
         true
     }
@@ -218,12 +229,12 @@ impl StudioApp {
             return;
         }
         let active = cx.observe_window_activation(w, |app, w, cx| {
-            if !w.is_window_active() && app.cutscene_ui.transport.cancel_key_drag() {
+            if !w.is_window_active() && app.cutscene_ui.transport.cancel_key_drag("window-blur") {
                 cx.notify();
             }
         });
         let focus = cx.on_blur(&self.focus, w, |app, _, cx| {
-            if app.cutscene_ui.transport.cancel_key_drag() {
+            if app.cutscene_ui.transport.cancel_key_drag("field-blur") {
                 cx.notify();
             }
         });
@@ -287,6 +298,18 @@ impl StudioApp {
         let Some(position) =
             position.filter(|p| valid && !*stale && ruler.get().is_some_and(|b| b.contains(p)))
         else {
+            #[cfg(debug_assertions)]
+            trace_cancel(if !valid {
+                "owner-or-document"
+            } else if *stale {
+                "stale"
+            } else if position.is_none() {
+                if release { "outside-release" } else { "button-lost" }
+            } else if ruler.get().is_none() {
+                "canvas-lost"
+            } else {
+                "outside-canvas"
+            });
             c.revision = Arc::new(());
             return;
         };

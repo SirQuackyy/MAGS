@@ -54,7 +54,7 @@ fn local_board(root: &Path, p: PathBuf) -> Option<PathBuf> {
 impl Transport {
     pub(super) fn park_trim(&mut self) -> Option<Self> {
         self.draft.as_ref()?;
-        self.cancel_key_drag();
+        self.cancel_key_drag("park");
         self.captions = captions::State::default();
         self.park_camera_review();
         self.park_cue_review();
@@ -531,7 +531,7 @@ impl StudioApp {
         }
     }
     pub(in crate::app) fn cancel_storyboard_drag(&mut self) {
-        self.cutscene_ui.transport.cancel_key_drag();
+        self.cutscene_ui.transport.cancel_key_drag("panel-exit");
         self.cutscene_ui.transport.dragging = false;
     }
     #[cfg(debug_assertions)]
@@ -587,7 +587,7 @@ impl StudioApp {
         if !active {
             state.pause_voice();
             state.dragging = false;
-            let cancelled = state.cancel_key_drag();
+            let cancelled = state.cancel_key_drag("inactive");
             if state.started.take().is_some() || cancelled {
                 cx.notify();
             }

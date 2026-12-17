@@ -101,7 +101,7 @@ impl Transport {
         }
         if source::read(owner, rel).ok().as_deref() != Some(d.base()) {
             d.stale = true;
-            self.cancel_key_drag();
+            self.cancel_key_drag("source-changed");
             self.captions = captions::State::default();
             self.notice = Some(STALE.into());
         }
@@ -546,7 +546,7 @@ impl StudioApp {
         if ui.loaded_root != root || ui.busy.is_some() {
             return;
         }
-        if ui.transport.cancel_key_drag() {
+        if ui.transport.cancel_key_drag("command") {
             // Escape, Undo, Save and other commands cancel only the gesture.
             cx.notify();
             return;
