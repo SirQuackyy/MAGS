@@ -26,24 +26,22 @@ pub(super) fn chord(phase: &str, step: &str) -> Result<Option<Keystroke>> {
         "wrap-prev" => (false, false, true),
         _ => return Ok(None),
     };
-    let base = if remap && !original {
-        if next {
-            "ctrl-alt-k"
-        } else {
-            "ctrl-alt-j"
-        }
-    } else if next {
-        "ctrl-pagedown"
-    } else {
-        "ctrl-pageup"
-    };
-    let raw = if primary && cfg!(target_os = "macos") {
-        base.replace("ctrl-", "cmd-")
-    } else {
-        base.to_owned()
+    let raw = match (
+        remap && !original,
+        next,
+        primary && cfg!(target_os = "macos"),
+    ) {
+        (false, false, false) => "ctrl-pageup",
+        (false, true, false) => "ctrl-pagedown",
+        (false, false, true) => "cmd-pageup",
+        (false, true, true) => "cmd-pagedown",
+        (true, false, false) => "ctrl-alt-j",
+        (true, true, false) => "ctrl-alt-k",
+        (true, false, true) => "cmd-alt-j",
+        (true, true, true) => "cmd-alt-k",
     };
     let keystroke =
-        Keystroke::parse(&raw).map_err(|_| anyhow::anyhow!("unavailable cycle chord"))?;
+        Keystroke::parse(raw).map_err(|_| anyhow::anyhow!("unavailable cycle chord"))?;
     ensure!(
         profile::resolve(&keystroke) == (!original).then_some(Command::SwitchToolTab(next)),
         "unexpected tool shortcut owner for {step}"
