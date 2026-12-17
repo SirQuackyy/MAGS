@@ -366,7 +366,7 @@ impl Cards<'_> {
                     .py_1()
                     .text_color(rgb(if missing { WARN } else { MUTED }))
                     .child(match (&curve, &ramp, &preview) {
-                        (Some(curve), _, _) => curve.paint(index),
+                        (Some(curve), _, _) => curve.paint(index, &self.app.editor),
                         (_, Some(gradient), _) => gradient.paint(index, &self.app.editor),
                         (_, _, Some(display)) => display.paint(),
                         _ => div().whitespace_nowrap().child(caption),

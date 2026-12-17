@@ -169,8 +169,13 @@ async fn replay(
         }
     };
     let mask = std::env::var_os("MAGS_LAYER_MASK").is_some();
-    ensure!(!mask || layer_mask::marked(root, nonce), "Wrong layer fixture");
-    if std::env::var_os("MAGS_GRADIENT_VIEW").is_some() {
+    ensure!(
+        !mask || layer_mask::marked(root, nonce),
+        "Wrong layer fixture"
+    );
+    if std::env::var_os("MAGS_GRADIENT_VIEW").is_some()
+        || std::env::var_os("MAGS_CURVE_VIEW").is_some()
+    {
         return gradient::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
     if std::env::var_os("MAGS_ATTACHED_FILTERS").is_some() {
