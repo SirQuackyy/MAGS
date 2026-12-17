@@ -601,6 +601,7 @@ impl StudioApp {
                     || (cfg!(debug_assertions)
                         && owner.join(".mags-disposable").is_file()
                         && owner.join(".mags-trim-test").is_file()
+                        && std::env::var_os("MAGS_CUE_ALIGN").is_none()
                         && !owner.join("ProjectSettings").exists());
                 if allowed {
                     let result = if let Some(cue) = cue {

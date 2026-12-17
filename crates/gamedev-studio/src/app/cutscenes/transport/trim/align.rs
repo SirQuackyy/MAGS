@@ -3,6 +3,8 @@
 use super::*;
 use crate::app::perf::tip;
 
+#[cfg(debug_assertions)]
+pub(super) mod replay;
 #[cfg(test)]
 mod tests;
 
