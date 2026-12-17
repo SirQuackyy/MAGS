@@ -403,7 +403,8 @@ impl Cards<'_> {
                             .flex_none(),
                     );
                 }
-                if p["browseChildren"] != true
+                if !missing
+                    && p["browseChildren"] != true
                     && !p["value"].is_null()
                     && !value.is_empty()
                     && self.app.editor.lab.is_none()
@@ -513,32 +514,9 @@ impl Cards<'_> {
                         note.child(self.probe_prefab_label(path, status, line(status.to_owned())));
                 }
                 if missing {
-                    note = note.child(
-                        self.control(
-                            "missing-reference-unity",
-                            index,
-                            "Unity ↗",
-                            "Open this project in Unity to repair the missing reference",
-                            self.app
-                                .editor
-                                .missing_handoff("reference", index)
-                                .unwrap_or_default(),
-                            cx,
-                        )
-                        .flex_none(),
-                    );
+                    note = note.child(self.handoff_controls("reference", index, cx));
                 } else if p["unityDrawer"] == true {
-                    note = note.child(
-                        self.control(
-                            "property-drawer-unity",
-                            index,
-                            "Unity ↗",
-                            "Open this project in Unity to use the field’s custom drawer",
-                            json!({"op":"unity","drawer":true}),
-                            cx,
-                        )
-                        .flex_none(),
-                    );
+                    note = note.child(self.handoff_controls("drawer", index, cx));
                 } else if !nested && p["override"] == true && p["defaultOverride"] != true {
                     if let Some(action) = revert_request(&components.data, path) {
                         note = note.justify_between().child(

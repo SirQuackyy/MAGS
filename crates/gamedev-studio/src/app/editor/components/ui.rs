@@ -127,6 +127,23 @@ fn explained_line(tag: &'static str, ty: &str, help: &str) -> Stateful<Div> {
         .child(div().flex_none().whitespace_nowrap().child(ty.to_owned()))
 }
 
+pub(super) fn exact_path(e: &Editor) -> Option<String> {
+    let selection = &e.state["selection"];
+    let id = text(selection, "id");
+    if id.is_empty() || !e.tree_revision.is_u64() || e.tree_revision != e.state["treeRevision"] {
+        return None;
+    }
+    let mut rows = e.rows.iter().filter(|r| r["id"] == id);
+    let row = rows.next()?;
+    if rows.next().is_some()
+        || row["name"] != selection["name"]
+        || row["scene"] != selection["scene"]
+    {
+        return None;
+    }
+    e.tree.selected_path(Some(id))
+}
+
 // Use the same sibling suffix as Hierarchy, but never resolve a target by
 // name. A late tree, ambiguous ID or renamed row cannot supply a label.
 fn confirmation_object(e: &Editor) -> (String, String) {
@@ -138,18 +155,7 @@ fn confirmation_object(e: &Editor) -> (String, String) {
             format!("{name}  ·  {}", text(selection, "scene")),
         )
     };
-    let id = text(selection, "id");
-    if id.is_empty() || e.tree_revision.is_null() || e.tree_revision != e.state["treeRevision"] {
-        return fallback();
-    }
-    let mut rows = e.rows.iter().filter(|r| r["id"] == id);
-    let Some(row) = rows.next() else {
-        return fallback();
-    };
-    if rows.next().is_some() || row["name"] != name || row["scene"] != selection["scene"] {
-        return fallback();
-    }
-    let Some(path) = e.tree.selected_path(Some(id)) else {
+    let Some(path) = exact_path(e) else {
         return fallback();
     };
     // Object names may themselves contain the path separators or numbers.
@@ -374,6 +380,48 @@ impl StudioApp {
 }
 
 impl Cards<'_> {
+    fn handoff_controls(
+        &self,
+        kind: &'static str,
+        index: usize,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let (open_tag, copy_tag, help) = match kind {
+            "script" => (
+                "missing-script-unity",
+                "missing-script-path",
+                "Open this project in Unity to restore the missing script",
+            ),
+            "reference" => (
+                "missing-reference-unity",
+                "missing-reference-path",
+                "Open this project in Unity to repair the missing reference",
+            ),
+            _ => (
+                "property-drawer-unity",
+                "property-drawer-path",
+                "Open this project in Unity to use the field’s custom drawer",
+            ),
+        };
+        let e = &self.app.editor;
+        let shown = e.field_handoff(kind, index);
+        let mut controls = row().flex_none().gap_1();
+        if e.lab.is_none() {
+            let copy = shown
+                .as_ref()
+                .filter(|_| e.tree_revision.is_u64() && e.tree_revision == e.state["treeRevision"])
+                .map(|target| json!({"op":"copyLocation","handoff":target}))
+                .unwrap_or_default();
+            controls = controls.child(self.control(copy_tag, index, "Copy path",
+                "Copy the Hierarchy path, component slot and field with the current mode and revision. Omits values.",
+                copy, cx));
+        }
+        let open = shown
+            .map(|target| json!({"op":"unity","handoff":target}))
+            .unwrap_or_default();
+        controls.child(self.control(open_tag, index, "Unity ↗", help, open, cx))
+    }
+
     // One action path for docked and floating Inspectors. Check eligibility
     // again on click and leave final scope/signature validation to the owner.
     fn control(
@@ -385,7 +433,10 @@ impl Cards<'_> {
         action: Value,
         cx: &mut Context<StudioApp>,
     ) -> Stateful<Div> {
-        let local = matches!(text(&action, "op"), "cancel" | "closeCatalog" | "unity");
+        let local = matches!(
+            text(&action, "op"),
+            "cancel" | "closeCatalog" | "unity" | "copyLocation"
+        );
         let blocked = self.blocked.filter(|_| !local);
         let enabled = !action.is_null() && blocked.is_none();
         let help = blocked
@@ -405,6 +456,12 @@ impl Cards<'_> {
             return button;
         }
         let token = self.app.editor.components.token.clone();
+        let handoff = action.get("handoff").map(|_| {
+            (
+                self.app.editor.keys.clone(),
+                self.app.backend.studio().map(|s| Arc::downgrade(&s)),
+            )
+        });
         let button = self.measured(tag, &action, button);
         let button = if tag == "component-search" {
             self.picker_control(button, catalog::Spot::Search, cx)
@@ -425,6 +482,38 @@ impl Cards<'_> {
                     || !s.editor_unobstructed()
                     || (!local && available(&s.editor).is_some())
                 {
+                    return;
+                }
+                if let Some((session, owner)) = &handoff {
+                    let current = s.backend.studio();
+                    let Some(link) = s.editor.link.as_ref() else {
+                        return;
+                    };
+                    let shown = &action["handoff"];
+                    if !w.is_window_active()
+                        || !scene_dispatch::same_project(
+                            &link.root,
+                            s.editor.lab.as_deref(),
+                            owner.as_ref(),
+                            current
+                                .as_ref()
+                                .map(|studio| (studio.paths.root.as_path(), studio)),
+                        )
+                        || !s.editor.accepts_handoff(session, &token, shown)
+                    {
+                        return;
+                    }
+                    if action["op"] == "copyLocation" && s.editor.lab.is_none() {
+                        if let Some(text) = s.editor.handoff_location(shown) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            s.editor.message = "Copied Inspector path and revision".into();
+                        } else {
+                            s.editor.message = "Path unavailable. Refresh the Hierarchy.".into();
+                        }
+                        cx.notify();
+                    } else if action["op"] == "unity" {
+                        s.open_editor_project(cx);
+                    }
                     return;
                 }
                 w.focus(&s.pane_focus(w), cx);
@@ -521,20 +610,7 @@ impl Cards<'_> {
                 MUTED
             })));
             if missing {
-                head = head.child(
-                    self.control(
-                        "missing-script-unity",
-                        index,
-                        "Unity ↗",
-                        "Open this project in Unity to restore the missing script",
-                        self.app
-                            .editor
-                            .missing_handoff("script", index)
-                            .unwrap_or_default(),
-                        cx,
-                    )
-                    .flex_none(),
-                );
+                head = head.child(self.handoff_controls("script", index, cx));
             }
         } else {
             let request = if expanded {
