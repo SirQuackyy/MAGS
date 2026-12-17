@@ -270,7 +270,8 @@ def run(lab, pid, binary, out, preview_seconds, cue=False, curve=False, motion=F
         timer = threading.Timer(100, child.kill)
         timer.start()
         try:
-            result = verify(child.stdout, log, advance, disk, cue=cue, curve=curve, motion=motion)
+            result = verify(child.stdout, log, advance, disk, cue=cue, curve=curve,
+                            motion=motion, motion_parts=motion_parts)
             need(child.wait() == 0, "Desktop did not exit successfully")
         finally:
             timer.cancel()
