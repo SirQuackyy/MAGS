@@ -3,6 +3,7 @@
 mod chooser;
 mod diagnostics;
 mod history;
+mod locate;
 mod order;
 pub(super) use order::Order;
 mod preflight;
@@ -445,15 +446,6 @@ impl StudioApp {
                 } else {
                     scene.to_owned()
                 };
-                let included = match (report, active) {
-                    (Some(r), Some(path)) => r
-                        .scenes
-                        .iter()
-                        .position(|s| s.path == path && s.found)
-                        .map(|i| format!("#{i} of {} enabled", r.scenes.len()))
-                        .unwrap_or_else(|| "Outside the enabled list".to_owned()),
-                    _ => "Unverified".to_owned(),
-                };
                 let revision = e
                     .repo
                     .as_ref()
@@ -478,7 +470,7 @@ impl StudioApp {
                         0xd5dce8,
                     ))
                     .child(field("Active scene", active_text, 0xd5dce8))
-                    .child(field("Scene inclusion", included, 0xd5dce8))
+                    .child(locate::summary(e, report, active, picker, cx))
                     .child(field("Build support", module.into(), 0xd5dce8))
                     .child(field("Git HEAD", revision, 0xadb8c9))
                     .when_some(self.build_log_owner(), |panel, owner| {
@@ -564,7 +556,7 @@ fn scene_list(
         r.scenes.len(),
         r.disabled
     ))).child(div().flex_1())
-        .when(inventory.is_some() && e.profile_check.review.is_none(), |d| d.child(order::slots_toggle(e, cx)));
+        .when(inventory.is_some() && e.profile_check.review.is_none(), |d| d.child(order::slots_toggle(e, r, cx)));
     let mut list = div().child(header);
     if r.scenes.is_empty() {
         return list.child(label(

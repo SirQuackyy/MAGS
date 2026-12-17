@@ -58,7 +58,14 @@ pub(in crate::app::editor::build_profile) fn list(
         )))
         .child(div().flex_1());
     if p.review.is_none() {
-        header = header.child(show(e, "build-enabled-only", "Build order", false, 0, cx));
+        header = header.child(show(
+            e,
+            "build-enabled-only",
+            "Build order",
+            false,
+            locate::counterpart(e, r, true),
+            cx,
+        ));
     }
     let mut list = div().flex().flex_col().gap_1().child(header);
     if let Some(notice) = p.notice {
@@ -153,6 +160,8 @@ pub(in crate::app::editor::build_profile) fn list(
                     }));
                 let button = if slot.slot == 1 {
                     measured(e, "order-second-slot", button)
+                } else if active == Some(path) {
+                    measured(e, "order-active-slot", button)
                 } else {
                     button
                 };
@@ -178,9 +187,17 @@ pub(in crate::app::editor::build_profile) fn list(
 
 pub(in crate::app::editor::build_profile) fn toggle(
     e: &Editor,
+    r: &Report,
     cx: &mut Context<StudioApp>,
 ) -> impl IntoElement {
-    show(e, "build-all-scenes", "All slots", true, 0, cx)
+    show(
+        e,
+        "build-all-scenes",
+        "All slots",
+        true,
+        locate::counterpart(e, r, false),
+        cx,
+    )
 }
 
 pub(super) fn review(e: &Editor, plan: &Order, cx: &mut Context<StudioApp>) -> Div {
