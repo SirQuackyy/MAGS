@@ -53,6 +53,9 @@ def run(args):
     prefs.mkdir(parents=True)
     (lab / "Assets").mkdir()
     (lab / ".mags-disposable").touch()
+    if args.scenario == "model":
+        from review_model import prepare
+        model_hashes = prepare(args.model_sample, lab)
     if args.scenario == "scene":
         need(args.scene_pair is not None, "Supply the verified menu_review.py output with --scene-pair")
         evidence = args.scene_pair.resolve(strict=True)
@@ -164,6 +167,10 @@ def run(args):
                  "Unity saved file changed")
         print("PASS isolated Unity scene revision and instance", instance, a, b, merged)
         return
+    if args.scenario == "model":
+        from review_model import verify
+        verify(root, steps, result, git, model_hashes)
+        return
     if args.scenario == "image":
         need([s["step"] for s in steps] == ["rv-before", "rv-after", "rv-heat", "rv-pair",
                                             "rv-reload", "rv-heat", "rv-merge", "finish"], "Incomplete image review")
@@ -246,7 +253,8 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene"), default="merge")
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene", "model"), default="merge")
+    parser.add_argument("--model-sample", type=Path, help="Marked, disconnected North Pier preview sample")
     parser.add_argument("--axes", action="store_true", help="Exercise local axes in compound scene review")
     parser.add_argument("--scene-pair", type=Path, help="Verified menu_review.py directory")
     parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
