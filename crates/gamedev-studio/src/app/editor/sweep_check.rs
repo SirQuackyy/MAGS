@@ -508,6 +508,10 @@ impl StudioApp {
             let mut last = (x, y);
             let started = Instant::now();
             let mut samples = 0;
+            let extended = std::env::var("MAGS_FLIGHT_DURATION").as_deref() == Ok("4");
+            if extended {
+                println!("MAGS_FLIGHT_DURATION 4");
+            }
             for (stage, mask, ms) in [
                 ("forward", 1u8, 1400u64),
                 ("diagonal", 9, 1800),
@@ -530,6 +534,18 @@ impl StudioApp {
                             pointer(x, y, button, "hover", false, w, cx);
                             pointer(x, y, button, "down", false, w, cx);
                         }
+                        if extended && stage == "forward" {
+                            // Move across the same small pier over a longer hold.
+                            // Use the native speed control to reduce 4 m/s to 1 m/s.
+                            w.dispatch_event(
+                                PlatformInput::Scroll(gpui::ScrollEvent {
+                                    position: point(px(x), px(y)),
+                                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-187.5))),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        }
                         if stage == "right-up" {
                             pointer(last.0, last.1, button, "up", false, w, cx);
                         }
@@ -550,6 +566,7 @@ impl StudioApp {
                 require!(active, "inactive before phase");
                 held = mask;
                 let moving = !matches!(stage, "right-up" | "keys-up" | "escape" | "text");
+                let ms = if moving && extended { ms * 4 } else { ms };
                 let start = Instant::now();
                 println!("MAGS_FLIGHT_BEGIN {stage} {} {mask}", now());
                 while start.elapsed().as_millis() < ms as u128 {
