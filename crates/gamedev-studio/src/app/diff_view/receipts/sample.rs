@@ -43,6 +43,11 @@ pub(super) fn mark(
     let (labels, hits) = match (&review.receipt_sample, &review.archived_receipt) {
         (Some(sample), None) => (sample.painted.clone(), sample.hits.clone()),
         (None, Some(archive)) => (archive.painted.clone(), archive.hits.clone()),
+        #[cfg(feature = "quick-compile-lab")]
+        (None, None) if review.active_probe.is_some() => {
+            let probe = review.active_probe.as_ref().unwrap();
+            (probe.painted.clone(), probe.hits.clone())
+        }
         _ => return view,
     };
     let value = value.map(str::to_owned);

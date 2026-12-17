@@ -233,6 +233,16 @@ impl StudioApp {
         {
             return;
         }
+        if std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("active-quick") {
+            #[cfg(feature = "quick-compile-lab")]
+            self.start_active_quick_replay(cx);
+            #[cfg(not(feature = "quick-compile-lab"))]
+            {
+                eprintln!("MAGS_CHECK_FAILED active Quick Edit lab is not built");
+                cx.quit();
+            }
+            return;
+        }
         let task = self.backend.rt.spawn(fixture(root));
         self._tasks.push(cx.spawn(async move |this, cx| {
             match task.await {

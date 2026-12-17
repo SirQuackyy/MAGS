@@ -64,6 +64,8 @@ pub struct ReviewUi {
     target: Option<Result<studio_core::engine::CheckedMerge, String>>,
     inspected_run: Option<receipts::Selection>,
     previous_compile: Option<studio_core::engine::QuickCompileHistory>,
+    #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+    active_probe: Option<receipts::active::Probe>,
     #[cfg(debug_assertions)]
     receipt_sample: Option<receipts::sample::Sample>,
     #[cfg(debug_assertions)]
@@ -143,7 +145,14 @@ fn measure_review(_app: &StudioApp, _name: &'static str, button: Stateful<gpui::
         let targets = _app.editor.lab_targets.clone();
         return button.relative().child(canvas(
             |_, _, _| {},
-            move |bounds, _, _, _| { targets.borrow_mut().insert(_name, bounds); },
+            move |bounds, _, window, _| {
+                #[cfg(feature = "quick-compile-lab")]
+                if std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("active-quick")
+                    && (bounds.size.width <= px(8.) || bounds.size.height <= px(8.)
+                        || !window.content_mask().bounds.contains(&bounds.center())) { return; }
+                let _ = window;
+                targets.borrow_mut().insert(_name, bounds);
+            },
         ).absolute().top_0().left_0().size_full());
     }
     button
@@ -494,6 +503,8 @@ impl StudioApp {
             target: None,
             inspected_run: None,
             previous_compile: None,
+            #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+            active_probe: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
             #[cfg(debug_assertions)]
@@ -543,6 +554,8 @@ impl StudioApp {
             target: None,
             inspected_run: None,
             previous_compile: None,
+            #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+            active_probe: None,
             #[cfg(debug_assertions)]
             receipt_sample: None,
             #[cfg(debug_assertions)]

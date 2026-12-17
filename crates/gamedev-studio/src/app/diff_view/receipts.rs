@@ -4,6 +4,8 @@ use super::*;
 use studio_core::engine::{CheckedMerge, CheckedRun, QuickCompileHistory};
 
 mod history;
+#[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+pub(super) mod active;
 
 #[cfg(debug_assertions)]
 pub(super) mod sample;
@@ -186,10 +188,12 @@ fn badge_rows(target: Display<'_>, review: &ReviewUi, cx: &mut Context<StudioApp
             .tooltip(crate::app::perf::tip(selected.description()));
         if let Some(prior) = &selected.previous {
             let toggle = selected.clone();
-            strip = strip.child(chip(history::label(prior), WARN)
+            let earlier = chip(history::label(prior), WARN)
                 .id(("review-previous", index))
-                .tooltip(crate::app::perf::tip(history::details(prior)))
-                .when(selected.available(review), |d| d.cursor_pointer()
+                .tooltip(crate::app::perf::tip(history::details(prior)));
+            #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+            let earlier = sample::mark(review, "rv-previous", Some(&history::label(prior)), earlier);
+            strip = strip.child(earlier.when(selected.available(review), |d| d.cursor_pointer()
                     .hover(|s| s.bg(rgb(PANEL2)))
                     .on_click(cx.listener(move |app, _, _, cx| toggle.handle(app, false, cx)))));
         }
