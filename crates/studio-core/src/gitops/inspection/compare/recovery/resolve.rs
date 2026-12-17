@@ -649,16 +649,44 @@ fn sync(dir: &Path) -> Result<()> {
     File::open(dir).and_then(|f| f.sync_all()).map_err(|_| Copy)
 }
 
-/// Observe a pending operation without replay, checkout or lock cleanup.
-pub fn interrupted(root: &Path) -> Option<Interrupted> {
-    let pending = root.join(".git").join(PENDING);
-    if absent(&pending) {
-        return None;
-    }
-    Some(observe(root).unwrap_or(Interrupted::Unknown))
+/// Public fields are display evidence. The private fields also bind a
+/// recovery link to the exact journal and private directory, not a list row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptionProof {
+    pub state: Interrupted,
+    pub path: String,
+    pub head: String,
+    pub blob: String,
+    pub manifest: String,
+    pub original_index: String,
+    pub reviewed_index: String,
+    pub working_sha256: String,
+    pub candidate_lock: bool,
+    project: String,
+    #[cfg(unix)]
+    git_id: (u64, u64),
+    pub(super) folder: String,
+    pub(super) journal: String,
 }
 
-fn observe(root: &Path) -> Option<Interrupted> {
+/// Observe a pending operation without replay, checkout or lock cleanup.
+pub fn interrupted(root: &Path) -> Option<Interrupted> {
+    interruption(root).0
+}
+
+pub(in crate::gitops::inspection) fn interruption(
+    root: &Path,
+) -> (Option<Interrupted>, Option<InterruptionProof>) {
+    if absent(&root.join(".git").join(PENDING)) {
+        return (None, None);
+    }
+    match observe(root) {
+        Some(proof) => (Some(proof.state.clone()), Some(proof)),
+        None => (Some(Interrupted::Unknown), None),
+    }
+}
+
+fn observe(root: &Path) -> Option<InterruptionProof> {
     let root = root.canonicalize().ok()?;
     let repo = local_repo(&root).ok()?;
     let git = repo.path();
@@ -696,36 +724,71 @@ fn observe(root: &Path) -> Option<Interrupted> {
     {
         return None;
     }
-    let head = repo.head().ok()?;
-    if !head.is_branch()
-        || head.shorthand().ok()? != j.branch
-        || head.target()?.to_string() != j.head
-    {
-        return None;
-    }
+    let matches_head = || {
+        let head = repo.head().ok()?;
+        (head.is_branch()
+            && head.shorthand().ok()? == j.branch
+            && head.target()?.to_string() == j.head)
+            .then_some(())
+    };
+    matches_head()?;
     let index = sha256_hex(&read_file(&git.join("index"), MAX_INDEX, false).ok()?);
-    if index == j.original {
-        if !absent(&git.join("index.lock"))
-            && sha256_hex(&read_file(&git.join("index.lock"), MAX_INDEX, true).ok()?) != j.candidate
+    let lock = git.join("index.lock");
+    let checked_lock = || {
+        if absent(&lock) {
+            return Some(false);
+        }
+        (sha256_hex(&read_file(&lock, MAX_INDEX, true).ok()?) == j.candidate).then_some(true)
+    };
+    let candidate_lock = checked_lock()?;
+    let state = if index == j.original {
+        Interrupted::Prepared
+    } else {
+        if index != j.candidate || candidate_lock {
+            return None;
+        }
+        let mut current = repo.index().ok()?;
+        current.read(true).ok()?;
+        let path = Path::new(&j.path);
+        let item = current.get_path(path, 0)?;
+        if item.path != j.path.as_bytes()
+            || item.id.to_string() != j.blob
+            || (1..=3).any(|i| current.get_path(path, i).is_some())
         {
             return None;
         }
-        return Some(Interrupted::Prepared);
-    }
-    if index != j.candidate || !absent(&git.join("index.lock")) {
-        return None;
-    }
-    let mut current = repo.index().ok()?;
-    current.read(true).ok()?;
-    let path = Path::new(&j.path);
-    let item = current.get_path(path, 0)?;
-    if item.path != j.path.as_bytes()
-        || item.id.to_string() != j.blob
-        || (1..=3).any(|i| current.get_path(path, i).is_some())
+        Interrupted::Installed
+    };
+    if read_file(&git.join(PENDING), 8192, true).ok()? != raw
+        || sha256_hex(&read_file(&git.join("index"), MAX_INDEX, false).ok()?) != index
+        || checked_lock()? != candidate_lock
+        || operation(&repo).ok()? != j.merge
     {
         return None;
     }
-    Some(Interrupted::Installed)
+    matches_head()?;
+    #[cfg(unix)]
+    let git_id = {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = git.symlink_metadata().ok()?;
+        (metadata.dev(), metadata.ino())
+    };
+    Some(InterruptionProof {
+        project: sha256_hex(root.as_os_str().as_encoded_bytes()),
+        #[cfg(unix)]
+        git_id,
+        state,
+        path: j.path,
+        head: j.head,
+        blob: j.blob,
+        manifest: j.manifest,
+        original_index: j.original,
+        reviewed_index: j.candidate,
+        working_sha256: j.work,
+        candidate_lock,
+        folder: j.folder,
+        journal: sha256_hex(&raw),
+    })
 }
 
 // These checks also run when inspecting a past resolution. The saved index

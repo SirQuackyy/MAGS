@@ -248,6 +248,44 @@ pub fn scan(root: &Path) -> Checked<Catalog> {
 }
 
 impl Catalog {
+    /// Recheck the outstanding journal, index and blob to open only the
+    /// matching copy. Do not fall back to an unrelated or newer export.
+    pub fn position_for_interruption(
+        &self,
+        root: &Path,
+        proof: &super::resolve::InterruptionProof,
+    ) -> Checked<usize> {
+        let root = root.canonicalize().map_err(|_| Issue::Unavailable)?;
+        if super::resolve::interruption(&root).1.as_ref() != Some(proof) {
+            return Err(Issue::Replaced);
+        }
+        let git = root.join(".git");
+        let (position, entry) = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| {
+                entry.folder.parent() == Some(git.as_path())
+                    && entry.folder.file_name().and_then(|v| v.to_str())
+                        == Some(proof.folder.as_str())
+            })
+            .ok_or(if self.limited {
+                Issue::Unavailable
+            } else {
+                Issue::Missing
+            })?;
+        let summary = entry.summary.as_ref().map_err(|issue| *issue)?;
+        if summary.digest != proof.manifest
+            || summary.selected != proof.path
+            || summary.head != proof.head
+            || sha256_hex(&private_file(&entry.folder.join("resolution.json"), 8192)?)
+                != proof.journal
+        {
+            return Err(Issue::Replaced);
+        }
+        Ok(position)
+    }
+
     /// A second export of the same conflict can have an identical manifest.
     /// Do not silently substitute it if the requested private copy disappeared.
     pub fn position_for_receipt(&self, receipt: &Receipt) -> Checked<usize> {

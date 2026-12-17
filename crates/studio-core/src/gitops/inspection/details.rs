@@ -8,6 +8,7 @@ const HISTORY_LIMIT: usize = 32;
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Details {
     pub interrupted: Option<super::recovery::resolve::Interrupted>,
+    pub interruption_proof: Option<super::recovery::resolve::InterruptionProof>,
     pub transfer: Option<super::BranchPreview>,
     pub push_scope: Option<super::PushScope>,
     pub origin: Option<super::OriginReview>,
@@ -167,8 +168,13 @@ impl Details {
         let history = head
             .and_then(|s| Oid::from_str(s).ok())
             .and_then(|id| history(repo, id));
+        let (interrupted, interruption_proof) = repo
+            .workdir()
+            .map(super::recovery::resolve::interruption)
+            .unwrap_or_default();
         Self {
-            interrupted: repo.workdir().and_then(super::recovery::resolve::interrupted),
+            interrupted,
+            interruption_proof,
             history,
             ..Self::default()
         }
