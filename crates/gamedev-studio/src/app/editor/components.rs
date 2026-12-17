@@ -7,6 +7,7 @@ use crate::widgets::{
     theme::{ACCENT, MUTED, WARN},
     InputEvent, TextInput,
 };
+mod added;
 #[cfg(debug_assertions)]
 mod check;
 mod choices;
@@ -205,7 +206,11 @@ impl Components {
         if args["op"] != "catalog" {
             let browsing = self.data["detail"]["nested"].is_object() || args["nested"].is_object();
             self.data = state["inspector"].clone();
-            if args["op"] == "read"
+            if args["op"] == "add" && state["componentEdited"] == true {
+                // Only checked_inspector_reply can admit an added slot. An
+                // older bridge may return just the old page without a slot.
+                self.reveal_slot.set(self.data["added"]["slot"].as_u64());
+            } else if args["op"] == "read"
                 && browsing
                 && args["key"].is_string()
                 && self.data["detail"]["key"] == args["key"]
@@ -222,7 +227,15 @@ impl Components {
         self.notice = if let Some(reason) = state["inspectorError"].as_str() {
             reason.to_owned()
         } else if state["componentEdited"] == true {
-            if args["op"] == "revert" {
+            if args["op"] == "add" {
+                match self.data["added"]["slot"].as_u64() {
+                    Some(slot) if self.data["detail"].is_null() => {
+                        format!("Added #{slot} · Hidden in Unity · Undo available")
+                    }
+                    Some(slot) => format!("Added component #{slot} · Undo available"),
+                    None => "Added in Unity · Refresh to locate it · Undo available".into(),
+                }
+            } else if args["op"] == "revert" {
                 "Reverted to prefab · Undo in Unity".into()
             } else {
                 "Applied in Unity · Undo available".into()

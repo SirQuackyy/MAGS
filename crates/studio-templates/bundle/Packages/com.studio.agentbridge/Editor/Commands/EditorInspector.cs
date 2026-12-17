@@ -936,6 +936,27 @@ namespace Studio.AgentBridge
 
         internal static JObject Read(GameObject go, JObject args) => ReadSlots(go, Components(go), args);
 
+        // A named type and the old page are not sufficient to rediscover
+        // a newly added instance. Read the actual ordered slot in this same
+        // Editor turn. A component that hides itself must not expose fields.
+        internal static JObject ReadAdded(GameObject go, Component added)
+        {
+            var components = Components(go);
+            if (!added || added.gameObject != go) throw new CliException(Changed);
+            int index = Array.IndexOf(components, added);
+            if (index < 0) throw new CliException(Changed);
+            string key = Key(added);
+            if (Find(components, key) != added) throw new CliException(Changed);
+            var request = new JObject { ["page"] = index / ComponentPage };
+            if (!Hidden(added)) request["key"] = key;
+            var panel = ReadSlots(go, components, request);
+            panel["focusSlot"] = index + 1;
+            panel["added"] = new JObject {
+                ["slot"] = index + 1, ["key"] = key, ["type"] = added.GetType().AssemblyQualifiedName
+            };
+            return panel;
+        }
+
         static JObject ReadSlots(GameObject go, Component[] components, JObject args)
         {
             int page = Page(args, "page"), pages = Pages(components.Length, ComponentPage);
