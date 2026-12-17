@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from lfs_partial import expected_rows, verify as verify_partial
 from workspace_browser import require_transfer_input
 from workspace_conflicts import ARCHIVE_ACTIONS, verify_saved_previews
 from workspace_transfer_peer import TransferPeer
@@ -74,6 +75,35 @@ def transfer_sample():
         trace.append('MAGS_TRANSFER_RISK ' + json.dumps(dict(index=i, file=risk, pair='Working' if not i else None,
                      operation=False, unity=['Dirty', 'Dirty', 'ActiveOnly', 'Unverified'][i])))
     return '\n'.join(trace), proof
+
+
+class PartialTransferTests(unittest.TestCase):
+    def test_only_second_transfer_can_be_retried_after_fresh_missing_check(self):
+        head, digests = 'a'*40, ['1'*64, '2'*64]
+        rows = expected_rows(head, digests)
+        self.assertEqual(rows[11]['receipts'][0]['error'], 'Download')
+        self.assertEqual([r['attempts'] for r in rows[-1]['receipts']], [2, 1])
+        self.assertEqual([r['i'] for r in rows if r['key'] == 'fetch-object'], [6, 10, 19])
+
+        def log(sample):
+            checks = ['Missing', 'Missing', 'Matched', 'Missing', 'Matched', 'Matched']
+            return '\n'.join(['MAGS_LOCAL_LFS '+v for v in checks[:2 if len(sample)==12 else 6]]
+                             + ['MAGS_LFS_PARTIAL '+json.dumps(r) for r in sample])
+
+        verify_partial(log(rows[:12]), head, digests, before_repair=True)
+        verify_partial(log(rows), head, digests)
+        for i, child, key, value in [(7, 0, 'digest', digests[1]), (11, 0, 'verified', True),
+                                    (11, 0, 'cache', 'Matched'), (13, None, 'status', 'review'),
+                                    (14, None, 'receipts', []), (18, None, 'check', None),
+                                    (19, None, 'status', 'idle'), (20, 1, 'attempts', 2),
+                                    (21, 0, 'head', 'b'*40), (23, 0, 'attempts', 1)]:
+            sample = copy.deepcopy(rows)
+            entry = sample[i] if child is None else sample[i]['receipts'][child]
+            entry[key] = value
+            with self.subTest(i=i, key=key), self.assertRaises(ValueError):
+                verify_partial(log(sample), head, digests)
+        with self.assertRaises(ValueError):
+            verify_partial(log(rows)+'\nMAGS_LOCAL_LFS Matched', head, digests)
 
 
 class PreviewVerifierTests(unittest.TestCase):

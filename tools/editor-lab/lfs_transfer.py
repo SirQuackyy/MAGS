@@ -11,7 +11,8 @@ import sys
 from review_inputs import need
 
 
-def run(binary, out, project=False):
+def run(binary, out, project=False, partial=False):
+    need(not (project and partial), "Choose either Project handoff or partial transfer")
     binary = binary.resolve(strict=True)
     out = out.resolve()
     need(sys.platform == "darwin" and shutil.which("git-lfs"), "Requires macOS and git-lfs")
@@ -39,6 +40,8 @@ def run(binary, out, project=False):
     (root / "Assets").mkdir()
     paths = []
     pair = [("Beacon", b"one approved beacon"), ("Lantern", b"unselected lantern")]
+    if partial:
+        pair[1] = ("Lantern", b"second approved lantern")
     if project:
         pair = [("Alpha/Lantern", b"one unselected prop"), ("Zeta/Lantern", b"one approved prop")]
     for name, data in pair:
@@ -46,7 +49,8 @@ def run(binary, out, project=False):
         rel = Path("lfs/objects", digest[:2], digest[2:4], digest)
         paths.append(rel)
         (remote / rel).parent.mkdir(parents=True)
-        (remote / rel).write_bytes(data)
+        if not partial or len(paths) == 1:
+            (remote / rel).write_bytes(data)
         file = root / "Assets" / (name + ".glb")
         file.parent.mkdir(exist_ok=True)
         file.write_text(
@@ -71,6 +75,10 @@ def run(binary, out, project=False):
                 [(p.relative_to(root), p.read_bytes())
                  for p in sorted((root / "Assets").rglob("*")) if p.is_file()])
 
+    if partial:
+        from lfs_partial import run_partial
+        run_partial(binary, out, env, state, paths, pair[1][1])
+        return
     if project:
         test_handoff(binary, out, env, git, state, file, paths)
         return
@@ -165,6 +173,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/gamedev-studio"))
-    parser.add_argument("--project", action="store_true", help="Replay the Project to Workspace handoff")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--partial", action="store_true", help="Two local transfers and a reviewed retry after one fails")
+    mode.add_argument("--project", action="store_true", help="Replay the Project to Workspace handoff")
     args = parser.parse_args()
-    run(args.binary, args.out, args.project)
+    run(args.binary, args.out, args.project, args.partial)
