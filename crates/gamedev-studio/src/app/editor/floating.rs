@@ -12,9 +12,20 @@ pub enum Group {
     Hierarchy,
     Inspector,
     Assets,
+    ScenePreview,
+    GamePreview,
 }
 use Group::*;
+mod preview;
 impl Group {
+    pub(super) const ALL: [Self; 5] = [Hierarchy, Inspector, Assets, ScenePreview, GamePreview];
+    pub(super) fn preview_index(self) -> Option<usize> {
+        match self {
+            ScenePreview => Some(0),
+            GamePreview => Some(1),
+            _ => None,
+        }
+    }
     pub(super) fn of(panel: Panel) -> Option<Self> {
         match panel {
             Panel::Hierarchy => Some(Hierarchy),
@@ -28,6 +39,8 @@ impl Group {
             Hierarchy => "MAGS · Hierarchy",
             Inspector => "MAGS · Inspector",
             Assets => "MAGS · Project and Console",
+            ScenePreview => "MAGS · Scene preview",
+            GamePreview => "MAGS · Game preview",
         }
     }
     fn size(self) -> (f32, f32) {
@@ -35,6 +48,7 @@ impl Group {
             Hierarchy => (330., 570.),
             Inspector => (390., 660.),
             Assets => (660., 330.),
+            ScenePreview | GamePreview => (850., 530.),
         }
     }
 }
@@ -107,8 +121,8 @@ impl Opening {
 #[derive(Default)]
 pub(super) struct Windows {
     pub main: Option<AnyWindowHandle>,
-    pub panes: [Option<Pane>; 3],
-    opening: [Option<Arc<Opening>>; 3],
+    pub panes: [Option<Pane>; 5],
+    opening: [Option<Arc<Opening>>; 5],
     changed: Option<Instant>,
 }
 impl Windows {
@@ -137,6 +151,9 @@ impl Render for Floating {
                 if !s.editor_visible() || !s.editor.owns_pane(group, w.window_handle()) {
                     return div();
                 }
+                if group.preview_index().is_some() {
+                    return preview::monitor(group, &s.editor, focus);
+                }
                 div().size_full().child(
                     div()
                         .id("detached-root")
@@ -161,7 +178,7 @@ impl Render for Floating {
 
 impl Editor {
     fn owns_pane(&self, g: Group, handle: AnyWindowHandle) -> bool {
-        self.layouts.windows[self.mode as usize][g as usize].is_some()
+        self.layouts.placement(self.mode, g).is_some()
             && self.windows.panes[g as usize]
                 .as_ref()
                 .is_some_and(|p| p.handle == handle && p.mode == self.mode)
@@ -173,8 +190,12 @@ impl Editor {
     }
     pub(super) fn toggle_window(&mut self, g: Group) {
         self.windows.opening[g as usize] = None;
-        let slot = &mut self.layouts.windows[self.mode as usize][g as usize];
-        *slot = slot.is_none().then(Placement::centered);
+        let next = self
+            .layouts
+            .placement(self.mode, g)
+            .is_none()
+            .then(Placement::centered);
+        self.layouts.place(self.mode, g, next);
         self.maximized = false;
         self.save_layout();
     }
@@ -189,10 +210,10 @@ impl Editor {
             // replace the one-step undo for the action that opened the window.
             self.persist_layout(false);
         }
-        for group in [Hierarchy, Inspector, Assets] {
+        for group in Group::ALL {
             let i = group as usize;
             let mode = self.mode;
-            let placement = self.layouts.windows[mode as usize][i].filter(|_| visible);
+            let placement = self.layouts.placement(mode, group).filter(|_| visible);
             if self.windows.opening[i]
                 .as_ref()
                 .is_some_and(|p| !p.wanted(&self.keys, mode, placement))
@@ -269,7 +290,7 @@ impl Editor {
                                     &e.windows.opening[i],
                                     &e.keys,
                                     e.mode,
-                                    e.layouts.windows[e.mode as usize][i],
+                                    e.layouts.placement(e.mode, group),
                                 )
                                 || (group == Inspector && e.components.field_open())
                             {
@@ -317,9 +338,9 @@ impl Editor {
                             let _ = this.owner.update(cx, |s, _| {
                                 let e = &mut s.editor;
                                 if e.owns_pane(group, handle)
-                                    && e.layouts.windows[mode as usize][i] != Some(bounds)
+                                    && e.layouts.placement(mode, group) != Some(bounds)
                                 {
-                                    e.layouts.windows[mode as usize][i] = Some(bounds);
+                                    e.layouts.place(mode, group, Some(bounds));
                                     e.windows.changed = Some(Instant::now());
                                 }
                             });
@@ -337,6 +358,7 @@ impl Editor {
                                         Hierarchy => Panel::Hierarchy,
                                         Inspector => Panel::Inspector,
                                         Assets => e.lower,
+                                        ScenePreview | GamePreview => e.panel,
                                     };
                                 } else if group == Inspector {
                                     e.finish(false)
@@ -358,7 +380,7 @@ impl Editor {
                                         cx.notify();
                                         return;
                                     }
-                                    e.layouts.windows[mode as usize][i] = None;
+                                    e.layouts.place(mode, group, None);
                                     if group == Inspector {
                                         e.finish(false);
                                     }
@@ -391,7 +413,7 @@ impl Editor {
                         && request.wanted(&e.keys, e.mode, e.layouts.windows[e.mode as usize][i])
                         && e.windows.panes[i].is_none()
                     {
-                        e.layouts.windows[mode as usize][i] = None;
+                        e.layouts.place(mode, group, None);
                         if !e.save_unconfirmed {
                             e.message = "Window unavailable · restored to dock".into();
                         }

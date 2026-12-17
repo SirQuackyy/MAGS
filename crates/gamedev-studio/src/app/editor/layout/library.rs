@@ -26,6 +26,8 @@ struct Snapshot {
     #[serde(default)]
     stacked: bool,
     windows: [Option<floating::Placement>; 3],
+    #[serde(default, skip_serializing_if = "empty_previews")]
+    previews: PreviewPlaces,
 }
 impl Snapshot {
     fn new(name: String, prefs: Layouts) -> Self {
@@ -38,6 +40,7 @@ impl Snapshot {
             swapped: prefs.swapped[i],
             stacked: prefs.stacked[i],
             windows: prefs.windows[i],
+            previews: prefs.previews[i],
         }
     }
     fn apply(&self, prefs: &mut Layouts) {
@@ -47,6 +50,7 @@ impl Snapshot {
         prefs.swapped[i] = self.swapped;
         prefs.stacked[i] = self.stacked;
         prefs.windows[i] = self.windows;
+        prefs.previews[i] = self.previews;
         prefs.active = self.mode;
     }
 }

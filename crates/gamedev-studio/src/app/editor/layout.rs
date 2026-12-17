@@ -41,8 +41,34 @@ pub(super) struct Layouts {
     stacked: [bool; 3],
     #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
+    // Keep the original three-pane payload readable on older desktops.
+    #[serde(default, skip_serializing_if = "no_previews")]
+    pub(super) previews: [PreviewPlaces; 3],
 }
 
+pub(super) type PreviewPlaces = [Option<floating::Placement>; 2];
+fn no_previews(places: &[PreviewPlaces; 3]) -> bool {
+    places.iter().all(empty_previews)
+}
+fn empty_previews(places: &PreviewPlaces) -> bool {
+    places.iter().all(Option::is_none)
+}
+impl Layouts {
+    pub(super) fn placement(&self, mode: Mode, group: Group) -> Option<floating::Placement> {
+        let i = mode as usize;
+        match group.preview_index() {
+            Some(n) => self.previews[i][n],
+            None => self.windows[i][group as usize],
+        }
+    }
+    pub(super) fn place(&mut self, mode: Mode, group: Group, value: Option<floating::Placement>) {
+        let i = mode as usize;
+        match group.preview_index() {
+            Some(n) => self.previews[i][n] = value,
+            None => self.windows[i][group as usize] = value,
+        }
+    }
+}
 impl Default for Layouts {
     fn default() -> Self {
         Self {
@@ -50,6 +76,7 @@ impl Default for Layouts {
             preset_revision: 2,
             source: storage::Source::New,
             windows: Default::default(),
+            previews: Default::default(),
             tools: Default::default(),
             swapped: [false; 3],
             stacked: [false; 3],
@@ -144,6 +171,7 @@ impl storage::Preference for Layouts {
                 bottom: 0.19,
             })
             && self.windows[slot].iter().all(Option::is_none)
+            && empty_previews(&self.previews[slot])
             && self.tools[slot] == tool_dock::Placement::default()
         {
             self.ratios[slot] = Self::default().ratios[slot];
@@ -188,6 +216,7 @@ impl Editor {
     pub(super) fn switch_layout(&mut self, mode: Mode, reset: bool) {
         if reset {
             self.layouts.windows[mode as usize] = Default::default();
+            self.layouts.previews[mode as usize] = Default::default();
             self.layouts.tools[mode as usize] = Default::default();
             self.layouts.swapped[mode as usize] = false;
             self.layouts.stacked[mode as usize] = false;

@@ -37,13 +37,19 @@ impl Move {
         if layouts.active != Mode::Playtest && tab != Tab::Review && panes[0].is_none() {
             moves.push(Self::Stack(!layouts.stacked[i]));
         }
-        if panes.iter().any(Option::is_some) {
+        if panes.iter().any(Option::is_some) || !empty_previews(&layouts.previews[i]) {
             moves.push(Self::DockAll);
         }
         if current.leading {
             moves.extend([Self::Tool(false), Self::Tool(true)]);
         } else {
             moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
+        }
+        for group in [Group::ScenePreview, Group::GamePreview] {
+            moves.push(Self::Window(
+                group,
+                layouts.placement(layouts.active, group).is_none(),
+            ));
         }
         if undo {
             moves.push(Self::Undo);
@@ -52,11 +58,28 @@ impl Move {
     }
     fn title(self) -> (&'static str, &'static str) {
         match self {
+            Self::Window(Group::ScenePreview, show) => (
+                "Scene preview",
+                if show {
+                    "Open preview window"
+                } else {
+                    "Close preview window"
+                },
+            ),
+            Self::Window(Group::GamePreview, show) => (
+                "Game preview",
+                if show {
+                    "Open preview window"
+                } else {
+                    "Close preview window"
+                },
+            ),
             Self::Window(g, out) => (
                 match g {
                     Group::Hierarchy => "Hierarchy",
                     Group::Inspector => "Inspector",
                     Group::Assets => "Project and Console",
+                    Group::ScenePreview | Group::GamePreview => unreachable!(),
                 },
                 if out {
                     "Separate window"
@@ -76,7 +99,11 @@ impl Move {
             ),
             Self::Tool(below) => (
                 "Tool panel",
-                if below { "Below Scene" } else { "Beside Scene" },
+                if below {
+                    "Below Scene"
+                } else {
+                    "Right of Scene"
+                },
             ),
             Self::Stack(true) => ("Hierarchy + Tools", "Show both · 580 px or taller"),
             Self::Stack(false) => ("Hierarchy + Tools", "Use tabs"),
@@ -89,7 +116,7 @@ impl Move {
         let i = next.active as usize;
         match self {
             Self::Window(g, on) => {
-                next.windows[i][g as usize] = on.then(floating::Placement::centered)
+                next.place(next.active, g, on.then(floating::Placement::centered))
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::Tool(below) | Self::LeadingTool(below) => {
@@ -97,7 +124,10 @@ impl Move {
                 next.tools[i].leading = matches!(self, Self::LeadingTool(_));
             }
             Self::Stack(on) => next.stacked[i] = on,
-            Self::DockAll => next.windows[i] = Default::default(),
+            Self::DockAll => {
+                next.windows[i] = Default::default();
+                next.previews[i] = Default::default();
+            }
             Self::Undo => {
                 if let Some(previous) = prior {
                     previous.apply(&mut next);
@@ -211,7 +241,11 @@ impl Menu {
             panels.reverse();
         }
         diagram = diagram.children(panels);
-        let floating = hidden.iter().flatten().count();
+        let floating = hidden
+            .iter()
+            .chain(after.previews[slot].iter())
+            .flatten()
+            .count();
         if floating > 0 {
             diagram = diagram.child(
                 div()
@@ -527,7 +561,7 @@ mod tests {
     fn choose_destinations_without_inverting_already_moved_panels() {
         let initial = Layouts::default();
         let mut next = initial;
-        for group in [Group::Hierarchy, Group::Inspector, Group::Assets] {
+        for group in Group::ALL {
             let to_window = Move::Window(group, true);
             assert!(Move::choices(next, Tab::Home, false).contains(&to_window));
             next = to_window.preview(next, None);
@@ -541,4 +575,38 @@ mod tests {
         assert!(below.tools[0].below);
         assert_eq!(Move::Undo.preview(below, Some(&saved)), next);
     }
+}
+
+#[test]
+fn scene_and_game_monitors_round_trip_without_resizing_the_legacy_three_pane_payload() {
+    let original = Layouts::default();
+    let old = serde_json::to_value(original).unwrap();
+    assert!(old.get("previews").is_none());
+    let mut prefs: Layouts = serde_json::from_value(old.clone()).unwrap();
+    for g in [Group::ScenePreview, Group::GamePreview] {
+        let open = Move::Window(g, true);
+        assert!(Move::choices(prefs, Tab::Home, false).contains(&open));
+        prefs = open.preview(prefs, None);
+        assert_eq!(open.preview(prefs, None), prefs);
+        assert!(prefs.placement(Mode::Studio, g).is_some());
+        assert!(prefs.placement(Mode::Playtest, g).is_none());
+        assert!(prefs.placement(Mode::Review, g).is_none());
+    }
+    assert_eq!(
+        serde_json::to_value(prefs).unwrap()["windows"],
+        old["windows"]
+    );
+    let saved = Snapshot::new("Live reference".into(), prefs);
+    let copy: Snapshot = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(copy.description().contains("Scene preview, Game preview"));
+    let closed = Move::Window(Group::ScenePreview, false).preview(prefs, None);
+    assert!(closed
+        .placement(Mode::Studio, Group::ScenePreview)
+        .is_none());
+    assert!(closed.placement(Mode::Studio, Group::GamePreview).is_some());
+    assert_eq!(Move::Undo.preview(closed, Some(&copy)), prefs);
+    assert_eq!(
+        serde_json::to_value(Move::DockAll.preview(prefs, None)).unwrap(),
+        old
+    );
 }
