@@ -140,6 +140,10 @@ impl StudioApp {
             self.check_build_picker(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-view") {
+            self.check_hierarchy_view(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-selection") {
             self.check_group_selection(cx);
             return;

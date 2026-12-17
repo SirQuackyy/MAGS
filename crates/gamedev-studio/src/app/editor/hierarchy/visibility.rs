@@ -230,7 +230,7 @@ fn button(
         shown,
     };
     let key_action = action.clone();
-    button
+    measured(e, field, button)
         .tab_index(0)
         .cursor_pointer()
         .focus(|d| d.border_1().border_color(rgb(0x83b2ff)))
@@ -288,5 +288,7 @@ pub(super) fn bar(e: &Editor, visible: &[usize], cx: &mut Context<StudioApp>) ->
     })
 }
 
+#[cfg(debug_assertions)]
+mod replay;
 #[cfg(test)]
 mod tests;
