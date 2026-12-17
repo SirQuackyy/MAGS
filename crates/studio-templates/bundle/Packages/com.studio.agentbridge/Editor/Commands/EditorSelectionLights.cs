@@ -197,9 +197,6 @@ namespace Studio.AgentBridge
             }
             EditorInspectorEdit.GroupChange(shown.lights[0].gameObject,"MAGS Toggle Selected Lights",()=>
             {
-                // IncrementCurrentGroup can flush unrelated changes and
-                // invoke callbacks. Check again before touching any target.
-                Verify();
                 using (var record=new SerializedObject(changed))
                 using (var field=record.FindProperty("m_Enabled"))
                 {
@@ -210,7 +207,7 @@ namespace Studio.AgentBridge
                     if (!record.ApplyModifiedProperties()) throw new CliException("Unity rejected this Light change.");
                 }
                 Readback();
-            },Readback);
+            },Readback,Verify);
             return new JObject {["applied"]=true, ["value"]=shown.value, ["changed"]=changed.Length};
         }
     }

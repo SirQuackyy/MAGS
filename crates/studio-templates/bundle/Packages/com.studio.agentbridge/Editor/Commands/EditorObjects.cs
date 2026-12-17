@@ -392,7 +392,13 @@ namespace Studio.AgentBridge
                     if (command!="add" && command!="remove" && command!="toggle" && command!="set" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
-                    EditorInspectorEdit.Apply(go,args);
+                    EditorInspectorEdit.ApplyGuarded(go,args,()=>
+                    {
+                        if (!go || Selection.count!=1 || Selection.activeGameObject!=go ||
+                            (string)args["id"]!=Id(go) || (string)args["editorEpoch"]!=Bridge.Epoch ||
+                            (long?)args["revision"]!=(long)State()["revision"])
+                            throw new CliException("Selection or session changed before the Inspector edit.");
+                    });
                     revision++;
                     state=State();
                     state["componentEdited"]=true;
