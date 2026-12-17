@@ -175,6 +175,10 @@ pub(in crate::app) fn measure_tool(
     _cx: &mut Context<StudioApp>,
 ) -> gpui::Stateful<gpui::Div> {
     #[cfg(debug_assertions)]
+    if _first && matches!(_name, "form-open" | "form-view") && favorite_check::sound::enabled() {
+        return favorite_check::sound::target(_name, row, _cx);
+    }
+    #[cfg(debug_assertions)]
     if _first && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources")) {
         let app = _cx.entity().downgrade();
         return row.relative().child(

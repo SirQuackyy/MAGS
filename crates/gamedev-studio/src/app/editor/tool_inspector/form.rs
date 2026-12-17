@@ -236,13 +236,19 @@ impl Form {
                 } else {
                     value.clone()
                 };
+                let choice = button(
+                    (SharedString::from(format!("tool-choice-{i}")), j),
+                    title,
+                    if selected { ACCENT } else { MUTED },
+                );
+                #[cfg(debug_assertions)]
+                let choice = match (self.scope.tool, entry.name, value.as_str()) {
+                    ("sfx_generate", "preset", "coin") => favorite_check::sound::target("fx-coin", choice, cx),
+                    ("sfx_generate", "preset", "laser") => favorite_check::sound::target("fx-laser", choice, cx),
+                    _ => choice,
+                };
                 options = options.child(
-                    button(
-                        (SharedString::from(format!("tool-choice-{i}")), j),
-                        title,
-                        if selected { ACCENT } else { MUTED },
-                    )
-                    .on_click(cx.listener(move |app, _, w, cx| {
+                    choice.on_click(cx.listener(move |app, _, w, cx| {
                         let Some(current) = Self::current(app, &key) else {
                             return;
                         };

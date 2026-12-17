@@ -4,6 +4,8 @@ use super::*;
 use gpui::{AppContext, Bounds, Pixels};
 use std::time::Duration;
 use studio_media::player::AudioPlayer;
+#[cfg(debug_assertions)]
+mod lab;
 mod render;
 use render::{Plan, Take};
 
@@ -14,6 +16,8 @@ pub(super) struct Preview {
     ready: Option<Result<Take, &'static str>>,
     player: Option<AudioPlayer>,
     device_error: bool,
+    #[cfg(debug_assertions)]
+    painted: lab::Probe,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -35,6 +39,8 @@ impl Form {
             ready: None,
             player: None,
             device_error: false,
+            #[cfg(debug_assertions)]
+            painted: None,
         });
         self.request_take(0, cx);
     }
@@ -52,6 +58,10 @@ impl Form {
         state.index = index;
         state.device_error = false;
         state.ticket = Arc::new(());
+        #[cfg(debug_assertions)]
+        {
+            state.painted = lab::probe();
+        }
         let ticket = Arc::downgrade(&state.ticket);
         let key = Arc::downgrade(&self.key);
         cx.spawn(async move |this, cx| {
@@ -103,7 +113,10 @@ impl Form {
         let key = Arc::downgrade(&self.key);
         let stamp = Arc::downgrade(&self.sound.as_ref().unwrap().ticket);
         let active = matches!(action, Action::Play | Action::Stop);
-        button(id, title, if active { ACCENT } else { MUTED }).on_click(cx.listener(
+        let control = button(id, title, if active { ACCENT } else { MUTED });
+        #[cfg(debug_assertions)]
+        let control = favorite_check::sound::target(id, control, cx);
+        control.on_click(cx.listener(
             move |app, _, w, cx| {
                 let Some(form) = Self::current(app, &key) else {
                     return;
@@ -159,6 +172,11 @@ impl Form {
                         preview.player = None;
                     }
                     Action::Play => {
+                        #[cfg(debug_assertions)]
+                        if favorite_check::sound::enabled() {
+                            eprintln!("MAGS_SOUND_ABORT unexpected Play");
+                            return;
+                        }
                         let Some(Ok(take)) = &preview.ready else {
                             return;
                         };
@@ -272,7 +290,12 @@ impl Form {
                     self.sound_action("fx-play", "Play", Action::Play, cx)
                 };
                 panel = panel
-                    .child(waveform(take.clip.envelope.clone(), cursor))
+                    .child(waveform(
+                        take.clip.envelope.clone(),
+                        cursor,
+                        #[cfg(debug_assertions)]
+                        state.painted.clone(),
+                    ))
                     .child(
                         row()
                             .gap_1()
@@ -308,7 +331,11 @@ impl Form {
     }
 }
 
-fn waveform(samples: Vec<(f32, f32)>, cursor: Option<f32>) -> impl IntoElement {
+fn waveform(
+    samples: Vec<(f32, f32)>,
+    cursor: Option<f32>,
+    #[cfg(debug_assertions)] probe: lab::Probe,
+) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -328,6 +355,10 @@ fn waveform(samples: Vec<(f32, f32)>, cursor: Option<f32>) -> impl IntoElement {
                     ),
                     rgb(0x54dabb),
                 ));
+            }
+            #[cfg(debug_assertions)]
+            if let Some(probe) = &probe {
+                lab::record(probe, bounds, window.content_mask().bounds, &samples);
             }
             if let Some(f) = cursor {
                 let x = bounds.origin.x + bounds.size.width * f;
