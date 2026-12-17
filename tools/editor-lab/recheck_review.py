@@ -128,6 +128,13 @@ def run(args):
         need(rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
              git("rev-parse", b+"^{tree}") == git("rev-parse", merged+"^{tree}") and
              git("diff","--name-only",a,merged) == "Assets/North Pier.unity", "Wrong scene merge")
+        for rev, source in [(a, "before.unity"), (b, "after.unity"), (merged, "after.unity")]:
+            for path, expected in [("Assets/North Pier.unity", source),
+                                   ("Assets/North Pier.unity.meta", "scene.meta")]:
+                blob = subprocess.check_output(["git", "cat-file", "blob", f"{rev}:{path}"],
+                                               cwd=root, env=env, timeout=10)
+                need(hashlib.sha256(blob).hexdigest() == manifest["hashes"][expected],
+                     "Git blob differs from the reviewed Unity source")
         for path, source in [("Assets/North Pier.unity","after.unity"),("Assets/North Pier.unity.meta","scene.meta")]:
             need(hashlib.sha256((root / path).read_bytes()).hexdigest() == manifest["hashes"][source],
                  "Unity saved file changed")
