@@ -219,6 +219,44 @@ impl<'a> Candidate<'a> {
     }
 }
 
+// A manual document resolution stores the exact UTF-8 bytes that were
+// reviewed. Query effective attributes in the real worktree *and* index,
+// without running filters. Anything except plain LF text uses Git instead.
+pub(super) fn permits_raw_document(root: &Path, path: &str) -> bool {
+    let check = |cached: bool| -> Option<()> {
+        let mut cmd = helpers::git(root).ok()?;
+        cmd.env_remove("GIT_INDEX_FILE")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args(["-c", "core.hooksPath=/dev/null", "check-attr", "-z"]);
+        if cached {
+            cmd.arg("--cached");
+        }
+        let attributes = [
+            "filter", "working-tree-encoding", "ident", "merge", "conflict-marker-size",
+            "text", "eol", "crlf",
+        ];
+        cmd.args(attributes).args(["--", path]);
+        // Requiring one answer per requested field also rejects silent or
+        // incomplete results. Git interprets "unspecified" explicitly.
+        let raw = output(cmd, 16 * 1024).ok()?;
+        let mut fields = std::str::from_utf8(&raw).ok()?.split_terminator('\0');
+        for expected in attributes {
+            if fields.next()? != path || fields.next()? != expected {
+                return None;
+            }
+            match (expected, fields.next()?) {
+                (_, "unspecified") | ("text", "set" | "auto") | ("eol", "lf") => (),
+                _ => return None,
+            }
+        }
+        if fields.next().is_some() {
+            return None;
+        }
+        Some(())
+    };
+    check(false).is_some() && check(true).is_some()
+}
+
 // Output limits alone cannot bound a silent hook or a helper retaining the
 // stdout pipe after its parent exits. Neither condition may block the UI job.
 fn output(mut cmd: Command, cap: usize) -> Result<Vec<u8>> {
