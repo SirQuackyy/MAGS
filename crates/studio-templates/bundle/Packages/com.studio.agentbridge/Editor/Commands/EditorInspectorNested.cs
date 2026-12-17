@@ -102,6 +102,7 @@ namespace Studio.AgentBridge
                     if ((string)row["referenceStatus"] == "scene") row["referenceStatus"] = "preview";
                     rows.Add(row);
                 }, out bool limited);
+                DescribePrefabFields(so, rows);
                 int pages = Pages(count, PropertyPage);
                 return new JObject {
                     ["key"]=key, ["nested"]=route.DeepClone(), ["parentPath"]=parent.propertyPath,

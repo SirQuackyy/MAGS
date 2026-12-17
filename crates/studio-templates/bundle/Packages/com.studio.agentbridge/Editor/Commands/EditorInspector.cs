@@ -188,11 +188,44 @@ namespace Studio.AgentBridge
                 return Fingerprint(go, components, key, selected);
         }
 
-        static bool Overridden(Component c, SerializedObject selected)
+        // An instance-added component can have no source of its own. Resolve
+        // additions before treating a missing correspondence as an error.
+        static string PrefabOrigin(Component c)
         {
-            if (!PrefabUtility.IsPartOfPrefabInstance(c)) return false;
-            if (PrefabUtility.IsAddedComponentOverride(c) || PrefabUtility.IsAddedGameObjectOverride(c.gameObject))
-                return true;
+            if (!c || EditorUtility.IsPersistent(c)) return "";
+            var owner = c.gameObject;
+            bool instance = PrefabUtility.IsPartOfPrefabInstance(owner);
+            if (instance && PrefabUtility.GetPrefabInstanceStatus(owner) == PrefabInstanceStatus.MissingAsset)
+                return "unresolved";
+            if (PrefabUtility.IsAddedGameObjectOverride(owner) && !PrefabUtility.GetCorrespondingObjectFromSource(c))
+                return "addedObject";
+            if (!instance && !PrefabUtility.IsPartOfPrefabInstance(c)) return "";
+            if (PrefabUtility.IsAddedComponentOverride(c)) return "addedComponent";
+            return PrefabUtility.GetCorrespondingObjectFromSource(c) ? "source" : "unresolved";
+        }
+
+        static void DescribePrefabFields(SerializedObject so, JArray rows)
+        {
+            // One correspondence check per page. Do not read the source asset,
+            // follow a reference or infer override state by comparing values.
+            string origin = PrefabOrigin(so.targetObject as Component);
+            if (origin.Length == 0) return;
+            foreach (JObject row in rows)
+            {
+                string kind = (string)row["kind"];
+                row["prefabOrigin"] = origin == "unresolved" ? origin :
+                    origin != "source" ? "instance" :
+                    (bool?)row["defaultOverride"] == true ? "default" :
+                    (bool?)row["override"] == true ? "override" :
+                    // A group can mix inherited and overridden children.
+                    kind == "summary" || kind == "array" ? "group" : "inherited";
+            }
+        }
+
+        static bool Overridden(Component c, SerializedObject selected, string origin)
+        {
+            if (origin == "addedComponent" || origin == "addedObject") return true;
+            if (origin != "source") return false;
             if (selected != null && selected.targetObject == c) return HasOverrides(selected);
             using (var so = new SerializedObject(c)) return HasOverrides(so);
         }
@@ -223,6 +256,7 @@ namespace Studio.AgentBridge
             var type = c.GetType();
             bool hidden = Hidden(c);
             int enabled = EditorUtility.GetObjectEnabled(c);
+            string origin = PrefabOrigin(c);
             string remove = EditorInspectorEdit.RemoveIssue(c);
             string toggle = enabled < 0 ? "" : EditorInspectorEdit.ToggleIssue(c);
             string reason = hidden ? "Hidden in the Unity Inspector." :
@@ -231,7 +265,8 @@ namespace Studio.AgentBridge
                 ["key"]=Key(c), ["name"]=ObjectNames.NicifyVariableName(type.Name),
                 ["type"]=type.FullName ?? type.Name, ["missing"]=false, ["hidden"]=hidden,
                 ["enabled"]=enabled < 0 ? JValue.CreateNull() : new JValue(enabled == 1),
-                ["override"]=Overridden(c, selected),
+                ["prefabOrigin"]=origin, ["override"]=Overridden(c, selected, origin),
+                ["removeReason"]=remove, ["toggleReason"]=toggle,
                 ["removable"]=!hidden && string.IsNullOrEmpty(remove),
                 ["toggleable"]=!hidden && enabled >= 0 && string.IsNullOrEmpty(toggle),
                 ["reason"]=reason ?? ""
@@ -488,6 +523,7 @@ namespace Studio.AgentBridge
                 ["editable"]=string.IsNullOrEmpty(reason), ["override"]=p.prefabOverride,
                 ["reason"]=reason
             };
+            if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
             if (options != null) field["options"] = options;
             if (reference != null)
             {
@@ -631,6 +667,7 @@ namespace Studio.AgentBridge
             });
             int pages = Pages(count, PropertyPage);
             if (page >= pages) throw new CliException("Property page changed. Refresh the Inspector.");
+            DescribePrefabFields(so, fields);
             bool truncated = canonical > MaxRows || omitted;
             return new JObject {
                 ["key"]=key, ["page"]=page, ["pages"]=pages, ["properties"]=fields,

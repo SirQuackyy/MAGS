@@ -633,6 +633,117 @@ public sealed class PreviewInspectorReadTests
         finally { EditorSceneManager.ClosePreviewScene(otherScene); }
     }
 
+    GameObject PrefabInstance(out GameObject asset)
+    {
+        asset = null;
+        if (!File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/North Pier.unity"))
+            Assert.Ignore("Requires the marked North Pier prefab fixture");
+        asset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Lantern.prefab");
+        Assert.That(asset, Is.Not.Null);
+        return (GameObject)PrefabUtility.InstantiatePrefab(asset, preview);
+    }
+
+    JObject PrefabPage(Component component, string path)
+    {
+        for (int page = 0; ; page++)
+        {
+            var panel = (JObject)Call("Read", component.gameObject,
+                new JObject { ["key"]=Key(component), ["page"]=0, ["propertyPage"]=page });
+            var detail = panel["detail"];
+            if (detail["properties"].Any(row => (string)row["path"] == path)) return panel;
+            if (page + 1 >= (int)detail["pages"]) throw new AssertionException("No visible row for " + path);
+        }
+    }
+
+    [Test]
+    public void PrefabInspectorSeparatesInheritedOverriddenAndInstanceAddedDataOnTheExactComponent()
+    {
+        var instance = PrefabInstance(out var asset);
+        var light = instance.GetComponent<Light>();
+        float original = asset.GetComponent<Light>().intensity;
+        JToken Card(JObject panel, Component target) => panel["components"].Single(r => (string)r["key"] == Key(target));
+        JToken Field(JObject panel, string name) => panel["detail"]["properties"].Single(r => (string)r["path"] == name);
+        var inherited = PrefabPage(light, "m_Intensity");
+        var inheritedCard = Card(inherited, light);
+        Assert.That((string)inheritedCard["prefabOrigin"], Is.EqualTo("source"));
+        Assert.That((string)Field(inherited, "m_Intensity")["prefabOrigin"], Is.EqualTo("inherited"));
+        Assert.That((bool)inheritedCard["removable"], Is.False);
+        Assert.That((string)inheritedCard["removeReason"], Does.Contain("prefab"));
+        Assert.That((string)inheritedCard["toggleReason"], Is.Empty);
+        light.intensity = original + 0.375f;
+        PrefabUtility.RecordPrefabInstancePropertyModifications(light);
+        var updated = PrefabPage(light, "m_Intensity");
+        Assert.That((string)updated["signature"], Is.Not.EqualTo((string)inherited["signature"]));
+        Assert.That((bool)Card(updated, light)["override"], Is.True);
+        Assert.That((string)Card(updated, light)["prefabOrigin"], Is.EqualTo("source"));
+        Assert.That((string)Field(updated, "m_Intensity")["prefabOrigin"], Is.EqualTo("override"));
+        var added = instance.AddComponent<BoxCollider>();
+        Assert.That(PrefabUtility.IsAddedComponentOverride(added), Is.True);
+        int undo = Undo.GetCurrentGroup();
+        bool dirtyBefore = preview.isDirty;
+        var additions = PrefabPage(added, "m_Size");
+        Assert.That((string)Card(additions, added)["prefabOrigin"], Is.EqualTo("addedComponent"));
+        Assert.That((bool)Card(additions, added)["override"], Is.True);
+        Assert.That((string)Field(additions, "m_Size")["prefabOrigin"], Is.EqualTo("instance"));
+        Assert.That((string)Card(additions, light)["prefabOrigin"], Is.EqualTo("source"));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        Assert.That(preview.isDirty, Is.EqualTo(dirtyBefore));
+        Assert.That(asset.GetComponent<Light>().intensity, Is.EqualTo(original));
+        Assert.That(asset.GetComponent<BoxCollider>(), Is.Null);
+    }
+
+    [Test]
+    public void NestedPrefabMaterialRetainsUnityOverrideMetadataWithoutExposingASourceTarget()
+    {
+        var instance = PrefabInstance(out var asset);
+        var renderer = instance.GetComponent<MeshRenderer>();
+        var original = asset.GetComponent<MeshRenderer>().sharedMaterial;
+        var oak = AssetDatabase.LoadAssetAtPath<Material>("Assets/Oak.mat");
+        Assert.That(oak, Is.Not.Null);
+        Assert.That(oak, Is.Not.EqualTo(original));
+        JObject Inspect()
+        {
+            using var so = new SerializedObject(renderer);
+            var signature = (string)Call("Signature", instance, Key(renderer));
+            var route = BrowseRoute(so, "m_Materials", signature);
+            var panel = (JObject)Call("Read", instance, new JObject { ["key"]=Key(renderer), ["nested"]=route });
+            return (JObject)panel["detail"]["properties"].Single();
+        }
+        var before = Inspect();
+        Assert.That((string)before["prefabOrigin"], Is.EqualTo("inherited"));
+        renderer.sharedMaterial = oak;
+        PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+        using var changed = new SerializedObject(renderer);
+        using var slot = changed.FindProperty("m_Materials.Array.data[0]");
+        Assert.That(slot.prefabOverride, Is.True);
+        var after = Inspect();
+        Assert.That((string)after["prefabOrigin"], Is.EqualTo("override"));
+        Assert.That((bool)after["editable"], Is.False);
+        Assert.That((string)after["value"], Does.Contain("Oak"));
+        Assert.That(after["targetId"], Is.Null);
+        Assert.That(after.ToString(), Does.Not.Contain("Assets/"));
+        Assert.That(asset.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(original));
+        Assert.That(changed.hasModifiedProperties, Is.False);
+    }
+
+    [Test]
+    public void RootTransformDefaultOverridesAreMarkedSeparatelyFromOrdinaryOverrides()
+    {
+        var instance = PrefabInstance(out var asset);
+        var original = asset.transform.localPosition;
+        instance.transform.localPosition = new Vector3(3, 2, 1);
+        PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+        using var so = new SerializedObject(instance.transform);
+        using var position = so.FindProperty("m_LocalPosition.x");
+        Assert.That(position.prefabOverride && position.isDefaultOverride, Is.True);
+        var field = (JObject)Call("Property", position);
+        Assert.That((bool)field["defaultOverride"], Is.True);
+        var page = PrefabPage(instance.transform, "m_LocalPosition");
+        var card = page["components"].Single(row => (string)row["key"] == Key(instance.transform));
+        Assert.That((bool)card["override"], Is.False);
+        Assert.That(asset.transform.localPosition, Is.EqualTo(original));
+    }
+
     [Test]
     public void PrefabReferencesStayReadOnlyAndDoNotExposeAssetPaths()
     {
