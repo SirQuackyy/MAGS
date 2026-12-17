@@ -3,6 +3,8 @@
 python3 -B tools/editor-lab/animator_input.py --binary /path/to/debug-desktop --out /new/evidence
 The output directory must not exist. The parent verifies the script inode,
 mtime and bytes outside MAGS. No Unity project, provider, build or save is used.
+--retention also exercises the app-level revision transition and protected
+Save, Build and Camera actions. The original GPUI clicks stay unchanged.
 """
 import argparse
 import hashlib
@@ -45,7 +47,10 @@ STEPS = [
 ]
 
 
-def verify(log):
+RETENTION = ("departed", "restored", "save", "build", "camera")
+
+
+def verify(log, retention=False):
     lines = iter(line for line in log.splitlines() if line.startswith("MAGS_"))
     count = 0
     for clicks, step, stage, cues in STEPS:
@@ -66,10 +71,18 @@ def verify(log):
                         diskCurrent=True, busy=False, built=False)
         need(json.dumps(json.loads(body), sort_keys=True) == json.dumps(expected, sort_keys=True),
              f"Wrong Animator state after {step}")
+        if retention and step == "filled":
+            for event in RETENTION:
+                need(next(lines, "") == f"MAGS_ANIMATOR_RETENTION {event}",
+                     f"Missing or out-of-order application guard receipt for {event}")
     need(next(lines, "") == "MAGS_ANIMATOR_DONE" and next(lines, None) is None,
          "Missing completion or extra activity")
-    return {"clicks": count, "observations": len(STEPS), "shot": "gate",
-            "scope": "Native GPUI and local Studio. In-memory script only. Unity disconnected."}
+    result = {"clicks": count, "observations": len(STEPS), "shot": "gate",
+              "scope": "Native GPUI and local Studio. In-memory script only. Unity disconnected."}
+    if retention:
+        result.update(applicationChecks=list(RETENTION),
+                      retentionScope="Application-level revision leave and return, then Save, Build and Camera guards.")
+    return result
 
 
 def fingerprint(script):
@@ -78,7 +91,7 @@ def fingerprint(script):
     return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, script.read_bytes()
 
 
-def run(binary, out, preview_seconds=0):
+def run(binary, out, preview_seconds=0, retention=False):
     need(sys.platform == "darwin", "Use a macOS development desktop")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Expected an executable development desktop")
@@ -88,6 +101,8 @@ def run(binary, out, preview_seconds=0):
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for marker in (b"MAGS_ANIMATOR_BLOCKED", b"MAGS_ANIMATOR_DONE", b".mags-animator-test"):
                 need(data.find(marker) >= 0, "Missing opt-in development test driver")
+            if retention:
+                need(data.find(b"MAGS_ANIMATOR_RETENTION") >= 0, "Missing draft retention driver")
             binary_hash = hashlib.sha256(data).hexdigest()
     out = out.resolve()
     out.mkdir(mode=0o700)
@@ -105,6 +120,8 @@ def run(binary, out, preview_seconds=0):
                GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(lab), MAGS_EDITOR_START="storyboard",
                MAGS_CHECK_INPUT="story-animator", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1")
+    if retention:
+        env["MAGS_ANIMATOR_RETENTION"] = "1"
     if preview_seconds:
         env["MAGS_ANIMATOR_PREVIEW_SECONDS"] = str(preview_seconds)
     log = out / "input.log"
@@ -116,7 +133,7 @@ def run(binary, out, preview_seconds=0):
     need((lab / ".gamedev-studio/studio.db").is_file(), "Missing disposable Studio database")
     need(not list((lab / "Assets").iterdir()) and not (lab / "Library").exists()
          and not (lab / "ProjectSettings").exists(), "Unexpected project or Unity output")
-    result = verify(log.read_text())
+    result = verify(log.read_text(), retention=retention)
     result.update(binarySha256=binary_hash, logSha256=hashlib.sha256(log.read_bytes()).hexdigest(),
                   scriptSha256=hashlib.sha256(SCRIPT).hexdigest(), diskUnchanged=True)
     (out / "verified.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -129,5 +146,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--preview-seconds", type=int, default=0, choices=range(7),
                         help="Hold the filled form and review before each click for a manual capture")
+    parser.add_argument("--retention", action="store_true",
+                        help="Also check revision rebinding and the Save, Build and Camera guards")
     args = parser.parse_args()
-    run(args.binary, args.out, args.preview_seconds)
+    run(args.binary, args.out, args.preview_seconds, args.retention)

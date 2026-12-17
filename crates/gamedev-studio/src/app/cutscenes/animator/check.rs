@@ -375,6 +375,114 @@ fn verify_link(text: &str) -> Result<()> {
 }
 
 impl Replay<'_> {
+    // These probes exercise the application handlers, not extra UI clicks.
+    // Reuse the picker’s revision lifecycle without creating a second file.
+    // The unchanged bytes isolate revision and text-field identity checks.
+    fn retention(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        let (source, key, fields) = self.inspect(cx, |s, cx| {
+            let d = s
+                .cutscene_ui
+                .animator_link
+                .as_ref()
+                .context("missing open draft")?;
+            ensure!(d.source.current(s, cx) && d.fields.each_ref().map(|f| f.read(cx).text.as_str()) == VALUES);
+            Ok((d.source.clone(), d.key.clone(), d.fields.clone()))
+        })?;
+        let next = self.app.update(cx, |s, cx| -> Result<_> {
+            let ui = &mut s.cutscene_ui;
+            let selected = ui.selected.take().context("missing selection")?;
+            ensure!(selected == FILE);
+            ui.install_revision(None, cx);
+            ensure!(
+                ui.revision.is_none() && ui.editor.is_none() && ui.animator_link.is_none(),
+                "old document still owns an active form"
+            );
+            ensure!(!source.current(s, cx), "old source still accepted while away");
+            println!("MAGS_ANIMATOR_RETENTION departed");
+            let ui = &mut s.cutscene_ui;
+            ui.selected = Some(selected);
+            let entry = ui
+                .list
+                .iter()
+                .find(|e| e.path == FILE)
+                .context("missing saved script")?;
+            let fresh = Revision::read(&self.owner.paths.root, entry)?;
+            ensure!(&fresh == self.revision.as_ref(), "saved revision changed");
+            ui.install_revision(Some(fresh), cx);
+            let restored = ui
+                .editor_for_revision(cx)
+                .context("editor missing after return")?;
+            let next = ui.revision.clone().context("no restored revision")?;
+            ensure!(
+                restored == self.field
+                    && !Arc::ptr_eq(&next, &self.revision)
+                    && !ui.current(&self.revision)
+                    && ui.current(&next),
+                "old revision accepted or script editor lost"
+            );
+            cx.notify();
+            Ok(next)
+        })??;
+        self.revision = next;
+        for action in ["restored", "save", "build", "camera"] {
+            if action != "restored" {
+                self.app.update(cx, |s, cx| -> Result<()> {
+                    ensure!(
+                        s.cutscene_action(&self.revision)
+                            .is_some_and(|v| Arc::ptr_eq(&v, self.owner))
+                            && s.animator_lab_window(&self.owner.paths.root) == Some(self.window)
+                    );
+                    s.cutscene_ui.message = None;
+                    match action {
+                        "save" => s.save_cutscene(&self.revision, &self.field, cx),
+                        "build" => s.cutscene_job(
+                            super::super::document::Action::Build,
+                            &self.revision,
+                            "lookout",
+                            cx,
+                        ),
+                        "camera" => s.try_animator_camera(cx),
+                        _ => unreachable!(),
+                    }
+                    ensure!(
+                        s.cutscene_ui
+                            .message
+                            .as_deref()
+                            .is_some_and(|m| m.contains("Animator")),
+                        "missing open-form guard for {action}"
+                    );
+                    Ok(())
+                })??;
+            }
+            self.inspect(cx, |s, cx| {
+                let d = s
+                    .cutscene_ui
+                    .animator_link
+                    .as_ref()
+                    .context("open Animator form lost")?;
+                ensure!(
+                    matches!(d.edit, Edit::Add)
+                        && d.index == 1
+                        && d.error.is_none()
+                        && d.review.is_none()
+                        && d.source.current(s, cx)
+                        && !source.current(s, cx)
+                        && Arc::ptr_eq(&d.source.revision, &self.revision)
+                        && !Rc::ptr_eq(&key, &d.key)
+                        && d.source.field == self.field
+                        && self.field.read(cx).text == SCRIPT
+                        && d.fields == fields
+                        && d.fields.each_ref().map(|f| f.read(cx).text.as_str()) == VALUES
+                        && !s.storyboard_trim_armed(),
+                    "rebound draft is stale or changed after {action}"
+                );
+                println!("MAGS_ANIMATOR_RETENTION {action}");
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     fn observe(&self, cx: &mut AsyncApp, step: &str, expected: &str, stage: &str) -> Result<()> {
         self.inspect(cx, |s, cx| {
             let script = &self.field.read(cx).text;
@@ -461,7 +569,7 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
         }
     }
     let (window, revision, field) = initialized.context("no active shot editor")?;
-    let lab = Replay {
+    let mut lab = Replay {
         app: this,
         owner,
         window,
@@ -491,6 +599,9 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
         })?;
     }
     lab.observe(cx, "filled", SCRIPT, "form")?;
+    if std::env::var("MAGS_ANIMATOR_RETENTION").as_deref() == Ok("1") {
+        lab.retention(cx)?;
+    }
     lab.click(cx, "cs-trigger-review").await?;
     lab.observe(cx, "review", SCRIPT, "review")?;
     let patched = lab.inspect(cx, |s, _| {
