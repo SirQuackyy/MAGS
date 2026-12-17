@@ -2,6 +2,7 @@
 //! window. The harness never injects a key into macOS or the user's Editor.
 use super::*;
 mod save_as;
+mod documents;
 mod follow;
 mod handles;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,10 @@ impl StudioApp {
                     }).is_err(){ break; }
                 }
             }));
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-documents") {
+            self.check_scene_documents(cx);
+            return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("align") {
             self.check_alignment(cx);
