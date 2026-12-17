@@ -13,6 +13,7 @@ mod check;
 mod choices;
 mod color;
 mod field;
+mod flags;
 mod handoff;
 mod layers;
 mod nested;
@@ -308,6 +309,13 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if q["kind"] == flags::KIND
+                                || q.get("flagEdit").is_some()
+                                || v.get("flagEdit").is_some()
+                            {
+                                flags::valid_set(v, &q)
+                                    && self.data["page"].is_u64()
+                                    && detail["page"].is_u64()
                             } else if q["kind"] == "color"
                                 || v["kind"] == "color"
                                 || q.get("previousColor").is_some()

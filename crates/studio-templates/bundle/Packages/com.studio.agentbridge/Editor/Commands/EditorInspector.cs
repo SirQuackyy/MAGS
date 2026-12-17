@@ -401,9 +401,11 @@ namespace Studio.AgentBridge
         // but still need to compare their actual numbers, not a type label.
         internal static string EditKind(JObject row) =>
             (bool?)row["editable"] == true ? (string)row["kind"] :
+                row["flagEdit"] != null ? "ScriptFlags" :
                 (int?)row["layerMaskEdit"] == 1 ? "LayerMask" :
                 (string)row["coordinateEdit"] ?? (string)row["numberEdit"];
-        internal static JToken EditValue(JObject row) => row["displayValues"] ?? row["value"];
+        internal static JToken EditValue(JObject row) =>
+            row["flagEdit"]?["bits"] ?? row["displayValues"] ?? row["value"];
 
         // Keep protocol-1 summaries intact. Older peers can show the same
         // values without acquiring write access from display metadata alone.
@@ -729,6 +731,11 @@ namespace Studio.AgentBridge
             if (kind == "summary")
             {
                 DescribeCoordinates(p, field, writable);
+                if (writable && p.propertyType == SerializedPropertyType.Enum && enumChecked)
+                {
+                    var offer = EditorInspectorEdit.ScriptFlagTable(p);
+                    if (offer != null) field["flagEdit"] = offer;
+                }
                 if (p.propertyType == SerializedPropertyType.AnimationCurve) DescribeCurve(p, field);
 #if UNITY_6000_5_OR_NEWER
                 if (p.propertyType == SerializedPropertyType.Gradient) DescribeGradient(p, field);

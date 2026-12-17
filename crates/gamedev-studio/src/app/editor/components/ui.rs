@@ -16,7 +16,9 @@ mod properties;
 mod rendering;
 
 pub(super) fn summary_edit(p: &Value) -> Option<&str> {
-    if p["value"] == layers::KIND {
+    if p.get("flagEdit").is_some() {
+        flags::current(p).map(|_| flags::KIND)
+    } else if p["value"] == layers::KIND {
         layers::current(p).map(|_| layers::KIND)
     } else if !p["numberEdit"].is_null() {
         field::number_edit(p)

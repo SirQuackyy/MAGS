@@ -134,7 +134,7 @@ public sealed class MagsInspectorProbeTests
     {
         var initial = Actual(path);
         var group = Undo.GetCurrentGroup();
-        var before = Row(path);
+        var before = Row(path, out int fieldPage);
         Assert.AreEqual("summary", (string)before["kind"]);
         Assert.IsFalse((bool)before["editable"]);
         StringAssert.Contains(mask, (string)before["value"]);
@@ -143,6 +143,45 @@ public sealed class MagsInspectorProbeTests
         Reject(() => Apply(Request(path, "enum", 0)));
         Assert.AreEqual(group, Undo.GetCurrentGroup());
         Assert.AreEqual(initial, Actual(path));
+        foreach (string unsupported in new[] { "composite", "duplicate", "narrow", "route" })
+            Assert.IsNull(Row(unsupported)["flagEdit"], unsupported);
+
+        var table = (JObject)before["flagEdit"];
+        Assert.NotNull(table);
+        Assert.AreEqual(1, (int)table["version"]);
+        Assert.AreEqual(32, table["slots"].Count());
+        Assert.AreEqual("Local", (string)table["slots"][0]);
+        Assert.AreEqual("", (string)table["slots"][1]);
+        Assert.AreEqual("Remote", (string)table["slots"][2]);
+        Assert.AreEqual("High", (string)table["slots"][31]);
+        int bits = Convert.ToInt32(initial);
+        Assert.AreEqual(bits, (int)table["bits"]);
+        var request = Request(path, "ScriptFlags", bits | 4);
+        request["page"] = 0;
+        request["propertyPage"] = fieldPage;
+        request["flagEdit"] = table.DeepClone();
+        void Refuse(Action<JObject> change)
+        {
+            var bad = (JObject)request.DeepClone();
+            change(bad);
+            Reject(() => Apply(bad));
+            Assert.AreEqual(initial, Actual(path));
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+        }
+        Refuse(q => q.Remove("flagEdit"));
+        Refuse(q => q["flagEdit"]["slots"][2] = "Reassigned");
+        Refuse(q => q["flagEdit"]["bits"] = bits ^ 1);
+        Refuse(q => q["value"] = bits | 2);
+        Refuse(q => q["value"] = bits);
+        Refuse(q => q["propertyPage"] = fieldPage + 1);
+        Refuse(q => q["kind"] = "LayerMask");
+        Apply(request);
+        Assert.AreEqual(bits | 4, Convert.ToInt32(Actual(path)));
+        Assert.AreEqual(bits | 4, (int)Row(path)["flagEdit"]["bits"]);
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(initial, Actual(path));
+        Assert.AreEqual(43, Actual("untouched"));
     }
 
     [TestCase("signedByte", "Int8", "-128", "-129")]

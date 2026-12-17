@@ -34,6 +34,7 @@ pub(super) fn preview_field(p: &Value) -> bool {
         && p["browseChildren"] != true
         && p["referenceStatus"].is_null()
         && p["targetId"].is_null()
+        && p["flagEdit"].is_null()
         && p["numberEdit"].is_null()
         && p["coordinateEdit"].is_null()
         && p["layerMaskEdit"].is_null()
@@ -134,6 +135,7 @@ impl Editor {
                     || index >= 12
                     || !detail["page"].is_u64()
                     || field["editable"] != false
+                    || !field["flagEdit"].is_null()
                     || !field["numberEdit"].is_null()
                     || !field["coordinateEdit"].is_null()
                     || !field["layerMaskEdit"].is_null()
@@ -384,6 +386,7 @@ mod tests {
         for (key, value) in [
             ("editable", json!(true)),
             ("layerMaskEdit", json!(1)),
+            ("flagEdit", json!({"version":1})),
             ("numberEdit", json!("UInt64")),
             ("coordinateEdit", json!("Bounds")),
             ("kind", json!("enum")),

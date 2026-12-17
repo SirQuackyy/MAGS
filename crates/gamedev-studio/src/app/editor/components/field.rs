@@ -263,7 +263,7 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        if choice.is_some() || command["kind"] == layers::KIND || command["kind"] == "color" {
+        if choice.is_some() || matches!(command["kind"].as_str(), Some(layers::KIND | flags::KIND | "color")) {
             // Clear a previous parse error only when the same live draft
             // actually changes. A focus notification must not hide a refusal.
             let mut color_text = (command["kind"] == "color").then(|| input.read(cx).text.clone());
@@ -328,7 +328,7 @@ impl StudioApp {
         let c = &self.editor.components;
         let Some(d) = &c.field else { return };
         if &d.input != field
-            || d.command["kind"] != layers::KIND
+            || !matches!(d.command["kind"].as_str(), Some(layers::KIND | flags::KIND))
             || self.active_inspector_window(cx) != Some(d.window)
             || !c.accepts(&d.ticket)
             || self.editor.state["playing"] != false
@@ -336,7 +336,13 @@ impl StudioApp {
         {
             return;
         }
-        let Some(text) = layers::stage(&field.read(cx).text, action) else { return };
+        let raw = &field.read(cx).text;
+        let staged = if d.command["kind"] == flags::KIND {
+            flags::mapping(&d.command["flagEdit"]).and_then(|table| table.stage(raw, action))
+        } else {
+            layers::stage(raw, action)
+        };
+        let Some(text) = staged else { return };
         field.update(cx, |input, cx| {
             input.edit_selected_text(text);
             cx.notify();
@@ -414,6 +420,8 @@ impl StudioApp {
                 );
                 if request["kind"] == layers::KIND {
                     request = layers::finish(&c.data, &request, &text)?;
+                } else if request["kind"] == flags::KIND {
+                    request = flags::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == "color" {
                     request = color::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == "enum" {
@@ -524,6 +532,7 @@ impl StudioApp {
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
                 Some("color") => "R, G, B, A floats · #RRGGBB · #RRGGBBAA",
+                Some(flags::KIND) => "Toggle named flags or enter bit numbers · Enter applies",
                 Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
                 Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
                 _ => "Enter applies the edit · Esc cancels",

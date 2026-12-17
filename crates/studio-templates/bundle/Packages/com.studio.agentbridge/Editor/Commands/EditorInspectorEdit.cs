@@ -265,6 +265,62 @@ namespace Studio.AgentBridge
             }
         }
 
+        // Only independent, named bits of a directly serialized int-backed
+        // [Flags] field are editable. Never reinterpret enum indices, combined
+        // constants, aliases, drawers or project layers as writable flags.
+        internal static JObject ScriptFlagTable(SerializedProperty p)
+        {
+            if (p.depth!=0 || p.propertyType!=SerializedPropertyType.Enum ||
+                !(p.serializedObject.targetObject is MonoBehaviour)) return null;
+            var field=ScriptField(p);
+            if (field==null || field.IsInitOnly || field.IsDefined(typeof(PropertyAttribute),true)) return null;
+            var type=field.FieldType;
+            if (!type.IsEnum || !type.IsDefined(typeof(FlagsAttribute),false) ||
+                Enum.GetUnderlyingType(type)!=typeof(int) || type.IsDefined(typeof(ObsoleteAttribute),false) ||
+                string.IsNullOrEmpty(type.AssemblyQualifiedName) || type.AssemblyQualifiedName.Length>512) return null;
+            var members=type.GetFields(BindingFlags.Static|BindingFlags.Public);
+            if (members.Length>33) return null;
+            var slots=Enumerable.Repeat("",32).ToArray();
+            var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool zero=false;
+            uint named=0;
+            foreach (var item in members)
+            {
+                string name=item.Name;
+                if (!item.IsLiteral || item.GetCustomAttributesData().Count!=0 ||
+                    !(item.GetRawConstantValue() is int number) || name.Length==0 || name.Length>64 ||
+                    name.Any(char.IsControl) || name!=name.Trim() || !unique.Add(name)) return null;
+                uint mask=unchecked((uint)number);
+                if (mask==0)
+                {
+                    if (zero) return null;
+                    zero=true;
+                    continue;
+                }
+                if ((mask&(mask-1))!=0 || (mask&named)!=0) return null;
+                named|=mask;
+                for (int bit=0;bit<32;bit++) if (mask==(1u<<bit)) slots[bit]=name;
+            }
+            if (named==0) return null;
+            return new JObject { ["version"]=1, ["type"]=type.AssemblyQualifiedName,
+                ["bits"]=p.intValue, ["slots"]=new JArray(slots) };
+        }
+
+        static int ReviewedFlags(JObject info,JObject args)
+        {
+            if (!(info["flagEdit"] is JObject table) || (string)args["kind"]!="ScriptFlags" ||
+                args["page"]?.Type!=JTokenType.Integer || args["propertyPage"]?.Type!=JTokenType.Integer ||
+                args["layerTable"]!=null || args["previousMask"]!=null ||
+                !JToken.DeepEquals(table,args["flagEdit"]))
+                throw new CliException("Flag names or values changed. Reopen this field.");
+            int value=Integer(args["value"]);
+            int changes=value^(int)table["bits"];
+            for (int bit=0;bit<32;bit++)
+                if ((changes&(1<<bit))!=0 && (string)table["slots"][bit]=="")
+                    throw new CliException("Only named flags can change. Other bits must be preserved.");
+            return value;
+        }
+
         static void AssignNumber(SerializedProperty p,string kind,JToken value)
         {
             if (ScriptNumberKind(p)!=kind || value?.Type!=JTokenType.String)
@@ -492,7 +548,16 @@ namespace Studio.AgentBridge
                     throw new CliException("Color or alpha changed. Refresh Inspector.");
             }
             bool mask=kind=="LayerMask";
-            if (mask)
+            bool flags=kind=="ScriptFlags";
+            if (!flags && (args["flagEdit"]!=null || (string)args["kind"]=="ScriptFlags"))
+                throw new CliException("The field is not a supported script flag set. Refresh Inspector.");
+            if (flags)
+            {
+                int requested=ReviewedFlags(info,args);
+                p.intValue=requested;
+                if (p.intValue!=requested) throw new CliException("Unity could not preserve the flag bits.");
+            }
+            else if (mask)
                 EditorInspectorLayers.Assign(p,args,Integer(args["previousMask"]),Integer(args["value"]));
             else
             {
@@ -535,6 +600,8 @@ namespace Studio.AgentBridge
             {
                 guard();
                 if (mask) EditorInspectorLayers.CheckTable(args);
+                if (flags && ReviewedFlags(info,args)!=(int)expected)
+                    throw new CliException("Flag review changed. Reopen this field.");
             });
         }
 
