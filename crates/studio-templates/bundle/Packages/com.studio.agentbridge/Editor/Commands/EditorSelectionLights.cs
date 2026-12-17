@@ -23,7 +23,7 @@ namespace Studio.AgentBridge
             internal double expires;
             internal Light[] lights;
             internal string[] signatures;
-            internal bool value;
+            internal bool value,armed;
             internal JObject group;
             internal long revision,tree;
             internal string epoch;
@@ -32,9 +32,25 @@ namespace Studio.AgentBridge
         static EditorSelectionLights()
         {
             Selection.selectionChanged+=()=>pending=null;
+            EditorApplication.update+=Observe;
             Undo.undoRedoPerformed+=()=>pending=null;
             EditorApplication.hierarchyChanged+=()=>pending=null;
         }
+
+        // Unity can defer selectionChanged until the Inspector refresh. An
+        // offer must survive that boundary before it can be confirmed. Also
+        // invalidate synchronously on every selection observed by the bridge.
+        internal static void Observe()
+        {
+            var offer=pending;
+            if (offer==null) return;
+            if (EditorApplication.timeSinceStartup>=offer.expires || Selection.count!=offer.lights.Length ||
+                offer.lights.Any(l=>!l) || Selection.activeObject!=offer.lights[0].gameObject ||
+                !new HashSet<Object>(offer.lights.Select(l=>l.gameObject)).SetEquals(Selection.objects))
+                pending=null;
+        }
+
+        static bool Ready(string token) => pending!=null && pending.token==token && pending.armed;
 
         static string Issue(GameObject go,Light light)
         {
@@ -144,15 +160,22 @@ namespace Studio.AgentBridge
                 next.token=Guid.NewGuid().ToString("N");
                 next.expires=EditorApplication.timeSinceStartup+60;
                 pending=next;
+                EditorApplication.delayCall+=()=>
+                {
+                    if (pending!=next) return;
+                    Observe();
+                    if (pending==next) next.armed=true;
+                };
                 return new JObject {["token"]=next.token, ["value"]=next.value,
                     ["changed"]=next.lights.Count(l=>l.enabled!=next.value)};
             }
             var shown=pending;
             if (shown==null || args["token"]?.Type!=JTokenType.String || (string)args["token"]!=shown.token)
                 throw new CliException(Stale);
+            bool ready=Ready(shown.token);
             pending=null;
             if (stage=="cancel") return new JObject {["cancelled"]=true};
-            if (stage!="apply") throw new CliException(Stale);
+            if (stage!="apply" || !ready) throw new CliException(Stale);
             void Verify()
             {
                 var now=Capture(args,state(),map,snapshotRevision);

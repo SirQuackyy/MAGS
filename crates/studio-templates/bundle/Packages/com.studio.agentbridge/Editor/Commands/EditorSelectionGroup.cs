@@ -26,6 +26,7 @@ namespace Studio.AgentBridge
 
         internal static JObject Snapshot()
         {
+            EditorSelectionLights.Observe();
             int count=Selection.count;
             if (count<=1) return null;
             JObject Unsupported(string reason) => new JObject {
