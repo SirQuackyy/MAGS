@@ -318,9 +318,14 @@ import SwiftUI
         }
     }
     func monitorDesktops() async {
+        var misses=0
         while !Task.isCancelled && space != nil {
             await pollDesktops()
-            do { try await Task.sleep(for:.seconds(devices.contains(where:{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}) ? 3 : (deviceError ? 30 : 18))) }
+            let waiting=deviceError || (!devices.isEmpty && !devices.contains(where: \.online))
+            misses=waiting ? min(misses+1,4) : 0
+            let urgent=devices.contains{$0.online && ($0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true)}
+            let seconds=urgent ? 3 : (waiting ? [0,3,6,12,24][misses] : 18)
+            do { try await Task.sleep(for:.seconds(seconds)) }
             catch { return }
         }
     }

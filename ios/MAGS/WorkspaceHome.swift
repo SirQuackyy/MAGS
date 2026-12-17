@@ -586,32 +586,43 @@ struct Connections:View {
                 }.padding(.vertical,8)
             }
             Section {
-                ForEach(s.devices){device in
+                let active=s.devices.filter(\.online)
+                let pending=AccountRunner.pending(account.onlineRunners,devices:s.devices,project:s.profile?.projectID ?? "")
+                ForEach(active){device in
                     NavigationLink {SyncedSettings(initial:device.feed)} label:{
                         HStack(spacing:16) {
                             Image(systemName:"desktopcomputer").font(.title2)
                             VStack(alignment:.leading,spacing:5) {
-                                Text(s.shortDeviceName(device.feed)).font(.headline)
-                                if device.online {Text(device.ready ? "Ready for Mac controls":"Connected · Busy").foregroundStyle(Color.signal)}
-                                else {
-                                    let last=(s.deviceCheck ?? Date()).addingTimeInterval(-Double(device.age))
-                                    Text("Offline · Last seen \(last.formatted(.relative(presentation:.numeric)))").foregroundStyle(Color.caution)
-                                }
+                                Text(AccountRunner.displayName(account.onlineRunners,project:s.profile?.projectID ?? "",feed:device.feed,fallback:s.shortDeviceName(device.feed))).font(.headline)
+                                Text(device.ready ? "Ready for Mac controls":"Connected · Busy").foregroundStyle(Color.signal)
                             }.font(.subheadline)
                         }.padding(.vertical,7)
-                    }
+                    }.accessibilityIdentifier("connections.feed."+device.feed)
                 }
-                ForEach(account.onlineRunners.filter{runner in !s.devices.contains{mac in runner.copies.contains{$0.feed==mac.feed && $0.live}}}) {runner in
+                ForEach(pending) {runner in
                     NavigationLink {advanced} label:{
                         VStack(alignment:.leading,spacing:5) {
                             Label(runner.name,systemImage:"laptopcomputer").font(.headline)
                             let status=runner.status(for:s.profile?.projectID ?? "")
-                            Text(status=="Connecting to project" ? "Mac online · Project link pending":"Mac online · "+status)
-                                .foregroundStyle(status=="Connecting to project" ? Color.caution : Color.quiet)
-                        }
+                            Text(status=="No local copy" ? "No local copy of this project" : "Mac online · Waiting for project controls")
+                                .font(.subheadline).foregroundStyle(Color.caution)
+                        }.padding(.vertical,7)
+                    }.accessibilityIdentifier("connections.runner."+runner.id)
+                }
+                if active.isEmpty {
+                    if pending.isEmpty {
+                        Label(s.deviceError ? "Can’t reach Mac service" : s.deviceCheck==nil ? "Checking for Macs…" : "No Mac connected",systemImage:"desktopcomputer")
+                            .font(.headline)
+                    }
+                    if !pending.isEmpty || !s.devices.isEmpty || s.deviceError {
+                        Text("Checking automatically. Controls return when the Mac reconnects and finishes syncing.")
+                            .font(.callout).foregroundStyle(Color.quiet)
+                    }
+                    if let age=s.devices.map(\.age).min(),let checked=s.deviceCheck {
+                        Text("Last project connection \(checked.addingTimeInterval(-Double(age)).formatted(.relative(presentation:.numeric)))")
+                            .font(.footnote).foregroundStyle(Color.quiet)
                     }
                 }
-                if s.devices.isEmpty && account.onlineRunners.isEmpty {DesktopStatusLine()}
                 NavigationLink("Manage computers & automation"){advanced}
             } header:{heading("Mac connections")} footer:{
                 Text("Cloud files can be up to date while Mac controls are unavailable.")
@@ -631,6 +642,13 @@ struct Connections:View {
             Button("Refresh connections"){Task{await refresh()}}.disabled(checking)
         }.listStyle(.plain).navigationTitle("Connections").navigationBarTitleDisplayMode(.large)
             .refreshable {await refresh()}
+            #if DEBUG && targetEnvironment(simulator)
+            .task {
+                guard SimulatorStudy.enabled,ProcessInfo.processInfo.arguments.contains("--check-reconnect") else{return}
+                account.studyReconnect()
+                await s.monitorDesktops()
+            }
+            #endif
     }
     private func heading(_ text:String)->some View {Text(text).font(.title2.bold()).foregroundStyle(.primary).textCase(nil)}
     private var advanced:some View {List{DesktopControlSection(reviewsOnly:false)}.navigationTitle("Computers")}

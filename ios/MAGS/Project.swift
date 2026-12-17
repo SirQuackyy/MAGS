@@ -519,8 +519,13 @@ struct WorkspaceNote: Codable, Equatable, Identifiable {
 
     static func validate(_ text:String) throws {
         guard text.utf8.count<=262144 else { throw Issue.oversized }
-        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|sk-[a-z0-9_-]{24,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
+        let blocked = #"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|github_pat_|gh[opusr]_[\w]{30,}|(?:password|api[_-]?key|access[_-]?token)\s*["']?\s*[:=]"#
         guard text.range(of:blocked,options:.regularExpression)==nil else { throw Issue.invalid }
+        // Only exempt a complete generated checkout or lock filename from the
+        // overlapping "sk-" check. The note itself is saved byte for byte.
+        let checkout = #"(^|[\\/"'\s`(\[{:;,=])((?:orchestrator|ideation-generalist|unity-systems|3d-modeling|animation-rigging|2d-ui-design|audio-sound|qa-telemetry)-)task-([a-f0-9]{24})(?:\.lock)?(?=\.?($|[\\/"'\s`)\]}:;,!?]))"#
+        let screened=text.replacingOccurrences(of:checkout,with:"$1$2checkout-$3",options:.regularExpression)
+        guard screened.range(of:#"(?i)sk-[a-z0-9_-]{24,}"#,options:.regularExpression)==nil else {throw Issue.invalid}
     }
 
     func conflicts(with space:Workspace?) -> Bool {

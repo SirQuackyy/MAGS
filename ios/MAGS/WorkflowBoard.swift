@@ -970,7 +970,7 @@ struct DesktopControlSection: View {
     @EnvironmentObject private var studio:Studio
     var body:some View {
         if !reviewsOnly {
-            Section("Account computers") {
+            Section("Macs on your account") {
                 ForEach(account.onlineRunners) { machine in
                     let status=machine.status(for:studio.profile?.projectID ?? "")
                     VStack(alignment:.leading,spacing:6) {
@@ -993,15 +993,25 @@ struct DesktopControlSection: View {
                 }
                 Button("Refresh connections") {Task{try? await account.loadRunners();await studio.pollDesktops()}}
             }
+            if studio.devices.contains(where:{!$0.online}) {
+                DisclosureGroup("Previous project connections") {
+                    ForEach(studio.devices.filter{!$0.online}) { device in
+                        NavigationLink(device.name) {SyncedSettings(initial:device.feed)}
+                        if !device.history.isEmpty {
+                            NavigationLink("Recent requests") {MacReceiptList(feed:device.id,scope:studio.space?.scope ?? "")}
+                        }
+                    }
+                }
+            }
         }
         Section {
-            if studio.devices.isEmpty && !reviewsOnly {
+            if !studio.devices.contains(where: \.online) && !reviewsOnly {
                 DesktopStatusLine()
                 Text("Choose a computer with a local copy. An online Mac can work on several projects while you use another workspace.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
-            ForEach(studio.devices.filter { !reviewsOnly || $0.hasRequests(on:inboxPage,index:studio.verifiedReviews) }) { device in
+            ForEach(studio.devices.filter { reviewsOnly ? $0.hasRequests(on:inboxPage,index:studio.verifiedReviews) : $0.online }) { device in
                 VStack(alignment:.leading,spacing:8) {
                     Label(device.name,systemImage:"desktopcomputer").font(.headline)
                     if !reviewsOnly { NavigationLink { SyncedSettings(initial:device.feed) } label: {Label("Desktop settings",systemImage:"gearshape")} }
@@ -1103,7 +1113,7 @@ struct DesktopControlSection: View {
                     .disabled(!device.ready) }
                 }
             }
-        } header: { Text("Paired desktops") } footer: {
+        } header: { Text("Live project controls") } footer: {
             Text("MAGS relays requests through your signed-in workspace. The selected Mac runs Codex with its own project and tools. Cloud tasks still run when the Mac is offline.")
         }
     }

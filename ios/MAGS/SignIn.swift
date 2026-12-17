@@ -412,6 +412,13 @@ import SwiftUI
         runnerCheck=Date()
     }
     func title(_ id:String)->String {projects.first{$0["projectId"]==id}?["name"] ?? "Another project"}
+    #if DEBUG && targetEnvironment(simulator)
+    func studyReconnect() {
+        let project=SimulatorStudy.profile.projectID
+        runners=[AccountRunner(name:"Studio Mac",id:"test-runner",copies:[],localProjects:[project],expires:Int(Date().timeIntervalSince1970)+90)]
+        runnerCheck=Date()
+    }
+    #endif
     var onlineRunners:[AccountRunner] {
         guard let stamp=runnerCheck,Date().timeIntervalSince(stamp)<45 else{return []}
         return runners.filter{$0.available}
@@ -718,6 +725,24 @@ struct AccountRunner:Decodable,Identifiable {
         if copies.contains(where:{$0.project==project && $0.live}) {return "Connected"}
         if !inventory {return "Checking local copy"}
         return localProjects?.contains(project)==true ? "Connecting to project":"No local copy"
+    }
+    // A project feed is a lease, not a second computer. Prefer the project
+    // list when live. Inventory may lag behind and has no stable feed link
+    // during reconnect, so never infer a match from names or number of Macs.
+    static func displayName(_ runners:[Self],project:String,feed:String,fallback:String)->String {
+        let owners=runners.filter{$0.copies.contains{$0.project==project && $0.feed==feed}}
+        guard owners.count==1,!runners.contains(where:{$0.name==owners[0].name && $0.id != owners[0].id}) else{return fallback}
+        return owners[0].name
+    }
+    static func pending(_ runners:[Self],devices:[DesktopDevice],project:String)->[Self] {
+        let active=Set(devices.filter(\.online).map(\.feed))
+        guard !active.isEmpty else {return runners}
+        // Only show a second account row alongside live feeds if the server
+        // can positively identify a different copy of this project.
+        return runners.filter { runner in
+            let copies=runner.copies.filter{$0.project==project}
+            return !copies.isEmpty && copies.allSatisfy{!active.contains($0.feed)}
+        }
     }
     func relative(to clock:Int)->Self {
         var value=self

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Network
 
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
@@ -53,6 +54,26 @@ private struct ActiveWorkspace:View {
                     try? await account.loadRunners()
                     do {try await Task.sleep(for:.seconds(20))} catch{return}
                 } while !Task.isCancelled
+            }
+            .task(id:phase) {
+                guard phase == .active else{return}
+                let monitor=NWPathMonitor()
+                let paths=AsyncStream<NWPath.Status>(bufferingPolicy:.bufferingNewest(2)) { stream in
+                    monitor.pathUpdateHandler={stream.yield($0.status)}
+                    monitor.start(queue:DispatchQueue(label:"studio.mags.connection"))
+                }
+                defer {monitor.cancel()}
+                var lost=false
+                for await status in paths {
+                    guard !Task.isCancelled else{return}
+                    if status != .satisfied {lost=true;continue}
+                    guard lost else{continue}
+                    lost=false
+                    // Refresh presence only. Do not replay a control request.
+                    async let devices:Void=studio.pollDesktops()
+                    try? await account.loadRunners()
+                    await devices
+                }
             }
             .onAppear { studio.monitor(phase == .active) }
             .onDisappear { studio.monitor(false) }

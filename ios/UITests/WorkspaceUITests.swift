@@ -5,6 +5,7 @@ final class WorkspaceUITests:XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure=false
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
+        if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -163,6 +164,24 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["Mac connections"].exists)
         XCTAssertTrue(app.staticTexts["Cloud files can be up to date while Mac controls are unavailable."].exists)
         shot("Connections")
+    }
+    func testAutomaticReconnect(){
+        button("Project options").tap()
+        button("Connections").tap()
+        let waiting=app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Waiting for project controls")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout:10))
+        let rows=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "connections."))
+        shot("Waiting for project controls")
+        XCTAssertEqual(rows.count,1)
+        XCTAssertTrue(rows.firstMatch.identifier.hasPrefix("connections.runner."))
+        XCTAssertFalse(rows.firstMatch.label.contains("Old Mac hostname"))
+        let ready=app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Ready for Mac controls")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout:15))
+        XCTAssertFalse(waiting.exists)
+        XCTAssertEqual(rows.count,1)
+        XCTAssertTrue(rows.firstMatch.identifier.hasPrefix("connections.feed."))
+        XCTAssertTrue(rows.firstMatch.label.contains("Studio Mac"))
+        shot("Automatically reconnected")
     }
     func testMergeReview(){
         button("editor.tab.Runs").tap()

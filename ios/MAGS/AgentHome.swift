@@ -312,14 +312,14 @@ struct AgentHome: View {
     private var targetPicker: some View {
         Menu {
             Button { editor.feed=nil } label: { Label("Cloud worker",systemImage:"icloud") }
-            ForEach(studio.devices) { mac in
+            ForEach(studio.devices.filter(\.online)) { mac in
                 Button {editor.feed=mac.feed;editor.planning=true} label: {
                     Label(mac.name+(mac.ready ? "" : mac.online ? " · Busy":" · Offline"),systemImage:"desktopcomputer")
                 }.disabled(!mac.ready)
             }
-            ForEach(account.onlineRunners.filter{machine in !studio.devices.contains{device in machine.copies.contains{$0.feed==device.feed && $0.live}}}) {machine in
+            ForEach(AccountRunner.pending(account.onlineRunners,devices:studio.devices,project:studio.profile?.projectID ?? "")) {machine in
                 Button {editor.sheet = .desktops} label:{
-                    Label(machine.name+" · "+machine.status(for:studio.profile?.projectID ?? ""),systemImage:"desktopcomputer")
+                    Label(machine.name+(machine.status(for:studio.profile?.projectID ?? "")=="No local copy" ? " · No local copy":" · Waiting for controls"),systemImage:"desktopcomputer")
                 }
             }
             Button("Manage devices") {editor.sheet = .desktops}
