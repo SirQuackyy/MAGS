@@ -111,6 +111,43 @@ pub(super) fn restrictions(item: &Value) -> Vec<String> {
     notes
 }
 
+impl Cards<'_> {
+    // Attach the probe to the actual caption at paint time. No extra clickable
+    // surface is created, and the explicitly named prefab replay is the only
+    // session that records these bounds.
+    pub(super) fn probe_prefab_label(&self, _subject: &str, _caption: &str, element: Div) -> Div {
+        #[cfg(debug_assertions)]
+        if self.app.editor.lab.is_some()
+            && std::env::var("MAGS_COMPONENT_PREFAB").as_deref() == Ok("pier-lantern-v1")
+        {
+            let target = match (_subject, _caption) {
+                ("UnityEngine.Transform", "Prefab") => "prefab-transform-card",
+                ("m_LocalPosition", "Default override") => "prefab-position-origin",
+                ("m_LocalPosition", "Use the Transform controls.") => "prefab-position-disabled",
+                ("UnityEngine.Light", "Prefab") => "prefab-light-card",
+                (
+                    "UnityEngine.Light",
+                    "Remove unavailable · Remove inherited prefab components in Unity.",
+                ) => "prefab-light-remove",
+                ("m_Intensity", "Inherited") => "prefab-intensity-origin",
+                _ => return element,
+            };
+            let hits = self.app.editor.lab_targets.clone();
+            return element.relative().child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        hits.borrow_mut().insert(target, bounds);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        element
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

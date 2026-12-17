@@ -385,10 +385,15 @@ impl Cards<'_> {
                     .text_xs()
                     .text_color(rgb(MUTED));
                 if let Some(badge) = badge {
-                    note = note.child(label(badge.title).flex_none().text_color(rgb(badge.color)));
+                    note = note.child(self.probe_prefab_label(
+                        path,
+                        badge.title,
+                        label(badge.title).flex_none().text_color(rgb(badge.color)),
+                    ));
                 }
                 if !editable {
-                    note = note.child(line(status.to_owned()));
+                    note =
+                        note.child(self.probe_prefab_label(path, status, line(status.to_owned())));
                 }
                 entry = entry.child(note);
             }

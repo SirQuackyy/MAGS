@@ -485,11 +485,15 @@ impl Cards<'_> {
         }
         if let Some(badge) = prefab::component(item) {
             head = head.child(
-                label(badge.title)
-                    .id(("component-override", index))
-                    .flex_none()
-                    .text_color(rgb(badge.color))
-                    .tooltip(tip(badge.help)),
+                self.probe_prefab_label(
+                    if expanded { text(item, "type") } else { "" },
+                    badge.title,
+                    label(badge.title),
+                )
+                .id(("component-override", index))
+                .flex_none()
+                .text_color(rgb(badge.color))
+                .tooltip(tip(badge.help)),
             );
         }
         if let Some(enabled) = item["enabled"].as_bool().filter(|_| !passive) {
@@ -570,7 +574,11 @@ impl Cards<'_> {
         );
         if detail["nested"].is_null() {
             for note in prefab::restrictions(item) {
-                card = card.child(label(note).px_1());
+                card = card.child(self.probe_prefab_label(
+                    text(item, "type"),
+                    &note,
+                    label(note.clone()).px_1(),
+                ));
             }
         }
         card.child(self.properties(detail, page, slot, cx))

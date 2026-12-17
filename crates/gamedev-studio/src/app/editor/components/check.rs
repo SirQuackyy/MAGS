@@ -4,6 +4,7 @@ use super::ui::catalog::Spot;
 use super::*;
 mod find;
 mod nested;
+mod prefab;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WeakEntity,
@@ -20,6 +21,7 @@ fn marked(root: &Path) -> bool {
         && root.canonicalize().ok().as_deref() == Some(root)
         && (std::env::var_os("MAGS_COMPONENT_FIND").is_none() || find::marked(root))
         && (std::env::var_os("MAGS_COMPONENT_NESTED").is_none() || nested::marked(root))
+        && (std::env::var_os("MAGS_COMPONENT_PREFAB").is_none() || prefab::marked(root))
         && [
             ".mags-disposable",
             SCENE,
@@ -163,7 +165,18 @@ impl Replay {
         &self,
         cx: &mut AsyncApp,
         name: &'static str,
+        hold_ms: u64,
+    ) -> Result<()> {
+        self.visible_control(cx, name, hold_ms, true).await
+    }
+
+    // Paint verification can scroll but must never activate an edit control.
+    async fn visible_control(
+        &self,
+        cx: &mut AsyncApp,
+        name: &'static str,
         mut hold_ms: u64,
+        click: bool,
     ) -> Result<()> {
         let ticket = self.clean(cx, |c| Ok(c.token.clone()))?;
         for attempt in 0..(14 + usize::from(hold_ms > 0)) {
@@ -213,6 +226,16 @@ impl Replay {
                     );
                     let (u, v) = (f32::from(at.x), f32::from(at.y));
                     if u > x + 2. && u < x + width - 2. && v > y + 4. && v < y + height - 4. {
+                        if !click {
+                            let width = f32::from(hit.size.width);
+                            let height = f32::from(hit.size.height);
+                            ensure!(width >= 12. && height >= 8., "collapsed label {name}");
+                            println!(
+                                "MAGS_PREFAB_PAINT {}",
+                                json!({"tag":name,"w":width,"h":height})
+                            );
+                            return Ok(true);
+                        }
                         if hold_ms != 0 {
                             hold_visible = true;
                             return Ok(false);
@@ -459,7 +482,11 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         .map(|_| std::env::var("MAGS_COMPONENT_FIND"))
         .transpose()?;
     let nested = std::env::var_os("MAGS_COMPONENT_NESTED").is_some();
-    let source_name = if nested {
+    let prefab = std::env::var_os("MAGS_COMPONENT_PREFAB").is_some();
+    let source_name = if prefab {
+        ensure!(!write && !keys && !nested && find.is_none() && prefab::marked(&root));
+        "Pier Lantern"
+    } else if nested {
         ensure!(!write && !keys && find.is_none() && nested::marked(&root));
         "Board"
     } else if let Some(target) = &find {
@@ -499,10 +526,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         );
         if let Some(value) = app.update(cx, |s, _| {
             let e = &mut s.editor;
-            let mut rows = e
-                .rows
-                .iter()
-                .filter(|r| r["name"] == source_name && r["scene"] == SCENE);
+            let mut rows = e.rows.iter().filter(|r| {
+                r["name"] == source_name && r["scene"] == SCENE && (!prefab || r["id"] == id)
+            });
             let row = rows.next()?;
             if s.backend.studio().is_some()
                 || e.lab.as_ref() != Some(&root)
@@ -523,6 +549,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
                     .as_deref()
                     .is_some_and(|target| !find::twins(&e.rows, target))
                 || (nested && !nested::boards(&e.rows, &id))
+                || (prefab && !find::twins(&e.rows, &id))
                 || (!nested && rows.next().is_some())
                 || !session.validate().is_ok_and(|h| !h.is_playing)
             {
@@ -584,6 +611,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         w.dispatch_keystroke(Keystroke::parse("ctrl-3").unwrap(), cx);
     })?;
     test.idle(cx, "ctrl-3").await?;
+    if prefab {
+        return prefab::run(&test, cx).await;
+    }
     if nested {
         return nested::run(&test, cx).await;
     }
