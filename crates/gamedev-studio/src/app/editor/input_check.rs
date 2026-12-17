@@ -17,6 +17,10 @@ mod music_sources;
 use super::playtest::evidence::replay as frame_review;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
+pub(super) fn music_navigation() -> bool {
+    std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music-navigation")
+}
+
 impl StudioApp {
     pub(in crate::app) fn thread_lab_window(&self, root: &std::path::Path) -> Option<gpui::AnyWindowHandle> {
         let e=&self.editor;
@@ -65,6 +69,25 @@ impl StudioApp {
                 && e.state["dirty"] == false && e.state["playing"] == false))
             && !e.busy && e.picture.is_none()
             && e.link.as_ref().is_some_and(|link| link.root == root))
+            .then_some(e.windows.main?)
+    }
+
+    pub(in crate::app) fn music_navigation_lab_window(&self) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        let root = e.lab.as_ref()?;
+        (music_navigation() && self.backend.studio().is_none()
+            && self.editor_visible() && self.editor_unobstructed()
+            && !e.connected && !e.capture && e.camera_drag.is_none() && e.drag.is_none()
+            && e.peer.is_none() && e.link.as_ref().is_some_and(|l| l.root == *root && l.send.is_closed())
+            && root.canonicalize().ok().as_ref() == Some(root)
+            && root.file_name().is_some_and(|name| name == "Lab")
+            && [".mags-music-navigation", ".mags-disposable"].iter().all(|name|
+                root.join(name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0))
+            && ["ProjectSettings", "Packages", "Library", ".git"].iter().all(|name|
+                root.join(name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+            && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+            && studio_core::config::studio_config_dir()
+                == Some(root.parent()?.join("preferences/gamedev-studio")))
             .then_some(e.windows.main?)
     }
 
@@ -278,6 +301,10 @@ impl StudioApp {
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shortcut-profile") {
             self.check_shortcut_profile(cx);
+            return;
+        }
+        if music_navigation() {
+            self.check_music_navigation(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("music-sources") {

@@ -112,6 +112,13 @@ impl StudioApp {
     pub(super) fn music_view(&mut self, projects: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
         if self.backend.studio().is_none() {
             #[cfg(debug_assertions)]
+            if self.music_navigation_lab_window().is_some() && self.music_ui.project.is_some() {
+                return div().flex().flex_col().gap_2()
+                    .child("Keyboard check · Silent preview, no audio device")
+                    .when(self.music_ui.editing.is_some(), |d| d.child(self.music_ui.text.clone()))
+                    .child(self.music_editor(cx)).into_any_element();
+            }
+            #[cfg(debug_assertions)]
             if self.editor_visible() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("music" | "music-sources")) && self.music_ui.project.is_some() {
                 return div().flex().flex_col().gap_2().child("Local preview · Inspect a layer to listen to its original audio.").child(self.music_editor(cx)).into_any_element();
             }

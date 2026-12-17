@@ -10,6 +10,8 @@ mod editor;
 mod graph;
 mod inspector;
 mod keys;
+#[cfg(debug_assertions)]
+mod navigation_check;
 mod layout;
 mod live;
 mod preview_mix;

@@ -222,7 +222,7 @@ async fn work(
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
     #[cfg(debug_assertions)]
-    if lab().as_ref() == Some(&root) && playtest::qa::replay::enabled() {
+    if lab().as_ref() == Some(&root) && (playtest::qa::replay::enabled() || input_check::music_navigation()) {
         // This offline replay must not even attempt a heartbeat or attach.
         return Ok(());
     }
@@ -815,7 +815,7 @@ impl Editor {
     }
     fn send(&mut self, op: Operation) {
         #[cfg(debug_assertions)]
-        if self.lab.is_some() && playtest::qa::replay::enabled() {
+        if self.lab.is_some() && (playtest::qa::replay::enabled() || input_check::music_navigation()) {
             eprintln!("MAGS_QA_FORBIDDEN command attempted");
             return;
         }
