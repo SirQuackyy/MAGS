@@ -7,6 +7,7 @@ pub(super) use enum_picker::handoff_input;
 mod find;
 mod nested;
 mod prefab;
+mod prerequisite;
 mod revert;
 mod structure;
 mod toggle;
@@ -490,6 +491,26 @@ impl Replay {
                         "lost focus before Inspector input"
                     );
                 }
+                if std::env::var_os("MAGS_COMPONENT_PREREQUISITE").is_some()
+                    && matches!(
+                        name,
+                        "component-required-rigidbody" | "component-required-back"
+                    )
+                {
+                    ensure!(
+                        cx.active_window() == Some(self.window)
+                            && w.pending_input().is_none()
+                            && !w.modifiers().modified()
+                            && self.app.upgrade().is_some_and(|app| app
+                                .read(cx)
+                                .editor
+                                .components
+                                .picker
+                                .mounted(Spot::Row(0))
+                                .is_some_and(|h| h.is_focused(w))),
+                        "Lost focus before prerequisite click"
+                    );
+                }
                 if std::env::var_os("MAGS_COMPONENT_STRUCTURE").is_some() {
                     let valid = self.app.upgrade().is_some_and(|app| {
                         let s = app.read(cx);
@@ -735,7 +756,12 @@ impl Replay {
                 continue;
             };
             if cx.update_window(self.window, |_, w, cx| {
-                if !w.is_window_active() || !owner.is_focused(w) {
+                if !w.is_window_active()
+                    || !owner.is_focused(w)
+                    || cx.active_window() != Some(self.window)
+                    || w.pending_input().is_some()
+                    || w.modifiers().modified()
+                {
                     return false;
                 }
                 let keystroke = Keystroke::parse(key).unwrap();
@@ -819,6 +845,14 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
     let write = std::env::var("MAGS_COMPONENT_WRITE").as_deref() == Ok("1");
     let keys = std::env::var("MAGS_COMPONENT_KEYS").as_deref() == Ok("1");
     ensure!(!(write && keys), "keep the keyboard replay read only");
+    let prerequisite = std::env::var_os("MAGS_COMPONENT_PREREQUISITE").is_some();
+    ensure!(
+        !prerequisite
+            || (keys
+                && !write
+                && std::env::var("MAGS_COMPONENT_PREREQUISITE").as_deref() == Ok("1")),
+        "Prerequisite checks require the read-only picker"
+    );
     let find = std::env::var_os("MAGS_COMPONENT_FIND")
         .map(|_| std::env::var("MAGS_COMPONENT_FIND"))
         .transpose()?;
@@ -1113,6 +1147,9 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
         ensure!(c.catalog.is_null());
         Ok(())
     })?;
+    if prerequisite {
+        prerequisite::run(&test, cx).await?;
+    }
     test.press(cx, "component-read-box").await?;
     for page in 0..pages.min(64) {
         let found = test.clean(cx, |c| {

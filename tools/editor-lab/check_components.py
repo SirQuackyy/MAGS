@@ -1,7 +1,8 @@
 """One native GPUI Inspector replay on a clean, attached North Pier lab.
 
 Default mode only selects and reads. --keys exercises the keyboard picker
-without editing. --write separately permits one Is Trigger change and
+without editing. --prerequisite adds keyboard and pointer round-trips for
+FixedJoint → Rigidbody. --write separately permits one Is Trigger change and
 one verified Ctrl+Z. A rejected or lost receipt is terminal. No save or replay.
 """
 import argparse
@@ -54,8 +55,16 @@ KEYS = [
 ]
 
 
-def check_trace(log, write, keys=False):
-    need(not (write and keys), "Keyboard replay must be read only")
+REQUIRED_KEYS = [
+    ("key-required", "Row(0)", "enter"),
+    ("key-required-back", "Row(0)", "backspace"),
+    ("key-required-close", "Row(0)", "escape"),
+]
+
+
+def check_trace(log, write, keys=False, prerequisite=False):
+    need(not (write and keys) and (not prerequisite or (keys and not write)),
+         "Prerequisite replay must use the read-only keyboard picker")
     lines = log.splitlines()
     need(not any(s.startswith(("MAGS_COMPONENT_FAILED", "MAGS_INPUT_TIMEOUT")) for s in lines),
          "Driver stopped. Check Unity before another run.")
@@ -79,11 +88,50 @@ def check_trace(log, write, keys=False):
         steps += [step for step, _, _ in KEYS[:7]] + ["search"] + [step for step, _, _ in KEYS[7:]]
     else:
         steps += ["component-search", "search", "component-add-rigidbody", "component-cancel", "component-close"]
+    if prerequisite:
+        steps += ["component-search", "search", "key-required", "key-required-back",
+                  "component-required-rigidbody", "component-required-back", "key-required-close"]
     steps += ["component-read-box"] + ["property-next"] * base["page"]
     expected_keys = [{"step": step, "from": owner, "key": key, "held": step == "key-held",
-                      "ime": step == "key-ime"} for step, owner, key in KEYS] if keys else []
+                      "ime": step == "key-ime"} for step, owner, key in
+                     KEYS + (REQUIRED_KEYS if prerequisite else [])] if keys else []
     need(rows("MAGS_COMPONENT_KEY ") == expected_keys, "Unexpected key, order or focused picker control")
     need([e["step"] for e in events] == steps, "Missing, duplicated or reordered panel input")
+    pages = rows("MAGS_REQUIRED_PAGE ")
+    need(len(pages) == (5 if prerequisite else 0), "Missing or unrequested prerequisite checks")
+    if prerequisite:
+        signature = pages[0].get("signature")
+        need(isinstance(signature, str) and re.fullmatch("[0-9a-f]{64}", signature),
+             "Invalid prerequisite signature")
+        expected_pages = [dict(step=step, revision=base["revision"], signature=signature,
+                               query="UnityEngine.Rigidbody" if i % 2 else "UnityEngine.FixedJoint",
+                               eligible=bool(i % 2))
+                          for i, step in enumerate(("source", "keyboard", "key-back", "pointer", "button-back"))]
+        need(json.dumps(pages, sort_keys=True) == json.dumps(expected_pages, sort_keys=True),
+             "Wrong prerequisite, changed page signature or stale return")
+        # Relate each fresh page to exactly one input and one successful
+        # inspect receipt. Counts alone would allow an extra read elsewhere.
+        observed = []
+        for line in lines:
+            tag, _, data = line.partition(" ")
+            if tag == "MAGS_COMPONENT_STEP":
+                observed.append("step:" + json.loads(data)["step"])
+            elif tag == "MAGS_REQUIRED_PAGE":
+                observed.append("page:" + json.loads(data)["step"])
+            elif tag == "MAGS_COMPONENT_KEY":
+                observed.append("key:" + json.loads(data)["step"])
+            elif tag == "MAGS_COMPONENT_CLICK":
+                observed.append("click:" + data)
+            elif tag == "MAGS_RECEIPT":
+                observed.append(data.split()[0].strip('"'))
+        start, end = observed.index("step:key-close"), observed.index("step:key-required-close")
+        need(observed[start + 1:end] == [
+            "click:component-search", "step:component-search", "inspect", "step:search", "page:source",
+            "key:key-required", "inspect", "step:key-required", "page:keyboard",
+            "key:key-required-back", "inspect", "step:key-required-back", "page:key-back",
+            "click:component-required-rigidbody", "inspect", "step:component-required-rigidbody", "page:pointer",
+            "click:component-required-back", "inspect", "step:component-required-back", "page:button-back",
+            "key:key-required-close"], "Prerequisite pages did not follow their inputs and receipts")
     for event in events:
         step = event["step"]
         need(event["revision"] == base["revision"]
@@ -91,8 +139,10 @@ def check_trace(log, write, keys=False):
              and event["confirm"] is (step in ("component-add-rigidbody", "key-review", "key-repeat")),
              "Read-only step changed data")
         if step.startswith("key-"):
-            page = None if step == "key-close" else int(step == "key-next")
+            page = None if step in ("key-close", "key-required-close") else int(step == "key-next")
             need(event["catalogPage"] == page, "Unexpected keyboard result page")
+        if step in ("component-required-rigidbody", "component-required-back"):
+            need(event["catalogPage"] == 0, "Wrong prerequisite pointer page")
         if step in ("catalog-next", "catalog-prev"):
             need(event["catalogPage"] == int(step == "catalog-next"), "Catalog page did not change")
     clicks = [s.split(" ", 1)[1] for s in lines if s.startswith("MAGS_COMPONENT_CLICK ")]
@@ -106,6 +156,8 @@ def check_trace(log, write, keys=False):
             receipts.append(match[1])
     reads = {"component-read-box", "component-fold", "property-next", "property-prev",
              "search", "catalog-next", "catalog-prev", "key-next", "key-prev"}
+    if prerequisite:
+        reads.update(("key-required", "key-required-back", "component-required-rigidbody", "component-required-back"))
     expected = ["select"] + ["inspect" for s in steps if s in reads]
     if write:
         expected += ["inspect", "undo", "snapshot"]
@@ -123,6 +175,9 @@ def check_trace(log, write, keys=False):
 
 
 def run(args):
+    prerequisite = getattr(args, "prerequisite", False)
+    need(not (args.write and (args.keys or prerequisite)), "Keep keyboard and prerequisite checks read-only")
+    keys = args.keys or prerequisite
     root = args.lab.resolve(strict=True)
     for name in (".mags-disposable", SCENE, "Assets/Editor/PierLab.cs", "Assets/Lantern.prefab",
                  "Library/AgentBridge/heartbeat.json"):
@@ -159,8 +214,10 @@ def run(args):
                MAGS_COMPONENT_PID=str(args.pid), MAGS_COMPONENT_EPOCH=epoch)
     if args.write:
         env["MAGS_COMPONENT_WRITE"] = "1"
-    if args.keys:
+    if keys:
         env["MAGS_COMPONENT_KEYS"] = "1"
+    if prerequisite:
+        env["MAGS_COMPONENT_PREREQUISITE"] = "1"
     log = out / "input.log"
     try:
         with log.open("x") as f:
@@ -170,7 +227,7 @@ def run(args):
         final = fingerprint(root)
         (out / "hashes.json").write_text(json.dumps({"before": original, "after": final}, indent=2))
         need(original == final, "Unexpected change to project source files")
-    base, steps, receipts = check_trace(log.read_text(), args.write, args.keys)
+    base, steps, receipts = check_trace(log.read_text(), args.write, keys, prerequisite)
     after = read("snapshot")
     need(after["selection"]["id"] == identity and after["rows"] == before["rows"]
          and (args.write or after["dirty"] is False), "Selection, scene or hierarchy changed")
@@ -184,7 +241,12 @@ def run(args):
          "Serialized component bytes or Is Trigger changed")
     result = dict(verified="live local", steps=steps, receipts=receipts, edits=int(args.write),
                   undo=int(args.write), sameSignature=True, sourceUnchanged=True,
-                  trigger=True, dirty=state["dirty"], saved=False, pickerKeys=len(KEYS) if args.keys else 0)
+                  trigger=True, dirty=state["dirty"], saved=False, pickerKeys=len(KEYS) if keys else 0)
+    if prerequisite:
+        need(after["revision"] == state["revision"] == base["revision"] and state["dirty"] is False,
+             "The verified Inspector changed after the prerequisite review")
+        result.update(prerequisite="FixedJoint → Rigidbody", inputRoutes=["keyboard", "pointer"],
+                      pickerKeys=len(KEYS) + len(REQUIRED_KEYS), matchingReturns=2)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 
@@ -198,4 +260,5 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--keys", action="store_true")
+    mode.add_argument("--prerequisite", action="store_true", help="Read-only picker plus Find and Back")
     run(parser.parse_args())

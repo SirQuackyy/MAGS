@@ -1126,6 +1126,9 @@ impl Cards<'_> {
                 }
                 ("component-read", "Box Collider" | "BoxCollider") => Some("component-read-box"),
                 ("component-read", "Rigidbody" | "Rigid Body") => Some("component-read-rigidbody"),
+                ("component-required", _) if _action["query"] == "UnityEngine.Rigidbody" => {
+                    Some("component-required-rigidbody")
+                }
                 ("component-add", "Light") => Some("component-add-light"),
                 ("component-add", "Box Collider" | "BoxCollider") => Some("component-add-box"),
                 ("component-add", "Rigidbody" | "Rigid Body") => Some("component-add-rigidbody"),
