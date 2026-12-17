@@ -13,6 +13,7 @@ mod field;
 mod handoff;
 mod nested;
 mod reference;
+mod runtime;
 pub(super) mod scrub;
 mod ui;
 
@@ -116,7 +117,9 @@ impl Components {
         self.confirm = None;
         self.renew();
         let Ok(state) = result else {
-            self.notice = if args["op"] == "read" && args["nested"].is_object() {
+            self.notice = if args["op"] == "read" && self.origin[3] == true {
+                "Runtime read not confirmed. Pause and refresh the Inspector.".into()
+            } else if args["op"] == "read" && args["nested"].is_object() {
                 "This field group could not be verified. Refresh the component and browse again."
                     .into()
             } else if args["op"] == "read" && args.get("expectedSlots").is_some() {
@@ -313,6 +316,7 @@ impl StudioApp {
         if !e.components.accepts(ticket) || identity(&e.state) != e.components.origin {
             return;
         }
+        let browsing = e.runtime_inspector_browse(&op);
         let c = &mut e.components;
         cx.notify();
         if op == "cancel" || op == "closeCatalog" {
@@ -328,6 +332,9 @@ impl StudioApp {
             || !e.connected
             || !e.modern
             || e.drag.is_some()
+            || e.camera_drag.is_some()
+            || e.capture
+            || e.resizing.is_some()
             || c.pending
             || c.field.is_some()
             || e.save_unconfirmed
@@ -344,11 +351,7 @@ impl StudioApp {
         } else if c.confirm.is_some() {
             return;
         }
-        if !matches!(
-            q["op"].as_str(),
-            Some("read" | "catalog" | "search" | "findAttached")
-        ) && e.state["playing"] != false
-        {
+        if e.state["playing"] != false && !browsing {
             c.notice = "Components are read-only in Play Mode.".into();
             return;
         }
@@ -393,15 +396,7 @@ impl StudioApp {
             c.renew();
             return;
         }
-        c.notice.clear();
-        c.renew();
-        e.release();
-        e.panel = Panel::Inspector;
-        e.object("inspect", request);
-        e.components.pending = e.busy;
-        if !e.busy {
-            e.components.notice = "Editor unavailable. Refresh before trying again.".into();
-        }
+        e.send_inspector_request(ticket, request);
     }
 }
 

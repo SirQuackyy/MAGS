@@ -50,12 +50,12 @@ fn available(e: &Editor) -> Option<&'static str> {
         Some("Select a scene object to inspect its components.")
     } else if !e.state["playing"].is_boolean() {
         Some("Waiting for Unity to confirm the Editor mode…")
-    } else if e.state["playing"] == true {
-        Some("Components are read only during Play Mode.")
     } else if e.components.pending || e.busy {
         Some("Waiting for Unity…")
     } else if e.capture || e.drag.is_some() || e.camera_drag.is_some() || e.resizing.is_some() {
         Some("Finish the current gesture first.")
+    } else if e.state["playing"] == true {
+        Some("Play Mode · Read-only snapshot. Use ↻ to refresh.")
     } else {
         None
     }
@@ -314,7 +314,9 @@ impl StudioApp {
                 request,
                 cx,
             ));
-            title = if let Some(issue) = e.state["selection"]["hierarchyIssue"].as_str() {
+            title = if e.state["playing"] == true {
+                title.child(label("Runtime").flex_none())
+            } else if let Some(issue) = e.state["selection"]["hierarchyIssue"].as_str() {
                 title.child(cards.control(
                     "component-unity",
                     0,
@@ -437,7 +439,13 @@ impl Cards<'_> {
             text(&action, "op"),
             "cancel" | "closeCatalog" | "unity" | "copyLocation"
         );
-        let blocked = self.blocked.filter(|_| !local);
+        let blocked = self.blocked.filter(|_| {
+            !local
+                && !self
+                    .app
+                    .editor
+                    .runtime_inspector_browse(text(&action, "op"))
+        });
         let enabled = !action.is_null() && blocked.is_none();
         let help = blocked
             .map(SharedString::from)
@@ -480,7 +488,9 @@ impl Cards<'_> {
                 }
                 if !s.editor_visible()
                     || !s.editor_unobstructed()
-                    || (!local && available(&s.editor).is_some())
+                    || (!local
+                        && available(&s.editor).is_some()
+                        && !s.editor.runtime_inspector_browse(text(&action, "op")))
                 {
                     return;
                 }
