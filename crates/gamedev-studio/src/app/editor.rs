@@ -465,6 +465,13 @@ async fn work(
                             .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
                     }
+                    Operation::Objects(args) if args["action"]=="hierarchyView"=>{
+                        if scene_focus.take_document(start) {
+                            editor.request("editor_objects",args.clone()).await
+                        } else {
+                            Err(anyhow::anyhow!("Window focus changed. Check the Hierarchy selection."))
+                        }
+                    }
                     Operation::Objects(args) if args["action"]=="editGroupLights" && args["stage"]=="apply"=>{
                         if scene_focus.take_document(start) {
                             editor.request("editor_objects",args.clone()).await
@@ -1119,7 +1126,8 @@ impl Editor {
                     if self.lab.is_some() && result.is_err() {
                         Self::report_group_failure(args, &result);
                     }
-                    if args["action"] == "editGroupLights" && args["stage"] == "apply" {
+                    if args["action"] == "hierarchyView"
+                        || (args["action"] == "editGroupLights" && args["stage"] == "apply") {
                         self.document_watch = None;
                     }
                     if args["action"] == "reviewDelete" {
@@ -1199,6 +1207,9 @@ impl Editor {
                                         .and_then(|(a,b)| a.checked_sub(b)),
                                 }));
                             }
+                        }
+                        if args["action"] == "hierarchyView" {
+                            self.hierarchy_view_receipt(&args);
                         }
                         if args["action"] == "editGroupLights" {
                             self.group_light_receipt(&args);

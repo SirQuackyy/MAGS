@@ -546,6 +546,9 @@ namespace Studio.AgentBridge
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="assetUsage" || (string)req.Args["action"]=="assetVerify" || (string)req.Args["action"]=="assetMove" || (string)req.Args["action"]=="assetPlan" || (string)req.Args["action"]=="assetLocate"))
                     throw new CliException("Project asset organization requires the desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="hierarchyView" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Hierarchy visibility requires the attached desktop.");
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="reviewDelete" || (string)req.Args["action"]=="deleteObject"))
                     throw new CliException("Hierarchy deletion requires the desktop.");

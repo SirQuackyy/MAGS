@@ -190,6 +190,8 @@ namespace Studio.AgentBridge
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
             };
+            if (selected!=null && !EditorApplication.isPlaying)
+                state["hierarchyView"]=EditorHierarchyView.Read(Selection.activeGameObject,(string)state["sceneSet"]);
 #if UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX)
             var follow=ViewportCommand.FollowState(selected==null ? null : Selection.activeGameObject,selected==null ? "" : (string)selected["id"]);
             if (follow!=null) state["cameraFollow"]=follow;
@@ -288,7 +290,7 @@ namespace Studio.AgentBridge
             bool committing=op=="commit" && gesture!=null && gesture==(string)args["gesture"];
             // A concurrent Inspector edit may still be queued for end of frame.
             // Let Unity record it in its original group before reading revision.
-            if (committing) Undo.FlushUndoRecordObjects();
+            if (committing || op=="hierarchyView") Undo.FlushUndoRecordObjects();
             var state=State();
             if (committing && (!target || gestureRevision!=revision || target.scene!=gestureScene ||
                 target.transform.parent!=gestureParent))
@@ -492,6 +494,16 @@ namespace Studio.AgentBridge
             if ((op=="begin" || op=="commit" || op=="handleMode" || op=="alignToView") &&
                 state["selection"]?["hierarchyIssue"]?.Type==JTokenType.String)
                 throw new CliException((string)state["selection"]["hierarchyIssue"]);
+            if (op=="hierarchyView")
+            {
+                if (snapshotRevision!=treeRevision || !objects.TryGetValue((string)args["id"],out var listedView) ||
+                    listedView!=selected) throw new CliException("Refresh the Hierarchy before changing Scene flags.");
+                EditorHierarchyView.Apply(selected,args,state);
+                revision++;
+                var updated=State();
+                updated["hierarchyViewChanged"]=true;
+                return updated;
+            }
             if (op=="reviewDelete" || op=="deleteObject")
             {
                 if ((string)args["expectedEpoch"]!=Bridge.Epoch || (long?)args["treeRevision"]!=treeRevision ||

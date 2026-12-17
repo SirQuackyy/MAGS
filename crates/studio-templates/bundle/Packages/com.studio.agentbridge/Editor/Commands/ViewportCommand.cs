@@ -354,7 +354,7 @@ namespace Studio.AgentBridge
             foreach (var go in candidates)
             {
                 if (!go || !go.activeInHierarchy || !go.scene.isLoaded ||
-                    (camera.cullingMask & (1<<go.layer))==0 || SceneVisibilityManager.instance.IsPickingDisabled(go)) continue;
+                    (camera.cullingMask & (1<<go.layer))==0 || !EditorHierarchyView.Pickable(go)) continue;
                 var renderer=go.GetComponent<Renderer>();
                 if (!renderer || !renderer.enabled || renderer.forceRenderingOff) continue;
                 var inv=renderer.worldToLocalMatrix;
@@ -369,7 +369,8 @@ namespace Studio.AgentBridge
                 hit=go;
             }
             if (!hit) throw new CliException("No pickable renderer bounds at this point");
-            return PrefabUtility.GetOutermostPrefabInstanceRoot(hit) ?? hit;
+            return EditorHierarchyView.PickTarget(hit) ??
+                throw new CliException("This selection is hidden or picking is disabled. Use the Hierarchy.");
         }
 
         [CliCommand("viewport_close", AllowWhilePlaying = true)]

@@ -1,6 +1,7 @@
 //! Projection of the bounded Editor snapshot. All commands still target an
 //! Editor ID and revision. Labels and indices are only for presentation.
 mod group;
+mod visibility;
 use super::shell::{col, control, label, row, strip};
 use super::*;
 use crate::widgets::{InputEvent, TextInput};
@@ -948,6 +949,7 @@ impl StudioApp {
             .flex_1()
             .child(toolbar)
             .child(list)
+            .children(visibility::bar(e, &visible, cx))
             .when(tree.limited, |d| {
                 d.child(label("First 2,048 objects · Open Unity for all").px_2())
             })
