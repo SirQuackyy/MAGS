@@ -1,5 +1,5 @@
-//! Inspect saved Timeline starts without evaluating Unity. Changes stay on
-//! the existing trim Undo stack and only ever patch the selected TOML token.
+//! Inspect saved Timeline timing without evaluating Unity. Changes stay on
+//! the existing trim Undo stack and only patch the selected timing tokens.
 use super::*;
 use anyhow::Context as _;
 use camera::readback::{report, Request};
@@ -14,10 +14,8 @@ impl Timing {
     }
 
     pub(super) fn times(&self) -> (f64, Option<f64>) {
-        self.source.times_from(
-            self.frame.delta,
-            self.frame.imported.as_ref().map(|v| v.offset),
-        )
+        self.source
+            .times_from(self.frame.delta, self.frame.imported.as_deref())
     }
 
     pub(super) fn render(&self, frame: &TimingFrame) -> Result<(String, CutscenePlan)> {
@@ -31,16 +29,24 @@ impl Timing {
                 && snapshot.time.is_finite(),
             CHANGED
         );
-        let (text, plan) = self
-            .source
-            .render_from(frame.delta, Some(snapshot.offset))?;
-        if frame.delta[0] == 0 {
-            // Use the identity, not the old index. A retime can reorder clips.
-            let tracks = Tracks::from_plan(&plan);
-            let i = self.source.key.select(&plan, &tracks)?;
+        let (text, plan) = self.source.render_from(frame.delta, Some(snapshot))?;
+        // Use the identity, not the old index. A retime can reorder clips.
+        let tracks = Tracks::from_plan(&plan);
+        let i = self.source.key.select(&plan, &tracks)?;
+        let event = &tracks.events[i];
+        ensure!(
+            frame.delta[0] != 0 || event.time == snapshot.time,
+            "This start cannot be represented exactly in the script."
+        );
+        if let Some(duration) = snapshot.clip_duration {
             ensure!(
-                tracks.events[i].time == snapshot.time,
-                "This start cannot be represented exactly in the script."
+                event.lane == Lane::Animation && duration.is_finite(),
+                CHANGED
+            );
+            let actual = plan.animations[event.index].duration.context(CHANGED)?;
+            ensure!(
+                frame.delta[1] != 0 || actual == duration,
+                "This length cannot be represented exactly in the script."
             );
         }
         Ok((text, plan))
@@ -63,7 +69,7 @@ impl Transport {
                 if d.frame.imported.is_some() {
                     "Timing draft kept. Recheck & save to verify Unity again."
                 } else {
-                    "Cue check closed. Read Unity start to compare again."
+                    "Cue check closed. Read Unity timing to compare again."
                 }
                 .into(),
             );
@@ -83,7 +89,7 @@ impl Transport {
             !d.modified()
                 && d.review.is_none()
                 && values.plan_sha256 == cutscene::plan_digest(plan)?
-                && values.original != values.time,
+                && (values.original != values.time || values.clip_duration.is_some()),
             CHANGED
         );
         let values = Arc::new(values);
@@ -109,7 +115,7 @@ impl Transport {
             imported: d.review.clone(),
         };
         self.install_timing(frame, None)?;
-        self.notice = Some("Imported start · Undo to restore timing. Save rechecks Unity and only changes this script.".into());
+        self.notice = Some("Imported timing · Undo to restore timing. Save rechecks Unity and only changes this script.".into());
         Ok(())
     }
 
@@ -128,6 +134,14 @@ impl Transport {
             ),
             (Some(marker), None) => {
                 format!("Unity marker {marker:.3} s  ·  Receiver actions stay in Unity")
+            }
+            _ if v.clip_duration.is_some() => {
+                let old = d.source.times([0; 2]).1.unwrap();
+                let duration = v.clip_duration.unwrap();
+                format!(
+                    "Length {old} → {duration} s  ·  End {:.3} s  ·  Same source animation",
+                    v.time + duration
+                )
             }
             _ => format!("Unity animation {:.3} s  ·  Keep clip and duration", v.time),
         };
@@ -158,12 +172,27 @@ impl Transport {
                 .when(!enabled, |b| b.opacity(0.45).cursor_default()),
             );
         }
-        div().flex().flex_col().gap_1().text_xs().text_color(rgb(TEXT))
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_xs()
+            .text_color(rgb(TEXT))
             .child(header)
-            .child(div().text_color(rgb(LILAC)).truncate().child(format!("{}  ·  Shot {}", v.scene_path,v.shot)))
-            .child(format!("Timeline start    {:.3} → {:.3} s    ·    {:.6} s from cut",v.original,v.time,v.offset))
+            .child(
+                div()
+                    .text_color(rgb(LILAC))
+                    .truncate()
+                    .child(format!("{}  ·  Shot {}", v.scene_path, v.shot)),
+            )
+            .child(format!(
+                "Timeline start    {:.3} → {:.3} s    ·    {:.6} s from cut",
+                v.original, v.time, v.offset
+            ))
             .child(description)
-            .child(div().text_color(rgb(MUTED)).child("Only the script start changes. The edited Timeline remains protected from rebuild."))
+            .child(div().text_color(rgb(MUTED)).child(
+                "Only script timing changes. The edited Timeline remains protected from rebuild.",
+            ))
             .child(buttons)
     }
 }
@@ -226,6 +255,7 @@ mod tests {
             original: t.selected_event().unwrap().time,
             marker: Some(0.117),
             clip: Some(time),
+            clip_duration: None,
             time,
             offset: time,
         }
@@ -267,6 +297,53 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(path).unwrap(),
                 text.replace("Tone\",at=0.117", "Tone\",at=0.923")
+            );
+        }
+    }
+
+    #[test]
+    fn importing_animation_edges_is_atomic_preserves_other_tokens_and_rechecks_the_trim() {
+        let text = BODY.replace("at=0.9,", "at=0.90000001,");
+        for (time, expected) in [(0.9, "0.90000001"), (0.825, "0.825")] {
+            let (dir, path, mut t) = timeline(&text, Lane::Animation);
+            t.arm(None).unwrap();
+            let mut s = snapshot(&t, time);
+            s.marker = None;
+            s.clip_duration = Some(0.75);
+            s.offset = if time == s.original { 0.90000001 } else { time };
+            t.compare_cue(s.clone()).unwrap();
+            assert_eq!(
+                t.source.as_ref().unwrap().2.animations[0].duration,
+                Some(1.3)
+            );
+            let mut stale = s.clone();
+            stale.clip_duration = Some(0.5);
+            assert!(t.accept_cue(&stale).is_err());
+            t.accept_cue(&s).unwrap();
+            let timing = t.draft.as_ref().and_then(Draft::timing).unwrap();
+            assert_eq!(timing.times(), (s.offset, Some(0.75)));
+            assert_eq!(timing.undo.len(), 1);
+            t.adjust(Command::Undo).unwrap();
+            assert_eq!(
+                t.source.as_ref().unwrap().2.animations[0].duration,
+                Some(1.3)
+            );
+            t.adjust(Command::Redo).unwrap();
+            assert_eq!(
+                t.source.as_ref().unwrap().2.animations[0].duration,
+                Some(0.75)
+            );
+            assert!(t
+                .commit_reviewed(dir.path(), None, None, Some(&stale))
+                .is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            t.commit_reviewed(dir.path(), None, None, Some(&s)).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                text.replace(
+                    "at=0.90000001, duration=1.3",
+                    &format!("at={expected}, duration=0.75")
+                )
             );
         }
     }

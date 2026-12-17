@@ -292,12 +292,20 @@ impl Source {
         self.times_from(delta, None)
     }
 
-    pub fn times_from(&self, delta: [i32; 2], imported: Option<f64>) -> (f64, Option<f64>) {
+    pub fn times_from(
+        &self,
+        delta: [i32; 2],
+        imported: Option<&cutscene::CueValues>,
+    ) -> (f64, Option<f64>) {
+        let start = imported
+            .filter(|v| v.time != v.original)
+            .map_or(self.start.value, |v| v.offset);
+        let duration = imported.and_then(|v| v.clip_duration);
         (
-            imported.unwrap_or(self.start.value) + f64::from(delta[0]) / RATE,
+            start + f64::from(delta[0]) / RATE,
             self.duration
                 .as_ref()
-                .map(|d| d.value + f64::from(delta[1]) / RATE),
+                .map(|d| duration.unwrap_or(d.value) + f64::from(delta[1]) / RATE),
         )
     }
 
@@ -308,7 +316,7 @@ impl Source {
     pub fn render_from(
         &self,
         delta: [i32; 2],
-        imported: Option<f64>,
+        imported: Option<&cutscene::CueValues>,
     ) -> Result<(String, CutscenePlan)> {
         let (at, length) = self.times_from(delta, imported);
         ensure!(
@@ -316,15 +324,21 @@ impl Source {
             "Cue must stay inside this shot."
         );
         let mut edits = vec![];
-        if delta[0] != 0 || imported.is_some() {
+        if delta[0] != 0 || imported.is_some_and(|v| v.original != v.time) {
             edits.push((&self.start, at.clamp(0., self.shot_length)));
         }
-        if delta[1] != 0 {
+        if delta[1] != 0 || imported.is_some_and(|v| v.clip_duration.is_some()) {
             let Some(d) = &self.duration else {
                 bail!("Clip length comes from the asset.");
             };
             let seconds = length.context("Missing duration.")?;
             ensure!(seconds > 1e-9, "Duration must stay positive.");
+            if imported.is_some_and(|v| v.clip_duration.is_some()) {
+                ensure!(
+                    seconds >= 0.05 && seconds + at <= self.shot_length + 1e-9,
+                    "Keep the imported trim at least 50 ms long and inside the shot."
+                );
+            }
             ensure!(
                 seconds + at <= self.shot_length.max(d.value + self.start.value) + 1e-9,
                 "Trim would run past the shot."

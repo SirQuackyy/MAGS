@@ -1,4 +1,4 @@
-//! Read the start of one uniquely identifiable saved Timeline cue. Indices
+//! Read timing for one uniquely identifiable saved Timeline cue. Indices
 //! belong to the immutable source plan, never the currently sorted UI rows.
 use super::*;
 use crate::cutscene::{cue_time, round3};
@@ -22,6 +22,8 @@ pub struct CueValues {
     pub original: f64,
     pub marker: Option<f64>,
     pub clip: Option<f64>,
+    /// Only a changed, explicitly authored animation length can be imported.
+    pub clip_duration: Option<f64>,
     pub time: f64,
     pub offset: f64,
 }
@@ -36,6 +38,7 @@ struct Receipt {
     cue: Value,
     marker: Option<f64>,
     clip: Option<f64>,
+    clip_duration: Option<f64>,
 }
 
 const AMBIGUOUS: &str = "Use a unique marker name or animation clip per actor across the Timeline.";
@@ -107,6 +110,7 @@ impl ReviewedCutscene {
             cue,
             marker,
             clip,
+            clip_duration,
         } = receipt;
         let expected = self.cue_request(source)?;
         ensure!(
@@ -148,13 +152,54 @@ impl ReviewedCutscene {
             }
         }
         ensure!(
-            time != original,
+            time != original || clip_duration.is_some(),
             "Saved Unity timing already matches this cue."
         );
         let sc = parse(&self.bytes)?;
         let index = sc.shots.iter().position(|s| s.id == *shot).context(STALE)?;
         let cut = sc.shots[..index].iter().map(|s| s.duration).sum::<f64>();
-        let offset = (time - cut).clamp(0., sc.shots[index].duration);
+        let mut offset = (time - cut).clamp(0., sc.shots[index].duration);
+        if let Some(length) = clip_duration {
+            let CueSource::Animation(i) = source else {
+                anyhow::bail!("Only a scripted animation clip can import a length.")
+            };
+            let a = &self.plan.animations[i];
+            let scripted = a
+                .duration
+                .context("This clip takes its length from the animation asset.")?;
+            if time == original {
+                // An unchanged left edge may have more precision in the
+                // source than Unity's millisecond plan. Preserve its token.
+                offset = sc.shots[index]
+                    .animations
+                    .iter()
+                    .find(|item| item.target == a.target && item.clip == a.clip)
+                    .context(STALE)?
+                    .at;
+            }
+            ensure!(
+                length.is_finite()
+                    && length == round3(length)
+                    && length >= 0.05
+                    && length != scripted
+                    && length + offset <= sc.shots[index].duration + 1e-9
+                    && time + length <= self.plan.shots[index].end + 1e-9,
+                "Keep the animation at least 50 ms long and inside its original shot."
+            );
+            ensure!(
+                !self
+                    .plan
+                    .animations
+                    .iter()
+                    .enumerate()
+                    .any(|(j, other)| i != j
+                        && other.target == a.target
+                        && other.time < time + length - 1e-9
+                        && (other.time >= time
+                            || other.duration.is_some_and(|n| other.time + n > time + 1e-9))),
+                "The new animation would overlap another clip on this actor."
+            );
+        }
         ensure!(cue_time(&sc, index, offset)? == time, OUTSIDE);
         Ok(CueValues {
             epoch: session,
@@ -166,6 +211,7 @@ impl ReviewedCutscene {
             original,
             marker,
             clip,
+            clip_duration,
             time,
             offset,
         })
@@ -198,7 +244,8 @@ impl ReviewedCutscene {
                 json!({
                     "scenePath": self.plan.scene, "root": self.plan.root_name,
                     "timelinePath": self.plan.timeline_path, "planSha256": plan_digest(&self.plan)?,
-                    "duration": self.plan.duration, "cue":cue
+                    "duration": self.plan.duration, "cue":cue,
+                    "readDuration": matches!(source, CueSource::Animation(_))
                 }),
             )
             .await?;
@@ -294,6 +341,43 @@ signals=[{name="Flash",at=0.5}]
                 changed[key] = value;
                 assert!(r.verify_cue(s, "session", changed).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn explicit_clip_end_preserves_the_source_start_and_refuses_unrepresentable_lengths() {
+        let text = BODY.replace("at=0.3,duration", "at=0.2998,duration");
+        let (_dir, r) = fixture(&text);
+        let source = CueSource::Animation(0);
+        let read = |time, seconds| {
+            let mut raw = receipt(&r, source, None, Some(time));
+            raw["clipDuration"] = json!(seconds);
+            r.verify_cue(source, "session", raw)
+        };
+        let only = read(1.3, 0.825).unwrap();
+        assert_eq!(only.offset, 0.2998);
+        assert_eq!(only.time, only.original);
+        assert_eq!(only.clip_duration, Some(0.825));
+        let both = read(1.625, 0.5).unwrap();
+        assert!((both.offset - 0.6246).abs() < 1e-9);
+        for seconds in [0., -1., 0.049, 1., 0.70001, 2.701] {
+            assert!(read(1.3, seconds).is_err());
+        }
+        let audio = CueSource::Signal(0);
+        let mut bad = receipt(&r, audio, Some(1.117), Some(1.125));
+        bad["clipDuration"] = json!(0.5);
+        assert!(r.verify_cue(audio, "session", bad).is_err());
+        for text in [
+            BODY.replace(",duration=1.0}", "}"),
+            BODY.replace(
+                "duration=1.0}]",
+                "duration=1.0},{target=\"Tower\",clip=\"Assets/Other.anim\",at=0.5,duration=0.2}]",
+            ),
+        ] {
+            let (_dir, r) = fixture(&text);
+            let mut bad = receipt(&r, source, None, Some(1.3));
+            bad["clipDuration"] = json!(0.825);
+            assert!(r.verify_cue(source, "session", bad).is_err());
         }
     }
 

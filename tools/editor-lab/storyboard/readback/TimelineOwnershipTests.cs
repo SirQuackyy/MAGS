@@ -527,14 +527,15 @@ public sealed class TimelineOwnershipTests
     string MotionCue(string actor) => "{'time':0.4,'target':'" + actor + "','clip':'" + folder +
         "/Nod.anim','duration':0.6,'shot':'opening'}";
 
-    object ReadCue(string actor = null)
+    object ReadCue(string actor = null, bool duration = false)
     {
         var type = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneCueRead");
         var inspect = type.GetMethod("Inspect", BindingFlags.Static | BindingFlags.NonPublic);
         var parse = inspect.GetParameters()[1].ParameterType.GetMethod("Parse", new[] { typeof(string) });
         var cue = actor == null ? "'signal':" + LineCue + ",'audio':" + VoiceCue : "'animation':" + MotionCue(actor);
         var text = "{'root':'" + RootName + "','timelinePath':'" + path +
-            "','planSha256':'" + Plan + "','duration':2,'cue':{" + cue + "}}";
+            "','planSha256':'" + Plan + "','duration':2," +
+            (duration ? "'readDuration':true," : "") + "'cue':{" + cue + "}}";
         return inspect.Invoke(null, new object[] { scene, parse.Invoke(null, new object[] { text }) });
     }
 
@@ -559,6 +560,53 @@ public sealed class TimelineOwnershipTests
             Assert.AreEqual(.825, double.Parse(Field(saved, "clip"), System.Globalization.CultureInfo.InvariantCulture));
             if (!animation) Assert.AreEqual(.3, double.Parse(Field(saved, "marker"), System.Globalization.CultureInfo.InvariantCulture));
             Assert.IsTrue(timeline.GetRootTracks().Contains(extra));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            CollectionAssert.AreEqual(hashes, Files().Select(Hash).ToArray());
+            RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
+        }, cues: true);
+    }
+
+    [TestCase("right")]
+    [TestCase("both")]
+    [TestCase("speed")]
+    [TestCase("trim-in")]
+    [TestCase("ease")]
+    [TestCase("subframe")]
+    [TestCase("past-source")]
+    public void ReadAnimationEndOnlyFromSupportedSavedTrims(string change)
+    {
+        WithBuild((root, timeline, camera) => {
+            var lane = timeline.GetOutputTracks().OfType<AnimationTrack>().Single(t => t.name == camera.name);
+            var clip = lane.GetClips().Single();
+            var original = ReadCue(camera.name, true);
+            clip.duration = change == "subframe" ? .7505 : change == "past-source" ? 1.125 : .75;
+            if (change == "both") clip.start = .625;
+            if (change == "speed") clip.timeScale = 1.2;
+            if (change == "trim-in") clip.clipIn = .1;
+            if (change == "ease") clip.easeInDuration = .1;
+            var other = timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+            EditorUtility.SetDirty(lane);
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            var hashes = Files().Select(Hash).ToArray();
+            var undo = Undo.GetCurrentGroup();
+            RefusedWithoutChanges(root, () => ReadCue(camera.name), "Only unique cue starts");
+            if (change == "right" || change == "both")
+            {
+                var read = ReadCue(camera.name, true);
+                Assert.AreEqual(.75, double.Parse(Field(read, "clipDuration"), System.Globalization.CultureInfo.InvariantCulture));
+                Assert.AreEqual(change == "right" ? .4 : .625,
+                    double.Parse(Field(read, "clip"), System.Globalization.CultureInfo.InvariantCulture));
+                Assert.AreNotEqual(Field(original, "revision"), Field(read, "revision"));
+                Assert.AreEqual(Field(read, "revision"), Field(ReadCue(camera.name, true), "revision"));
+            }
+            else
+            {
+                string issue = change == "subframe" ? "whole millisecond" :
+                    change == "past-source" || change == "ease" ? "plain animation trim" : "Only unique cue starts";
+                RefusedWithoutChanges(root, () => ReadCue(camera.name, true), issue);
+            }
+            Assert.IsTrue(timeline.GetRootTracks().Contains(other));
             Assert.AreEqual(undo, Undo.GetCurrentGroup());
             CollectionAssert.AreEqual(hashes, Files().Select(Hash).ToArray());
             RefusedWithoutChanges(root, () => Build(), "Timeline conflict");

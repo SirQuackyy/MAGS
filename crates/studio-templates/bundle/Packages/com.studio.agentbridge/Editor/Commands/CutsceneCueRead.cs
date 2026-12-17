@@ -100,7 +100,8 @@ namespace Studio.AgentBridge
             return Start(clip, voice.clip.length, total);
         }
 
-        static double Motion(TrackAsset[] tracks, PlayableDirector director, JObject animation, double total, ref string proof)
+        static double Motion(TrackAsset[] tracks, PlayableDirector director, JObject animation, double total,
+            bool readDuration, ref string proof, out double? length)
         {
             var target = CutsceneCameraRead.Unique(director.gameObject.scene, (string)animation["target"]);
             var animator = target.GetComponent<Animator>();
@@ -120,7 +121,26 @@ namespace Studio.AgentBridge
             if (parts.Length == 1 ? !AssetDatabase.IsMainAsset(motion.clip) :
                 AssetDatabase.LoadAllAssetsAtPath(parts[0]).OfType<AnimationClip>().Count(c => c.name == parts[1]) != 1)
                 throw new CliException(Unsupported);
-            return Start(found[0], (double?)animation["duration"] ?? motion.clip.length, total);
+            // Only an explicit script duration can round-trip a saved right edge.
+            // Keep the historical start-only contract for old clients and for
+            // source-driven lengths. Never infer time stretch or a clip-in.
+            length = null;
+            var clip = found[0];
+            double? original = (double?)animation["duration"];
+            double expected = original ?? motion.clip.length;
+            double projected = Math.Max(.05, Math.Min(expected, total - clip.start));
+            if (readDuration && original.HasValue && Math.Abs(clip.duration - projected) > 1e-6)
+            {
+                double seconds = Seconds(clip.duration);
+                if (seconds < .05 || seconds > motion.clip.length + 1e-6 ||
+                    clip.end > total + 1e-9 || clip.easeInDuration > 0 || clip.easeOutDuration > 0 ||
+                    clip.blendInDuration > 0 || clip.blendOutDuration > 0 ||
+                    matching[0].GetClips().Any(c => c != clip && c.start < clip.end - 1e-9 && c.end > clip.start + 1e-9))
+                    throw new CliException("Use a plain animation trim inside the source clip without blends or overlaps.");
+                expected = seconds;
+                length = seconds;
+            }
+            return Start(clip, expected, total);
         }
 
         internal static JObject Inspect(Scene scene, JObject args)
@@ -142,7 +162,7 @@ namespace Studio.AgentBridge
             var tracks = timeline.GetOutputTracks().Take(1025).ToArray();
             if (tracks.Length > 1024) throw new CliException(Unsupported);
             double total = Seconds((double)args["duration"]);
-            double? marker = null, clip = null;
+            double? marker = null, clip = null, length = null;
             double original;
             if (cue["signal"] is JObject signal && cue["animation"] == null)
             {
@@ -160,16 +180,19 @@ namespace Studio.AgentBridge
             else if (cue["animation"] is JObject animation && cue["signal"] == null && cue["audio"] == null)
             {
                 original = Seconds((double)animation["time"]);
-                clip = Motion(tracks, director, animation, total, ref proof);
+                bool readDuration = args["readDuration"]?.Type == JTokenType.Boolean && (bool)args["readDuration"];
+                clip = Motion(tracks, director, animation, total, readDuration, ref proof, out length);
             }
             else throw new CliException(Unsupported);
-            if (!changed && ((marker.HasValue && marker != original) || (clip.HasValue && clip != original)))
+            if (!changed && (length.HasValue || (marker.HasValue && marker != original) || (clip.HasValue && clip != original)))
                 throw new CliException("This cue does not match the generated Timeline.");
             using var sha = SHA256.Create();
             string revision = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(proof))).Replace("-", "").ToLowerInvariant();
-            return new JObject { ["epoch"] = Bridge.Epoch, ["scenePath"] = scene.path,
+            var result = new JObject { ["epoch"] = Bridge.Epoch, ["scenePath"] = scene.path,
                 ["planSha256"] = plan, ["revision"] = revision, ["cue"] = cue.DeepClone(),
                 ["marker"] = marker, ["clip"] = clip };
+            if (length.HasValue) result["clipDuration"] = length.Value;
+            return result;
         }
     }
 }
