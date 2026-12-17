@@ -6,6 +6,7 @@ mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
 mod panel;
+mod readback;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -34,6 +35,7 @@ struct Frame {
     interpolation: CameraInterpolation,
     selected: usize,
     cursor: f64,
+    imported: Option<Arc<cutscene::CameraValues>>,
 }
 
 impl Frame {
@@ -105,6 +107,8 @@ pub(super) struct Session {
     // Ignore events delivered to a control from an earlier render/session.
     revision: Arc<()>,
     exact: Option<exact::Form>,
+    review: Option<readback::Review>,
+    read_watch: Option<gpui::Subscription>,
     ruler: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -131,6 +135,7 @@ impl Session {
             custom: !shot.camera_keys.is_empty(),
             interpolation: shot.camera_interpolation,
             selected: 0,
+            imported: None,
             cursor: (position - planned.start).clamp(0., shot.duration),
         };
         frame.selected = frame.nearest(frame.cursor);
@@ -146,6 +151,8 @@ impl Session {
             step: 0,
             revision: Arc::new(()),
             exact: None,
+            review: None,
+            read_watch: None,
             ruler: Default::default(),
         })
     }
@@ -177,6 +184,7 @@ impl Session {
 
     pub(super) fn changes(&self) -> Result<(String, CutscenePlan)> {
         ensure!(self.exact.is_none(), "Apply or cancel exact values first.");
+        ensure!(self.review.is_none(), "Finish the Unity comparison first.");
         ensure!(self.modified(&self.frame), "No camera changes to save.");
         self.render(&self.frame)
     }
@@ -288,9 +296,18 @@ impl Session {
                 next.keys = cutscene::editable_camera_keys(&sc, self.index)?;
                 ensure!(!next.keys.is_empty(), "Preset unavailable.");
                 next.select(next.nearest(next.cursor))?;
+                next.imported = None;
                 next.custom = false;
             }
         }
+        self.install(next, Some(action))
+    }
+
+    fn install(
+        &mut self,
+        next: Frame,
+        action: Option<Action>,
+    ) -> Result<Option<Arc<CutscenePlan>>> {
         // Rebuild the read-only preview first. A failed validation or patch
         // cannot consume Undo or leave the draft and inspector out of sync.
         let plan = if self.modified(&next) {
@@ -300,11 +317,11 @@ impl Session {
         };
         let old = std::mem::replace(&mut self.frame, next);
         match action {
-            Action::Command(Command::Undo) => {
+            Some(Action::Command(Command::Undo)) => {
                 self.undo.pop();
                 self.redo.push(old);
             }
-            Action::Command(Command::Redo) => {
+            Some(Action::Command(Command::Redo)) => {
                 self.redo.pop();
                 self.undo.push(old);
             }
@@ -341,6 +358,10 @@ impl Transport {
         ensure!(
             session.exact.is_none(),
             "Apply or cancel exact values first."
+        );
+        ensure!(
+            session.review.is_none(),
+            "Finish the Unity comparison first."
         );
         let (_, _, plan) = self.source.as_mut().context(STALE)?;
         if let Some(updated) = session.apply(action)? {

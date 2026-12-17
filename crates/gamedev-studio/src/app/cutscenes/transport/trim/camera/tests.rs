@@ -429,6 +429,7 @@ fn camera_hit_uses_the_visible_channel_when_distinct_keys_share_a_horizontal_pix
             },
         ],
         custom: true,
+        imported: None,
         interpolation: CameraInterpolation::Linear,
         selected: 0,
         cursor: 60.,

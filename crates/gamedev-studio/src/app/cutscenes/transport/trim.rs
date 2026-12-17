@@ -59,6 +59,7 @@ impl Draft {
 enum Act {
     Edit,
     Camera,
+    ReadUnity(bool),
     Key(camera::Action),
     Mode,
     Command(Command),
@@ -212,6 +213,15 @@ impl Transport {
     }
 
     fn commit(&mut self, owner: &Path, editor: Option<&str>) -> Result<()> {
+        self.commit_checked(owner, editor, None)
+    }
+
+    fn commit_checked(
+        &mut self,
+        owner: &Path,
+        editor: Option<&str>,
+        proof: Option<&cutscene::CameraValues>,
+    ) -> Result<()> {
         let (root, rel, p) = self.source.as_ref().context(STALE)?;
         ensure!(owner.canonicalize()? == *root, STALE);
         let d = self.draft.as_ref().context(STALE)?;
@@ -225,7 +235,13 @@ impl Transport {
                 ensure!(d.delta != [0; 2], "No timing changes to save.");
                 d.source.render(d.delta)?
             }
-            Edit::Camera(c) => c.changes()?,
+            Edit::Camera(c) => {
+                ensure!(
+                    c.imported() == proof,
+                    "Recheck the saved Unity source before saving."
+                );
+                c.changes()?
+            }
         };
         ensure!(plan == **p, STALE);
         source::save(root, rel, d.base(), &text)?;
@@ -402,6 +418,15 @@ impl StudioApp {
     }
 
     fn cue_action(&mut self, action: Act, cx: &mut Context<Self>) {
+        self.cue_checked(action, None, cx);
+    }
+
+    fn cue_checked(
+        &mut self,
+        action: Act,
+        proof: Option<&cutscene::CameraValues>,
+        cx: &mut Context<Self>,
+    ) {
         if self.tab != crate::app::Tab::Cutscenes || self.palette_open {
             return;
         }
@@ -416,6 +441,10 @@ impl StudioApp {
         if ui.loaded_root != root || ui.busy.is_some() {
             return;
         }
+        if proof.is_none() && self.route_camera_read(action, cx) {
+            return;
+        }
+        let ui = &mut self.cutscene_ui;
         let t = &mut ui.transport;
         // While the numeric form is open only its own controls may change the
         // key. A menu action or a late key event cannot save or discard the shot.
@@ -431,6 +460,7 @@ impl StudioApp {
         let result = match action {
             Act::Edit => t.arm(editor),
             Act::Camera => t.arm_camera(editor),
+            Act::ReadUnity(_) => return,
             Act::Key(action) => t.adjust_camera(action),
             Act::Mode => {
                 if let Some(Draft {
@@ -462,7 +492,11 @@ impl StudioApp {
                         && owner.join(".mags-trim-test").is_file()
                         && !owner.join("ProjectSettings").exists());
                 if allowed {
-                    let result = t.commit(&owner, editor);
+                    let result = if let Some(proof) = proof {
+                        t.commit_checked(&owner, editor, Some(proof))
+                    } else {
+                        t.commit(&owner, editor)
+                    };
                     reload = result.is_ok();
                     result
                 } else {

@@ -129,16 +129,21 @@ impl Transport {
             .as_ref()
             .filter(|_| !draft.stale)
             .and_then(|form| form.preview(c, cx).ok());
-        let f = preview.as_ref().map_or(&c.frame, |p| &p.frame);
+        let review = c.review.as_ref();
+        let f = review
+            .map(|r| &r.frame)
+            .or_else(|| preview.as_ref().map(|p| &p.frame))
+            .unwrap_or(&c.frame);
         let planned = &self.source.as_ref()?.2.shots[c.index].camera.keys;
         let effective = preview
             .as_ref()
             .and_then(|p| p.projected.as_deref())
+            .or_else(|| review.map(|r| r.projected.as_slice()))
             .unwrap_or(planned);
         let selected = &f.keys[f.selected];
         let cursor = f.sample(f.cursor);
         let dirty = c.modified(&c.frame);
-        let enabled = !draft.stale && c.exact.is_none();
+        let enabled = !draft.stale && c.exact.is_none() && review.is_none();
         let control = |slot: usize, text: String, color, action: Act, active: bool| {
             let revision = c.revision.clone();
             button(("key-command", slot), text, color)
@@ -333,6 +338,7 @@ impl Transport {
                 Act::Command(Command::Redo),
                 enabled && !c.redo.is_empty(),
             ))
+            .when(!dirty, |d| d.child(self.camera_read_button(c, enabled, cx)))
             .child(div().flex_1())
             .child(control(
                 20,
@@ -343,12 +349,19 @@ impl Transport {
             ))
             .child(control(
                 19,
-                "Save keys".into(),
+                if f.imported.is_some() {
+                    "Recheck & save"
+                } else {
+                    "Save keys"
+                }
+                .into(),
                 OK,
                 Act::Command(Command::Save),
                 enabled && dirty,
             ));
-        let controls = if let Some(form) = &c.exact {
+        let controls = if let Some(r) = review {
+            self.camera_review_controls(c, r, draft.stale, cx)
+        } else if let Some(form) = &c.exact {
             self.exact_fields(c, form, draft.stale, cx)
         } else {
             div()
@@ -386,7 +399,11 @@ impl Transport {
                                 .child(shot.id.clone()),
                         )
                         .child(chip(
-                            if dirty {
+                            if review.is_some() {
+                                "Unity preview"
+                            } else if f.imported.is_some() {
+                                "Imported draft"
+                            } else if dirty {
                                 "Local draft"
                             } else if f.custom {
                                 "Saved keys"
@@ -404,7 +421,9 @@ impl Transport {
                                 .text_color(rgb(TEXT))
                                 .child(format!("Playhead   {:.3} s", f.cursor)),
                         )
-                        .child(if c.exact.is_some() {
+                        .child(if review.is_some() {
+                            "·  Previewing saved Unity positions"
+                        } else if c.exact.is_some() {
                             if preview.is_some() {
                                 "·  Previewing entered values"
                             } else {

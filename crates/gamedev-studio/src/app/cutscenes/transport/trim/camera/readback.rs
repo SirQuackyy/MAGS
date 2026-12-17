@@ -1,0 +1,527 @@
+//! The first click only shows a comparison. Accepting and explicitly saving
+//! each obtain a fresh receipt. Neither operation writes to the Unity project.
+use super::*;
+use anyhow::Context as _;
+use cutscene::CameraValues;
+use gpui::{App, Window};
+
+const BUSY: &str = "reading Unity camera…";
+const CHANGED: &str = "Unity source changed. Keep the draft or undo the import and read again.";
+const UNAVAILABLE: &str = "Cannot read the camera. Check the open project and the saved Timeline.";
+
+pub(super) struct Review {
+    pub(super) frame: Frame,
+    pub(super) projected: Vec<CameraKey>,
+    changes: Vec<usize>,
+    at: usize,
+}
+
+impl Session {
+    pub(in crate::app::cutscenes::transport::trim) fn imported(&self) -> Option<&CameraValues> {
+        self.frame.imported.as_deref()
+    }
+
+    fn compare(&mut self, snapshot: CameraValues) -> Result<()> {
+        let shot = &self.original.shots[self.index];
+        ensure!(
+            !self.modified(&self.frame) && self.exact.is_none() && self.review.is_none(),
+            STALE
+        );
+        ensure!(
+            snapshot.shot == shot.id
+                && snapshot.plan_sha256 == cutscene::plan_digest(&self.original)?
+                && snapshot.keys.len() == self.frame.keys.len()
+                && snapshot
+                    .keys
+                    .iter()
+                    .zip(&self.frame.keys)
+                    .all(|(a, b)| a.t == b.t),
+            CHANGED
+        );
+        let changes: Vec<_> = self
+            .frame
+            .keys
+            .iter()
+            .zip(&snapshot.keys)
+            .enumerate()
+            .filter_map(|(i, (a, b))| (a.offset != b.offset).then_some(i))
+            .collect();
+        ensure!(
+            !changes.is_empty(),
+            "Saved Unity XYZ positions already match this shot."
+        );
+        let mut frame = self.frame.clone();
+        frame.custom = true;
+        frame.keys.clone_from(&snapshot.keys);
+        frame.imported = Some(Arc::new(snapshot));
+        frame.select(changes[0])?;
+        let (_, plan) = self.render(&frame)?;
+        self.review = Some(Review {
+            frame,
+            projected: plan.shots[self.index].camera.keys.clone(),
+            changes,
+            at: 0,
+        });
+        Ok(())
+    }
+
+    fn accept(&mut self, fresh: &CameraValues) -> Result<Arc<CutscenePlan>> {
+        let review = self.review.as_ref().context(STALE)?;
+        ensure!(review.frame.imported.as_deref() == Some(fresh), CHANGED);
+        let frame = review.frame.clone();
+        let plan = self.install(frame, None)?.context(STALE)?;
+        self.review = None;
+        Ok(plan)
+    }
+
+    fn review_command(&mut self, action: Act) {
+        let Some(r) = self.review.as_mut() else {
+            return;
+        };
+        match action {
+            Act::Command(Command::Cancel) => self.review = None,
+            Act::Command(Command::Row(previous)) => {
+                r.at = if previous {
+                    r.at.saturating_sub(1)
+                } else {
+                    (r.at + 1).min(r.changes.len() - 1)
+                };
+                let _ = r.frame.select(r.changes[r.at]);
+            }
+            _ => return,
+        }
+        self.revision = Arc::new(());
+    }
+}
+
+impl Transport {
+    pub(super) fn camera_read_button(
+        &self,
+        c: &Session,
+        enabled: bool,
+        cx: &Context<StudioApp>,
+    ) -> impl IntoElement {
+        let token = c.revision.clone();
+        button("camera-read-unity", "Read Unity XYZ", LILAC)
+            .when(enabled, |b| {
+                b.on_click(cx.listener(move |s, _, w, cx| {
+                    s.camera_read_click(&token, Act::ReadUnity(false), w, cx);
+                }))
+            })
+            .when(!enabled, |b| b.opacity(0.5).cursor_default())
+    }
+
+    pub(super) fn camera_review_controls(
+        &self,
+        c: &Session,
+        r: &Review,
+        stale: bool,
+        cx: &Context<StudioApp>,
+    ) -> Div {
+        let at = r.frame.selected;
+        let source = r.frame.imported.as_ref().unwrap();
+        let xyz = |label: &str, key: &CameraKey, color| {
+            let [x, y, z] = key.offset;
+            div()
+                .text_color(rgb(color))
+                .child(format!("{label}    X {x}    Y {y}    Z {z}"))
+        };
+        let mut actions = div().flex().items_center().flex_wrap().gap_1();
+        for (id, label, act, enabled) in [
+            ("back", "Back", Act::Command(Command::Cancel), true),
+            (
+                "previous",
+                "Prev",
+                Act::Command(Command::Row(true)),
+                r.at > 0,
+            ),
+            (
+                "next",
+                "Next",
+                Act::Command(Command::Row(false)),
+                r.at + 1 < r.changes.len(),
+            ),
+            (
+                "apply",
+                "Recheck & use in draft",
+                Act::ReadUnity(true),
+                !stale,
+            ),
+        ] {
+            let token = c.revision.clone();
+            actions = actions.child(
+                button(
+                    SharedString::from(format!("camera-review-{id}")),
+                    label,
+                    if id == "apply" { OK } else { MUTED },
+                )
+                .when(enabled, |b| {
+                    b.on_click(cx.listener(move |s, _, w, cx| {
+                        s.camera_read_click(&token, act, w, cx);
+                    }))
+                })
+                .when(!enabled, |b| b.opacity(0.45).cursor_default()),
+            );
+        }
+        let shot = &c.original.shots[c.index];
+        let basis = shot.camera.subject.as_deref().map_or_else(
+            || "World".to_string(),
+            |subject| format!("Current subject pose · {subject}"),
+        );
+        div().flex().flex_col().gap_1()
+            .child(div().text_color(rgb(LILAC)).child(format!("{}  ·  {basis}", source.scene_path)))
+            .child(format!("Change {} of {}  ·  Key {} at {:.6} s", r.at + 1, r.changes.len(), at + 1, r.frame.cursor))
+            .child(xyz("Script", &c.frame.keys[at], MUTED))
+            .child(xyz("Unity", &r.frame.keys[at], TEXT))
+            .child("Imports all changed positions in this shot. Timing, tangents, rotation and other tracks stay separate.")
+            .child("Rebuild stays blocked for the edited Timeline. Saving updates only the local script.")
+            .when_some(self.notice.clone(), |d, notice| d.child(div().text_color(rgb(WARN)).child(notice)))
+            .child(actions)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Compare,
+    Accept,
+    Save,
+}
+
+fn report(error: anyhow::Error) -> String {
+    let msg = error.to_string();
+    if msg.is_empty()
+        || msg.len() > 245
+        || msg.contains(['/', '\\'])
+        || msg.chars().any(char::is_control)
+    {
+        return UNAVAILABLE.into();
+    }
+    msg
+}
+
+impl StudioApp {
+    fn camera_read_click(
+        &mut self,
+        token: &Arc<()>,
+        action: Act,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !w.is_window_active() || !self.cutscene_ui.transport.current_camera(token) {
+            return;
+        }
+        if matches!(action, Act::ReadUnity(_)) {
+            // A quick switch away and back still invalidates pending reads,
+            // including the final recheck before an explicit script save.
+            let ui = &mut self.cutscene_ui;
+            if ui.busy.is_some() {
+                return;
+            }
+            let Some(Draft {
+                edit: Edit::Camera(c),
+                ..
+            }) = &mut ui.transport.draft
+            else {
+                return;
+            };
+            c.read_watch = Some(cx.observe_window_activation(w, |app, w, cx| {
+                let ui = &mut app.cutscene_ui;
+                if w.is_window_active() || ui.busy != Some(BUSY) {
+                    return;
+                }
+                if let Some(Draft {
+                    edit: Edit::Camera(c),
+                    ..
+                }) = &mut ui.transport.draft
+                {
+                    c.revision = Arc::new(());
+                    ui.transport.notice =
+                        Some("Camera check interrupted. Review the source and retry.".into());
+                    cx.notify();
+                }
+            }));
+        }
+        w.focus(&self.focus, cx);
+        self.cue_action(action, cx);
+    }
+
+    fn can_read_camera(&self, document: &Arc<Revision>, token: &Arc<()>, cx: &App) -> bool {
+        let ui = &self.cutscene_ui;
+        self.tab == crate::app::Tab::Cutscenes
+            && self.editor_visible()
+            && !self.palette_open
+            && !self.keyboard_open()
+            && !self.layout_picker_open()
+            && !self.rename_open()
+            && !self.build_picker_open()
+            && self.diff_review.is_none()
+            && ui.current(document)
+            && ui.busy.is_none()
+            && ui.transport.current_camera(token)
+            && ui
+                .transport
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.stale && draft.base() == &*document.bytes)
+            && ui.editor.as_ref().is_none_or(|ed| {
+                Arc::ptr_eq(&ed.base, document)
+                    && !ed.dirty(cx)
+                    && !ed.field.read(cx).composition_pending()
+            })
+            && document.matches_disk()
+    }
+
+    fn finish_camera_read(
+        &mut self,
+        request: Request,
+        result: Result<CameraValues>,
+        cx: &mut Context<Self>,
+    ) {
+        let t = &mut self.cutscene_ui.transport;
+        let Some(Draft {
+            edit: Edit::Camera(c),
+            stale: false,
+        }) = &mut t.draft
+        else {
+            return;
+        };
+        c.revision = Arc::new(());
+        t.notice = None;
+        let outcome = match (request, result) {
+            (_, Err(error)) => Err(error),
+            (Request::Compare, Ok(snapshot)) => c.compare(snapshot),
+            (Request::Accept, Ok(snapshot)) => c.accept(&snapshot).map(|plan| {
+                t.source.as_mut().unwrap().2 = plan;
+                t.notice = Some(
+                    "Imported XYZ positions · Save rechecks Unity and only updates this script."
+                        .into(),
+                );
+            }),
+            (Request::Save, Ok(snapshot)) if c.imported() == Some(&snapshot) => {
+                self.cue_checked(Act::Command(Command::Save), Some(&snapshot), cx);
+                return;
+            }
+            (Request::Save, _) => Err(anyhow::anyhow!(CHANGED)),
+        };
+        if let Err(e) = outcome {
+            t.notice = Some(report(e));
+        }
+        cx.notify();
+    }
+
+    // While previewing, Save, Undo, pointer edits and late button events
+    // cannot bypass the explicit recheck. Escape returns to the same key.
+    pub(in crate::app::cutscenes::transport::trim) fn route_camera_read(
+        &mut self,
+        action: Act,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ui = &mut self.cutscene_ui;
+        let Some(Draft {
+            edit: Edit::Camera(c),
+            stale,
+        }) = &mut ui.transport.draft
+        else {
+            return false;
+        };
+        if c.exact.is_some() {
+            return false;
+        }
+        let request = match (c.review.is_some(), action) {
+            (true, Act::ReadUnity(true)) => Request::Accept,
+            (true, _) => {
+                c.review_command(action);
+                if c.review.is_none() && !*stale {
+                    ui.transport.notice = None;
+                }
+                cx.notify();
+                return true;
+            }
+            (false, Act::ReadUnity(false)) if !c.modified(&c.frame) => Request::Compare,
+            (false, Act::Command(Command::Save)) if c.imported().is_some() => Request::Save,
+            _ => return false,
+        };
+        let Some(doc) = ui.revision.clone() else {
+            return true;
+        };
+        let ticket = c.revision.clone();
+        let index = c.index;
+        let name = c.original.name.clone();
+        let Some(studio) = self.cutscene_owner() else {
+            self.cutscene_ui.transport.notice =
+                Some("Open the project in Unity to inspect its saved camera keys.".into());
+            cx.notify();
+            return true;
+        };
+        let Some(window) = cx.active_window() else {
+            return true;
+        };
+        if !self.can_read_camera(&doc, &ticket, cx) {
+            self.cutscene_ui.transport.notice =
+                Some("Resolve source changes or pending text before checking Unity.".into());
+            cx.notify();
+            return true;
+        }
+        let root = studio.paths.root.clone();
+        let owner = Arc::downgrade(&studio);
+        let ui = &mut self.cutscene_ui;
+        let Some(job) = ui.retained.start(&root, BUSY) else {
+            return true;
+        };
+        ui.busy = Some(BUSY);
+        ui.transport.notice = Some("Checking the saved Unity camera…".into());
+        let epoch = ui.epoch.clone();
+        let source = doc.clone();
+        let task = self
+            .backend
+            .rt
+            .spawn(async move { source.reviewed(&name)?.camera_values(index).await });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!(UNAVAILABLE)));
+            let current = this
+                .update(cx, |app, cx| {
+                    let ui = &mut app.cutscene_ui;
+                    if !ui.retained.finish(&root, &job) {
+                        return false;
+                    }
+                    ui.busy = ui.retained.busy(ui.loaded_root.as_deref());
+                    cx.notify();
+                    if !Arc::ptr_eq(&ui.epoch, &epoch) || !ui.transport.current_camera(&ticket) {
+                        return false;
+                    }
+                    ui.transport.notice =
+                        Some("Camera check interrupted. Review the source and retry.".into());
+                    app.cutscene_owner()
+                        .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                        && cx.active_window() == Some(window)
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            let _ = window.update(cx, |_, w, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    if !w.is_window_active()
+                        || !app.can_read_camera(&doc, &ticket, cx)
+                        || !Arc::ptr_eq(&epoch, &app.cutscene_ui.epoch)
+                        || !app
+                            .cutscene_owner()
+                            .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                    {
+                        return;
+                    }
+                    app.finish_camera_read(request, result, cx);
+                });
+            });
+        })
+        .detach();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tests::{timeline, BODY};
+    use super::*;
+    use std::fs;
+
+    fn camera(t: &mut Transport) -> &mut Session {
+        let Edit::Camera(c) = &mut t.draft.as_mut().unwrap().edit else {
+            panic!()
+        };
+        c
+    }
+
+    fn receipt(c: &Session) -> CameraValues {
+        CameraValues {
+            epoch: "unity".into(),
+            revision: "a".repeat(64),
+            scene_path: "Assets/Pier.unity".into(),
+            plan_sha256: cutscene::plan_digest(&c.original).unwrap(),
+            shot: c.original.shots[c.index].id.clone(),
+            keys: c.frame.keys.clone(),
+        }
+    }
+
+    #[test]
+    fn comparing_navigates_changes_without_editing_or_consuming_history() {
+        let (dir, path, mut t) = timeline(BODY, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut source = receipt(c);
+        assert!(c.compare(source.clone()).is_err());
+        let original = c.frame.keys.clone();
+        source.keys[0].offset[0] += 2.;
+        source.keys[1].offset[1] += 3.;
+        c.compare(source).unwrap();
+        assert_eq!(c.review.as_ref().unwrap().frame.selected, 0);
+        c.review_command(Act::Command(Command::Row(false)));
+        assert_eq!(c.review.as_ref().unwrap().frame.selected, 1);
+        assert_eq!(c.frame.keys, original);
+        assert!(t.adjust_camera(Action::Insert).is_err());
+        assert!(t.commit(dir.path(), Some(BODY)).is_err());
+        let c = camera(&mut t);
+        c.review_command(Act::Command(Command::Cancel));
+        assert!(c.review.is_none() && c.undo.is_empty() && c.redo.is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+    }
+
+    #[test]
+    fn use_and_save_require_distinct_rechecks_and_keep_other_tracks_in_the_script() {
+        let md = format!("# Keep me\n```toml\n{BODY}```\nFooter\n");
+        let (dir, path, mut t) = timeline(&md, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut fresh = receipt(c);
+        fresh.keys[0].offset[0] += 1.;
+        let mut stale = fresh.clone();
+        stale.revision = "b".repeat(64);
+        c.compare(fresh.clone()).unwrap();
+        assert!(c.accept(&stale).is_err());
+        assert!(c.review.is_some() && c.undo.is_empty());
+        let plan = c.accept(&fresh).unwrap();
+        assert_eq!(c.undo.len(), 1);
+        assert_eq!(plan.animations, c.original.animations);
+        assert_eq!(plan.audio, c.original.audio);
+        assert_eq!(plan.shots[1], c.original.shots[1]);
+        t.source.as_mut().unwrap().2 = plan;
+        t.adjust(Command::Undo).unwrap();
+        assert!(camera(&mut t).imported().is_none());
+        t.adjust(Command::Redo).unwrap();
+        assert_eq!(camera(&mut t).imported(), Some(&fresh));
+        assert!(t.commit(dir.path(), None).is_err());
+        assert!(t.commit_checked(dir.path(), None, Some(&stale)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), md);
+        t.commit_checked(dir.path(), None, Some(&fresh)).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("# Keep me\n") && saved.ends_with("Footer\n"));
+        assert!(saved.contains("Assets/Tower.fbx#Wave"));
+        assert_eq!(
+            cutscene::parse(&saved).unwrap().shots[0].camera_keys,
+            fresh.keys
+        );
+    }
+
+    #[test]
+    fn reject_a_changed_session_and_same_size_script_replacement_even_after_recheck() {
+        let (dir, path, mut t) = timeline(BODY, Lane::Camera);
+        t.arm_camera(None).unwrap();
+        let c = camera(&mut t);
+        let mut fresh = receipt(c);
+        fresh.keys[0].offset[1] += 1.;
+        c.compare(fresh.clone()).unwrap();
+        let mut wrong = fresh.clone();
+        wrong.epoch = "reopened".into();
+        assert!(c.accept(&wrong).is_err());
+        let changed = BODY.replace("Flash", "Light");
+        assert_eq!(changed.len(), BODY.len());
+        let plan = c.accept(&fresh).unwrap();
+        t.source.as_mut().unwrap().2 = plan;
+        fs::write(&path, &changed).unwrap();
+        assert!(t.commit_checked(dir.path(), None, Some(&fresh)).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), changed);
+    }
+}
