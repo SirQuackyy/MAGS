@@ -1,6 +1,7 @@
 //! Project-scoped, read-only information for paired Studio tools. Never copy
 //! the SQLite file, credentials, raw crash logs, thread identifiers, absolute
 //! build paths or saved account settings into the workspace.
+pub(super) mod checkpoints;
 use super::*;
 use crate::db::Db;
 use crate::{crashes, jam, perf, release, usage};
@@ -123,7 +124,8 @@ impl Studio {
             "usage":summary(usage_rows(db),560000),"performance":summary(performance(db),320000),
             "crashes":summary(crash_reports(db),250000),"jam":summary(jam_report(db),12000),
             "sessions":summary(sessions(root),64000),"release":bounded(checklist(root,db),48000),
-            "project":{"mergeChecks":bounded(json!(self.companion_merge_checks()),64000),"bundleCommitted":crate::bootstrap::bundle_committed(root),"bridgeOnline":editor.is_online(),
+            "project":{"agentCheckpoints":summary(checkpoints::report(self),32000),
+                       "mergeChecks":bounded(json!(self.companion_merge_checks()),64000),"bundleCommitted":crate::bootstrap::bundle_committed(root),"bridgeOnline":editor.is_online(),
                        "initialized":root.join(".gamedev-studio/studio.db").is_file()}
         })
     }

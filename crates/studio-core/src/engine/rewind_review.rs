@@ -77,6 +77,18 @@ impl Studio {
         self.inspect_rewind(cp)
     }
 
+    /// Opportunistic, historical observations only. Never queue the paired
+    /// report behind a checkout mutation or turn a review into an execution.
+    pub(super) fn checkpoint_observation(&self, cp: &CheckpointRow) -> Option<Review> {
+        if self.executing.try_lock()?.contains(&cp.idea_id) {
+            return None;
+        }
+        let _guard = self.checkout_lock.try_lock()?;
+        let preview = self.inspect_rewind(cp).ok()?;
+        let latest = self.db.checkpoint(cp.id).ok()??;
+        review::same_row(cp, &latest).then_some(preview)
+    }
+
     fn inspect_rewind(&self, cp: &CheckpointRow) -> Result<Review> {
         let (role, reset, workflow) = self.rewind_context(cp)?;
         let mut preview = review::inspect(&self.paths.root, cp, role, reset, workflow)?;
