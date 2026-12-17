@@ -77,6 +77,19 @@ class CameraFixture(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.verify(self.root, 87)
 
+    def test_independent_parts_require_the_animation_ticket_and_the_original_script(self):
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(self.root, motion_parts=True)
+        record = self.root / fixture.RECORD
+        self.assertFalse(record.exists())
+        fixture.prepare(self.root, motion=True, motion_parts=True)
+        intent = json.loads((record/"prepared.json").read_text())
+        self.assertTrue(intent["motionParts"] and intent["motion"])
+        self.assertEqual((self.root/fixture.DOCUMENT).read_bytes(), fixture.MOTION_SOURCE)
+        self.assertEqual((record/"request.json").read_text(), fixture.request(motion=True))
+        with self.assertRaisesRegex(RuntimeError, "Camera source or ticket changed"):
+            fixture.verify(self.root, 87, motion=True)
+
     def test_motion_manifest_refuses_existing_animation_and_hashes_the_exact_actor_and_motion(self):
         for name in (fixture.ANIMATION, fixture.ANIMATION+".meta"):
             existing = self.root / name
@@ -296,16 +309,16 @@ class CameraFixture(unittest.TestCase):
 
 class CameraTrace(unittest.TestCase):
     @staticmethod
-    def trace(cue=False, curve=False, motion=False):
+    def trace(cue=False, curve=False, motion=False, motion_parts=False):
         lines = ["untrusted /secret/place"]
-        for step, action in (driver.CUE_STEPS if cue else driver.CURVE_STEPS if curve else driver.MOTION_STEPS if motion else driver.STEPS):
+        for step, action in (driver.MOTION_PART_STEPS if motion_parts else driver.CUE_STEPS if cue else driver.CURVE_STEPS if curve else driver.MOTION_STEPS if motion else driver.STEPS):
             hit = dict(step=step, key=action) if isinstance(action,str) else dict(
                 step=step, slot=action, x=50, y=40, viewport=[0,0,100,80])
             lines.append("MAGS_CAMERA_READ_INPUT " + json.dumps(hit))
-            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_cue if cue else driver.expected_curve if curve else driver.expected_motion if motion else driver.expected)(step, "a"*64, "b"*64)))
+            lines.append("MAGS_CAMERA_READ_STATE " + json.dumps((driver.expected_motion_parts if motion_parts else driver.expected_cue if cue else driver.expected_curve if curve else driver.expected_motion if motion else driver.expected)(step, "a"*64, "b"*64)))
         return "\n".join([*lines, "MAGS_CAMERA_READ_DONE", ""])
 
-    def run_trace(self, trace, early=False, cue=False, curve=False, motion=False):
+    def run_trace(self, trace, early=False, cue=False, curve=False, motion=False, motion_parts=False):
         advanced = []
         saved = []
         log = io.StringIO()
@@ -321,7 +334,7 @@ class CameraTrace(unittest.TestCase):
             self.assertIn('"step": "blocked-save"', log.getvalue())
             advanced.append(True)
         before, after = driver.documents(cue, curve, motion)
-        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue, curve=curve, motion=motion)
+        result = driver.verify(stream(), log, advance, lambda:after if early or saved else before, cue=cue, curve=curve, motion=motion, motion_parts=motion_parts)
         self.assertNotIn("secret",log.getvalue())
         self.assertEqual(saved,[True])
         return result
@@ -366,6 +379,30 @@ class CameraTrace(unittest.TestCase):
             self.run_trace(trace, early=True, curve=True)
         with self.assertRaises(driver.Refusal):
             self.run_trace(self.trace(), curve=True)
+
+    def test_partial_motion_requires_visible_edges_preserved_offset_and_both_raw_revisions(self):
+        options = dict(motion=True, motion_parts=True)
+        trace = self.trace(**options)
+        result = self.run_trace(trace, **options)
+        self.assertEqual((result["observations"], result["clicks"], result["observedSaves"]), (20, 16, 1))
+        for old, new in [
+            ('"preview": [0.625, 0.6]', '"preview": [0.625, 0.825]'),
+            ('"preview": [0.625, 0.75]', '"preview": [0.40000001, 0.75]'),
+            ('"preview": [0.40000001, 0.75]', '"preview": [0.4, 0.75]'),
+            ('"verifiedStart": 0.625', '"verifiedStart": 0.4'),
+            ('"step": "length-only", "slot": 3', '"step": "length-only", "slot": 2'),
+            ('"stale": true', '"stale": false'), ('"verifiedLength": 0.825', '"verifiedLength": 0.75'),
+            ('"draft": [0.40000001, 0.75]', '"draft": [0.625, 0.75]'), ('"undo": 1', '"undo": 2'),
+        ]:
+            self.assertIn(old, trace)
+            with self.assertRaises(driver.Refusal):
+                self.run_trace(trace.replace(old, new, 1), **options)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(self.trace(motion=True), **options)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(trace, motion=True)
+        with self.assertRaises(driver.Refusal):
+            self.run_trace(trace, early=True, **options)
 
     def test_motion_replay_checks_true_length_mode_draft_precise_start_and_asset_identity(self):
         trace = self.trace(motion=True)

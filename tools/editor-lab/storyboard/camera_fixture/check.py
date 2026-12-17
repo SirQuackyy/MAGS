@@ -80,7 +80,8 @@ def originals(root):
     return result
 
 
-def prepare(root, cue=False, curve=False, motion=False):
+def prepare(root, cue=False, curve=False, motion=False, motion_parts=False):
+    need(not motion_parts or motion, "Partial timing requires the animation fixture")
     source = document(cue, curve, motion)
     before = originals(root)
     if cue:
@@ -103,7 +104,7 @@ def prepare(root, cue=False, curve=False, motion=False):
          checked(root, "Assets/_Project/Cutscenes").is_dir(), "Unmarked Timeline lab")
     code = HERE / Path(INSTALL).name
     intent = dict(ticket=uuid.uuid4().hex, rootHash=encoded_hash(root.as_posix()), hashes=before,
-                  script=digest(code), cue=cue, curve=curve, motion=motion,
+                  script=digest(code), cue=cue, curve=curve, motion=motion, motionParts=motion_parts,
                   request=encoded_hash(request(cue, curve, motion)), document=hashlib.sha256(source).hexdigest())
     work.mkdir(mode=0o700)
     for path, data in [(work/"prepared.json", json.dumps(intent).encode()),
@@ -114,7 +115,8 @@ def prepare(root, cue=False, curve=False, motion=False):
     return intent["ticket"]
 
 
-def verify(root, pid, changed=False, cue=False, curve=False, motion=False):
+def verify(root, pid, changed=False, cue=False, curve=False, motion=False, motion_parts=False):
+    need(not motion_parts or motion, "Partial timing requires the animation fixture")
     source = document(cue, curve, motion)
     def read(rel):
         path = checked(root, rel)
@@ -124,6 +126,7 @@ def verify(root, pid, changed=False, cue=False, curve=False, motion=False):
     intent = read(RECORD + "/prepared.json")
     ticket = intent["ticket"]
     need(intent.get("cue") is cue and intent.get("curve") is curve and intent.get("motion") is motion
+         and intent.get("motionParts", False) is motion_parts
          and type(pid) is int and pid > 0 and uuid.UUID(hex=ticket).hex == ticket
          and intent["rootHash"] == encoded_hash(root.as_posix()) and intent["hashes"] == originals(root)
          and intent["script"] == digest(checked(root, INSTALL)) == digest(HERE / Path(INSTALL).name)
@@ -143,7 +146,7 @@ def verify(root, pid, changed=False, cue=False, curve=False, motion=False):
          "Unexpected playable change or metadata rewrite")
     if motion:
         need(ready["motionMillis"] == 825 and receipt["motionMillis"] == (750 if changed else 825)
-             and ready["startMillis"] == receipt["startMillis"] == 400
+             and ready["startMillis"] == receipt["startMillis"] == (625 if motion_parts else 400)
              and ready["animationHash"] == receipt["animationHash"] == digest(checked(root, ANIMATION))
              and ready["animationMeta"] == receipt["animationMeta"] == digest(checked(root, ANIMATION+".meta")),
              "The motion start, duration, binding or original animation changed")
@@ -180,6 +183,8 @@ if __name__ == "__main__":
     mode.add_argument("--cue", action="store_true")
     mode.add_argument("--curve", action="store_true")
     mode.add_argument("--motion", action="store_true")
+    mode.add_argument("--motion-parts", action="store_true")
     args = parser.parse_args()
     root = args.root.absolute()
-    print(prepare(root, cue=args.cue, curve=args.curve, motion=args.motion) if args.action == "prepare" else json.dumps(verify(root, args.pid, cue=args.cue, curve=args.curve, motion=args.motion)))
+    flags = dict(cue=args.cue, curve=args.curve, motion=args.motion or args.motion_parts, motion_parts=args.motion_parts)
+    print(prepare(root, **flags) if args.action == "prepare" else json.dumps(verify(root, args.pid, **flags)))
