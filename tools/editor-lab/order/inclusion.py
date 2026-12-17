@@ -65,3 +65,44 @@ class InclusionPeer:
                 "Unexpected writes, retries or rollback")
         return dict(issued=self.operations, restored=not self.stale, source="native GPUI with synthetic scene inventory",
                     unconfirmed=self.stale, changes=expected.count(CHANGE), checkedInputs=len(self.steps), automaticRetries=0)
+
+
+def acknowledge(root, pid, token, case, peer, lines):
+    """Publish exactly one receipt after the reviewed, PID-scoped PNG has completed."""
+    import hashlib
+    import os
+    import re
+    import struct
+
+    require(type(pid) is int and pid > 1 and re.fullmatch("[0-9a-f]{32}", token)
+            and case == ("inclusion-stale" if peer.stale else "inclusion")
+            and peer.operations == [CHECK] and not peer.enabled,
+            "Capture outside the reviewed inclusion state")
+    peer.check_trace(lines, 5)
+    image = root.parent / "order.png"
+    require(image.is_file() and image.resolve(strict=True) == image and 32 < image.stat().st_size <= 32 << 20,
+            "Missing, linked or oversized capture")
+    data = image.read_bytes()
+    require(data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR"
+            and min(struct.unpack(">II", data[16:24])) >= 300 and data[-8:-4] == b"IEND",
+            "Incomplete or incorrect capture")
+    ack = root / "Library/order-review.ack"
+    require(ack.parent.resolve(strict=True) == ack.parent, "Linked fixture directory")
+    tmp = ack.with_suffix(".tmp")
+    with tmp.open("x") as stream:
+        stream.write(f"{pid}:4:{case}:{token}")
+    try:
+        os.link(tmp, ack)
+    finally:
+        tmp.unlink()
+    return hashlib.sha256(data).hexdigest()
+
+
+def captured_trace(lines, token, confirmed):
+    acks = [i for i, line in enumerate(lines) if line.startswith("MAGS_ORDER_CAPTURED")]
+    if token is None:
+        require(not acks and confirmed is None, "Unsolicited review receipt")
+        return
+    require(confirmed and len(acks) == 1 and lines[acks[0]] == "MAGS_ORDER_CAPTURED 4 order-cancel"
+            and lines.index("MAGS_ORDER 4 order-cancel") < acks[0] < lines.index("MAGS_ORDER 5 order-second-slot")
+            and all(token not in line for line in lines), "Missing, stale or repeated review capture")

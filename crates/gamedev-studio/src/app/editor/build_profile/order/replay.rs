@@ -1,6 +1,8 @@
 //! Mouse input only, against a synthetic protocol peer with no Unity project.
+mod guards;
 use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+use std::{cell::Cell, rc::Rc};
 impl StudioApp {
     pub(in crate::app::editor) fn check_order(&mut self, cx: &mut Context<Self>) {
         if !fixture(self) {
@@ -79,6 +81,8 @@ fn inclusion_snapshot(app: &StudioApp, index: usize, uncertain: bool) -> bool {
 
 async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
     let mut active = false;
+    let mut activation: Option<(gpui::AnyWindowHandle, gpui::Subscription)> = None;
+    let blurred = Rc::new(Cell::new(false));
     let case = std::env::var("MAGS_ORDER_CASE").unwrap_or_default();
     let inclusion = matches!(case.as_str(), "inclusion" | "inclusion-stale");
     let uncertain = case == "inclusion-stale";
@@ -121,9 +125,29 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
             "finish",
         ]
     };
+    let capture = std::env::var("MAGS_ORDER_CAPTURE").as_deref() == Ok("1");
+    let ack = if inclusion && capture {
+        let token = std::env::var("MAGS_ORDER_CAPTURE_TOKEN")?;
+        ensure!(
+            token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid capture owner"
+        );
+        let lab = this
+            .update(cx, |s, _| s.editor.lab.clone())?
+            .ok_or_else(|| anyhow::anyhow!("missing order lab"))?;
+        let path = lab.join("Library").join("order-review.ack");
+        let expected = format!("{}:4:{case}:{token}", std::process::id());
+        ensure!(
+            !guards::captured(&path, expected.as_bytes())?,
+            "reused capture"
+        );
+        Some((path, expected))
+    } else {
+        None
+    };
     for (index, &step) in steps.iter().enumerate() {
         let start = Instant::now();
-        let (handle, position) = loop {
+        let (handle, target, visit) = loop {
             cx.background_executor()
                 .timer(Duration::from_millis(140))
                 .await;
@@ -131,7 +155,7 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                 start.elapsed() < Duration::from_secs(10),
                 "timeout at {step}"
             );
-            let Some((handle, hit)) = this.update(cx, |app, _| {
+            let Some((handle, hit, visit)) = this.update(cx, |app, _| {
                 let e = &app.editor;
                 if !fixture(app)
                     || app.tab != Tab::Ship
@@ -166,21 +190,41 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                 let hit = if step == "finish" {
                     None
                 } else {
-                    Some(e.lab_targets.borrow().get(step)?.center())
+                    Some(*e.lab_targets.borrow().get(step)?)
                 };
-                Some((e.windows.main?, hit))
+                Some((e.windows.main?, hit, profile.visit.clone()))
             })?
             else {
                 continue;
             };
             if inclusion {
-                if !cx.update_window(handle, |_, w, cx| {
-                    w.is_window_active() && cx.active_window() == Some(handle)
-                })? {
-                    ensure!(!active, "lost active window");
-                    continue;
+                if let Some((owner, _)) = &activation {
+                    ensure!(
+                        *owner == handle && !blurred.get(),
+                        "step {index} {step}: interrupted activation or replaced window"
+                    );
+                } else {
+                    // Only startup may wait for activation. Never steal focus or
+                    // continue after a blur, even after a successful screenshot.
+                    let interrupted = blurred.clone();
+                    let Some(watch) = cx.update_window(handle, |_, w, cx| {
+                        if !w.is_window_active() || cx.active_window() != Some(handle) {
+                            return None;
+                        }
+                        this.update(cx, |_, cx| {
+                            cx.observe_window_activation(w, move |_, w, cx| {
+                                if !w.is_window_active() || cx.active_window() != Some(handle) {
+                                    interrupted.set(true);
+                                }
+                            })
+                        })
+                        .ok()
+                    })?
+                    else {
+                        continue;
+                    };
+                    activation = Some((handle, watch));
                 }
-                active = true;
             } else if !active {
                 cx.update_window(handle, |_, w, cx| {
                     cx.activate(true);
@@ -189,42 +233,73 @@ async fn replay(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> 
                 active = true;
                 continue;
             }
-            if !cx.update_window(handle, |_, w, _| w.is_window_active())? {
+            if !inclusion && !cx.update_window(handle, |_, w, _| w.is_window_active())? {
                 continue;
             }
-            break (handle, hit);
+            break (handle, hit, visit);
         };
-        println!("MAGS_ORDER {index} {step}");
-        if step == "order-cancel" && std::env::var("MAGS_ORDER_CAPTURE").as_deref() == Ok("1") {
+        let position = target.map(|r| r.center());
+        let gate = ack.as_ref().filter(|_| step == "order-cancel");
+        let waiting = Instant::now();
+        let mut announced = false;
+        loop {
+            if inclusion {
+                cx.update_window(handle, |_, w, cx| -> Result<()> {
+                    let dim = w.viewport_size();
+                    let viewport = (f32::from(dim.width), f32::from(dim.height));
+                    let point = position.map(|p| (f32::from(p.x), f32::from(p.y)));
+                    let state = guards::WindowState {
+                        active: w.is_window_active(),
+                        primary: cx.active_window() == Some(handle),
+                        blurred: blurred.get(),
+                        modified: w.modifiers().modified(),
+                        composing: w.pending_input().is_some(),
+                    };
+                    if let Some(reason) = state.block(point, viewport) {
+                        anyhow::bail!(
+                            "step {index} {step}: {reason} center={point:?} viewport={viewport:?}"
+                        );
+                    }
+                    this.update(cx, |s, _| -> Result<()> {
+                        ensure!(
+                            inclusion_snapshot(s, index, uncertain)
+                                && s.editor.connected
+                                && s.editor.modern
+                                && s.owns_build_card(s.editor.lab.as_deref(), false, w)
+                                && s.editor.profile_check.visit == visit,
+                            "step {index} {step}: changed scene review or owner"
+                        );
+                        ensure!(
+                            target == s.editor.lab_targets.borrow().get(step).copied(),
+                            "step {index} {step}: stale painted hit"
+                        );
+                        Ok(())
+                    })??;
+                    Ok(())
+                })??;
+            }
+            if !announced {
+                println!("MAGS_ORDER {index} {step}");
+                announced = true;
+            }
+            let Some((path, expected)) = gate else { break };
+            ensure!(
+                waiting.elapsed() < Duration::from_secs(8),
+                "step {index}: capture timeout"
+            );
+            if guards::captured(path, expected.as_bytes())? {
+                println!("MAGS_ORDER_CAPTURED {index} {step}");
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+        }
+        if !inclusion && step == "order-cancel" && capture {
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        if inclusion {
-            ensure!(
-                this.update(cx, |s, _| inclusion_snapshot(s, index, uncertain)
-                    && s.editor.windows.main == Some(handle)
-                    && position
-                        == s.editor.lab_targets.borrow().get(step).map(|r| r.center()))?,
-                "stale scene inclusion control"
-            );
-            ensure!(
-                cx.update_window(handle, |_, w, cx| {
-                    let dim = w.viewport_size();
-                    w.is_window_active()
-                        && cx.active_window() == Some(handle)
-                        && !w.modifiers().modified()
-                        && w.pending_input().is_none()
-                        && position.is_none_or(|p| {
-                            p.x > px(4.)
-                                && p.x < dim.width - px(4.)
-                                && p.y > px(8.)
-                                && p.y < dim.height - px(24.)
-                        })
-                })?,
-                "inactive or clipped scene inclusion control"
-            );
-            if step == "finish" {
-                println!("MAGS_INCLUSION verified={}", !uncertain);
-            }
+        if inclusion && step == "finish" {
+            println!("MAGS_INCLUSION verified={}", !uncertain);
         }
         if let Some(position) = position {
             this.update(cx, |app, _| app.editor.lab_targets.borrow_mut().clear())?;

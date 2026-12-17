@@ -1,6 +1,8 @@
 """Native review/cancel/swap/restore with a synthetic, offline two-scene peer."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import secrets
 import os
 from pathlib import Path
 import subprocess
@@ -67,13 +69,19 @@ def run(out, binary, capture, case=""):
                MAGS_CHECK_INPUT="build-order", MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1",
                MAGS_ORDER_CAPTURE="1" if capture else "0",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    token = secrets.token_hex(16) if capture and case else None
     if case:
         env["MAGS_ORDER_CASE"] = case
+    if token:
+        env["MAGS_ORDER_CAPTURE_TOKEN"] = token
+    screenshot = None
+    confirmed = None
     cancel = "MAGS_ORDER 4 order-cancel" if case else "MAGS_ORDER 3 order-cancel"
     log = out / "input.log"
     beat = bridge / "heartbeat.json"
     publish(beat, dict(**identity, protocol=1, utcMs=time.time_ns() // 1000000))
-    with log.open("x") as f, subprocess.Popen([binary], env=env, cwd=out, stdout=f, stderr=subprocess.STDOUT) as proc:
+    with ThreadPoolExecutor(max_workers=1) as worker, log.open("x") as f, subprocess.Popen(
+            [binary], env=env, cwd=out, stdout=f, stderr=subprocess.STDOUT) as proc:
         try:
             start = last = time.monotonic()
             while proc.poll() is None:
@@ -88,16 +96,34 @@ def run(out, binary, capture, case=""):
                     path.unlink()
                     publish(bridge / "outbox" / path.name, dict(protocol=1, id=path.stem, ok=True,
                                                               result=respond(request)))
-                if capture and not (out / "order.png").exists() and cancel in log.read_text():
+                if capture and screenshot is None and cancel in log.read_text().splitlines():
                     need(not stamps and (peer is None or len(peer.operations) == 1), "Write before review")
-                    subprocess.run([capture, str(proc.pid), str(out / "order.png")], timeout=5, check=True)
+                    # Keep serving heartbeats and reads while the PID-scoped capture runs.
+                    screenshot = worker.submit(subprocess.run, [capture, str(proc.pid), str(out / "order.png")],
+                                               timeout=5, check=True)
+                if screenshot is not None and screenshot.done() and confirmed is None:
+                    screenshot.result()
+                    if token:
+                        from inclusion import acknowledge
+                        need(proc.poll() is None, "Lost the reviewed window during capture")
+                        confirmed = acknowledge(root, proc.pid, token, case, peer, log.read_text().splitlines())
+                    else:
+                        confirmed = True
                 time.sleep(.01)
         finally:
             if proc.poll() is None:
                 proc.kill()
+    if capture:
+        need(screenshot is not None, "Did not observe Cancel before capture")
+        screenshot.result()
     if peer is not None:
+        from inclusion import captured_trace
         need(proc.returncode == 0, "Check the input log")
-        proof = peer.verify(log.read_text().splitlines())
+        lines = log.read_text().splitlines()
+        proof = peer.verify(lines)
+        captured_trace(lines, token, confirmed)
+        if confirmed:
+            proof["reviewCaptureSha256"] = confirmed
         need(not list((bridge / "studio-receipts").iterdir()) and not list((root / "Assets").iterdir()),
              "Unresolved operation or asset change")
         (out / "verified.json").write_text(json.dumps(proof))
