@@ -5,7 +5,7 @@ use gpui::{AppContext, Keystroke};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-enum Input {
+pub(super) enum Input {
     Voice,
     Control(usize),
     Frame(bool),
@@ -14,10 +14,11 @@ enum Input {
     Observe,
 }
 
-fn observe(
+pub(super) fn observe(
     app: &StudioApp,
     step: &str,
     input: Input,
+    palette: bool,
 ) -> Option<(
     gpui::AnyWindowHandle,
     gpui::Point<Pixels>,
@@ -30,7 +31,7 @@ fn observe(
     let (root, rel, plan) = t.source.as_ref()?;
     let shot = plan.shots.get(1)?;
     if !scene
-        || app.palette_open
+        || app.palette_open != palette
         || app.cutscene_ui.busy.is_some()
         || t.mix.open
         || t.started.is_some()
@@ -218,7 +219,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             }))
             .await;
         let Ok(Some((window, pos, mut state))) =
-            this.update(cx, |app, _| observe(app, step, input))
+            this.update(cx, |app, _| observe(app, step, input, false))
         else {
             eprintln!("MAGS_CAMERA_CUES_ABORT {step}");
             return;

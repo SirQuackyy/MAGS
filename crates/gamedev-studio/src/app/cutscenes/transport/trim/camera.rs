@@ -17,6 +17,8 @@ pub(super) mod exact_replay;
 mod navigation;
 mod panel;
 pub(super) mod readback;
+#[cfg(debug_assertions)]
+pub(super) mod shortcut_replay;
 #[cfg(test)]
 mod tests;
 use super::*;

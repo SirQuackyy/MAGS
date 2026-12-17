@@ -114,10 +114,44 @@ def positions(actual, times, step):
              and same(k["offset"], [0., 1.6, 1.4]), f"Wrong close-up position or clock before {step}")
 
 
-def verify(trace, frames=False):
-    steps = FRAMES if frames else STEPS
+# Real menu and palette actions join the same commands as the six physical
+# bindings. A Held or text-preferred event must leave the state unchanged.
+# before                cue   cursor  middle undo  redo     input
+SHORTCUTS = [
+    ("voice",           None, None,   None,  None, None, "click-voice"),
+    ("open",            None, None,   None,  None, None, "click-camera"),
+    ("previous",           1, .117,   None,     0,    0, "alt-left"),
+    ("first",              0, .117,   None,     0,    0, "alt-left"),
+    ("next",               0, .117,   None,     0,    0, "alt-right"),
+    ("held-cue",           1, .117,   None,     0,    0, "alt-right"),
+    ("ime-cue",            1, .117,   None,     0,    0, "alt-right"),
+    ("palette",            1, .117,   None,     0,    0, "ctrl-k"),
+    ("field-frame",        1, .117,   None,     0,    0, "shift-right"),
+    ("query",              1, .117,   None,     0,    0, "type"),
+    ("choose",             1, .117,   None,     0,    0, "enter"),
+    ("menu",               2, .117,   None,     0,    0, "menu-previous"),
+    ("back",               1, .117,   None,     0,    0, "shift-left"),
+    ("held-insert",     None, .100,   None,     0,    0, "k"),
+    ("insert",          None, .100,   None,     0,    0, "k"),
+    ("occupied",        None, .100,   .100,     1,    0, "k"),
+    ("stationary",      None, .100,   .100,     1,    0, "shift-k"),
+    ("forward",         None, .100,   .100,     1,    0, "shift-right"),
+    ("move",            None, 4/30,   .100,     1,    0, "shift-k"),
+    ("undo",            None, 4/30,   4/30,     2,    0, "ctrl-z"),
+    ("animation",       None, 4/30,   .100,     1,    1, "alt-right"),
+    ("signal",             3, .900,   .100,     1,    1, "alt-left"),
+    ("capture",            2, .117,   .100,     1,    1, "observe"),
+    ("redo",               2, .117,   .100,     1,    1, "ctrl-shift-z"),
+    ("discard",         None, 4/30,   4/30,     2,    0, "escape"),
+    ("finish",          None, None,   None,  None, None, "observe"),
+]
+
+
+def verify(trace, frames=False, shortcuts=False):
+    need(not (frames and shortcuts), "Choose one replay mode")
+    steps = [r[:6] for r in SHORTCUTS] if shortcuts else FRAMES if frames else STEPS
     need(len(trace) == len(steps), "Incomplete cue replay")
-    for row, (step, index, cursor, middle, undo, redo) in zip(trace, steps):
+    for i, (row, (step, index, cursor, middle, undo, redo)) in enumerate(zip(trace, steps)):
         active = cursor is not None
         expected = dict(before=step, scene=True, playing=False, palette=False, busy=False, waveforms=1,
                         active=active, shot=int(step != "voice"), stale=False, notice=None,
@@ -126,6 +160,14 @@ def verify(trace, frames=False):
                         selected=int(middle is not None) if active else None,
                         dirty=(middle is not None) if active else None,
                         cue=None if index is None else [index, *CUES[index]])
+        if shortcuts:
+            field = step in ("field-frame", "query", "choose")
+            need(type(row) is dict and type(row.get("root")) is bool, f"Missing focus before {step}")
+            expected.update(input=SHORTCUTS[i][6], palette=field, field=field, windowActive=True,
+                            root=row["root"] if i < 2 else not field,
+                            held=step.startswith("held-"), preferText=step == "ime-cue",
+                            paletteKeys="Option+→" if step == "choose" else None,
+                            menu="Previous cue in camera shot    Option+←" if step == "menu" else None)
         extra = {"frameHit", "viewport", "windowActive", "badge"} if frames else set()
         need(type(row) is dict and set(row) == set(expected) | {"keys", "planKeys"} | extra,
              f"Incomplete camera state before {step}")
@@ -138,7 +180,7 @@ def verify(trace, frames=False):
         else:
             need(row["keys"] is None, f"Unexpected draft before {step}")
         # Explicit keys add the blend pre-roll hold. The preset has only two.
-        projected = .533 if frames and middle == 4/30 else .5 if frames and middle == .1 else None
+        projected = (.533 if middle == 4/30 else .5 if middle == .1 else None) if frames or shortcuts else None
         positions(row["planKeys"], [0, 5.4] if middle is None else [0, .4, projected or middle + .4, 5.4], step)
 
 
@@ -164,6 +206,11 @@ def run(args):
     env.update(MAGS_STORY_TRIM="1", MAGS_CAMERA_KEYS="1", MAGS_CHECK_DRAW="1", MAGS_CAMERA_CUES="1",
                MAGS_CAMERA_PREVIEW_SECONDS=str(args.hold_seconds))
     frames = getattr(args, "frames", False)
+    shortcuts = getattr(args, "shortcuts", False)
+    need(not (shortcuts and frames), "Choose one replay mode")
+    if shortcuts:
+        (root/".mags-camera-shortcuts").touch(exist_ok=False)
+        env["MAGS_CAMERA_CUES"] = "shortcuts"
     if frames:
         (root/".mags-camera-frames").touch(exist_ok=False)
         env["MAGS_CAMERA_FRAME_CHECK"] = "1"
@@ -188,12 +235,16 @@ def run(args):
                     app.kill()
                     app.wait(timeout=4)
     trace = parse(log)
-    verify(trace, frames)
+    verify(trace, frames, shortcuts)
     need(not any(p.is_symlink() for p in root.rglob("*")) and snapshot(root) == before
          and saved == revision(script) and originals == [revision(p) for p in inputs], "Unexpected project write")
     report = dict(scope="native disconnected GPUI", observations=len(trace), shot="beacon",
                   observedSaves=0, sourcesUnchanged=True, historyVerified=True)
-    if frames:
+    if shortcuts:
+        report.update(cameraCommands=6, menu=True, palette=True, heldGuard=True, textGuard=True,
+                      redoAfterSeek=True, cameraKeySeconds=4/30, projectedClipSeconds=.533,
+                      captureStep="capture")
+    elif frames:
         report.update(frameClicks=len(FRAME_HITS), shotFrames=[3, 4], redoAfterSeek=True,
                       cameraKeySeconds=4/30, projectedClipSeconds=.533, captureStep="frame-preview")
     else:
@@ -209,5 +260,7 @@ if __name__ == "__main__":
         cli.add_argument(name, type=Path)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--hold-seconds", type=int, default=3)
-    cli.add_argument("--frames", action="store_true", help="Step the camera playhead around an undone key move")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--shortcuts", action="store_true", help="Exercise six camera shortcuts, menu and palette")
+    mode.add_argument("--frames", action="store_true", help="Step the camera playhead around an undone key move")
     run(cli.parse_args())
