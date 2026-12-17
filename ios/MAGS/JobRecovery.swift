@@ -114,6 +114,9 @@ enum JobRecovery {
         let saved,dueAt:Int64?
         let device,waitReason,providerFailure,effectState,cleanupState,outboxState:String?
         let editorState,expiryReason:String?
+        let editorRecovery,editorRecoveryReason:String?
+        let editorRecoveryAt,editorSeen:Int64?
+        let editorRecoveryAttempts:Int?
         let accountId,cleanupReason:String?
         let recoveryIssues:[RecoveryIssue]?
         let repairScopes:[String]?
@@ -139,12 +142,73 @@ enum JobRecovery {
             status=="UNCERTAIN" || effectState=="UNCERTAIN" ||
                 issues.contains{$0.scope=="effect" && ($0.reason=="uncertain-charge" || $0.action=="review-provider")}
         }
+        // Recovery polls observe the original Editor run. The parent worker can
+        // already be terminal. Neither a poll nor a parked dispatch is a new run.
+        var projectHeld:Bool {waitReason=="project-hold"}
+        var editorPending:Bool {
+            editorRecovery != nil || editorRecoveryReason != nil || editorRecoveryAt != nil || editorRecoveryAttempts != nil
+        }
+        var quarantined:Bool {editorState=="quarantined"}
+        var statusOnly:Bool {projectHeld || editorPending || quarantined}
+        private var pendingReason:String {
+            guard editorRecovery=="PENDING" else{return "MAGS can’t verify the Unity recovery status."}
+            switch editorRecoveryReason {
+            case nil:return "MAGS is checking whether the original Unity run produced a result."
+            case "awaiting-expiry":return "Unity can still start under the original reservation. MAGS will check again when it expires."
+            case "live":return "Unity recently reported progress. MAGS is waiting for its result."
+            case "awaiting-result":return "Unity accepted the work. MAGS is waiting for the original result."
+            case "interrupted":return "Unity stopped reporting progress. The original run may still finish."
+            case "legacy-unverified":return "The older Editor did not confirm whether it started. Ask an operator to check the original run."
+            case "invalid-evidence":return "MAGS could not verify the saved Unity records. Ask an operator to check this job ID."
+            case "transfer-unavailable":return "MAGS could not reach the saved Unity records. It will check again."
+            case "not-assigned":return "No Unity Editor is assigned to this account. Ask an operator to check the assignment."
+            default:return "MAGS can’t verify why the Unity result is pending."
+            }
+        }
+        var recoveryNote:String? {
+            if quarantined {
+                return "An operator confirmed the original Unity Editor stopped. No result could be recovered. MAGS will not run it again automatically."
+            }
+            if projectHeld {
+                if status=="QUEUED" {
+                    return "Cloud work is on hold during a project handoff. The request is still queued. Keep this job and check its status after the handoff."
+                }
+                return "MAGS recorded a project hold. Check the current dispatch status before submitting more work."
+            }
+            if editorPending {return pendingReason+" Don’t start a second run."}
+            switch editorState {
+            case "finished":return "MAGS received the Unity result. Review the report for compilation and test outcomes."
+            case "closed":return "The Unity reservation closed before the Editor started. This reservation produced no test result."
+            default:return nil
+            }
+        }
+        var editorTimeline:[String] {
+            func stamp(_ value:Int64?)->String? {
+                guard let value,(1...253_402_300_799).contains(value) else{return nil}
+                return Date(timeIntervalSince1970:Double(value)).formatted(date:.abbreviated,time:.shortened)
+            }
+            var parts=[String]()
+            if editorRecovery=="PENDING" && !quarantined {
+                if let count=editorRecoveryAttempts,(0...1_000_000).contains(count) {
+                    parts.append("Recovery checks · \(count)")
+                }
+                if let when=stamp(editorRecoveryAt) {parts.append("Last check "+when)}
+                // dueAt is a reservation deadline for parked jobs. It is a
+                // recovery check only while the Editor sweeper owns this row.
+                if !projectHeld,let when=stamp(dueAt),let dueAt,dueAt>(editorRecoveryAt ?? 0) {
+                    parts.append("Scheduled check "+when)
+                }
+            } else if !editorPending,["closed","finished","quarantined"].contains(editorState ?? ""),let when=stamp(editorSeen) {
+                parts.append("Unity status updated "+when)
+            }
+            return parts
+        }
         var canOffer:Bool {
-            mode=="local" && kind=="codex" && status=="WAITING" && effectState==nil && generation>0 &&
+            !statusOnly && mode=="local" && kind=="codex" && status=="WAITING" && effectState==nil && generation>0 &&
                 verifiedActions && issues.isEmpty && (repairScopes ?? []).isEmpty
         }
         var safeRepairs:[Repair] {
-            guard verifiedActions,["cloud","api","subscription"].contains(mode),generation>0 else{return []}
+            guard !statusOnly,verifiedActions,["cloud","api","subscription"].contains(mode),generation>0 else{return []}
             return (repairScopes ?? []).compactMap(Repair.init(rawValue:)).filter { scope in
                 if recoveryIssues != nil {
                     guard let issue=issues.first(where:{$0.scope==scope.rawValue}),issue.state=="NEEDS_REPAIR",
@@ -159,8 +223,26 @@ enum JobRecovery {
                 }
             }
         }
+        private var editorTitle:String? {
+            if editorPending {return editorRecovery=="PENDING" ? "Checking Unity result":"Unity result unconfirmed"}
+            switch editorState {
+            case "finished":return "Unity result received"
+            case "closed":return "Unity reservation closed"
+            default:return nil
+            }
+        }
         var title:String {
             if uncertain {return "Provider result unconfirmed"}
+            if quarantined {return "Unity stopped · no result recovered"}
+            if projectHeld {return status=="QUEUED" ? "Queued · project on hold":"Project hold · check dispatch"}
+            if let result=editorTitle {
+                switch status {
+                case "FAILED":return "Job failed · "+result
+                case "EXPIRED":return "Worker expired · "+result
+                case "COMPLETE":return editorPending || editorState=="closed" ? result:"Job complete · "+result
+                default:return result
+                }
+            }
             if status=="RUNNING" {
                 if editorState=="queued" { return "Waiting for the Unity Editor" }
                 if editorState=="running" { return "Unity checks in progress" }
@@ -180,6 +262,7 @@ enum JobRecovery {
         }
         var guidance:String {
             if uncertain {return "The provider may have accepted this request. Check its record before starting any new generation. MAGS will not resubmit it here."}
+            if statusOnly {return recoveryNote ?? ""}
             if canOffer {
                 switch waitReason {
                 case "declined":return "The desktop declined the request. Choose another available desktop."
@@ -502,11 +585,13 @@ private struct JobRecoveryList:View {
             confirmed.remove(choice.row.id)
         }
     }
-    @ViewBuilder private func recoveryDetail(_ issue:JobRecovery.RecoveryIssue)->some View {
+    @ViewBuilder private func recoveryDetail(_ issue:JobRecovery.RecoveryIssue,statusOnly:Bool)->some View {
         VStack(alignment:.leading,spacing:4) {
             Text(issue.title).font(.subheadline.bold())
             Text(issue.explanation).font(.subheadline)
-            Text(issue.nextStep).font(.subheadline).foregroundStyle(.secondary)
+            if !statusOnly || !["retry-cleanup","retry-delivery"].contains(issue.action) {
+                Text(issue.nextStep).font(.subheadline).foregroundStyle(.secondary)
+            }
             if issue.safeMetadata {
                 if issue.attempts>0 {Text("Attempts so far · \(issue.attempts)").font(.caption)}
                 if let stamp=issue.updatedAt {
@@ -526,9 +611,11 @@ private struct JobRecoveryList:View {
                 if sending==row.id {ProgressView()}
                 else if let saved=row.saved {Text(Date(timeIntervalSince1970:Double(saved)),style:.relative).font(.caption).foregroundStyle(.secondary)}
             }
-            Text(row.title).font(.subheadline.bold()).foregroundStyle(row.uncertain ? Color.orange:Color.primary)
-            if !row.guidance.isEmpty && (row.issues.isEmpty || row.uncertain || row.canOffer) {Text(row.guidance).font(.subheadline)}
-            ForEach(row.issues.indices,id:\.self) {i in recoveryDetail(row.issues[i])}
+            Text(row.title).font(.subheadline.bold()).foregroundStyle(row.uncertain || row.quarantined ? Color.orange:Color.primary)
+            if !row.guidance.isEmpty && (row.issues.isEmpty || row.uncertain || row.canOffer || row.statusOnly) {Text(row.guidance).font(.subheadline)}
+            if let note=row.recoveryNote,note != row.guidance {Text(note).font(.subheadline)}
+            ForEach(row.editorTimeline,id:\.self) {line in Text(line).font(.caption).foregroundStyle(.secondary)}
+            ForEach(row.issues.indices,id:\.self) {i in recoveryDetail(row.issues[i],statusOnly:row.statusOnly)}
             if !row.verifiedActions {
                 Text("This version cannot verify all recovery steps. Only status checks are available.").font(.caption).foregroundStyle(.orange)
             }

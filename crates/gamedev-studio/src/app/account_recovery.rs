@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Debug)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
     scope: String,
@@ -16,6 +16,9 @@ pub struct Issue {
     attempts: u64,
     updated_at: Option<i64>,
     next_check: Option<i64>,
+    // Desktop advice is display-only. It can never grant a server repair.
+    #[serde(skip)]
+    notice: Option<&'static str>,
 }
 
 impl Issue {
@@ -54,7 +57,10 @@ impl Issue {
             "contact-operator" => "Ask the service operator to review this job ID.",
             _ => "Refresh to check progress.",
         };
-        let mut message = format!("{what} · {why}. {next}");
+        let mut message = match self.notice {
+            Some(text) => text.to_owned(),
+            None => format!("{what} · {why}. {next}"),
+        };
         if self.attempts > 0 {
             message.push_str(&format!(" Checks so far · {}", self.attempts));
         }
@@ -94,6 +100,10 @@ pub struct Record {
     device: Option<String>,
     wait_reason: Option<String>,
     editor_state: Option<String>,
+    editor_recovery: Option<String>,
+    editor_recovery_at: Option<i64>,
+    editor_recovery_reason: Option<String>,
+    editor_recovery_attempts: Option<u64>,
     provider_failure: Option<String>,
     effect_state: Option<String>,
     cleanup_state: Option<String>,
@@ -131,11 +141,71 @@ impl Record {
     fn check(&self, project: &str) -> Result<()> {
         ensure!(self.project_id == project && uuid(&self.job_id) && self.generation > 0);
         ensure!(self.device.as_deref().is_none_or(uuid));
-        ensure!(self.recovery_issues.len() <= 8 && self.repair_scopes.len() <= 8);
+        ensure!(
+            self.recovery_issues
+                .iter()
+                .filter(|issue| issue.notice.is_none())
+                .count()
+                <= 8
+                && self.repair_scopes.len() <= 8
+        );
         Ok(())
     }
+    fn parked(&self) -> bool {
+        self.status == "QUEUED" && self.wait_reason.as_deref() == Some("project-hold")
+    }
+
+    fn quarantined(&self) -> bool {
+        self.editor_state.as_deref() == Some("quarantined")
+    }
+
+    fn checking_editor(&self) -> bool {
+        self.editor_recovery.is_some()
+            || self.editor_recovery_reason.is_some()
+            || self.editor_recovery_attempts.is_some()
+            || self.editor_recovery_at.is_some()
+    }
+
+    // Add one read-only status row to the existing job card. A handoff or
+    // editor check can arrive with stale repair advice from an older service.
+    fn for_display(mut self) -> Self {
+        let message = if self.quarantined() {
+            "The operator confirmed Unity stopped. No result could be recovered. MAGS will not retry this run automatically."
+        } else if self.checking_editor() {
+            match self.editor_recovery_reason.as_deref() {
+                Some("awaiting-expiry") => "Waiting for the current Unity reservation to expire. Do not start another run.",
+                Some("live") => "Unity recently reported activity. Wait for this run to finish.",
+                Some("awaiting-result") => "Waiting for the result of the existing Unity run. Do not start another run.",
+                Some("interrupted") => "Unity stopped reporting and may still be running. Check the editor before starting another run.",
+                Some("legacy-unverified") => "An older Unity run has no verified result. Ask the operator to check it before retrying.",
+                Some("invalid-evidence") => "MAGS could not verify the Unity result. Ask the operator to check the saved evidence before retrying.",
+                Some("transfer-unavailable") => "Unity result storage is unavailable. Wait for MAGS to check again.",
+                Some("not-assigned") => "No Unity editor is assigned to this account. Ask the operator to check the assignment.",
+                _ => "MAGS is checking the existing Unity run. Do not start another run.",
+            }
+        } else if self.parked() {
+            "MAGS is holding this request during the project handoff. Wait for delivery to resume. Do not submit it again."
+        } else {
+            return self;
+        };
+        self.recovery_issues.retain(|issue| {
+            issue.notice.is_none()
+                && !matches!(issue.action.as_str(), "retry-delivery" | "retry-cleanup")
+        });
+        self.recovery_issues.push(Issue {
+            attempts: self.editor_recovery_attempts.unwrap_or_default(),
+            updated_at: self.editor_recovery_at.filter(|&at| at > 0),
+            notice: Some(message),
+            ..Issue::default()
+        });
+        self
+    }
+
     pub fn can_repair(&self, op: Repair) -> bool {
-        if !matches!(self.mode.as_str(), "api" | "subscription" | "cloud")
+        if self.parked()
+            || self.quarantined()
+            || self.checking_editor()
+            || !matches!(self.mode.as_str(), "api" | "subscription" | "cloud")
             || !self.repair_scopes.iter().any(|s| s == op.scope())
             || (!self.recovery_issues.is_empty()
                 && self
@@ -167,6 +237,7 @@ impl Record {
                 self.outbox_state.as_deref() == Some("NEEDS_REPAIR")
                     && self.status == "QUEUED"
                     && self.effect_state.is_none()
+                    && self.editor_state.is_none()
                     && self.mode != "local"
                     && !self.recovery_issues.iter().any(|v| v.scope == "effect")
             }
@@ -183,6 +254,12 @@ impl Record {
             "check" => "Service check",
             _ => "Account job",
         };
+        if self.quarantined() {
+            return format!(
+                "{title} · Unity run quarantined · No verified result · {}",
+                self.job_id
+            );
+        }
         let status = match (
             self.status.as_str(),
             self.effect_state.as_deref(),
@@ -212,15 +289,38 @@ impl Record {
                 _ => "Running",
             },
             ("LOCAL", _, _) => "Waiting for desktop consent",
+            ("QUEUED", _, _) if self.parked() => "Queued · Project handoff on hold",
             ("QUEUED", _, _) => "Queued",
             ("LAUNCHED" | "STARTING", _, _) => "Starting",
             ("COMPLETE", _, _) => "Complete",
             ("CANCELLED", _, _) => "Cancelled",
             ("FAILED", _, _) => "Failed",
+            ("EXPIRED", _, _) if self.editor_state.is_some() || self.checking_editor() => {
+                "Worker expired"
+            }
             ("EXPIRED", _, _) => "Worker disconnected",
             _ => "Status unavailable",
         };
-        format!("{title} · {status} · {}", self.job_id)
+        // A saved editor result is independent of the enclosing job outcome.
+        // In particular a late result does not turn an expired job into a pass.
+        let editor = if self.checking_editor() {
+            match self.editor_recovery.as_deref() {
+                Some("PENDING") => " · Unity recovery pending",
+                _ => " · Unity recovery status unverified",
+            }
+        } else if matches!(
+            self.status.as_str(),
+            "COMPLETE" | "EXPIRED" | "FAILED" | "CANCELLED"
+        ) {
+            match self.editor_state.as_deref() {
+                Some("finished") => " · Unity finished · Result saved",
+                Some("closed") => " · Unity reservation closed before execution",
+                _ => "",
+            }
+        } else {
+            ""
+        };
+        format!("{title} · {status}{editor} · {}", self.job_id)
     }
 }
 
@@ -273,18 +373,23 @@ impl View {
                 self.message=Some("Couldn’t verify these jobs. Refresh to check the current status and service connection.");
             }
             Ok(Reply::Page(page)) => {
+                let rows = page
+                    .jobs
+                    .into_iter()
+                    .map(Record::for_display)
+                    .collect::<Vec<_>>();
                 if more {
-                    let ids: HashSet<_> = page.jobs.iter().map(|v| v.job_id.as_str()).collect();
+                    let ids: HashSet<_> = rows.iter().map(|v| v.job_id.as_str()).collect();
                     self.rows.retain(|v| !ids.contains(v.job_id.as_str()));
-                    self.rows.extend(page.jobs);
+                    self.rows.extend(rows);
                 } else {
-                    self.rows = page.jobs;
+                    self.rows = rows;
                 }
                 self.next = page.next;
             }
             Ok(Reply::Checked(fresh, outcome)) => {
                 if let Some(row) = self.rows.iter_mut().find(|v| v.job_id == fresh.job_id) {
-                    *row = fresh;
+                    *row = fresh.for_display();
                 }
                 self.checked = outcome != Outcome::Unconfirmed;
                 self.message = Some(match outcome {
@@ -424,6 +529,134 @@ mod tests {
         Request::List {
             attention: true,
             cursor: None,
+        }
+    }
+
+    #[test]
+    fn editor_checks_show_safe_progress_without_replaying_the_run() {
+        for (reason, expected) in [
+            ("awaiting-expiry", "reservation to expire"),
+            ("live", "recently reported activity"),
+            ("awaiting-result", "Waiting for the result"),
+            ("interrupted", "may still be running"),
+            ("legacy-unverified", "older Unity run"),
+            ("invalid-evidence", "could not verify"),
+            ("transfer-unavailable", "storage is unavailable"),
+            ("not-assigned", "No Unity editor"),
+            ("private diagnostic", "existing Unity run"),
+        ] {
+            let data = json!({
+                "jobId": JOB, "projectId": PROJECT, "generation": 3,
+                "mode": "cloud", "kind": "companion-native", "status": "EXPIRED",
+                "editorRecovery":"PENDING", "editorRecoveryReason":reason,
+                "editorRecoveryAt":1700000000, "editorRecoveryAttempts":4,
+                "cleanupState":"NEEDS_REPAIR", "repairScopes":["job"],
+            });
+            let item = row(data).for_display();
+            assert!(item
+                .summary()
+                .contains("Worker expired · Unity recovery pending"));
+            let detail = item.recovery_issues[0].detail();
+            assert!(detail.contains(expected), "{detail}");
+            assert!(detail.contains("Checks so far · 4") && detail.contains("Updated "));
+            assert!(!detail.contains("private diagnostic"));
+            for op in [Repair::Delivery, Repair::Cleanup] {
+                assert!(!item.can_repair(op));
+                assert!(
+                    exchange(PROJECT, Request::Repair(item.clone(), op), |_, _| panic!()).is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_hold_blocks_even_an_already_confirmed_delivery_and_allows_status_only() {
+        let mut parked = raw();
+        parked["waitReason"] = json!("project-hold");
+        let reply = exchange(
+            PROJECT,
+            Request::Repair(row(raw()), Repair::Delivery),
+            |path, body| {
+                assert!(path.ends_with("/status") && body.is_none());
+                Ok(parked.clone())
+            },
+        )
+        .unwrap();
+        let Reply::Checked(fresh, Outcome::Changed) = reply else {
+            panic!()
+        };
+        assert!(!fresh.can_repair(Repair::Delivery));
+        let ticket = Uuid::new_v4();
+        let mut view = View {
+            pending: Some(ticket),
+            ..Default::default()
+        };
+        view.accept(
+            ticket,
+            false,
+            Ok(Reply::Page(Page {
+                jobs: vec![fresh],
+                next: None,
+            })),
+        );
+        let card = &view.rows[0];
+        assert!(card.summary().contains("Queued · Project handoff"));
+        assert_eq!(card.recovery_issues.len(), 1);
+        let text = card.recovery_issues[0].detail();
+        assert!(text.contains("Do not submit it again") && !text.contains("Resend"));
+        let checked = exchange(PROJECT, Request::Status(card.clone()), |path, body| {
+            assert!(path.ends_with("/status") && body.is_none());
+            Ok(raw())
+        })
+        .unwrap();
+        view.pending = Some(ticket);
+        view.accept(ticket, false, Ok(checked));
+        assert_eq!(view.rows[0], row(raw()));
+    }
+
+    #[test]
+    fn quarantined_editor_has_no_success_or_retry_even_with_stale_permissions() {
+        let item = row(json!({
+            "jobId":JOB, "projectId":PROJECT, "generation":1, "mode":"cloud",
+            "kind":"companion-native", "status":"COMPLETE", "editorState":"quarantined",
+            "cleanupState":"NEEDS_REPAIR","repairScopes":["job","outbox"],
+            "recoveryIssues":[{"scope":"job","state":"NEEDS_REPAIR","action":"retry-cleanup",
+            "reason":"cleanup-failed","attempts":1}]
+        }))
+        .for_display();
+        let title = item.summary();
+        assert!(title.contains("quarantined") && !title.contains("Complete"));
+        assert_eq!(item.recovery_issues.len(), 1);
+        let text = item.recovery_issues[0].detail();
+        assert!(
+            text.contains("confirmed Unity stopped")
+                && text.contains("No result could be recovered")
+        );
+        assert!(text.contains("will not retry") && !text.contains("Retry cleanup"));
+        assert!(!item.can_repair(Repair::Cleanup) && !item.can_repair(Repair::Delivery));
+    }
+
+    #[test]
+    fn a_late_unity_result_does_not_change_the_worker_outcome() {
+        for (status, expected) in [
+            ("COMPLETE", "Complete"),
+            ("FAILED", "Failed"),
+            ("EXPIRED", "Worker expired"),
+        ] {
+            for (state, description) in [
+                ("finished", "Unity finished · Result saved"),
+                ("closed", "closed before execution"),
+            ] {
+                let record = row(json!({
+                    "jobId":JOB, "projectId":PROJECT, "generation":1, "mode":"cloud",
+                    "kind":"companion-native", "status":status, "editorState":state
+                }))
+                .for_display();
+                assert!(
+                    record.summary().contains(expected) && record.summary().contains(description)
+                );
+                assert!(record.recovery_issues.is_empty() && !record.can_repair(Repair::Delivery));
+            }
         }
     }
 

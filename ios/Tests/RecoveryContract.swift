@@ -85,6 +85,7 @@ import Foundation
         let pending:JobRecovery.Record=try JobRecovery.decode(flags)
         precondition(pending.safeRepairs==[.outbox] && !pending.canOffer)
         try await recoveryIssues(account,project,job)
+        try await editorRecovery(project,job,target)
         if CommandLine.arguments.count==2 {try await wire(CommandLine.arguments[1])}
         print("Account recovery passed for scoped pagination, consent routing, lost replies, competing owners and quarantined effects")
     }
@@ -279,5 +280,114 @@ extension TestJobRecovery {
             precondition(calls==3 && result.outcome == .scheduled && result.row.safeRepairs.isEmpty)
         }
         print("Local service fixtures passed for all pages, attention pages, job status and both scoped repair acknowledgements")
+    }
+}
+
+
+extension TestJobRecovery {
+    @MainActor static func editorRecovery(_ project:String,_ job:String,_ target:JobRecovery.Target) async throws {
+        let original:JSON=["projectId":project,"jobId":job,"kind":"companion-native","mode":"cloud",
+                           "status":"EXPIRED","generation":1,"editorState":"running",
+                           "editorRecovery":"PENDING","editorRecoveryAttempts":3,
+                           "editorRecoveryAt":1_900_000_000,"dueAt":1_900_000_045,
+                           "cleanupState":"NEEDS_REPAIR","repairScopes":["job"]]
+        let status="jobs/"+job+"/status"
+        func row(_ fields:JSON)throws->JobRecovery.Record {try JobRecovery.decode(fields)}
+        let expected=[
+            "awaiting-expiry":"original reservation", "live":"recently reported progress",
+            "awaiting-result":"accepted the work", "interrupted":"stopped reporting",
+            "legacy-unverified":"older Editor", "invalid-evidence":"saved Unity records",
+            "transfer-unavailable":"could not reach", "not-assigned":"No Unity Editor"
+        ]
+        let pending=try row(original)
+        precondition(pending.editorPending && pending.title=="Worker expired · Checking Unity result")
+        precondition(pending.guidance.contains("original Unity run"))
+        for (reason,phrase) in expected {
+            let fields=original.merging(["editorRecoveryReason":reason]){_,new in new}
+            let page=try await JobRecovery.read(project:project,attention:true,cursor:nil){path,body in
+                precondition(path=="jobs/page" && body?["needsAttention"] as? Bool==true)
+                return ["jobs":[fields]]
+            }
+            let item=page.jobs[0]
+            precondition(item.editorRecoveryReason==reason && item.editorRecovery=="PENDING")
+            precondition(item.guidance.contains(phrase) && item.guidance.contains("Don’t start a second run"))
+            precondition(!item.canOffer && item.safeRepairs.isEmpty && item.statusOnly)
+            precondition(item.editorTimeline.count==3 && item.editorTimeline[0]=="Recovery checks · 3")
+            precondition(item.editorTimeline[1].hasPrefix("Last check ") && item.editorTimeline[2].hasPrefix("Scheduled check "))
+            let checked=try await JobRecovery.status(item,project:project){path,body in
+                precondition(path==status && body==nil)
+                return fields
+            }
+            precondition(item==checked)
+        }
+        for patch:JSON in [
+            ["editorRecovery":"private-code"],["editorRecoveryReason":"private-code"],
+            ["editorRecovery":NSNull(),"editorRecoveryReason":"private-code"],
+            ["editorRecoveryAt":-2,"editorRecoveryAttempts":-4,"dueAt":999_999_999_999]
+        ] {
+            let item=try row(original.merging(patch){_,new in new})
+            precondition(item.statusOnly && !item.guidance.contains("private-code"))
+            precondition(!item.title.contains("private-code") && item.safeRepairs.isEmpty)
+            if patch["editorRecoveryAt"] != nil {precondition(item.editorTimeline.isEmpty)}
+        }
+        let prevented=try? await JobRecovery.perform(pending,to:.repair(.job),project:project){_,_ in
+            preconditionFailure("Editor recovery cannot trigger a cleanup or rerun")
+        }
+        precondition(prevented==nil)
+        let clean:JSON=["projectId":project,"jobId":job,"generation":1,"mode":"cloud","kind":"companion-native"]
+        for state in ["finished","closed"] {
+            let checked=try await JobRecovery.status(pending,project:project){path,body in
+                precondition(path==status && body==nil)
+                return clean.merging(["editorState":state,"editorSeen":1_900_000_050,"status":"FAILED",
+                                      "providerFailure":state=="finished" ? "unity-tests":"unity-execution"]){_,new in new}
+            }
+            precondition(!checked.editorPending && checked.title.contains("Job failed"))
+            precondition(checked.editorTimeline.count==1 && checked.editorTimeline[0].hasPrefix("Unity status updated "))
+            if state=="finished" {
+                precondition(checked.title.contains("result received") && checked.guidance.contains("failing tests"))
+            } else {
+                precondition(checked.recoveryNote?.contains("before the Editor started")==true)
+            }
+        }
+
+        for status in ["COMPLETE","FAILED","EXPIRED"] {
+            let fields:JSON=["editorState":"quarantined","editorSeen":1_900_000_050,"status":status,
+                             "cleanupState":"NEEDS_REPAIR","repairScopes":["job"]]
+            let stopped=try row(clean.merging(fields){_,new in new})
+            precondition(stopped.quarantined && stopped.statusOnly && stopped.title=="Unity stopped · no result recovered")
+            precondition(stopped.editorTimeline.count==1 && stopped.guidance.contains("operator confirmed"))
+            precondition(stopped.guidance.contains("will not run it again") && stopped.safeRepairs.isEmpty && !stopped.canOffer)
+        }
+        let contradictory=try row(original.merging(["editorState":"quarantined"]){_,new in new})
+        precondition(contradictory.editorTimeline.isEmpty && contradictory.title.contains("no result recovered"))
+        let queued=clean.merging(["status":"QUEUED","outboxState":"NEEDS_REPAIR","repairScopes":["outbox"]]){_,new in new}
+        let prior=try row(queued)
+        precondition(prior.safeRepairs==[.outbox])
+        let held=queued.merging(["waitReason":"project-hold","dueAt":1_900_000_000]){_,new in new}
+        // A hold can begin between the confirmation sheet and the write. Only
+        // the read may occur even though the generation and repair flags match.
+        var reads=0
+        let changed=try await JobRecovery.perform(prior,to:.repair(.outbox),project:project){path,body in
+            reads+=1
+            precondition(path==status && body==nil)
+            return held
+        }
+        let waiting=changed.row
+        precondition(changed.outcome == .changed && reads==1)
+        precondition(waiting.title=="Queued · project on hold" && waiting.guidance.contains("still queued"))
+        precondition(waiting.safeRepairs.isEmpty && !waiting.canOffer && waiting.editorTimeline.isEmpty)
+        let preventedDelivery=try? await JobRecovery.perform(waiting,to:.repair(.outbox),project:project){_,_ in
+            preconditionFailure("A project hold cannot trigger another delivery")
+        }
+        precondition(preventedDelivery==nil)
+        let parked:JSON=["projectId":project,"jobId":job,"generation":1,"mode":"local","kind":"codex","status":"WAITING"]
+        for patch:JSON in [["waitReason":"project-hold"],["editorRecovery":"PENDING"]] {
+            let blocked=try row(parked.merging(patch){_,new in new})
+            let offer=try? await JobRecovery.perform(blocked,to:.offer(target),project:project){_,_ in
+                preconditionFailure("Unresolved work cannot move to another desktop")
+            }
+            precondition(offer==nil && !blocked.canOffer)
+        }
+        print("Unity recovery, terminal results, project holds and read-only preflight passed")
     }
 }
