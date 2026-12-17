@@ -682,6 +682,12 @@ impl StudioApp {
                             e.project.reveal = Some(to);
                         }
                     } else {
+                        // A refresh must not replace the uncertain outcome with
+                        // "no longer in this view" or select a new asset that
+                        // has already reused the old pathname.
+                        if original {
+                            e.project.close_preview(cx);
+                        }
                         e.message =
                             "Move unconfirmed. Check the asset in Unity before trying again."
                                 .into();
