@@ -281,15 +281,21 @@ public sealed class TimelineOwnershipTests
     static string Field(object value, string name) =>
         value.GetType().GetProperty("Item", new[] { typeof(string) }).GetValue(value, new object[] { name }).ToString();
 
-    object Build(bool save = false, string scenePath = "", string extraSignals = "", bool middle = false)
+    object Build(bool save = false, string scenePath = "", string extraSignals = "", bool middle = false, string actor = null)
     {
         const string input = @"{'save':@SAVE@,'scenePath':'@SCENE@','planSha256':'@PLAN@','plan':{
           'version':1,'name':'Ownership','rootName':'Cutscene_Ownership','assetDir':'@DIR@',
           'timelinePath':'@DIR@/Ownership.playable','signalsDir':'@DIR@/Signals','duration':2,
           'shots':[{'id':'opening','start':0,'clipStart':0,'end':2,'camera':{'space':'world',
             'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}],
-          'signals':[{'name':'Light','kind':'signal','time':0.5}@EXTRA@]}}";
-        return Command("BuildVerified", WithMiddle(input, middle).Replace("@DIR@", folder).Replace("@PLAN@", Plan)
+          @CUES@'signals':[{'name':'Light','kind':'signal','time':0.5}@EXTRA@]}}";
+        string media = "";
+        if (actor != null)
+        {
+            media = "'audio':[" + VoiceCue + "],'animations':[" + MotionCue(actor) + "],";
+            extraSignals = LineCue;
+        }
+        return Command("BuildVerified", WithMiddle(input, middle).Replace("@CUES@", media).Replace("@DIR@", folder).Replace("@PLAN@", Plan)
             .Replace("@SCENE@", scenePath).Replace("@SAVE@", save ? "true" : "false")
             .Replace("@EXTRA@", string.IsNullOrEmpty(extraSignals) ? "" : "," + extraSignals));
     }
@@ -301,7 +307,7 @@ public sealed class TimelineOwnershipTests
         return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
     }
 
-    void WithBuild(Action<GameObject, TimelineAsset, GameObject> inspect, bool middle = false)
+    void WithBuild(Action<GameObject, TimelineAsset, GameObject> inspect, bool middle = false, bool cues = false)
     {
         var preview = scene;
         var previous = SceneManager.GetActiveScene();
@@ -331,7 +337,14 @@ public sealed class TimelineOwnershipTests
             Assert.AreSame(camera, scene.GetRootGameObjects().First());
             Undo.IncrementCurrentGroup();
             issued = true;
-            var result = Build(middle: middle);
+            if (cues)
+            {
+                camera.AddComponent<Animator>();
+                var nod = new AnimationClip { name = "Nod" };
+                nod.SetCurve("", typeof(Transform), "m_LocalPosition.y", AnimationCurve.Linear(0, 0, 1, 1));
+                AssetDatabase.CreateAsset(nod, folder + "/Nod.anim");
+            }
+            var result = Build(middle: middle, actor: cues ? cameraName : null);
             Assert.IsFalse(bool.Parse(Field(result, "saved")));
             Assert.IsTrue(bool.Parse(Field(result, "planVerified")), Field(result, "warnings"));
             Assert.AreEqual(Plan, Field(result, "planSha256"));
@@ -506,6 +519,72 @@ public sealed class TimelineOwnershipTests
             value.GetType().GetProperty("Item", new[] { index.GetType() }).GetValue(value, new[] { index });
         return double.Parse(At(At(At(At(snapshot, "keys"), key), "offset"), axis).ToString(),
             System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    const string VoiceCue = "{'time':0.3,'path':'Assets/MagsPierCues/Reply.wav','line':'reply','shot':'opening'}";
+    const string LineCue = "{'time':0.3,'name':'Line.reply','kind':'line','shot':'opening'}";
+    string MotionCue(string actor) => "{'time':0.4,'target':'" + actor + "','clip':'" + folder +
+        "/Nod.anim','duration':0.6,'shot':'opening'}";
+
+    object ReadCue(string actor = null)
+    {
+        var type = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneCueRead");
+        var inspect = type.GetMethod("Inspect", BindingFlags.Static | BindingFlags.NonPublic);
+        var parse = inspect.GetParameters()[1].ParameterType.GetMethod("Parse", new[] { typeof(string) });
+        var cue = actor == null ? "'signal':" + LineCue + ",'audio':" + VoiceCue : "'animation':" + MotionCue(actor);
+        var text = "{'root':'" + RootName + "','timelinePath':'" + path +
+            "','planSha256':'" + Plan + "','duration':2,'cue':{" + cue + "}}";
+        return inspect.Invoke(null, new object[] { scene, parse.Invoke(null, new object[] { text }) });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void SavedCueStartDoesNotTouchArtistTracksOrAuthorizeReplacement(bool animation)
+    {
+        WithBuild((root, timeline, camera) => {
+            var actor = animation ? camera.name : null;
+            var original = ReadCue(actor);
+            var lane = timeline.GetOutputTracks().Single(t => t.name == (animation ? camera.name : "Dialogue 1"));
+            lane.GetClips().Single().start = .825;
+            var extra = timeline.CreateTrack<ActivationTrack>(null, "Artist lane");
+            EditorUtility.SetDirty(lane);
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            var hashes = Files().Select(Hash).ToArray();
+            int undo = Undo.GetCurrentGroup();
+            var saved = ReadCue(actor);
+            Assert.AreNotEqual(Field(original, "revision"), Field(saved, "revision"));
+            Assert.AreEqual(Field(saved, "revision"), Field(ReadCue(actor), "revision"));
+            Assert.AreEqual(.825, double.Parse(Field(saved, "clip"), System.Globalization.CultureInfo.InvariantCulture));
+            if (!animation) Assert.AreEqual(.3, double.Parse(Field(saved, "marker"), System.Globalization.CultureInfo.InvariantCulture));
+            Assert.IsTrue(timeline.GetRootTracks().Contains(extra));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            CollectionAssert.AreEqual(hashes, Files().Select(Hash).ToArray());
+            RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
+        }, cues: true);
+    }
+
+    [TestCase("ambiguous")]
+    [TestCase("binding")]
+    [TestCase("speed")]
+    [TestCase("dirty")]
+    public void CueReadbackRefusesUnsafeOrUnsavedTiming(string problem)
+    {
+        WithBuild((root, timeline, camera) => {
+            var track = timeline.GetOutputTracks().OfType<AudioTrack>().Single();
+            var clip = track.GetClips().Single();
+            if (problem == "binding") root.GetComponent<PlayableDirector>().ClearGenericBinding(track);
+            if (problem == "speed") clip.timeScale = 2;
+            if (problem == "ambiguous")
+            {
+                var other = track.CreateClip(((AudioPlayableAsset)clip.asset).clip);
+                other.displayName = clip.displayName;
+            }
+            EditorUtility.SetDirty(track);
+            if (problem != "dirty") AssetDatabase.SaveAssetIfDirty(track);
+            RefusedWithoutChanges(root, () => ReadCue(), problem == "dirty" ? "Timeline conflict" :
+                problem == "ambiguous" ? "unique named voice" : "Only unique cue starts");
+        }, cues: true);
     }
 
     [Test]

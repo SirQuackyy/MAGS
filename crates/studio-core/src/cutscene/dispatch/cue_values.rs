@@ -1,0 +1,308 @@
+//! Read the start of one uniquely identifiable saved Timeline cue. Indices
+//! belong to the immutable source plan, never the currently sorted UI rows.
+use super::*;
+use crate::cutscene::{cue_time, round3};
+use crate::editor_session::EditorSession;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CueSource {
+    Signal(usize),
+    Animation(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CueValues {
+    pub epoch: String,
+    pub revision: String,
+    pub scene_path: String,
+    pub plan_sha256: String,
+    pub source: CueSource,
+    pub shot: String,
+    pub original: f64,
+    pub marker: Option<f64>,
+    pub clip: Option<f64>,
+    pub time: f64,
+    pub offset: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    epoch: String,
+    revision: String,
+    scene_path: String,
+    plan_sha256: String,
+    cue: Value,
+    marker: Option<f64>,
+    clip: Option<f64>,
+}
+
+const AMBIGUOUS: &str = "Use a unique marker name or animation clip per actor across the Timeline.";
+const OUTSIDE: &str = "Keep the cue inside its original shot at a whole millisecond.";
+
+impl ReviewedCutscene {
+    fn cue_request(&self, source: CueSource) -> Result<Value> {
+        let p = &self.plan;
+        let request = match source {
+            CueSource::Signal(i) => {
+                let signal = p.signals.get(i).context(STALE)?;
+                // The bridge trims dots in signal filenames. Never guess which
+                // of several same-name emitters the artist moved.
+                let name = signal.name.trim_matches('.');
+                ensure!(
+                    !name.is_empty()
+                        && name == signal.name
+                        && p.signals
+                            .iter()
+                            .filter(|s| s.name.trim_matches('.').eq_ignore_ascii_case(name))
+                            .count()
+                            == 1,
+                    AMBIGUOUS
+                );
+                check_destination(&self.root, &format!("{}/{name}.signal", p.signals_dir))?;
+                let audio = signal
+                    .name
+                    .strip_prefix("Line.")
+                    .filter(|_| signal.kind == "line")
+                    .and_then(|line| {
+                        p.audio
+                            .iter()
+                            .find(|a| a.line == line && a.shot == signal.shot)
+                    });
+                if let Some(audio) = audio {
+                    ensure!(
+                        audio.time == signal.time && !audio.path.contains('#'),
+                        STALE
+                    );
+                    check_destination(&self.root, &audio.path)?;
+                }
+                json!({"signal":signal,"audio":audio})
+            }
+            CueSource::Animation(i) => {
+                let a = p.animations.get(i).context(STALE)?;
+                ensure!(
+                    p.animations
+                        .iter()
+                        .filter(|b| b.target == a.target && b.clip == a.clip)
+                        .count()
+                        == 1,
+                    AMBIGUOUS
+                );
+                check_destination(&self.root, a.clip.split('#').next().context(STALE)?)?;
+                json!({"animation":a})
+            }
+        };
+        Ok(request)
+    }
+
+    fn verify_cue(&self, source: CueSource, epoch: &str, raw: Value) -> Result<CueValues> {
+        let receipt: Receipt =
+            serde_json::from_value(raw).context("Unity returned an incomplete cue inspection.")?;
+        let Receipt {
+            epoch: session,
+            revision,
+            scene_path,
+            plan_sha256,
+            cue,
+            marker,
+            clip,
+        } = receipt;
+        let expected = self.cue_request(source)?;
+        ensure!(
+            !epoch.is_empty()
+                && session == epoch
+                && cue == expected
+                && plan_sha256 == plan_digest(&self.plan)?
+                && revision.len() == 64
+                && revision
+                    .bytes()
+                    .all(|v| v.is_ascii_digit() || matches!(v, b'a'..=b'f'))
+                && scene_path.len() <= 512
+                && scene_path.ends_with(".unity")
+                && !scene_path.contains([':', '#'])
+                && !scene_path.chars().any(char::is_control)
+                && self.plan.scene.as_ref().is_none_or(|s| s == &scene_path)
+                && marker.is_some() == cue["signal"].is_object()
+                && clip.is_some() == (cue["audio"].is_object() || cue["animation"].is_object()),
+            "The Editor, scene or selected cue changed. Read the cue again."
+        );
+        check_destination(&self.root, &scene_path)?;
+        let (shot, original) = match source {
+            CueSource::Signal(i) => {
+                let s = &self.plan.signals[i];
+                (&s.shot, s.time)
+            }
+            CueSource::Animation(i) => {
+                let a = &self.plan.animations[i];
+                (&a.shot, a.time)
+            }
+        };
+        let mut time = original;
+        for value in [marker, clip].into_iter().flatten() {
+            ensure!(value.is_finite() && value == round3(value), OUTSIDE);
+            if value != original {
+                ensure!(time == original || time == value,
+                    "The voice and line moved to different times. Align them in Unity before importing.");
+                time = value;
+            }
+        }
+        ensure!(
+            time != original,
+            "Saved Unity timing already matches this cue."
+        );
+        let sc = parse(&self.bytes)?;
+        let index = sc.shots.iter().position(|s| s.id == *shot).context(STALE)?;
+        let cut = sc.shots[..index].iter().map(|s| s.duration).sum::<f64>();
+        let offset = (time - cut).clamp(0., sc.shots[index].duration);
+        ensure!(cue_time(&sc, index, offset)? == time, OUTSIDE);
+        Ok(CueValues {
+            epoch: session,
+            revision,
+            scene_path,
+            plan_sha256,
+            source,
+            shot: shot.clone(),
+            original,
+            marker,
+            clip,
+            time,
+            offset,
+        })
+    }
+
+    /// Read only from the attached desktop. A new capability keeps older
+    /// Editors on the manual edit path with no fallback build or batch launch.
+    pub async fn cue_values(&self, source: CueSource) -> Result<CueValues> {
+        let cue = self.cue_request(source)?;
+        let editor = EditorSession::attach(&self.root)
+            .await
+            .context("Open the project in Unity to read saved cue timing.")?;
+        ensure!(
+            editor.supports("cutscene_cue_read"),
+            "Update AgentBridge to read cue timing, or edit the start manually."
+        );
+        let epoch = editor
+            .epoch
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .context("Reconnect to Unity before reading cue timing.")?;
+        ensure!(
+            !editor.validate()?.is_playing,
+            "Stop Play Mode to read cue timing."
+        );
+        self.check_dispatch(&self.root, || Ok(()))?;
+        let result = editor
+            .request(
+                "cutscene_cue_read",
+                json!({
+                    "scenePath": self.plan.scene, "root": self.plan.root_name,
+                    "timelinePath": self.plan.timeline_path, "planSha256": plan_digest(&self.plan)?,
+                    "duration": self.plan.duration, "cue":cue
+                }),
+            )
+            .await?;
+        ensure!(
+            !editor.validate()?.is_playing,
+            "Play Mode changed. Read the cue again."
+        );
+        self.check_dispatch(&self.root, || Ok(()))?;
+        self.verify_cue(source, epoch, result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const BODY: &str = r#"name="Pier"
+scene="Assets/Pier.unity"
+[[shot]]
+id="approach"
+duration=1.0004
+subject="Tower"
+[[shot]]
+id="close"
+duration=3.0
+blend=0.3
+subject="Tower"
+dialogue=[{line="Hello",at=0.117,audio="Assets/Reply.wav"}]
+animations=[{target="Tower",clip="Assets/Hero.fbx#Nod",at=0.3,duration=1.0}]
+signals=[{name="Flash",at=0.5}]
+"#;
+
+    fn fixture(text: &str) -> (tempfile::TempDir, ReviewedCutscene) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(SCRIPTS_DIR)).unwrap();
+        fs::create_dir_all(dir.path().join("Assets")).unwrap();
+        fs::write(dir.path().join("Design/cutscenes/Pier.toml"), text).unwrap();
+        let r = ReviewedCutscene::named(dir.path(), "Pier").unwrap();
+        (dir, r)
+    }
+
+    fn receipt(
+        r: &ReviewedCutscene,
+        source: CueSource,
+        marker: Option<f64>,
+        clip: Option<f64>,
+    ) -> Value {
+        json!({"cue":r.cue_request(source).unwrap(),"epoch":"session","scenePath":"Assets/Pier.unity",
+            "revision":"a".repeat(64),"planSha256":plan_digest(r.plan()).unwrap(),"marker":marker,"clip":clip})
+    }
+
+    #[test]
+    fn aligns_a_moved_voice_or_marker_and_detects_conflicting_retimes() {
+        let (_dir, r) = fixture(BODY);
+        let s = CueSource::Signal(0);
+        let read =
+            |marker, clip| r.verify_cue(s, "session", receipt(&r, s, Some(marker), Some(clip)));
+        for (marker, clip) in [(1.117, 1.125), (1.125, 1.117), (1.125, 1.125)] {
+            let v = read(marker, clip).unwrap();
+            assert_eq!(v.time, 1.125);
+            assert!((v.offset - 0.1246).abs() < 1e-9);
+        }
+        for (marker, clip) in [
+            (1.125, 1.126),
+            (1.117, 1.117),
+            (1.1255, 1.117),
+            (0.999, 1.117),
+            (4.001, 1.117),
+        ] {
+            assert!(read(marker, clip).is_err());
+        }
+        assert!(r
+            .verify_cue(s, "session", receipt(&r, s, Some(1.125), None))
+            .is_err());
+    }
+
+    #[test]
+    fn accepts_only_original_motion_or_signal_identity_and_receipt() {
+        let (_dir, r) = fixture(BODY);
+        for (s, marker, clip) in [
+            (CueSource::Animation(0), None, Some(1.5)),
+            (CueSource::Signal(1), Some(4.), None),
+        ] {
+            let body = receipt(&r, s, marker, clip);
+            assert!(r.verify_cue(s, "session", body.clone()).is_ok());
+            assert!(r.verify_cue(s, "other", body.clone()).is_err());
+            for (key, value) in [
+                ("cue", json!({})),
+                ("scenePath", json!("Assets/Other.unity")),
+                ("revision", json!("bad")),
+                ("planSha256", json!("b".repeat(64))),
+            ] {
+                let mut changed = body.clone();
+                changed[key] = value;
+                assert!(r.verify_cue(s, "session", changed).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_marker_across_shots_is_ambiguous() {
+        let (_dir, r) = fixture(&BODY.replace(
+            "duration=1.0004",
+            "duration=1.0004\nsignals=[{name=\"line.HELLO\",at=0.4}]",
+        ));
+        assert!(r.cue_request(CueSource::Signal(1)).is_err());
+    }
+}

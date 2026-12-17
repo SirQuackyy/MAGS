@@ -21,7 +21,9 @@ namespace Studio.AgentBridge
         const string Unsupported = "Use a generated camera move with its original shot binding, timing and XYZ keys.";
 
         [CliCommand("cutscene_camera_read", Description = "Read saved XYZ keys from one generated Timeline camera track.")]
-        public static object Read(JObject args)
+        public static object Read(JObject args) => Inspect(SavedScene(args), args);
+
+        internal static Scene SavedScene(JObject args)
         {
             if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode ||
                 EditorApplication.isUpdating || EditorApplication.isCompiling || AnimationMode.InAnimationMode() ||
@@ -34,10 +36,10 @@ namespace Studio.AgentBridge
                 scene.isDirty || string.IsNullOrEmpty(scene.path) ||
                 (!string.IsNullOrEmpty(expected) && expected != scene.path))
                 throw new CliException("Open the matching saved scene and resolve unsaved changes in Unity.");
-            return Inspect(scene, args);
+            return scene;
         }
 
-        static Transform Unique(Scene scene, string path)
+        internal static Transform Unique(Scene scene, string path)
         {
             if (string.IsNullOrEmpty(path) || path.Length > 512) throw new CliException(Unsupported);
             Transform current = null;
@@ -53,7 +55,7 @@ namespace Studio.AgentBridge
             return current;
         }
 
-        static string Id(UnityEngine.Object value)
+        internal static string Id(UnityEngine.Object value)
         {
             if (!value) return "-";
 #if UNITY_6000_5_OR_NEWER
