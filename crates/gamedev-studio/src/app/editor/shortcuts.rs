@@ -346,11 +346,19 @@ fn resolve(k: &gpui::Keystroke) -> Option<Command> {
 // Captured gameplay owns unmodified movement even if a user swaps
 // a transport shortcut onto that physical key in the editor.
 fn game_transport(k: &gpui::Keystroke, cmd: Option<Command>) -> bool {
+    game_movement(k).is_none()
+        && matches!(cmd, Some(Command::Play | Command::Pause | Command::Step))
+}
+
+// The Game protocol carries four direction bits and no modifier information.
+// Never turn a suppressed shortcut (e.g. Save or Select All) into walking.
+// Key-up still clears by physical key, even if a modifier arrived mid-hold.
+fn game_movement(k: &gpui::Keystroke) -> Option<u8> {
     let m = k.modifiers;
-    if !m.control && !m.platform && !m.alt && movement(&k.key).is_some() {
-        return false;
+    if m.control || m.platform || m.alt || m.function {
+        return None;
     }
-    matches!(cmd, Some(Command::Play | Command::Pause | Command::Step))
+    movement(&k.key)
 }
 
 fn object_command_panel(cmd: Command, panel: Panel) -> bool {
@@ -435,13 +443,25 @@ impl Editor {
 impl Editor {
     // Captured Game transmits a held bit until key-up. Require a new press
     // to start movement in a new capture, even if the OS is still repeating.
-    fn press_game_key(&mut self, key: &str, repeat: bool) -> bool {
-        let Some(bit) = movement(key) else { return false };
+    fn press_game_key(&mut self, key: &gpui::Keystroke, repeat: bool) -> bool {
+        let Some(bit) = game_movement(key) else { return false };
         if !self.capture || repeat || self.keys.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
             return false;
         }
         self.record_play(playtest::Event::Input(bit, true));
         true
+    }
+
+    fn release_game_key(&mut self, key: &gpui::Keystroke) -> Option<bool> {
+        if !self.capture {
+            return None;
+        }
+        let bit = movement(&key.key)?;
+        let released = self.keys.fetch_and(!bit, Ordering::AcqRel) & bit != 0;
+        if released {
+            self.record_play(playtest::Event::Input(bit, false));
+        }
+        Some(released)
     }
 }
 
@@ -478,12 +498,8 @@ impl StudioApp {
             cx.stop_propagation();
             return;
         }
-        if !self.editor.capture {
-            return;
-        }
-        if let Some(bit) = movement(&ev.keystroke.key) {
-            if self.editor.keys.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-                self.editor.record_play(playtest::Event::Input(bit, false));
+        if let Some(released) = self.editor.release_game_key(&ev.keystroke) {
+            if released {
                 cx.notify();
             }
             cx.stop_propagation();
@@ -740,7 +756,7 @@ impl StudioApp {
                 return;
             }
             if !game_transport(&ev.keystroke, resolve(&ev.keystroke)) {
-                if self.editor.press_game_key(&ev.keystroke.key, ev.is_held) {
+                if self.editor.press_game_key(&ev.keystroke, ev.is_held) {
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -1811,20 +1827,51 @@ mod tests {
     #[test]
     fn captured_game_rejects_repeats_after_focus_loss_or_new_capture() {
         let mut e = Editor { mode: Mode::Playtest, capture: true, ..Default::default() };
-        assert!(e.press_game_key("w", false));
-        assert!(!e.press_game_key("w", true));
-        assert!(e.press_game_key("d", false));
+        assert!(e.press_game_key(&gpui::Keystroke::parse("w").unwrap(), false));
+        assert!(!e.press_game_key(&gpui::Keystroke::parse("w").unwrap(), true));
+        assert!(e.press_game_key(&gpui::Keystroke::parse("d").unwrap(), false));
         assert_eq!(e.keys.load(Ordering::Acquire) & 15, 9);
         e.release_movement();
-        assert!(!e.press_game_key("w", false));
+        assert!(!e.press_game_key(&gpui::Keystroke::parse("w").unwrap(), false));
         assert_eq!(e.keys.load(Ordering::Acquire), 64);
         e.capture = true;
         for key in ["w", "a", "s", "d"] {
-            assert!(!e.press_game_key(key, true));
+            assert!(!e.press_game_key(&gpui::Keystroke::parse(key).unwrap(), true));
         }
         assert_eq!(e.keys.load(Ordering::Acquire), 64);
-        assert!(e.press_game_key("w", false));
+        assert!(e.press_game_key(&gpui::Keystroke::parse("w").unwrap(), false));
         assert_eq!(e.keys.load(Ordering::Acquire), 65);
+    }
+
+    #[test]
+    fn captured_game_does_not_turn_suppressed_chords_into_wasd() {
+        let mut e = Editor { mode: Mode::Playtest, capture: true, ..Default::default() };
+        e.keys.store(192, Ordering::Release);
+        for (key, bit) in [("w", 1), ("a", 2), ("s", 4), ("d", 8)] {
+            let mut stroke = gpui::Keystroke::parse(key).unwrap();
+            for mask in 1..16 {
+                stroke.modifiers.control = mask & 1 != 0;
+                stroke.modifiers.platform = mask & 2 != 0;
+                stroke.modifiers.alt = mask & 4 != 0;
+                stroke.modifiers.function = mask & 8 != 0;
+                for shift in [false, true] {
+                    stroke.modifiers.shift = shift;
+                    assert!(!e.press_game_key(&stroke, false));
+                    assert!(!e.press_game_key(&stroke, true));
+                    assert_eq!(e.keys.load(Ordering::Acquire), 192);
+                }
+            }
+            stroke.modifiers = gpui::Modifiers { shift: true, ..Default::default() };
+            assert!(e.press_game_key(&stroke, false));
+            assert_eq!(e.keys.load(Ordering::Acquire), 192 | bit);
+            stroke.modifiers.control = true;
+            assert!(!e.press_game_key(&stroke, false));
+            assert_eq!(e.release_game_key(&stroke), Some(true));
+            assert_eq!(e.release_game_key(&stroke), Some(false));
+            assert_eq!(e.keys.load(Ordering::Acquire), 192);
+            assert!(game_transport(&stroke, Some(Command::Step)));
+            assert!(!game_transport(&stroke, Some(Command::Save)));
+        }
     }
 
     #[test]
