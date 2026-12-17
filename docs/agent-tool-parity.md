@@ -123,6 +123,8 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
+| New request from desktop | `enqueue_manual` (engine.rs) | — | human-only | Records the origin of a request entered in the desktop UI. The backlog tool cannot claim this origin. |
+| Connect the workflow registration service | `set_workflow_registrar` (workflow_registration.rs) | — | n/a | The desktop host installs the registrar after checking the account and project policy. |
 | Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
 | Review tool calls | `pending_tool` (engine.rs) | — | human-only | Authorize one invocation or decline it |
 | Project tool confirmation preferences | `auto_accept_tools`, `set_auto_accept_tools` (engine.rs) | — | human-only | Only the user can enable or revoke automatic MCP confirmations for this project |
