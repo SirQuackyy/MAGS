@@ -41,9 +41,9 @@ def valid_box(b, w, h, min_w, min_h):
             and b[2]-b[0] >= min_w and b[3]-b[1] >= min_h)
 
 
-def check_paint(row, placement, where):
+def check_paint(row, placement, where, tool="Lighting"):
     label = row["still"]
-    need(row["active"] is True and row["tool"] == "Lighting" and isinstance(label, str)
+    need(row["active"] is True and row["tool"] == tool and isinstance(label, str)
          and all(s in label for s in ("Saved capture", "Offline", "Read-only")), f"Missing saved Scene at {where}")
     need(geometry(row["viewport"], 2), f"Invalid viewport at {where}")
     w, h = row["viewport"]
@@ -53,7 +53,7 @@ def check_paint(row, placement, where):
          f"Tool or saved Scene hidden at {where}")
     if title is not None or row["step"] in ("down", "start", "placed", "reopened"):
         need(valid_box(title, w, h, 12, 8) and inside(panel, center(title)) and not inside(scene, center(title)),
-             f"Title is outside Lighting at {where}")
+             f"Title is outside {tool} at {where}")
     axis = 1 if placement in ("top", "bottom") else 0
     first, second = (panel, scene) if placement in ("left", "top") else (scene, panel)
     other = 1-axis
@@ -187,6 +187,8 @@ def launch(args, binary, out, root, phase):
                MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1", MAGS_EDITOR_START="lighting",
                MAGS_CHECK_INPUT="tool-drag", MAGS_TOOL_DRAG_PHASE=phase,
                MAGS_TOOL_DRAG_HOLD=str(args.hold_seconds), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if phase == "tabs-pair":
+        env["MAGS_EDITOR_START"] = "materials"
     log = out/f"{phase}.log"
     with log.open("x") as stream:
         app = subprocess.Popen([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT)
@@ -204,6 +206,8 @@ def launch(args, binary, out, root, phase):
                     app.kill()
                     app.wait(timeout=4)
     rows = parse(log)
+    if phase in ("tabs", "tabs-pair", "tabs-cold"):
+        return rows
     saved = verify(rows, phase == "reopen")
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved
          and not os.path.lexists(root/PREFS/"editor-named-layouts.json"), "Final layout or shelf mismatch")
@@ -217,9 +221,15 @@ def run(args):
         need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_DRAG_DONE", b".mags-tool-drag",
              b"tool-drag-title", b"tool-drag-scene", b"tool-drag-panel", b"tool-edge-left")),
              "Use the integrated development binary with measured tool dock targets")
+        if getattr(args, "tabs", False):
+            need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_TAB_KEY", b".mags-tool-tabs",
+                 b"tool-edge-center", b"tool-edge-kept", b"layout-open-materials", b"layout-forget-materials")),
+                 "Missing the saved-tab rehearsal")
     need(not os.path.lexists(args.output), "Choose a fresh output")
     out = args.output.resolve()
     root = prepare(out, args.still)
+    if getattr(args, "tabs", False):
+        (root/".mags-tool-tabs").touch(exist_ok=False)
     before = files(root)
     exe = digest(binary)
     moved = launch(args, binary, out, root, "move")
@@ -232,10 +242,14 @@ def run(args):
     need(again[0]["saved"] == moved[-1]["saved"] and prior == (pref.stat().st_mtime_ns, digest(pref))
          and files(root) == before and digest(binary) == exe and digest(root/STILL) == digest(args.still),
          "Relaunch did not restore the same project, layout and build")
+    extra = {}
+    if getattr(args, "tabs", False):
+        import tool_tabs
+        extra["center"] = tool_tabs.run(args, binary, out, root, again[0], exe, before)
     with (out/"result.json").open("x") as receipt:
         json.dump(dict(scope="disconnected Lighting with saved Scene", inputSteps=len(moved), freshProcess=True,
                        canceledOutside=True, drops=["left", "top", "right", "bottom"], reopened="bottom",
-                       sameToolAndScene=True, unchangedProject=True, binary=exe, activeSHA256=prior[1]), receipt, indent=2)
+                       sameToolAndScene=True, unchangedProject=True, binary=exe, activeSHA256=digest(pref), **extra), receipt, indent=2)
     print("Passed four Lighting drops, outside cancellation, saved Scene visibility and a cold restart")
 
 
@@ -245,4 +259,5 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--hold-seconds", type=int, default=4)
+    cli.add_argument("--tabs", action="store_true", help="Also rehearse center drops, saved tabs and named restore")
     run(cli.parse_args())

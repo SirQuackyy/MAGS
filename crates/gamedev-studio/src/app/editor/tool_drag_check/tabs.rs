@@ -121,7 +121,6 @@ impl Session<'_> {
             let result = cx.update_window(window, |_, w, cx| -> Result<()> {
                 let (mut row, mut pos) = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, tool)?;
-                    let e = &s.editor;
                     let drag = matches!(step, "activate" | "hover" | "release");
                     self.visit
                         .check(s, tool, matches!(step, "visited" | "returned"), drag)?;

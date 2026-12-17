@@ -1,0 +1,165 @@
+"""Strict optional center-tab verification for tool_drag.py --tabs."""
+from copy import deepcopy
+import json
+import os
+
+import tool_drag as base
+from tool_drag import center, geometry, inside, need, valid_box
+
+IDS = ["lighting", "materials"]
+MARKS = ["layout-open-lighting", "layout-forget-lighting", "layout-open-materials", "layout-forget-materials"]
+HITS = {"switch-lighting": 0, "switch-materials": 2, "remove-materials": 3}
+DRAG = ("down", "grip", "activate", "hover", "release", "placed")
+KEYS = {"tabs": [], "tabs-pair": ["ctrl-k", "query", "open", "name", "save"],
+        "tabs-cold": ["ctrl-k", "query", "open", "restore"]}
+SHELF = base.PREFS / "editor-named-layouts.json"
+
+
+def script(phase):
+    initial = [("tabs", "initial")]
+    pin = [("center", s) for s in DRAG]
+    if phase == "tabs":
+        return initial + pin + [("duplicate", s) for s in DRAG]
+    if phase == "tabs-pair":
+        return initial + pin + [("tabs", s) for s in ("switch-lighting", "visited", "switch-materials",
+                                                        "returned", "saved")]
+    need(phase == "tabs-cold", "Unknown center phase")
+    return initial + [("tabs", s) for s in ("remove-materials", "removed", "restored", "switch-materials", "visited")]
+
+
+def named(layout):
+    return dict(version=1, rows=[dict(name="Art desk", mode="Studio", ratios=layout["ratios"][0],
+                tool=layout["tools"][0], swapped=layout["swapped"][0], stacked=layout["stacked"][0],
+                windows=layout["windows"][0])])
+
+
+def marks(row, ids, where):
+    w, h = row["viewport"]
+    hits = row["tabs"]
+    need(len(hits) == 4, f"Wrong hit counter at {where}")
+    right = 0
+    for i, box in enumerate(hits):
+        if IDS[i//2] not in ids:
+            need(box is None, f"Retired tab is still clickable at {where}")
+        else:
+            need(valid_box(box, w, h, 7, 8) and inside(row["panel"], center(box))
+                 and not inside(row["scene"], center(box)) and box[0]+1 >= right,
+                 f"Misplaced or reordered {MARKS[i]} at {where}")
+            right = box[2]
+
+
+def verify(phase, rows, previous, keys):
+    steps = script(phase)
+    need(len(rows) == len(steps) and keys == KEYS[phase], "Missing, doubled or out-of-order center inputs")
+    prior = (previous["saved"], previous["modified"])
+    ids = list(previous["saved"]["tools"][0].get("tabs", []))
+    need(ids == IDS[:list(KEYS).index(phase)], "Wrong input preset")
+    stable = deepcopy(previous["saved"])
+    stable["tools"][0].pop("tabs", None)
+    shelf = previous.get("named")
+    page = "materials" if phase == "tabs-pair" else "lighting"
+    visit = 1
+    for row, (edge, step) in zip(rows, steps):
+        where = f"{phase} {edge} {step}"
+        need((row["phase"], row["edge"], row["step"]) == (phase, edge, step), f"Reordered input at {where}")
+        if step in ("visited", "returned"):
+            page = "lighting" if page == "materials" else "materials"
+            visit += 1
+        need(row["page"] == page and type(row["visit"]) is int and row["visit"] == visit,
+             f"Stale tab context at {where}")
+        add = edge == "center" and step == "placed"
+        if add:
+            ids.append(page)
+        if step == "removed":
+            ids.remove("materials")
+        if step == "restored":
+            ids.append("materials")
+        need(ids == IDS[:len(ids)], f"Repeated or reordered tab at {where}")
+        visible = base.check_paint(row, "bottom", where, page.title())
+        base.check_layout(row["layout"], "bottom", where)
+        marks(row, ids, where)
+        layout = deepcopy(stable)
+        if ids:
+            layout["tools"][0]["tabs"] = list(ids)
+        if step == "saved":
+            shelf = named(layout)
+        need(row["named"] == shelf and row["layout"] == row["saved"] == layout,
+             f"Unexpected change to the layout, saved IDs or shelf at {where}")
+        stamp = row["modified"]
+        changed = add or step in ("removed", "restored")
+        need(isinstance(stamp, str) and stamp.isdigit() and (prior[1] != stamp) == changed,
+             f"Early, duplicate or missing write at {where}")
+        prior = (layout, stamp)
+        on = step in ("activate", "hover", "release")
+        need(visible == (4 if on else 0), f"Wrong overlay at {where}")
+        active, kept = row["center"], row["kept"]
+        if on:
+            box = active if edge == "center" else kept
+            left, right, above, below = row["overlay"]
+            need((kept if edge == "center" else active) is None
+                 and valid_box(box, *row["viewport"], 12, 10)
+                 and left[2] <= box[0]+1 and box[2] <= right[0]+1 and above[3] <= box[1]+1
+                 and box[3] <= below[1]+1 and not inside(row["panel"], center(box)),
+                 f"Center did not match the enabled or kept target at {where}")
+        else:
+            need(active is None and kept is None, f"Stale target at {where}")
+        desired = None
+        if step in HITS:
+            index = HITS[step]
+            need(row["id"] == MARKS[index], f"Wrong tab ID at {where}")
+            desired = center(row["tabs"][index])
+        else:
+            need("id" not in row, f"Unexpected extra click at {where}")
+        if step == "down":
+            press = desired = center(row["title"])
+        elif step == "grip":
+            desired = [press[0]+8, press[1]]
+            need(inside(row["title"], desired), "Grip moved")
+        elif step == "activate":
+            desired = center(row["scene"])
+        elif step in ("hover", "release"):
+            desired = center(box)
+            if step == "hover":
+                hover = desired
+            else:
+                need(desired == hover, "Release moved after hover")
+        pos = row["position"]
+        need(pos is None if desired is None else geometry(pos, 2) and
+             all(abs(a-b) < .1 for a, b in zip(pos, desired)), f"Missed or extra pointer input at {where}")
+    return rows[-1]
+
+
+def read_keys(phase, raw):
+    """Reject an out-of-place dialog even if the final shelf looks correct."""
+    fence = {"tabs": None, "tabs-pair": "returned", "tabs-cold": "removed"}[phase]
+    prior = None
+    seen = []
+    for line in raw.splitlines():
+        if line.startswith("MAGS_TOOL_DRAG "):
+            prior = json.loads(line.removeprefix("MAGS_TOOL_DRAG "))["step"]
+        elif line.startswith("MAGS_TOOL_TAB_KEY"):
+            need(fence and prior == fence, "Layout dialog outside its saved tab context")
+            seen.append(line.removeprefix("MAGS_TOOL_TAB_KEY "))
+    need(seen == KEYS[phase], "Missing or repeated layout inputs")
+    return seen
+
+
+def run(args, binary, out, root, previous, exe, before):
+    count = 0
+    for phase in KEYS:
+        rows = base.launch(args, binary, out, root, phase)
+        log = (out/f"{phase}.log").read_text(errors="replace")
+        keys = read_keys(phase, log)
+        previous = verify(phase, rows, previous, keys)
+        count += len(rows)
+        need(base.files(root) == before and base.digest(binary) == exe and
+             base.digest(root/base.STILL) == base.digest(args.still), "Lab identity or source changed")
+        active = root/base.ACTIVE
+        need(active.stat().st_size < 16_384 and json.loads(active.read_bytes()) == previous["saved"]
+             and str(active.stat().st_mtime_ns) == previous["modified"], "Active preferences changed after close")
+        shelf = root/SHELF
+        need(not os.path.lexists(shelf) if phase == "tabs" else shelf.stat().st_size < 16_384 and
+             json.loads(shelf.read_bytes()) == previous["named"], "Wrong named layout after exit")
+    print("Passed two center drops, duplicate rejection, saved-tab routing and named layout restoration")
+    return dict(steps=count, keys=sum(map(len, KEYS.values())), tabs=IDS, placement="bottom",
+                rejectedDuplicate=True, coldReopen=True, restored="Art desk", namedSHA256=base.digest(root/SHELF))
