@@ -403,10 +403,10 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
     check_checkout(root,old,new)?;
     let sig = git2::Signature::now("MAGS", "studio@localhost")?;
     tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
-    git(root, &["read-tree", "-m", "-u", old, new])?;
+    checkout(root, old, new)?;
     if let Err(e) = tx.commit() {
         if repo.refname_to_id(&name)? == from {
-            git(root, &["read-tree", "-m", "-u", new, old])?;
+            checkout(root, new, old)?;
         }
         return Err(e.into());
     }
@@ -426,22 +426,7 @@ pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
     // edits and read-tree rechecks for races while taking the index lock.
     git(root, &["update-index", "-q", "--refresh"])?;
     gitops::preserve_worktree(root, from, to)?;
-    // read-tree can replace ignored files. Do not allow an added path to
-    // displace any existing object, including a dangling symlink.
-    for p in git(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "--diff-filter=A",
-            "--no-renames",
-            "-z",
-            old,
-            new,
-        ],
-    )?
-    .split_terminator('\0')
-    {
+    for p in additions(root, old, new)?.split_terminator('\0') {
         ensure!(
             !p.contains('\u{fffd}')
                 && std::fs::symlink_metadata(root.join(p))
@@ -450,4 +435,108 @@ pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn additions(root: &Path, old: &str, new: &str) -> Result<String> {
+    let paths = git(root, &["diff-tree", "-r", "--no-commit-id", "--name-only",
+        "--no-renames", "--diff-filter=A", "-z", old, new, "--"])?;
+    ensure!(!paths.contains('\u{fffd}'), "Invalid Git path");
+    Ok(paths)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_INSTALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A preflight check alone is insufficient. Git's two-tree checkout can
+/// replace an ignored file created while another path is being verified.
+/// Never let the worktree-writing command see an added path. Materialize
+/// additions privately and install them with atomic no-replace links.
+pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+    // An index-only installation (including a previous interrupted merge)
+    // has no stat cache. Refresh it without staging any worktree contents.
+    git(root, &["update-index", "-q", "--refresh"])?;
+    ensure!(git(root,&["diff-index", "--cached", "--no-renames", "--ignore-submodules=none",
+        "--name-only", "-z", old, "--"])?.is_empty(), "The staged checkout changed. Review the index first.");
+    let paths = additions(root, old, new)?;
+    if paths.is_empty() {
+        git(root, &["read-tree", "-m", "-u", old, new])?;
+        return Ok(());
+    }
+    let repo = Repository::open(root)?;
+    let private = tempfile::Builder::new().prefix("mags-checkout-").tempdir_in(repo.path())?;
+    let files = private.path().join("files");
+    std::fs::create_dir(&files)?;
+    let index = private.path().join("incoming");
+    let tree = repo.find_commit(new.parse()?)?.tree()?;
+    let mut unique = HashSet::new();
+    for name in paths.split_terminator('\0') {
+        let path = Path::new(name);
+        ensure!(path.components().all(|c| matches!(c,std::path::Component::Normal(_)))
+            && !name.contains('\\') && unique.insert(name.to_lowercase())
+            && matches!(tree.get_path(path)?.filemode(), 0o100644 | 0o100755),
+            "Special or aliased additions require desktop review");
+    }
+    let prefix = format!("--prefix={}/",files.to_str().context("Invalid staging path")?.replace(std::path::MAIN_SEPARATOR,"/"));
+    private_index(root, &index, &["read-tree",new], "")?;
+    private_index(root, &index, &["checkout-index", &prefix, "-z", "--stdin"], &paths)?;
+    private_index(root, &index, &["update-index", "--force-remove", "-z", "--stdin"], &paths)?;
+    let tracked = private_index(root, &index, &["write-tree"], "")?;
+    let tracked = tracked.trim();
+    ensure!(tracked.parse::<Oid>().is_ok() && additions(root,old,tracked)?.is_empty(),
+        "Cannot isolate newly created paths");
+    git(root,&["read-tree","-n","-m","-u",old,tracked])?;
+    for name in paths.split_terminator('\0') {
+        ensure!(files.join(name).symlink_metadata()?.is_file(), "Missing staged checkout file");
+        let destination=root.join(name);
+        ensure!(destination.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound),
+            "Local or ignored file at {name} would be overwritten");
+        for dir in Path::new(name).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+            if let Ok(m)=root.join(dir).symlink_metadata(){
+                ensure!(m.is_dir()&&!m.is_symlink(),"A checkout parent changed");
+            }
+        }
+    }
+    let output=private.path().join("checked");
+    let output=format!("--index-output={}",output.to_str().context("Invalid staging path")?);
+    #[cfg(test)]
+    if let Some(race)=BEFORE_INSTALL.take() {race(root);}
+    for name in paths.split_terminator('\0') {
+        let destination=root.join(name);
+        let mut parent=root.to_owned();
+        for part in Path::new(name).parent().context("Missing checkout parent")?.components(){
+            parent.push(part);
+            match std::fs::create_dir(&parent) {
+                Err(e) if e.kind()!=std::io::ErrorKind::AlreadyExists=>return Err(e).context(PARTIAL_CHECKOUT),
+                _=>{}
+            }
+            let m=parent.symlink_metadata().context(PARTIAL_CHECKOUT)?;
+            ensure!(m.is_dir()&&!m.is_symlink(), PARTIAL_CHECKOUT);
+        }
+        // Never fall back to copy, rename-overwrite, or removing a file on
+        // error. A concurrent editor may already own it. Keep the real
+        // index unchanged until every file and tracked update succeeds.
+        std::fs::hard_link(files.join(name),destination)
+            .with_context(||format!("Could not create {name} without replacing an existing file. Check for a local copy and hard-link support. {PARTIAL_CHECKOUT}"))?;
+    }
+    git(root,&["read-tree",&output,"-m","-u",old,tracked]).context(PARTIAL_CHECKOUT)?;
+    git(root,&["read-tree","-m","-i",old,new]).context(PARTIAL_CHECKOUT)?;
+    Ok(())
+}
+
+const PARTIAL_CHECKOUT:&str="Git stopped before staging the complete change. Inspect unstaged and newly created files on the desktop before retrying. Existing local files were preserved.";
+
+fn private_index(root:&Path,index:&Path,args:&[&str],input:&str)->Result<String>{
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child=studio_proc::std_command(studio_proc::Tool::Git.default_program())
+        .current_dir(root).env("GIT_INDEX_FILE",index)
+        .args(["-c","core.splitIndex=false","-c","core.sparseCheckout=false"])
+        .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().context("Starting a private checkout")?;
+    let sent=child.stdin.take().context("Missing private Git input")?.write_all(input.as_bytes());
+    let out=child.wait_with_output()?;
+    ensure!(out.status.success()&&sent.is_ok(),"Could not prepare added files. Check Git filters and available disk space, then recheck.");
+    Ok(String::from_utf8(out.stdout)?)
 }
