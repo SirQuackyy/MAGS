@@ -703,7 +703,7 @@ impl Cards<'_> {
                 "component-read"
             };
             let arrow = if expanded { "▾" } else { "▸" };
-            let help = type_hint(text(item, "type"));
+            let help = type_hint(&attached::identity_label(item));
             head = head.child(
                 self.control(
                     tag,
@@ -804,7 +804,7 @@ impl Cards<'_> {
             return card;
         }
         card = card.child(
-            type_line("expanded-component-type", text(item, "type"))
+            type_line("expanded-component-type", &attached::identity_label(item))
                 .mx_1()
                 .pt_1(),
         );
@@ -1102,6 +1102,7 @@ impl Cards<'_> {
                     match if filter == "all" { active } else { filter }.as_str() {
                         Some("disabled") => Some("attached-off"),
                         Some("missing") => Some("attached-missing"),
+                        Some("scripts") => Some("attached-scripts"),
                         _ => None,
                     }
                 }

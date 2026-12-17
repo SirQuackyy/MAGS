@@ -69,7 +69,7 @@ namespace Studio.AgentBridge
             readonly JArray items;
             readonly string filter, query;
             readonly int page;
-            int missing, disabled, count;
+            int missing, disabled, scripts, count;
 
             internal SlotIndex(JToken request)
             {
@@ -80,7 +80,7 @@ namespace Studio.AgentBridge
                 filter = (string)options["filter"];
                 query = ((string)options["query"]).Trim();
                 page = Page(options, "page");
-                if ((filter != "all" && filter != "missing" && filter != "disabled") ||
+                if ((filter != "all" && filter != "missing" && filter != "disabled" && filter != "scripts") ||
                     query.Length > 96 || query.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
                     throw new CliException("Search attached components with up to 96 characters.");
                 items = new JArray();
@@ -88,28 +88,36 @@ namespace Studio.AgentBridge
 
             internal void Visit(int slot, Component component, string key, HideFlags flags, int enabled)
             {
+                // Classify the live instance. Null script slots stay exclusively
+                // under Missing. Never resolve a class or load a script by name.
+                bool script = component && component is MonoBehaviour;
                 if (!component) missing++;
+                if (script) scripts++;
                 if (enabled == 0) disabled++;
                 if (items == null || (filter == "missing" && component) ||
-                    (filter == "disabled" && enabled != 0)) return;
+                    (filter == "disabled" && enabled != 0) || (filter == "scripts" && !script)) return;
                 var type = component ? component.GetType() : null;
                 string name = type == null ? "Missing script" : ObjectNames.NicifyVariableName(type.Name);
                 string full = type?.FullName ?? type?.Name ?? "";
+                string assembly = script ? type.Assembly.GetName().Name : "";
+                string identity = script ? full + ", " + assembly : full;
                 if (query.Length != 0 && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    full.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    identity.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                     query != "#" + slot.ToString(CultureInfo.InvariantCulture)) return;
                 if (count++ / ComponentPage != page) return;
                 bool hidden = (flags & HideFlags.HideInInspector) != 0;
-                items.Add(new JObject {
+                var item = new JObject {
                     ["slot"]=slot, ["name"]=name, ["type"]=full, ["missing"]=!component,
                     ["hidden"]=hidden, ["key"]=hidden ? "" : key,
                     ["enabled"]=enabled < 0 ? JValue.CreateNull() : new JValue(enabled == 1)
-                });
+                };
+                if (script) item["scriptAssembly"] = assembly;
+                items.Add(item);
             }
 
             internal void Write(JObject panel)
             {
-                panel["slotSummary"] = new JObject { ["missing"]=missing, ["disabled"]=disabled };
+                panel["slotSummary"] = new JObject { ["missing"]=missing, ["disabled"]=disabled, ["scripts"]=scripts };
                 if (items == null) return;
                 var pages = Pages(count, ComponentPage);
                 if (page >= pages) throw new CliException("Search results changed. Refresh the Inspector.");
@@ -331,7 +339,7 @@ namespace Studio.AgentBridge
             string toggle = enabled < 0 ? "" : EditorInspectorEdit.ToggleIssue(c);
             string reason = hidden ? "Hidden in the Unity Inspector." :
                 !string.IsNullOrEmpty(remove) ? remove : toggle;
-            return new JObject {
+            var item = new JObject {
                 ["key"]=Key(c), ["name"]=ObjectNames.NicifyVariableName(type.Name),
                 ["type"]=type.FullName ?? type.Name, ["missing"]=false, ["hidden"]=hidden,
                 ["enabled"]=enabled < 0 ? JValue.CreateNull() : new JValue(enabled == 1),
@@ -341,6 +349,8 @@ namespace Studio.AgentBridge
                 ["toggleable"]=!hidden && enabled >= 0 && string.IsNullOrEmpty(toggle),
                 ["reason"]=reason ?? ""
             };
+            if (c is MonoBehaviour) item["scriptAssembly"] = type.Assembly.GetName().Name;
+            return item;
         }
 
         static string Shorten(string s, int max)

@@ -767,8 +767,7 @@ public sealed class PreviewInspectorReadTests
         finally { UnityEngine.Object.DestroyImmediate(sample); }
     }
 
-    [Test]
-    public void InactiveCustomBehaviourShowsReadOnlyScriptIdentityWithoutRunningItsEditor()
+    static Type PierWalkType()
     {
         if (!File.Exists("Assets/PierWalk.cs")) Assert.Ignore("Requires the North Pier runtime fixture");
         var script = AssetDatabase.LoadAssetAtPath<MonoScript>("Assets/PierWalk.cs");
@@ -776,6 +775,13 @@ public sealed class PreviewInspectorReadTests
         var type = script.GetClass();
         Assert.That(type?.FullName, Is.EqualTo("PierWalk"));
         Assert.That(typeof(MonoBehaviour).IsAssignableFrom(type), Is.True);
+        return type;
+    }
+
+    [Test]
+    public void InactiveCustomBehaviourShowsReadOnlyScriptIdentityWithoutRunningItsEditor()
+    {
+        var type = PierWalkType();
         go.SetActive(false);
         var behaviour = (MonoBehaviour)go.AddComponent(type);
         behaviour.enabled = false;
@@ -1211,6 +1217,79 @@ public sealed class PreviewInspectorReadTests
         Refused(() => Browse(Search("all", "", 3)));
         Refused(() => Browse(Search("remove")));
         Refused(() => Browse(Search(query: new string('x', 97))));
+    }
+
+    [Test]
+    public void ScriptFilterUsesLiveTypesAndPreservesExactSlotsAcrossMissingAndHiddenTwins()
+    {
+        var type = PierWalkType();
+        string assembly = type.Assembly.GetName().Name;
+        go.SetActive(false);
+        go.AddComponent<BoxCollider>();
+        var scripts = Enumerable.Range(0, 9).Select(_ => (MonoBehaviour)go.AddComponent(type)).ToArray();
+        scripts[0].enabled = false;
+        scripts[1].hideFlags = HideFlags.HideInInspector;
+        var undo = Undo.GetCurrentGroup();
+        var wasDirty = preview.isDirty;
+        // Keep Unity's real components intact. Model a missing slot before
+        // the first script without creating or damaging a project script.
+        var slots = go.GetComponents<Component>().ToList();
+        slots.Insert(2, null);
+        JObject Browse(JObject args) => (JObject)Call("ReadSlots", go, slots.ToArray(), args);
+        var first = Browse(Search("scripts"));
+        Assert.That((int)first["slotSummary"]["scripts"], Is.EqualTo(9));
+        Assert.That((int)first["slotSummary"]["missing"], Is.EqualTo(1));
+        Assert.That((int)first["browse"]["pages"], Is.EqualTo(2));
+        var hits = first["browse"]["items"].ToArray();
+        CollectionAssert.AreEqual(Enumerable.Range(4, 8).ToArray(), hits.Select(r => (int)r["slot"]).ToArray());
+        Assert.That(hits.All(r => (string)r["scriptAssembly"] == assembly && !(bool)r["missing"]), Is.True);
+        Assert.That((bool)hits[0]["enabled"], Is.False);
+        Assert.That((bool)hits[1]["hidden"], Is.True);
+        Assert.That((string)hits[1]["key"], Is.Empty);
+        Assert.That((int)Browse(Search("scripts", "#3"))["browse"]["count"], Is.Zero);
+        Assert.That((int)Browse(Search("missing"))["browse"]["items"].Single()["slot"], Is.EqualTo(3));
+        Assert.That((int)Browse(Search(query: assembly.ToLowerInvariant()))["browse"]["count"], Is.EqualTo(9));
+        var next = Search("scripts", type.FullName + ", " + assembly, 1);
+        next["expectedSlots"] = first["signature"];
+        var second = Browse(next);
+        var hit = second["browse"]["items"].Single();
+        Assert.That((int)hit["slot"], Is.EqualTo(12));
+        Assert.That((string)hit["key"], Is.EqualTo(Key(scripts[8])));
+        var open = new JObject { ["focusSlot"]=12, ["key"]=hit["key"], ["page"]=1,
+                                 ["expectedSlots"]=first["signature"] };
+        var detail = Browse(open);
+        Assert.That((string)detail["detail"]["key"], Is.EqualTo(Key(scripts[8])));
+        Assert.That((string)detail["components"][3]["scriptAssembly"], Is.EqualTo(assembly));
+        Assert.That(JToken.DeepEquals(second, Browse(next)), Is.True);
+        // Even with the target unchanged, a reordered sibling invalidates the page.
+        var twin = slots[5];
+        slots[5] = slots[6];
+        slots[6] = twin;
+        Refused(() => Browse(open));
+        Refused(() => Browse(next));
+        Assert.That(preview.isDirty, Is.EqualTo(wasDirty));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+    }
+
+    [Test]
+    public void InstalledSearchFindsClassAndAssemblyWithoutAcceptingAnAlternateAddIdentity()
+    {
+        var type = PierWalkType();
+        string assembly = type.Assembly.GetName().Name;
+        string identity = type.FullName + ", " + assembly;
+        var catalog = inspector.Assembly.GetType("Studio.AgentBridge.InspectorCatalog", true);
+        JObject Page(string query) => (JObject)catalog.GetMethod("Page", Internal)
+            .Invoke(null, new object[] { go, new JObject { ["query"]=query } });
+        var before = Signature();
+        int undo = Undo.GetCurrentGroup();
+        var found = Page(identity.ToLowerInvariant());
+        Assert.That((bool)found["assemblySearch"], Is.True);
+        Assert.That((string)found["items"].Single()["type"], Is.EqualTo(type.AssemblyQualifiedName));
+        Assert.That((int)Page(type.FullName + ", Other.Runtime")["count"], Is.Zero);
+        Assert.That(Page(assembly)["items"].Any(row => (string)row["type"] == type.AssemblyQualifiedName), Is.True);
+        Refused(() => catalog.GetMethod("CheckType", Internal).Invoke(null, new object[] { identity }));
+        Assert.That(Signature(), Is.EqualTo(before));
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
     }
 
     [Test]

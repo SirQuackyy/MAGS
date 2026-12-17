@@ -10,6 +10,57 @@ pub(in crate::app::editor::components) struct Back {
     slot: u64,
 }
 
+// This is display and search metadata only. Resolving a hit always requires
+// the same slot, opaque component key and membership signature as before.
+pub(super) fn identity_label(row: &Value) -> String {
+    let ty = text(row, "type");
+    match text(row, "scriptAssembly") {
+        "" => ty.to_owned(),
+        assembly => format!("{ty}, {assembly}"),
+    }
+}
+
+fn script_count(data: &Value) -> Option<u64> {
+    let count = data["slotSummary"]["scripts"].as_u64()?;
+    (count <= data["count"].as_u64()?).then_some(count)
+}
+
+fn script_page(data: &Value) -> Option<()> {
+    let summary = script_count(data)?;
+    let view = &data["browse"];
+    let count = view["count"].as_u64()?;
+    let page = view["page"].as_u64()?;
+    let pages = count.div_ceil(8).max(1);
+    let items = view["items"].as_array()?;
+    if count > summary
+        || (view["query"] == "" && count != summary)
+        || page >= pages
+        || view["pages"] != pages
+        || count.checked_sub(page.checked_mul(8)?)?.min(8) != items.len() as u64
+    {
+        return None;
+    }
+    let mut last = 0;
+    for (index, row) in items.iter().enumerate() {
+        let slot = row["slot"].as_u64()?;
+        let key = row["key"].as_str()?;
+        if slot <= last
+            || slot > data["count"].as_u64()?
+            || row["missing"] != false
+            || row["hidden"].as_bool()? != key.is_empty()
+            || (!key.is_empty() && items[..index].iter().any(|other| other["key"] == key))
+            || ["type", "scriptAssembly"].iter().any(|k| {
+                let value = text(row, k);
+                value.trim().is_empty() || value.chars().any(char::is_control)
+            })
+        {
+            return None;
+        }
+        last = slot;
+    }
+    Some(())
+}
+
 impl Components {
     pub(in crate::app::editor::components) fn search_attached(&self, query: &str) -> Result<Value> {
         let filter = self.data["browse"]["filter"].as_str().unwrap_or("all");
@@ -44,7 +95,8 @@ impl Components {
             || ["key", "page", "expectedSlots"]
                 .iter()
                 .any(|k| hit[*k] != args[*k])
-            || ["missing", "hidden", "type", "enabled"]
+            || panel["slotSummary"]["scripts"] != self.data["slotSummary"]["scripts"]
+            || ["missing", "hidden", "type", "enabled", "scriptAssembly"]
                 .iter()
                 .any(|k| items[index][*k] != row[*k])
             || (hit["key"].is_null() && panel["signature"] != hit["expectedSlots"])
@@ -69,13 +121,36 @@ impl Components {
         if args["focusSlot"].is_u64() {
             return self.back_from_hit(args, state).is_some();
         }
+        let panel = &state["inspector"];
+        if args["browse"]["filter"] == "scripts" && script_page(panel).is_none() {
+            return false;
+        }
+        // A nested or ordinary read of an existing script must still refer to
+        // its original slot, even when another assembly exports the same class.
+        if args["key"].is_string() {
+            if let Some((i, old)) = self.data["components"].as_array().and_then(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .find(|(_, row)| row["key"] == args["key"])
+            }) {
+                let new = &panel["components"][i];
+                if (!old["scriptAssembly"].is_null() || !new["scriptAssembly"].is_null())
+                    && (panel["page"] != self.data["page"]
+                        || ["key", "type", "scriptAssembly"]
+                            .iter()
+                            .any(|k| old[*k] != new[*k]))
+                {
+                    return false;
+                }
+            }
+        }
         // Normal searches may replace the prior query. A Back read must
         // return exactly the same page, including passive and duplicate rows.
         if args["expectedSlots"].is_null() || args["browse"].is_null() {
             return true;
         }
-        let panel = &state["inspector"];
         if state["inspectorStamp"] != self.stamp
+            || panel["slotSummary"]["scripts"] != self.data["slotSummary"]["scripts"]
             || panel["count"] != self.data["count"]
             || panel["pages"] != self.data["pages"]
         {
@@ -126,7 +201,7 @@ impl Components {
         page: u64,
     ) -> Result<Value> {
         ensure!(
-            matches!(filter, "all" | "missing" | "disabled")
+            matches!(filter, "all" | "missing" | "disabled" | "scripts")
                 && query.encode_utf16().count() <= 96
                 && !query.contains(['\r', '\n', '\0']),
             "Search with one line of up to 96 characters."
@@ -134,6 +209,10 @@ impl Components {
         ensure!(
             self.data["slotSummary"].is_object() && self.data["page"].is_u64(),
             "Refresh attached components in Unity."
+        );
+        ensure!(
+            filter != "scripts" || script_count(&self.data).is_some(),
+            "Update the Unity bridge to filter attached scripts."
         );
         let mut request = json!({"op":"read","page":self.data["page"],
             "browse":{"query":query,"filter":filter,"page":page}});
@@ -149,6 +228,9 @@ impl Components {
 }
 
 fn reveal(data: &Value, index: usize) -> Option<Value> {
+    if data["browse"]["filter"] == "scripts" {
+        script_page(data)?;
+    }
     let items = data["browse"]["items"].as_array()?;
     let entry = items.get(index)?;
     let slot = entry["slot"].as_u64()?;
@@ -179,12 +261,17 @@ impl Cards<'_> {
         } else {
             query
         };
-        let mut bar = row().min_w_0().child(
+        let scripts = script_count(&c.data);
+        let search = row().min_w_0().child(
             self.control(
                 "attached-search",
                 0,
                 title.to_owned(),
-                "Find an attached component by name, type or #slot",
+                if scripts.is_some() {
+                    "Find an attached component by name, type, script assembly or #slot"
+                } else {
+                    "Find an attached component by name, type or #slot"
+                },
                 json!({"op":"findAttached","filter":c.data["browse"]["filter"]}),
                 cx,
             )
@@ -193,19 +280,29 @@ impl Cards<'_> {
             .justify_start()
             .bg(rgb(BG)),
         );
+        let separate = scripts.is_some_and(|n| n > 0)
+            && ["missing", "disabled"]
+                .iter()
+                .any(|k| c.data["slotSummary"][*k].as_u64().unwrap_or(0) > 0);
+        let mut chips = row().min_w_0().flex_wrap();
         for (index, (filter, label, help)) in [
             ("missing", "Missing", "Show missing scripts on this object"),
             ("disabled", "Off", "Show disabled components on this object"),
+            (
+                "scripts",
+                "Scripts",
+                "Show attached MonoBehaviour scripts, including packages",
+            ),
         ]
         .into_iter()
         .enumerate()
         {
             let count = c.data["slotSummary"][filter].as_u64().unwrap_or(0);
-            if count == 0 {
+            if count == 0 || (filter == "scripts" && scripts.is_none()) {
                 continue;
             }
             let active = c.data["browse"]["filter"] == filter;
-            bar = bar.child(
+            chips = chips.child(
                 self.control(
                     "attached-filter",
                     index,
@@ -223,6 +320,11 @@ impl Cards<'_> {
                 .when(active, |d| d.bg(rgb(SELECTED))),
             );
         }
+        let bar = if separate {
+            stack().child(search).child(chips)
+        } else {
+            search.child(chips)
+        };
         let Some(back) = &c.attached_back else {
             return bar;
         };
@@ -232,6 +334,7 @@ impl Cards<'_> {
         let title = match text(view, "filter") {
             "disabled" => "Disabled",
             "missing" => "Missing",
+            "scripts" => "Scripts",
             _ => "Results",
         };
         let query = text(view, "query");
@@ -267,6 +370,7 @@ impl Cards<'_> {
         let query = text(view, "query");
         let heading = match filter {
             "missing" => "Missing scripts",
+            "scripts" => "Attached scripts",
             "disabled" => "Disabled components",
             _ if query.is_empty() => "All attached components",
             _ => "Matching components",
@@ -307,30 +411,46 @@ impl Cards<'_> {
             let tooltip = if missing {
                 format!("Show missing script slot #{slot}. Restore the script in Unity.")
             } else {
-                format!("Show slot #{slot}  ·  {}", type_hint(text(entry, "type")))
+                format!(
+                    "Show slot #{slot}  ·  {}",
+                    type_hint(&identity_label(entry))
+                )
             };
-            list = list.child(
-                row()
-                    .min_w_0()
-                    .child(
-                        self.control(
-                            "attached-show",
-                            index,
-                            format!("#{slot}  {name}"),
-                            tooltip,
-                            reveal(data, index).unwrap_or_default(),
-                            cx,
-                        )
-                        .min_w_0()
-                        .flex_1()
-                        .justify_start(),
+            let assembly = text(entry, "scriptAssembly");
+            let hit = row()
+                .min_w_0()
+                .child(
+                    self.control(
+                        "attached-show",
+                        index,
+                        format!("#{slot}  {name}"),
+                        tooltip,
+                        reveal(data, index).unwrap_or_default(),
+                        cx,
                     )
-                    .child(
-                        label(state)
-                            .flex_none()
-                            .when(missing, |d| d.text_color(rgb(WARN))),
+                    .min_w_0()
+                    .flex_1()
+                    .justify_start(),
+                )
+                .child(
+                    label(state)
+                        .flex_none()
+                        .when(missing, |d| d.text_color(rgb(WARN))),
+                );
+            list = if assembly.is_empty() {
+                list.child(hit)
+            } else {
+                list.child(
+                    stack().gap_0().child(hit).child(
+                        label(compact_name(assembly))
+                            .id(("attached-script", index))
+                            .min_w_0()
+                            .truncate()
+                            .px_2()
+                            .tooltip(tip(type_hint(&identity_label(entry)))),
                     ),
-            );
+                )
+            };
         }
         list
     }
@@ -437,6 +557,129 @@ mod tests {
         ));
         editor.components.update(&editor.state, editor.connected);
         assert!(!editor.busy && !editor.components.pending);
+    }
+
+    fn scripts(playing: bool) -> Editor {
+        let mut editor = matches(playing);
+        let panel = &mut editor.state["inspector"];
+        panel["slotSummary"]["scripts"] = json!(10);
+        panel["browse"]["filter"] = json!("scripts");
+        panel["browse"]["query"] = json!("Twin.Signal");
+        for (i, assembly) in ["First.Runtime", "Second.Runtime"].iter().enumerate() {
+            let row = &mut panel["browse"]["items"][i];
+            row["name"] = json!("Signal");
+            row["type"] = json!("Twin.Signal");
+            row["scriptAssembly"] = json!(assembly);
+        }
+        editor.components.data = panel.clone();
+        editor
+    }
+
+    #[test]
+    fn scripts_filter_is_opt_in_and_follows_the_exact_duplicate_across_back() {
+        let legacy = matches(false);
+        assert!(legacy.components.toggle_attached_filter("scripts").is_err());
+        assert_eq!(
+            identity_label(&legacy.components.data["components"][0]),
+            "UnityEngine.Light"
+        );
+        for playing in [false, true] {
+            let mut e = scripts(playing);
+            let initial = e.state.clone();
+            let query = e.components.search_attached("Second.Runtime").unwrap();
+            assert_eq!(
+                query["browse"],
+                json!({"filter":"scripts","query":"Second.Runtime","page":0})
+            );
+            assert_eq!(
+                e.components.toggle_attached_filter("scripts").unwrap()["browse"]["filter"],
+                "all"
+            );
+            let (request, response) = open(&e);
+            assert_eq!(
+                request,
+                json!({"op":"read","page":2,"focusSlot":18,"expectedSlots":"membership","key":"object.18"})
+            );
+            respond(&mut e, request, response);
+            assert_eq!(
+                identity_label(&e.components.data["components"][1]),
+                "Twin.Signal, Second.Runtime"
+            );
+            let back = e.components.attached_back.as_ref().unwrap().request.clone();
+            assert_eq!(
+                back["browse"],
+                json!({"filter":"scripts","page":1,"query":"Twin.Signal"})
+            );
+            respond(&mut e, back, initial.clone());
+            assert_eq!(e.components.data, initial["inspector"]);
+        }
+    }
+
+    #[test]
+    fn script_identity_cannot_change_on_reveal_or_followup_or_back() {
+        for step in ["reveal", "card", "back", "revision", "selection", "absent"] {
+            let mut e = scripts(false);
+            let original = e.state.clone();
+            let (mut request, mut response) = open(&e);
+            if step == "card" || step == "back" {
+                respond(&mut e, request.clone(), response.clone());
+                assert!(e.components.attached_back.is_some());
+            }
+            match step {
+                "card" => {
+                    request = json!({"op":"read","key":"object.18","page":2,"propertyPage":1});
+                    response["inspector"]["focusSlot"] = Value::Null;
+                    response["inspector"]["detail"]["page"] = json!(1);
+                    response["inspector"]["components"][1]["scriptAssembly"] =
+                        json!("First.Runtime");
+                }
+                "back" => {
+                    request = e.components.attached_back.as_ref().unwrap().request.clone();
+                    response = original;
+                    response["inspector"]["browse"]["items"][1]["scriptAssembly"] =
+                        json!("First.Runtime");
+                }
+                "revision" => response["revision"] = json!(8),
+                "selection" => response["selection"]["id"] = json!("another"),
+                "absent" => response["inspector"]["components"][1]["scriptAssembly"] = Value::Null,
+                _ => {
+                    response["inspector"]["components"][1]["scriptAssembly"] =
+                        json!("First.Runtime")
+                }
+            }
+            respond(&mut e, request, response);
+            assert!(
+                e.components.attached_back.is_none() && e.components.data.is_null(),
+                "{step}"
+            );
+            assert_eq!(e.components.notice, reply::CHANGED);
+        }
+    }
+
+    #[test]
+    fn scripts_reject_missing_or_ambiguous_rows_but_keep_hidden_scripts_passive() {
+        let e = scripts(false);
+        for (field, value) in [
+            ("scriptAssembly", json!("")),
+            ("type", Value::Null),
+            ("key", json!("object.17")),
+            ("slot", json!(16)),
+            ("missing", json!(true)),
+        ] {
+            let mut data = e.components.data.clone();
+            data["browse"]["items"][1][field] = value;
+            assert!(reveal(&data, 1).is_none(), "{field}");
+            assert!(!e.components.matches_attached_read(
+                &json!({"op":"read","page":0,"browse":{"filter":"scripts"}}),
+                &json!({"inspector":data})
+            ));
+        }
+        let mut hidden = e.components.data.clone();
+        hidden["browse"]["items"][1]["hidden"] = json!(true);
+        hidden["browse"]["items"][1]["key"] = json!("");
+        assert!(reveal(&hidden, 1).unwrap().get("key").is_none());
+        hidden["slotSummary"]["scripts"] = json!(19);
+        assert!(reveal(&hidden, 1).is_none());
     }
 
     #[test]
