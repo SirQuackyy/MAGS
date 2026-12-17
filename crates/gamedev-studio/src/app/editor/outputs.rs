@@ -1862,7 +1862,7 @@ impl StudioApp {
                     info = info.child(label(c.clone()))
                 }
                 if let Some(status) = l.shader.as_ref().filter(|r| r.current(self.editor.connected, &self.editor.state)) {
-                    info = info.child(status.panel());
+                    info = info.child(status.panel(true));
                 }
             }
             let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());

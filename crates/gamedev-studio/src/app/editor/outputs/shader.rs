@@ -84,12 +84,12 @@ impl Status {
         }
     }
 
-    pub(in crate::app::editor) fn panel(&self) -> Div {
+    pub(in crate::app::editor) fn panel(&self, heading: bool) -> Div {
         let (title, tint) = self.summary();
         let mut panel = col()
             .gap_1()
             .text_xs()
-            .child(label(title).text_color(rgb(tint)))
+            .when(heading, |d| d.child(label(title).text_color(rgb(tint))))
             .child(label(self.name.clone()))
             .child(label(format!("{} · {}", self.pipeline, self.graphics_api)));
         if self.count == 0 {

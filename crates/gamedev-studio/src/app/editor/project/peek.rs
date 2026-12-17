@@ -340,6 +340,22 @@ impl Peek {
             Some(Preview::Note(t)) => body = body.child(label(t.clone()).px_1().text_xs()),
             None => body = body.items_center().child(label("Loading preview…")),
         }
+        let shader = self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state));
+        let preview = if let Some(report) = shader.filter(|_| self.show_shader) {
+            let preview = body.size_full().min_w_0().min_h_0().overflow_hidden();
+            let messages = div().id("project-shader-messages").size_full().overflow_y_scroll()
+                .p_1().child(report.panel(false));
+            #[cfg(debug_assertions)]
+            let preview = shader_replay::measured("project-shader-preview", preview, cx);
+            #[cfg(debug_assertions)]
+            let messages = shader_replay::measured("project-shader-messages", messages, cx);
+            row().flex_1().min_h_0().min_w_0().items_stretch()
+                .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(preview.size_full()))
+                .child(div().w(gpui::relative(0.65)).h_full().flex_none().min_w_0().overflow_hidden()
+                    .border_l_1().border_color(rgb(0x30343c)).child(messages.size_full()))
+        } else {
+            body.min_h_0()
+        };
         col()
             .w(gpui::relative(0.42))
             .min_w(px(170.))
@@ -408,8 +424,7 @@ impl Peek {
                             ),
                     ),
             )
-            .child(body.min_h_0())
-            .when_some(self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state)), |d, report| {
+            .when_some(shader, |d, report| {
                 let (title, tint) = report.summary();
                 let token = Arc::downgrade(&self.request);
                 let status = div().id("project-shader-status").flex_none().cursor_pointer()
@@ -427,14 +442,9 @@ impl Peek {
                     }));
                 #[cfg(debug_assertions)]
                 let status = shader_replay::measured("project-shader-status", status, cx);
-                d.child(status).when(self.show_shader, |d| {
-                    let messages = div().id("project-shader-messages").flex_none().max_h(px(88.))
-                        .overflow_y_scroll().px_1().child(report.panel());
-                    #[cfg(debug_assertions)]
-                    let messages = shader_replay::measured("project-shader-messages", messages, cx);
-                    d.child(messages)
-                })
+                d.child(status)
             })
+            .child(preview)
             .child(
                 row()
                     .flex_none()
