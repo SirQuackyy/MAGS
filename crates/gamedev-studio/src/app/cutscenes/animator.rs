@@ -2,6 +2,7 @@
 //! Save script and Build in Unity actions can publish or dispatch anything.
 #[cfg(debug_assertions)]
 pub(super) mod check;
+mod picker;
 use super::*;
 use crate::widgets::InputEvent;
 use anyhow::{ensure, Context as _, Result};
@@ -49,6 +50,16 @@ fn signal_key(name: &str) -> &str {
     }
 }
 
+fn valid_target(target: &str) -> bool {
+    !target.is_empty()
+        && target.len() <= 256
+        && !target.contains('\\')
+        && !target.chars().any(char::is_control)
+        && target
+            .split('/')
+            .all(|s| !matches!(s, "" | "." | "..") && s.trim() == s)
+}
+
 fn prepare(
     text: &str,
     name: &str,
@@ -76,13 +87,7 @@ fn prepare(
         None
     } else {
         ensure!(
-            !target.is_empty()
-                && target.len() <= 256
-                && !target.contains('\\')
-                && !target.chars().any(char::is_control)
-                && target
-                    .split('/')
-                    .all(|s| !matches!(s, "" | "." | "..") && s.trim() == s),
+            valid_target(target),
             "Enter an exact hierarchy path such as Actors/Gate."
         );
         ensure!(
@@ -190,6 +195,7 @@ pub(super) struct Draft {
     index: usize,
     edit: Edit,
     fields: [Entity<TextInput>; 3],
+    picker: picker::Picker,
     review: Option<Review>,
     error: Option<String>,
 }
@@ -208,6 +214,7 @@ impl Draft {
     // callbacks must remain invalid even when the bytes are identical.
     pub(super) fn restore(&mut self, base: &Arc<Revision>, editor: &Editor) {
         self.key = Rc::new(());
+        self.picker.clear();
         if self.source.revision == *base
             && editor.base == *base
             && self.source.field.entity_id() == editor.field.entity_id()
@@ -321,6 +328,7 @@ impl StudioApp {
             source: src.clone(),
             index,
             edit,
+            picker: picker::Picker::new(&fields, &src.field, w, cx),
             fields,
             review: None,
             error: None,
@@ -346,12 +354,13 @@ impl StudioApp {
                             app.cutscene_ui.animator_link = None;
                             app.cutscene_ui.message = None;
                         }
-                        InputEvent::Submit(_) => {
+                        InputEvent::Submit(_) if !draft.picker.running() => {
                             let current = draft.source.current(app, cx);
                             let Some(draft) = app.cutscene_ui.animator_link.as_mut() else {
                                 return;
                             };
                             draft.key = Rc::new(());
+                            draft.picker.clear();
                             draft.error = None;
                             if current {
                                 draft.review(cx);
@@ -388,7 +397,12 @@ impl StudioApp {
             self.cutscene_ui.message = None;
             return;
         }
+        if draft.picker.running() {
+            self.cutscene_ui.animator_link = Some(draft);
+            return;
+        }
         draft.key = Rc::new(());
+        draft.picker.clear();
         draft.error = None;
         if !draft.source.current(self, cx) {
             draft.error = Some(STALE.into());
@@ -505,13 +519,20 @@ impl Draft {
                         .child(input(2, format!("Shot time (0–{} s)", shot.duration))),
                 )
                 .child(note(
-                    "Enter to review. Unity checks the Animator and case-sensitive Trigger when you build.",
+                    "Enter to review. Check in Unity reads the attached scene. Build verifies the Trigger again.",
                     MUTED,
                 ));
-            actions = actions.child(self.control(Step::Review, cx));
+            if !self.picker.running() {
+                actions = actions.child(self.control(Step::Review, cx));
+            }
+            actions = actions.child(self.check_controller_button(cx));
         }
         body.when_some(self.error.as_ref(), |d, e| d.child(note(e.clone(), ERR)))
             .child(actions.child(self.control(Step::Cancel, cx)))
+            .when(
+                self.review.is_none() && !matches!(self.edit, Edit::Remove(_)),
+                |d| d.when_some(self.controller_choices(cx), |d, choices| d.child(choices)),
+            )
     }
 }
 
