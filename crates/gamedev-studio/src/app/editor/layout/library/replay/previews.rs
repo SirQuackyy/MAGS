@@ -33,11 +33,11 @@ impl Editor {
                 |_, _, _| {},
                 move |bounds, _, w, _| {
                     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
-                    PAINT.with(|slot| {
-                        slot.replace(Some((w.window_handle(), group, json!({
-                "title":title,"detail":detail,"image":image,"size":size,"platform":w.window_title()
-            }))))
+                    let receipt = json!({
+                        "title": title, "detail": detail, "image": image,
+                        "size": size, "platform": w.window_title()
                     });
+                    PAINT.with(|slot| slot.replace(Some((w.window_handle(), group, receipt))));
                 },
             )
             .absolute()
@@ -186,7 +186,7 @@ impl Lab {
         anyhow::bail!("owned window did not receive focus")
     }
 
-    async fn main_input(&self, cx: &mut AsyncApp, task: &str, step: &str) -> Result<()> {
+    async fn main_input(&self, cx: &mut AsyncApp, task: &str, step: &'static str) -> Result<()> {
         delay(cx, 260).await;
         cx.update_window(self.main, |_, w, cx| -> Result<()> {
             ensure!(
@@ -280,7 +280,7 @@ impl Lab {
         for step in ["ctrl-k", "layouts", "palette-enter"] {
             self.main_input(cx, task, step).await?
         }
-        let steps: &[&str] = match task {
+        let steps: &[&'static str] = match task {
             // End is Game on the fresh layout and Undo after opening Scene.
             "scene" | "game" => &["tab", "end", "up", "open"],
             "save" => &["name", "save"],
@@ -370,7 +370,7 @@ impl Lab {
         Ok(handles)
     }
 
-    async fn input(&self, cx: &mut AsyncApp, group: Group, actions: &[&str]) -> Result<()> {
+    async fn input(&self, cx: &mut AsyncApp, group: Group, actions: &[&'static str]) -> Result<()> {
         let handle = self.handles(cx)?[group.preview_index().unwrap()]
             .ok_or_else(|| anyhow::anyhow!("monitor missing"))?;
         self.focus(cx, handle).await?;
@@ -438,12 +438,18 @@ impl Lab {
                 };
                 Ok(([f32::from(position.x), f32::from(position.y)], consumed))
             })??;
-            let sample=self.app.update(cx,|s,_| -> Result<_>{
+            let sample = self.app.update(cx, |s, _| -> Result<_> {
                 self.guard(s)?;
-                ensure!(s.editor_unobstructed() && !s.palette_open && !s.layout_picker_open(),"monitor input escaped");
-                let e=&s.editor;
-                Ok(json!({"window":format!("{group:?}"),"step":action,"consumed":consumed,
-                    "center":point,"capture":e.capture,"mask":e.keys.load(Ordering::Relaxed),"connected":e.connected}))
+                ensure!(
+                    s.editor_unobstructed() && !s.palette_open && !s.layout_picker_open(),
+                    "monitor input escaped"
+                );
+                let e = &s.editor;
+                Ok(json!({
+                    "window":format!("{group:?}"), "step":action, "consumed":consumed,
+                    "center":point, "capture":e.capture, "mask":e.keys.load(Ordering::Relaxed),
+                    "connected":e.connected
+                }))
             })??;
             println!("MAGS_VIEWS_PROBE {sample}");
         }
