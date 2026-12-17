@@ -2,7 +2,7 @@
 use serde_json::Value;
 use studio_core::camera_rig::{self as rig, BlendStyle, CameraSet, RigPlan};
 
-pub(super) struct Report {
+pub(in crate::app::editor::tool_inspector::form) struct Report {
     pub plan: RigPlan,
     pub preset: Option<usize>,
     pub from: usize,
