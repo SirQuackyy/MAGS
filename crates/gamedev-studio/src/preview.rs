@@ -17,6 +17,7 @@ use studio_mesh::render::{Previewer, RenderParams};
 use studio_mesh::scene::Scene;
 
 mod uv_review;
+pub(crate) use uv_review::ModelViewChanged;
 
 pub struct MeshState {
     uv: uv_review::Panel,

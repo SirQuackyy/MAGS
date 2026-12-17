@@ -905,6 +905,13 @@ impl StudioApp {
                                     p.load_with_reference(path, kind, previews, report, audio_reference, cx);
                                 }
                             });
+                            if kind == AssetKind::Model {
+                                cx.subscribe(&viewer, |app, source, _: &crate::preview::ModelViewChanged, cx| {
+                                    if app.editor.outputs.viewer.as_ref() == Some(&source) {
+                                        cx.notify();
+                                    }
+                                }).detach();
+                            }
                             b.viewer = Some(viewer);
                         }
                         // Keep the sampled position only when both decoders read the
@@ -2011,6 +2018,7 @@ impl StudioApp {
             photographic(b, p, w, h, view, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
+            let hint = viewer.read(cx).model_hint();
             let pair = b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).and_then(|c|c.pair.as_ref());
             if pair.is_some() {
                 controls = controls.gap_1()
@@ -2018,10 +2026,10 @@ impl StudioApp {
                         .on_click(cx.listener(|s,_,_,cx|s.compare_media(true,cx))))
                     .child(tool("media-proposed","Proposed",!b.media_current)
                         .on_click(cx.listener(|s,_,_,cx|s.compare_media(false,cx))))
-                    .when(w>390.,|d|d.child(label(if model { "3D controls  ·  Drag to orbit  ·  Scroll to zoom" } else { "Switching stops playback" })));
+                    .when(w>390.,|d|d.child(label(if model { hint } else { "Switching stops playback" })));
             } else {
             controls = controls.child(label(if model {
-                "3D controls   ·   Drag to orbit   ·   Scroll to zoom"
+                hint
             } else if entry.is_some_and(|it| it.category() == "Audio") {
                 "Waveform   ·   Preview at a comfortable volume"
             } else {

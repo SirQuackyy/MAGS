@@ -4,6 +4,31 @@ use super::*;
 use std::collections::BTreeMap;
 use studio_mesh::topology::{Inspection, Statistics, UvSource};
 
+/// Only a viewport mode change needs to update the parent toolbar. Camera
+/// motion, image decoding and each playback frame stay local to the preview.
+pub(crate) struct ModelViewChanged;
+impl gpui::EventEmitter<ModelViewChanged> for AssetPreview {}
+
+impl AssetPreview {
+    pub(crate) fn model_hint(&self) -> &'static str {
+        match &self.content {
+            Content::Mesh(m) => m.uv.view.hint(),
+            Content::Loading => "Loading model…",
+            _ => "Model preview",
+        }
+    }
+}
+
+impl View {
+    fn hint(self) -> &'static str {
+        match (self.set, self.flagged) {
+            (None, _) => "3D controls  ·  Drag to orbit  ·  Scroll to zoom",
+            (Some(_), false) => "UV map  ·  Choose a channel or return to 3D",
+            (Some(_), true) => "Flagged faces  ·  Show all to restore the map",
+        }
+    }
+}
+
 struct Layer {
     stats: Statistics,
     atlas: Option<Arc<RenderImage>>,
@@ -83,6 +108,7 @@ impl Panel {
         m.last_tick = None;
         m.drag_from = None;
         m.uv.view = next;
+        cx.emit(ModelViewChanged);
         cx.notify();
         let Some(set) = next.set else { return };
         if m.uv.layers.contains_key(&set) || m.uv.loading.is_some() {
@@ -348,5 +374,25 @@ impl AssetPreview {
             "tiled":current.map(|l|l.stats.tiled),"collapsed":current.map(|l|l.stats.collapsed),
             "skipped":panel.source.as_ref()?.skipped(),"partial":current.is_some_and(|l|l.stats.partial)
         }))
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::View;
+
+    #[test]
+    fn orbit_and_filter_instructions_follow_the_current_surface() {
+        let orbit = View::default().hint();
+        assert!(orbit.contains("orbit") && orbit.contains("zoom"));
+        for set in 0..4 {
+            let mut view = View {
+                set: Some(set),
+                flagged: false,
+            };
+            assert!(view.hint().contains("UV map") && !view.hint().contains("orbit"));
+            view.flagged = true;
+            assert!(view.hint().contains("Show all") && !view.hint().contains("zoom"));
+        }
     }
 }
