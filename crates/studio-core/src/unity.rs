@@ -421,7 +421,7 @@ impl UnityBridge {
                     if receipt::interrupted(&response) {
                         bail!("Unity was interrupted. Check the original receipt before editing again.");
                     }
-                    ticket.finish()?;
+                    ticket.confirm(&response)?;
                 }
                 let _ = std::fs::remove_file(&out);
                 return Ok(response);

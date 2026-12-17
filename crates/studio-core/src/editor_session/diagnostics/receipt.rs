@@ -5,6 +5,8 @@ use crate::unity::BridgeResponse;
 use std::{fs, path::PathBuf};
 
 const DIRECTORY: &str = "studio-receipts";
+pub(super) const CONFLICT: &str =
+    "Unity returned conflicting receipts. Check the original action in Unity. Editing stays paused.";
 const WAIT: &str =
     "Waiting for the original Unity receipt. Check Unity and reconnect. No action was repeated.";
 
@@ -85,21 +87,56 @@ impl Ticket {
         }
         Ok(Some(ticket))
     }
+    /// New Editors write a minimal status before publishing the full reply.
+    /// Never let either one silently overrule the other. Older Editors can
+    /// still complete with only the original protocol-1 outbox response.
+    pub(crate) fn confirm(self, response: &BridgeResponse) -> Result<()> {
+        let backup = self.marker.with_extension("json");
+        let id = self
+            .marker
+            .file_stem()
+            .and_then(|p| p.to_str())
+            .context(WAIT)?;
+        ensure!(response.id == id && response.protocol == PROTOCOL, "{WAIT}");
+        terminal(response)?;
+        if let Some(status) = optional(&backup, id)? {
+            agree(&status, response)?;
+        }
+        self.finish()
+    }
+
     pub(crate) fn finish(self) -> Result<()> {
         fs::remove_file(&self.marker).context(WAIT)?;
         let _ = fs::remove_file(self.marker.with_extension("json"));
         Ok(())
     }
 }
-fn read(path: &Path, id: &str) -> Result<BridgeResponse> {
-    let meta = path.symlink_metadata()?;
+fn terminal(response: &BridgeResponse) -> Result<()> {
+    ensure!(!interrupted(response), "{WAIT}");
+    ensure!(
+        !response.ok || response.error.as_deref().is_none_or(str::is_empty),
+        "{CONFLICT}"
+    );
+    Ok(())
+}
+
+fn agree(status: &BridgeResponse, full: &BridgeResponse) -> Result<()> {
+    // The backup intentionally omits result, duration, logs and error details.
+    ensure!(status.ok == full.ok, "{CONFLICT}");
+    Ok(())
+}
+
+fn optional(path: &Path, id: &str) -> Result<Option<BridgeResponse>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context(WAIT),
+    };
     ensure!(meta.is_file() && meta.len() <= 16 * 1024 * 1024, "{WAIT}");
     let response: BridgeResponse = serde_json::from_slice(&fs::read(path)?).context(WAIT)?;
-    ensure!(
-        response.id == id && response.protocol == PROTOCOL && !interrupted(&response),
-        "{WAIT}"
-    );
-    Ok(response)
+    ensure!(response.id == id && response.protocol == PROTOCOL, "{WAIT}");
+    terminal(&response)?;
+    Ok(Some(response))
 }
 pub(crate) fn interrupted(response: &BridgeResponse) -> bool {
     !response.ok
@@ -128,10 +165,13 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
         file.try_lock().map_err(|_| anyhow::anyhow!(WAIT))?;
         let backup = marker.with_extension("json");
         let original = mb.join("outbox").join(format!("{id}.json"));
-        let value = if backup.try_exists()? {
-            read(&backup, &id)?
-        } else {
-            read(&original, &id).context(WAIT)?
+        let value = match (optional(&backup, &id)?, optional(&original, &id)?) {
+            (Some(status), Some(full)) => {
+                agree(&status, &full)?;
+                status
+            }
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => bail!("{WAIT}"),
         };
         note(if value.ok {
             "Original request completed"
@@ -147,6 +187,81 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contradictory_outcomes_keep_the_write_barrier_until_consistent() -> Result<()> {
+        for success in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let mb = tmp.path().canonicalize()?;
+            fs::create_dir(mb.join("outbox"))?;
+            let id = uuid::Uuid::now_v7().to_string();
+            let args = json!({"action":"saveAs"});
+            let t = Ticket::begin(&mb, "editor_objects", &args, &id)?.unwrap();
+            let marker = t.marker.clone();
+            let status = marker.with_extension("json");
+            let out = mb.join("outbox").join(format!("{id}.json"));
+            let reply = json!({"protocol":1,"id":id,"ok":success,"durationMs":6,
+                "result":{"value":1},"logs":["private detail"]});
+            fs::write(&out, reply.to_string())?;
+            fs::write(
+                &status,
+                json!({"protocol":1,"id":id,"ok":!success}).to_string(),
+            )?;
+            let err = t
+                .confirm(&serde_json::from_value(reply.clone())?)
+                .unwrap_err();
+            assert_eq!(err.to_string(), CONFLICT);
+            assert_eq!(reconcile(&mb).unwrap_err().to_string(), CONFLICT);
+            assert!(marker.exists() && status.exists() && out.exists());
+            assert!(Ticket::begin(
+                &mb,
+                "play_mode",
+                &json!({"action":"step"}),
+                &uuid::Uuid::now_v7().to_string()
+            )
+            .is_err());
+            for bad in [
+                json!({"protocol":1,"id":id,"ok":false,"error":"interrupted: reload"}),
+                json!({"protocol":1,"id":id,"ok":true,"error":"failure"}),
+                json!({"protocol":1,"id":"different","ok":!success}),
+            ] {
+                fs::write(&out, bad.to_string())?;
+                assert!(reconcile(&mb).is_err());
+                assert!(marker.exists() && status.exists());
+            }
+            fs::write(&out, reply.to_string())?;
+            fs::write(
+                &status,
+                json!({"protocol":1,"id":id,"ok":success}).to_string(),
+            )?;
+            reconcile(&mb)?;
+            assert!(!marker.exists() && !status.exists() && out.exists());
+            assert!(!mb.join("inbox").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_receipt_matches_minimal_status_or_legacy_outbox_only() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mb = tmp.path().canonicalize()?;
+        for legacy in [true, false] {
+            let id = uuid::Uuid::now_v7().to_string();
+            let t = Ticket::begin(&mb, "play_mode", &json!({"action":"stop"}), &id)?.unwrap();
+            if !legacy {
+                fs::write(
+                    t.marker.with_extension("json"),
+                    json!({"protocol":1,"id":id,"ok":true}).to_string(),
+                )?;
+            }
+            let response = serde_json::from_value(
+                json!({"protocol":1,"id":id,"ok":true,"result":{"playing":false}}),
+            )?;
+            t.confirm(&response)?;
+            assert!(outstanding(&folder(&mb)?)?.is_empty());
+        }
+        Ok(())
+    }
+
     #[test]
     fn scope_covers_new_writes_while_diagnostic_reads_stay_available() {
         for (name, args) in [

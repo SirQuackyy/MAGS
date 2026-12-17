@@ -68,6 +68,7 @@ pub(crate) fn reply(editor_ms: u64, ok: bool) {
 fn reason(error: &anyhow::Error) -> &'static str {
     let text = error.to_string();
     match text.as_str() {
+        receipt::CONFLICT => "Conflicting Unity receipts · edits paused",
         "Unity offline" => "No heartbeat",
         "Stale Editor heartbeat" => "Stale heartbeat",
         "Wrong Unity project" | "Editor identity changed" => "Wrong project or version",
