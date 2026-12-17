@@ -102,6 +102,15 @@ pub fn command() -> Result<bool> {
     let mut args = std::env::args_os().skip(1);
     let Some(action) = args.next() else { return Ok(false) };
     #[cfg(target_os="macos")]
+    if matches!(action.to_str(), Some("--mags-runner" | "--mags-worker" | "--mags-preflight")) {
+        crate::keychain::unattended()?;
+    }
+    #[cfg(target_os="macos")]
+    if action=="--mags-runner" {
+        ensure!(args.next().is_none());
+        return supervise();
+    }
+    #[cfg(target_os="macos")]
     if action=="--mags-account-connect" {
         let root=PathBuf::from(args.next().context("Project required")?).canonicalize()?;
         let expected=args.next().context("Account required")?;
@@ -163,6 +172,7 @@ pub fn command() -> Result<bool> {
         studio_core::db::Db::open(&dbpath)?.record_document(idea, task, revision, reference, relative, digest)?;
         return Ok(true);
     }
+    let pinned = SessionHost::identity(&root);
     b.rt.block_on(preflight(&b, &root))?;
     if action == "--mags-preflight" {
         return Ok(true);
@@ -174,6 +184,7 @@ pub fn command() -> Result<bool> {
         std::io::stdin().lock().read_line(&mut line)?;
         ensure!(line.trim() == "TRANSFER", "Uncommitted transfer");
     }
+    ensure!(SessionHost::identity(&root) == pinned, "Project binding changed during handoff");
     let f = marker(&root)?;
     let token = hex(&Sha256::digest(format!(
         "{}-{:?}",
@@ -184,7 +195,13 @@ pub fn command() -> Result<bool> {
     let host = SessionHost::new(b.clone());
     b.rt.block_on(async {
         let mut announced = false;
+        let started = std::time::Instant::now();
+        let mut verified = started;
+        let mut next_check = started + Duration::from_secs(40);
         loop {
+            // An abandoned handoff or failed engine open must not leave a
+            // sleeping process preventing the supervisor from retrying.
+            if !announced && started.elapsed() > Duration::from_secs(120) { break; }
             while b.rx.try_recv().is_ok() {}
             if let Some(s) = b.studio() {
                 if !announced {
@@ -198,10 +215,42 @@ pub fn command() -> Result<bool> {
                         .write_all(token.as_bytes())?;
                     announced = true;
                 }
-                if std::fs::read(f.with_extension("drain")).ok().as_deref() == Some(token.as_bytes()) {
-                    let drain = Drain::wait(&b).await?;
+                let permanent = || SessionHost::identity(&root) != pinned
+                    || studio_core::config::account_migration_held(&root)
+                    || std::fs::read(f.with_extension("drain")).ok().as_deref()==Some(token.as_bytes());
+                if pinned.is_some() && !permanent() && std::time::Instant::now() >= next_check {
+                    next_check=std::time::Instant::now()+Duration::from_secs(40);
+                    if preflight(&b,&root).await.is_ok() {verified=std::time::Instant::now();}
+                }
+                if permanent() {
+                    let drain=Drain::wait(&b).await?;
                     drain.commit();
                     break;
+                }
+                if pinned.is_some() && verified.elapsed()>=Duration::from_secs(120) {
+                    // Sleep, congestion or a service outage can outlast the
+                    // heartbeat deadline while an Editor is still working.
+                    // Keep the admission barrier and the project lease, but
+                    // keep probing this same verified account during the wait.
+                    let mut guard=Drain(vec![],false);
+                    s.start_drain()?;
+                    guard.0.push(s.clone());
+                    loop {
+                        if permanent() || s.drained() {
+                            while !s.drained() { tokio::time::sleep(Duration::from_secs(1)).await; }
+                            guard.commit();
+                            return Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                        if !permanent() && preflight(&b,&root).await.is_ok() && !permanent() {
+                            verified=std::time::Instant::now();
+                            next_check=verified+Duration::from_secs(40);
+                            // Dropping an uncommitted drain restores only the
+                            // original scheduler. Live turns stay attached.
+                            drop(guard);
+                            break;
+                        }
+                    }
                 }
                 if !s.draining() {
                     host.tick(&root)
@@ -255,4 +304,48 @@ pub fn handoff(backend: Arc<Backend>) -> tokio::sync::oneshot::Receiver<bool> {
         Ok(())
     });
     rx
+}
+
+/// One process per registered, verified checkout. The OS scheduler lease
+/// remains authoritative through GUI handoffs, retries and supervisor restarts.
+#[cfg(target_os="macos")]
+fn supervise() -> Result<bool> {
+    use std::collections::HashMap;
+    use studio_core::config::StudioConfig;
+    let config=StudioConfig::default_path().context("configuration unavailable")?;
+    let exe=std::env::current_exe()?;
+    let mut children=HashMap::<PathBuf,std::process::Child>::new();
+    let mut waiting = false;
+    loop {
+        children.retain(|_,child|matches!(child.try_wait(),Ok(None)));
+        if let Ok(cfg)=StudioConfig::load(&config) {
+            let roots:Vec<_>=cfg.projects.iter().filter_map(|p|p.path.canonicalize().ok()).collect();
+            let inventory=SessionHost::inventory(&roots);
+            if waiting != inventory.is_err() {
+                waiting = inventory.is_err();
+                if waiting {
+                    tracing::warn!("Runner account unavailable. Retrying silently. Sign in to MAGS on this Mac if the session has expired.");
+                } else {
+                    tracing::info!("Runner account access restored");
+                }
+            }
+            if let Ok(eligible)=inventory {
+                for root in children.keys().filter(|r| !eligible.contains(r)) {
+                    let _ = request_return(root);
+                }
+                for root in eligible {
+                    if children.contains_key(&root) {continue}
+                    match studio_core::engine::ProjectLease::try_acquire(&root) {
+                        Ok(Some(lease))=>drop(lease),
+                        _=>continue,
+                    }
+                    if let Ok(child)=std::process::Command::new(&exe).arg("--mags-worker")
+                        .arg(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
+                        children.insert(root,child);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(18));
+    }
 }

@@ -25,30 +25,27 @@ struct WorkflowBoard: View {
             }
         }
     }
-    private func visibleRuns(_ feed:DesktopActivity) -> [DesktopActivity.Run] {
-        let shadowed=overrides
-        let rows=feed.items.filter {
-            run in
-            if (filter == .all || filter == .active) && shadowed.contains("mac-"+feed.id+"/"+run.id) {return false}
-            let failed=run.failed || run.mergeBlocked
-            let archived=run.allDone || ["cancelled","discarded","rejected"].contains(run.gate)
+    @State private var search=""
+    private var matches:[DesktopProgress] {
+        studio.desktopProgress.filter { item in
+            let saved=desktop.first{$0.feed==item.feed}?.items.first{item.id==item.row.source+"/"+$0.id}
+            let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !query.isEmpty && !item.row.title.localizedCaseInsensitiveContains(query) &&
+                !studio.desktopName(item.feed).localizedCaseInsensitiveContains(query) {return false}
+            let state=item.row.state.lowercased().replacingOccurrences(of:"-",with:" ")
+            if state == "checking merge" { return filter == .all || filter == .active }
+            let failed=saved?.failed==true || saved?.mergeBlocked==true || ["failed","planning failed","merge blocked"].contains(state)
+            let review=saved?.gate=="awaiting-approval" || saved?.mergeBlocked==true || ["awaiting approval","merge blocked","ready to merge","review"].contains(state)
+            let archived=["cancelled","discarded","rejected","merged","done","completed","applied"].contains(state) ||
+                (saved?.allDone==true && !review && !failed && !item.running)
             switch filter {
             case .all:return true
-            case .review:return run.gate=="awaiting-approval" || run.mergeBlocked ||
-                (run.showsMergeChecks && run.mergeState=="ready to merge" &&
-                 run.mergeOffer(on:studio.devices.first{$0.feed==feed.id},feed:feed.id)==nil)
+            case .review:return review
             case .failed:return failed
-            case .active:return !failed && !archived && run.gate != "awaiting-approval"
+            case .active:return !archived && !failed && !review
             case .history:return archived
             case .backlog:return false
             }
-        }
-        return rows.sorted { a,b in
-            let busyA=a.tasks.contains{$0.status=="running"},busyB=b.tasks.contains{$0.status=="running"}
-            if busyA != busyB {return busyA}
-            if (a.gate=="awaiting-approval") != (b.gate=="awaiting-approval") { return a.gate=="awaiting-approval" }
-            if a.failed != b.failed { return a.failed }
-            return a.updated > b.updated
         }
     }
     private var shownJobs:[Job] {
@@ -62,14 +59,6 @@ struct WorkflowBoard: View {
     @EnvironmentObject var studio: Studio
     private var flows:[WorkspaceWorkflow] { studio.verifiedReviews?.cloud ?? [] }
     private var desktop:[DesktopActivity] { studio.verifiedReviews?.desktop ?? [] }
-    // A fresh live run can precede its checkpoint. Show it once until the
-    // verified detail row catches up, without exposing stale action controls.
-    private var ahead:[DesktopProgress] {
-        // List responses omit nodes. Checkpoint rows always have a node array.
-        studio.desktopProgress.filter { $0.row.nodes==nil }
-    }
-    private var overrides:Set<String> { Set(ahead.map(\.id)) }
-    private var liveOnly:[DesktopProgress] { ahead.filter{filter == .all || $0.running} }
     @State private var backlog = SharedBacklog()
     @State private var checkpoint: Pointer?
     @State private var newItem = ""
@@ -83,29 +72,24 @@ struct WorkflowBoard: View {
     var body: some View {
         List {
             if let message { Text(message).font(.callout).textSelection(.enabled) }
-            if !current { ProgressView("Syncing workflows…") }
+            if !current {
+                if let failure=studio.reviewError,filter != .backlog {
+                    Label(failure,systemImage:"exclamationmark.icloud").foregroundStyle(.orange)
+                } else {ProgressView("Syncing workflows…")}
+            }
             if filter != .backlog {
                 EditorStrip(labels:tabs.map(\.rawValue),index:Binding(get:{tabs.firstIndex(of:filter) ?? 0},set:{filter=tabs[$0]}))
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.chrome)
                 if filter == .all || filter == .active {
                     RunningStrip(showRows:false)
                     if studio.devices.contains(where:{!($0.pickups ?? []).isEmpty}){
-                        NavigationLink {InterruptedTasks(source:nil)} label:{Label("Interrupted tasks and cloud pickups",systemImage:"icloud.and.arrow.up")}
-                    }
-                    ForEach(liveOnly) { item in
-                        NavigationLink { LiveRunView(initial:item.row) } label: {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(item.row.title).font(.headline)
-                                let state = item.running && !studio.onlineFeeds.contains(item.feed) ? "Last seen running" : item.row.state.capitalized
-                                Label(studio.desktopName(item.feed)+" · "+state,systemImage:"desktopcomputer").font(.caption)
-                            }
-                        }
+                        NavigationLink {InterruptedTasks(source:nil)} label:{Label("Recover interrupted tasks",systemImage:"icloud.and.arrow.up")}
                     }
                 }
                 if filter == .review && studio.devices.contains(where:{$0.pendingReviews>0}) {DesktopControlSection(reviewsOnly:true)}
             }
             if filter != .all && !shownJobs.isEmpty {
-                Section("Service project jobs") {
+                Section("Cloud jobs") {
                     ForEach(shownJobs) { job in
                         NavigationLink { Detail(id:job.id) } label: {
                             VStack(alignment:.leading,spacing:4) {
@@ -113,18 +97,18 @@ struct WorkflowBoard: View {
                                 if job.recovery?.pending==true {
                                     Label("Review saved worker files",systemImage:"arrow.triangle.branch").font(.subheadline).foregroundStyle(Color.signal)
                                 } else if let reason=job.guidance { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                                Text(String(job.id.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                Text(job.statusLabel).font(.caption.weight(.medium)).foregroundStyle(Color.quiet)
                             }
                         }
                     }
                 }
             }
             if current && filter != .all && filter != .backlog && shownFlows.isEmpty && shownJobs.isEmpty &&
-                desktop.allSatisfy({visibleRuns($0).isEmpty}) && (filter != .active || liveOnly.isEmpty) &&
+                matches.isEmpty &&
                 (filter != .review || !studio.devices.contains(where:{$0.pendingReviews>0})) {
                 ContentUnavailableView(filter == .review ? "No pending decisions" : filter == .active ? "No active workflows" : filter == .history ? "No finished workflows" : "No failed runs",
                     systemImage:filter == .review ? "checkmark.circle" : "checkmark.seal",
-                    description:Text("Pull down to check again."))
+                    description:Text("Pull down to refresh this project."))
             }
             desktopList
             if !shownFlows.isEmpty { Section("Cloud workflows") {
@@ -145,7 +129,7 @@ struct WorkflowBoard: View {
                 }
             } }
             if filter == .all && !studio.jobs.isEmpty {
-                Section("Latest activity") {
+                Section("Recent jobs") {
                     ForEach(studio.jobs.prefix(4)) { job in
                         NavigationLink {Detail(id:job.id)} label:{JobLine(job:job)}
                     }
@@ -217,30 +201,35 @@ struct WorkflowBoard: View {
         .refreshable { await studio.sync(); await studio.pollDesktops(); await studio.pollWorkflows(); await load() }
         .task(id:(studio.space?.scope ?? "")+(studio.space?.head.digest ?? "")) { await load() }
     }
-    private func nameFor(_ feed:DesktopActivity) -> String {
-        studio.devices.first(where:{$0.id==feed.id})?.name ?? "Desktop · "+String(feed.id.prefix(4)).uppercased()
-    }
-    private var desktopList: some View {
-        ForEach(desktop) { feed in
-            if !visibleRuns(feed).isEmpty {
-                Section(nameFor(feed)+(studio.deviceCheck == nil ? "" : studio.onlineFeeds.contains(feed.id) ? " · Online" : " · Offline")) {
-                    ForEach(visibleRuns(feed)) { run in
+    @ViewBuilder private var desktopList:some View {
+        if filter != .backlog {
+            if !studio.desktopProgress.isEmpty {
+                Section {
+                    HStack {
+                        Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
+                        TextField("Find a desktop workflow or Mac",text:$search).autocorrectionDisabled()
+                        if !search.isEmpty { Button {search=""} label:{Image(systemName:"xmark.circle.fill").frame(width:44,height:44)}.accessibilityLabel("Clear search") }
+                    }.frame(minHeight:44)
+                }.listRowBackground(Color.panel)
+            }
+            let rows=matches
+            if !rows.isEmpty {
+                Section("On desktop · "+String(rows.count)) {
+                    ForEach(rows) { item in
+                        let source=desktop.first{$0.feed==item.feed}
+                        let saved=source?.items.first{item.row.source+"/"+$0.id==item.id}
                         NavigationLink {
-                            desktopDetail(run,feed:feed)
+                            LiveRunView(initial:item.row,additional: {
+                                if let saved,let source {return AnyView(desktopDetail(saved,feed:source))}
+                                return nil
+                            }()).id(item.id)
                         } label: {
-                            VStack(alignment:.leading) {
-                                Text(run.displayTitle)
-                                if run.gate == "planning-failed", let reason=run.planningFailure {
-                                    Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                                }
-                                if let reason=run.queueExplanation {
-                                    Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                                StageLabel(title:run.stateLabel+" · "+progress(run),tone:run.failed ? .red:run.mergeBlocked || run.gate=="awaiting-approval" ? .orange:run.allDone ? .signal:.linkBlue)
-                            }
+                            WorkflowLine(item:item,device:studio.desktopName(item.feed),online:studio.onlineFeeds.contains(item.feed),saved:saved)
                         }
                     }
-                }
+                }.listRowBackground(Color.panel)
+            } else if !search.isEmpty && filter == .all {
+                ContentUnavailableView.search(text:search)
             }
         }
     }
@@ -424,6 +413,49 @@ struct WorkflowBoard: View {
             try await studio.submitTask(draft)
             message="Planning request queued. Follow it in Jobs & artifacts."
         } catch { message=error.localizedDescription }
+    }
+}
+
+private struct WorkflowLine:View {
+    let item:DesktopProgress
+    let device:String
+    let online:Bool
+    let saved:DesktopActivity.Run?
+    private var nodes:[LiveNode] {
+        if let rows=item.row.nodes,!rows.isEmpty{return rows}
+        guard let saved else{return []}
+        return saved.tasks.map{LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary)}
+    }
+    var body:some View {
+        let count=nodes.count
+        let done=nodes.filter{["done","completed","passed"].contains($0.status)}.count
+        let state=item.row.state.replacingOccurrences(of:"-",with:" ").replacingOccurrences(of:"_",with:" ")
+        let warning=state.contains("block") || state.contains("approval") || state.contains("pause")
+        let tint:Color=state.contains("fail") ? .red : warning ? .orange : item.running && online ? .signal : .linkBlue
+        VStack(alignment:.leading,spacing:7){
+            Text(item.row.title).font(.body.weight(.medium)).lineLimit(3).fixedSize(horizontal:false,vertical:true)
+            ViewThatFits(in:.horizontal){
+                HStack {status(state,tint);Spacer();countLabel(done,count)}
+                VStack(alignment:.leading){status(state,tint);countLabel(done,count)}
+            }.font(.subheadline)
+            if count>0 { ProgressView(value:Double(done),total:Double(count)).tint(tint).accessibilityLabel("Completed tasks") }
+            HStack(spacing:5){
+                Image(systemName:"desktopcomputer")
+                Text(device).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength:4)
+                if !online {Text("Offline")}
+                else {Text(Date(timeIntervalSince1970:Double(item.row.stamp)/1000),style:.relative).monospacedDigit()}
+            }.font(.caption).foregroundStyle(Color.quiet)
+        }.padding(.vertical,7).accessibilityElement(children:.combine)
+    }
+    private func status(_ text:String,_ tint:Color)->some View {
+        Label(!online && item.running ? "Last seen running":text.prefix(1).uppercased()+String(text.dropFirst()),
+              systemImage:!online ? "clock" : item.running ? "waveform" : text.contains("block") ? "exclamationmark.triangle":"circle.fill")
+            .foregroundStyle(!online ? Color.quiet : tint)
+    }
+    @ViewBuilder private func countLabel(_ done:Int,_ total:Int)->some View {
+        if total>0 {Text("\(done) of \(total) tasks").monospacedDigit().foregroundStyle(Color.quiet)}
+        else {Text("View activity").foregroundStyle(Color.linkBlue)}
     }
 }
 
@@ -964,7 +996,7 @@ struct ReviewCenter:View {
         .navigationTitle(history ? "Recent decisions":"Review").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement:.topBarLeading){
-                Button{history.toggle()}label:{Image(systemName:history ? "tray":"clock.arrow.circlepath")}
+                Button{history.toggle()}label:{Text(history ? "Inbox":"History")}
                     .accessibilityLabel(history ? "Pending reviews":"Recent decisions")
             }
             ToolbarItem(placement:.topBarTrailing) {
@@ -1095,12 +1127,13 @@ struct ReviewCenter:View {
 }
 
 struct DesktopStatusLine:View {
+    @EnvironmentObject private var account:AccountCloud
     @EnvironmentObject private var studio:Studio
     var body:some View {
         let active=studio.devices.filter(\.online)
         let pending=active.filter { $0.pendingReviews>0 }
         let label=studio.deviceError ? "Status unavailable" : studio.deviceCheck == nil ? "Checking…" :
-            active.isEmpty ? "No Mac connected" : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
+            active.isEmpty ? (account.onlineRunners.isEmpty ? "No Mac online" : "Mac online · Check local copy") : active.count==1 ? active[0].label+" connected" : "\(active.count) desktops connected"
         HStack {
             Label("Desktop",systemImage:"desktopcomputer")
             Spacer()
@@ -1126,14 +1159,41 @@ private extension DesktopDevice {
 }
 
 struct DesktopControlSection: View {
+    @EnvironmentObject private var account:AccountCloud
     let reviewsOnly:Bool
     var inboxPage:Int?=nil
     @EnvironmentObject private var studio:Studio
     var body:some View {
+        if !reviewsOnly {
+            Section("Account computers") {
+                MacSignInButton()
+                ForEach(account.onlineRunners) { machine in
+                    let status=machine.status(for:studio.profile?.projectID ?? "")
+                    VStack(alignment:.leading,spacing:6) {
+                        Label(machine.name,systemImage:"desktopcomputer").font(.headline)
+                        Text(status).foregroundStyle(status=="Connected" ? Color.signal : .orange)
+                        if status=="No local copy" {
+                            Text("This Mac can’t run \(studio.projectName). Connect a local folder to this project on that Mac.").font(.callout)
+                        }
+                        ForEach(machine.copies.filter{$0.live}) { item in
+                            HStack {
+                                Text(account.title(item.project))
+                                Spacer()
+                                Text(item.auto==true ? "Auto" : (item.running ?? 0)>0 ? "Running" : "Ready").font(.caption).foregroundStyle(Color.quiet)
+                            }
+                            if let owner=account.owner {
+                                AutomationHold(machine:machine.id,project:item.project,owner:owner)
+                            }
+                        }
+                    }.padding(.vertical,4)
+                }
+                Button("Refresh connections") {Task{try? await account.loadRunners();await studio.pollDesktops()}}
+            }
+        }
         Section {
             if studio.devices.isEmpty && !reviewsOnly {
                 DesktopStatusLine()
-                Text("Open the same workspace in MAGS on your Mac and reconnect Project sync. Keep the Mac awake while it runs.")
+                Text("Choose a computer with a local copy. An online Mac can work on several projects while you use another workspace.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Check connection") { Task { await studio.pollDesktops() } }
             }
@@ -3475,11 +3535,11 @@ private struct FailureReport: View {
                     .font(.headline).foregroundStyle(waiting ? Color.secondary:Color.orange)
                 Text(node.role+" · "+node.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                 if !report.isEmpty {
-                    Text(report).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    TaskReport(node:node)
                 } else {
                     Text("No failure reason was recorded. Check the last activity and the task’s saved checkpoints before retrying.")
                 }
-                if !report.contains("Proposed fix") && !waiting {
+                if !report.contains("Proposed fix") && !waiting && !node.isJournalConflict {
                     if report.localizedCaseInsensitiveContains("MEMORY.md") && report.localizedCaseInsensitiveContains("conflict") {
                         Text("Check both sets of role notes against their common version. Keep independent additions and review any changed or removed lines before merging.")
                     } else if report.localizedCaseInsensitiveContains("Unity") && report.localizedCaseInsensitiveContains("queue") {

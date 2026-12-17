@@ -133,6 +133,32 @@ import SwiftUI
     @Published var models=[String:ModelChoice]()
     @Published var github:String?
     @Published var localDevices = [[String:String]]()
+    @Published private(set) var runners=[AccountRunner]()
+    @Published private(set) var runnerCheck:Date?
+    private var runnerEpoch=UUID()
+    func loadRunners() async throws {
+        let epoch=UUID()
+        runnerEpoch=epoch
+        guard let expected=owner else{throw Issue.account}
+        let data=try await Self.request("/me",token:token())
+        guard owner==expected,data["accountId"] as? String==expected,KeyStore.load(slot)?.subject==expected else{throw Issue.account}
+        guard epoch==runnerEpoch else{throw CancellationError()}
+        try updateRunners(data)
+    }
+    private func updateRunners(_ data:[String:Any]) throws {
+        guard let records=data["runners"] as? [[String:Any]],let clock=data["serverTime"] as? Int else{
+            runnerCheck=nil;runners=[];return
+        }
+        let items=try JSONDecoder().decode([AccountRunner].self,from:JSONSerialization.data(withJSONObject:records))
+        guard Set(items.map(\.id)).count==items.count else{throw Issue.invalid}
+        runners=items.map{$0.relative(to:clock)}
+        runnerCheck=Date()
+    }
+    func title(_ id:String)->String {projects.first{$0["projectId"]==id}?["name"] ?? "Another project"}
+    var onlineRunners:[AccountRunner] {
+        guard let stamp=runnerCheck,Date().timeIntervalSince(stamp)<45 else{return []}
+        return runners.filter{$0.available}
+    }
     @Published var repository = [String:[String:String]]()
     @Published var projects=[[String:String]]()
     @Published var devices=[String]()
@@ -349,6 +375,7 @@ import SwiftUI
                 repository[id]=value.compactMapValues{$0 as? String}
             }
         }
+        try updateRunners(data)
         localDevices=(data["devices"] as? [[String:Any]] ?? []).compactMap { item in
             guard let pid=item["localProject"] as? String,let id=item["id"] as? String else{return nil}
             return ["project":pid,"id":id,"name":item["name"] as? String ?? "Mac"]
@@ -392,10 +419,170 @@ import SwiftUI
             sessionID=UUID()
             renewal?.cancel();renewal=nil
             workspace?.disconnect();workspace=nil
-            owner=nil;models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
+            owner=nil;runnerEpoch=UUID();runnerCheck=nil;runners=[];models=[:];github=nil;devices=[];localDevices=[];repository=[:];projects=[];connected=[];revisions=[:];pending=nil
             if let grant {
                 do { _ = try await Self.request("/logout",token:grant.access,method:"POST",body:[:]) }
                 catch {notice="Signed out on this device. Couldn’t remove the cloud session."}
+            }
+        }
+    }
+}
+
+struct AccountRunner:Decodable,Identifiable {
+    struct Copy:Decodable,Identifiable {
+        let project,feed:String
+        var expires:Int
+        let running:Int?
+        let auto:Bool?
+        var id:String {project+"/"+feed}
+        var busy:Bool {(running ?? 0)>0 || auto==true}
+        var live:Bool {expires>Int(Date().timeIntervalSince1970)}
+    }
+    let name,id:String
+    var copies:[Copy]
+    var localProjects:[String]?
+    var expires:Int?
+    var inventory:Bool {(expires ?? 0)>Int(Date().timeIntervalSince1970) && localProjects != nil}
+    var available:Bool {inventory || copies.contains(where:{$0.live})}
+    func status(for project:String)->String {
+        if !available {return "Offline"}
+        if copies.contains(where:{$0.project==project && $0.live}) {return "Connected"}
+        if !inventory {return "Checking local copy"}
+        return localProjects?.contains(project)==true ? "Connecting to project":"No local copy"
+    }
+    func relative(to clock:Int)->Self {
+        var value=self
+        let offset=Int(Date().timeIntervalSince1970)-clock
+        value.expires=expires.map{$0+offset}
+        for i in value.copies.indices {value.copies[i].expires+=offset}
+        return value
+    }
+}
+
+import LocalAuthentication
+
+// Approval never transfers this phone's access or refresh credential to a computer.
+extension AccountCloud {
+    func desktopLogin(_ code: String, action: String, ticket: String?, subject: String) async throws -> [String: Any] {
+        let generation = sessionID
+        let access = try await token()
+        guard owner == subject, generation == sessionID, KeyStore.load(slot)?.subject == subject else { throw Issue.account }
+        var body = ["code": code, "action": action]
+        if let ticket { body["ticket"] = ticket }
+        let response = try await Self.request("/desktop-login", token: access, method: "POST", body: body)
+        guard owner == subject, generation == sessionID else { throw Issue.account }
+        return response
+    }
+}
+
+struct MacSignInButton: View {
+    @EnvironmentObject private var account: AccountCloud
+    @State private var showing = false
+    var body: some View {
+        Button { showing = true } label: {
+            Label("Approve Mac sign-in", systemImage: "desktopcomputer.and.arrow.down")
+        }
+        .sheet(isPresented: $showing) {
+            if let owner = account.owner {
+                MacSignInSheet(subject: owner).id(owner).environmentObject(account)
+            }
+        }
+    }
+}
+
+private struct MacSignInSheet: View {
+    struct Request {
+        let name: String
+        let ticket: String
+        let expires: Date
+    }
+    @EnvironmentObject private var account: AccountCloud
+    @Environment(\.dismiss) private var dismiss
+    let subject: String
+    @State private var input = ""
+    @State private var preview: Request?
+    @State private var busy = false
+    @State private var outcome: String?
+    @State private var problem: String?
+    private var code: String {
+        input.uppercased().filter { !($0.isWhitespace || $0 == "-") }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                if let outcome {
+                    Section {
+                        Label(outcome, systemImage: "checkmark.circle.fill").font(.headline)
+                    }
+                } else if let request = preview {
+                    Section("Sign in this Mac?") {
+                        Label(request.name, systemImage: "desktopcomputer").font(.headline)
+                        Text(code).font(.title3.monospaced())
+                        if let github = account.github { LabeledContent("GitHub", value: github) }
+                        Text("This computer will have access to your MAGS account and projects. Only approve if you requested this sign-in and the code matches.")
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if context.date < request.expires {
+                                HStack { Text("Expires in"); Text(request.expires, style: .timer).monospacedDigit() }
+                                Button("Approve sign-in") { submit("approve") }.buttonStyle(.borderedProminent)
+                            } else {
+                                Text("Request expired. Get a new code from your Mac.").foregroundStyle(.orange)
+                            }
+                        }
+                        Button("Deny sign-in", role: .destructive) { submit("deny") }
+                        Button("Enter another code") { input = ""; preview = nil; problem = nil }
+                    }
+                } else {
+                    Section {
+                        TextField("Mac code", text: $input)
+                            .autocorrectionDisabled().textInputAutocapitalization(.characters)
+                            .keyboardType(.asciiCapable).font(.title3.monospaced())
+                        Button("Review request") { submit("preview") }.disabled(code.count != 12)
+                    } header: { Text("Sign-in code") } footer: {
+                        Text("Enter the 12-character code for the Mac you’re signing in. Never approve a request you didn’t start.")
+                    }
+                }
+                if busy { ProgressView() }
+                if let problem { Text(problem).foregroundStyle(.orange) }
+            }
+            .disabled(busy)
+            .navigationTitle("Mac sign-in").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button(outcome == nil ? "Cancel" : "Done") { dismiss() }.disabled(busy)
+            } }
+            .interactiveDismissDisabled(busy)
+        }
+    }
+    private func submit(_ action: String) {
+        guard !busy else { return }
+        busy = true
+        problem = nil
+        let entry = code
+        let request = preview
+        Task { @MainActor in
+            defer { busy = false }
+            if action == "approve" {
+                guard let request, request.expires > Date() else { return }
+                do {
+                    let ok = try await LAContext().evaluatePolicy(.deviceOwnerAuthentication,
+                        localizedReason: "Sign \(request.name) into your MAGS account")
+                    guard ok else { return }
+                } catch {
+                    problem = "Sign-in wasn’t approved. Unlock this iPhone to try again."
+                    return
+                }
+            }
+            do {
+                let data = try await account.desktopLogin(entry, action: action, ticket: request?.ticket, subject: subject)
+                if action == "preview", let name = data["name"] as? String, let ticket = data["ticket"] as? String,
+                   let seconds = data["seconds"] as? Int, (1...900).contains(seconds) {
+                    preview = Request(name: name, ticket: ticket, expires: Date().addingTimeInterval(Double(seconds)))
+                } else if action == "approve", data["state"] as? String == "approved" {
+                    outcome = "Approved. Your Mac can now finish signing in."
+                } else if action == "deny", data["state"] as? String == "denied" {
+                    outcome = "Sign-in denied."
+                } else { throw Issue.invalid }
+            } catch {
+                problem = "Couldn’t confirm this request. Check the code, account and connection. Expired or used codes can’t be approved."
             }
         }
     }

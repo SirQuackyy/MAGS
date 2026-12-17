@@ -1,61 +1,43 @@
-# Using MAGS across desktop, iPhone and cloud
+# Using MAGS across Mac, iPhone and cloud
 
-This guide covers the cloud project branch. It requires the matching desktop adapter, a provisioned service and a signed iPhone build. Downloaded v0.4.0 build 5 has different controls. A simulator archive only runs on a Mac.
+## Sign in and select a project
 
-## Start from either device
+1. Choose **Sign in** or **Create account** in MAGS on each device. Use the same account on every device that should share your work.
+2. [Connect your own GitHub account](aws-accounts.md#connect-github). GitHub asks for authorization on its own page. Each new project gets its own private repository.
+3. Select a project from the project picker or create one. On each Mac that should execute work, connect the corresponding local checkout. A folder with the same name is insufficient.
+4. Tap the computer icon on iPhone. **Account computers** includes your other online Macs even if they are displaying different projects. **Connected** means this project has a live feed. **No local copy** means that computer cannot take the request. Connect the correct folder on that Mac or choose another computer. **Connecting** means the Mac has a local copy but has yet to report readiness.
 
-**Phone only.** Import a trusted mobile profile from the service operator. Use an existing workspace name or choose **Create a new cloud workspace** to start with a project note. New workspaces need Unity project files before opening an Editor. In **Tools**, refresh available tools and choose an enabled operation. Once Studio shows the job was accepted, the phone can close. Cloud execution does not need a connected desktop.
+## Run a workflow
 
-**Desktop first.** Follow the setup below when you have a local project or want a desktop copy of a cloud project.
+Choose **Agent**, enter a brief and select the destination. A cloud task can run when your Mac is asleep. A desktop request requires a current session for that exact project and computer. The request keeps its ID across retries. If delivery is uncertain, check the receipt under **Devices** before submitting again.
 
-1. Install the matching desktop release. In the extracted service adapter folder, run `bash MAGS.command install` on Apple Silicon or Linux x64, or `MAGS.cmd install` on Windows x64. Leave the folder in place and restart Studio.
-2. In **Setup → Project sync**, open your project, select **Import profile** and choose the trusted service JSON. The same panel is in Settings. Start with a disposable copy when testing.
-3. Enter a unique pairing name such as `harbor-demo`. Choose **Test connection** and sign in through the browser. The test reads your event feed and checks the workspace, without sending your files. An empty workspace is expected for the first upload.
-4. For a game that starts on the Mac, choose a new workspace name and **Pair local first**. For a game already in the cloud, open a separate empty folder or a checkout whose project files exactly match its checkpoint, then choose **Pair cloud project**. Check the displayed folder and workspace, then choose **Confirm pairing**. After pairing, both modes sync edits in both directions. Use **Reconnect** after a restart.
+When another project is running or in Auto mode, review its name and active workflows. You can run both projects, pause the listed work first, or cancel. If a pause is only partially acknowledged, review the other projects before trying again. MAGS leaves the new request unsent. Changing the displayed account project leaves running engines alone.
 
-   The adapter creates `.mags-workspace.json` in the project root. It records the workspace name and service scope. The Mac also remembers the signed-in account, folder identity and branch. An established checkout from an earlier build can keep its verified checkpoint. If a first pairing would combine different projects, the adapter stops before transferring their files. Open the intended folder or use a separate empty folder to download a cloud project. **Disconnect** stops live sync and keeps the folder’s binding.
-5. Select **Export iPhone profile** and save outside your project. Transfer the JSON privately to Files on the phone. This file contains the service addresses, mobile app ID, pairing name, project and enabled options. Keep passwords and tokens out of it.
-6. On the iPhone welcome screen, import that JSON. Check the addresses and pairing name, then choose **Sign in and verify workspace**. Use the same service account. For an existing project, the first cloud checkpoint must exist. To change workspaces later, tap **Switch workspace** in **Studio** or **Sync**. Open one by its exact pairing name, pick a recently opened workspace, or confirm creation of a new one.
-7. Choose **Test iPhone** on desktop. In **Sync → Test both directions** on the phone, enter the 16 characters and tap **Verify with desktop**. Keep both apps open. The desktop should confirm both replies at test checkpoint 4. This uses a separate test workspace and leaves the game alone. It creates small test objects on the service.
+Each Mac has a user-level supervisor. In a packaged account build, install it once for the signed-in macOS user with `bash tools/macos/account-runner.sh install /Applications/MAGS.app`. Check it with `bash tools/macos/account-runner.sh status`. It supervises registered, account-bound folders and defers to their existing scheduler locks. A sleeping Mac or a signed-out macOS session cannot execute tasks. A login session can host several projects concurrently.
 
-A missing mobile client means the service operator still needs to register the mobile callback and enable the phone client. A desktop sign-in alone cannot do that. The [companion setup guide](../ios/README.md) lists the required profile fields.
+## Inspect progress on iPhone
 
-## Where each part runs
+Open **Workflows** and tap a desktop workflow. **Graph** shows dependencies and recorded results. **Timeline** orders the activity. **Output** includes agent messages and tool results, newest first. Select a task to filter the output, then choose **Show all output** to return to the full run. A workflow still in planning may have messages before its first graph. Older runs only show details that were recorded.
+
+Open **Workflow details and actions** for saved reviews, retries and merge checks. **Review** separates pending decisions from history. **Tools** can filter by role and readiness. **Files** browses the project checkpoint and links to repository history.
 
 ```mermaid
-flowchart TD
-    I["iPhone · Studio, Tools, Files, Sync"] --> G["Cloud service · check account and project"]
-    D["Desktop · project folder and adapter"] <--> G
-    D --> L["Local tools for local projects"]
-    L --> D
-    G --> J["Durable job history and ownership"]
-    G <--> F["Versioned files and output storage"]
-    J --> R["Cloud controller claims a job"]
-    R --> W["Isolated tool, Editor or Codex runtime"]
-    F --> W
-    W --> R
-    R --> F
-    R --> J
-    G --> A["Built-in sprite and C# templates"]
-    A --> I
-    J --> I
-    F --> I
+flowchart LR
+    I[iPhones] --> C[Cognito]
+    M[Macs] --> C
+    C --> A[Account API]
+    A --> D[Device and project directory]
+    A --> Q[Project requests and receipts]
+    Q --> R[Chosen Mac runner]
+    R --> P[Local project engine]
+    P --> H[Activity and checkpoints]
+    A --> S[SQS]
+    S --> E[ECS Fargate jobs]
+    E --> H
+    H --> O[Encrypted S3 objects]
+    H --> G[User GitHub repository]
+    H --> I
 ```
-
-The **service project** owns a job feed. The **pairing name** selects one workspace within that project. Two workspaces in the same service project can see the same jobs. A pairing name does not restrict access. Verify the destination before adding an output.
-
-The **adapter** is a small program installed alongside Studio. It signs in, checks the project identity and branch, syncs allowed files and routes supported tool calls. The **cloud controller** claims a task and copies the selected version into a new work directory. A dedicated container runs the approved operation. The controller checks file changes and commits them with the job receipt. The phone and computer are clients. Neither serves as a cloud worker. The **checkpoint** records which file versions belong together. Preview jobs require review before adding files. Project tasks can publish changes as soon as they pass their version checks.
-
-## Starting work on a paired Mac
-
-Open the paired project in the Mac app and check **Setup → Project sync**. Choose **Reconnect** if needed. Both devices sign in to the same service account and select the same workspace. You can use different networks. The Mac makes outbound requests to the service. The phone needs no inbound port or remote desktop software.
-
-1. Open **Studio → Desktop** on the phone. Each Mac has a name and a short identifier. **Connected** means the service recently heard from the running Studio adapter after a successful sync. A saved workflow list alone cannot establish that the Mac is awake.
-2. Pick **Start workflow on Mac**, check the workspace, and describe the feature. Tap **Start planning on Mac → Send to Mac**. Sent means the service has the request. The Mac confirms startup separately. Keep Studio running and the Mac awake.
-3. Follow **Live workflows and agent output**. When the Mac publishes the blueprint, open **Workflows and backlog** and select it under the named Mac. Read the plan, dependencies, risks and complete blueprint. Select **Approve and run on Mac** and confirm to start implementation. A changed blueprint requires a fresh review. If the entire plan cannot be safely shared, use Studio on the Mac.
-4. Desktop agents use project branches from the last local Git commit. Save and commit the input changes you need. Worktree results still follow the desktop review and merge process.
-
-New starts and approvals target one active desktop session. They expire after 75 seconds without delivery. After an uncertain confirmation, check existing workflows before resending. If the Mac disconnects, reconnect that project and wait for a fresh status. Previously queued legacy retries can still resume on reconnect. A sync conflict pauses new desktop starts until the copies are reconciled. The cloud worker is available independently through **Ask Codex**.
 
 ## Cloud Unity edits
 
@@ -84,7 +66,7 @@ The route setting covers the adapter's tool calls. Desktop UI actions and ordina
 | Work | Phone or hosted path | What reaches the project |
 | --- | --- | --- |
 | Level layout and dressing | Studio → New preview. BSP is the default. Extra layouts and dressing depend on the runner. | Approve the verified result, select Level layout and choose Add layout to project. The JSON goes into `Assets/_Project/Levels`. Dressing stays a separate job result. |
-| Block model | Enable the mesh worker and profile option. Queue dimensions and review the FBX. | After approval choose Save verified FBX to Art. The desktop can import it into Unity. |
+| Block model | Choose an available mesh worker. Queue dimensions and review the FBX. | After approval choose Save verified FBX to Art. The desktop can import it into Unity. |
 | Pixel art | Tools → Pixel gem. Choose a hue and generate a 32 × 32 PNG. | Preview and save to `Art`. Desktop adapter tool `mags_gem_sprite` uses the same generator. |
 | C# template | Tools → Unity spin component. Choose degrees per second. | Save a readable draft under `Docs`. On desktop review it, then create `MagsSpin.cs` under Assets to compile it. |
 | Subscription-backed coding and generation | Select Codex on the phone or use `studio/codex` in desktop Project sync. The cloud needs its own signed-in Codex environment. | A job receipt, the response and changes to shared files. |
@@ -100,7 +82,7 @@ On iPhone use **Tools → Cloud project tasks**. On desktop open **Project sync 
 
 The cloud worker checks out that exact version and runs the native tool. A completed task publishes the JSON and a receipt. A later checkout should find a reachable goal in the level. Check Studio for the result, or open the layout in Files. An existing file may require review.
 
-**Codex and Unity are separate runtime configurations.** The cloud Codex service uses a dedicated sign-in with ChatGPT and checks the login mode before generation. Desktop credentials never travel in a sync request. Unity operations require a licensed matching Editor in the cloud, and graphics-intensive operations need a compatible GPU. Image providers have separate billing and credentials. A catalog entry describes operator configuration. Only a completed run verifies a functioning runtime.
+**Codex and Unity are separate runtime configurations.** Cloud Codex uses the OpenAI API key and model saved to your MAGS account. Desktop credentials never travel in a sync request. Unity operations require a licensed matching Editor in the cloud, and graphics-intensive operations need a compatible GPU. Image providers have separate billing and credentials. A catalog entry describes operator configuration. Only a completed run verifies a functioning runtime.
 
 If neither the mobile catalog nor a cloud runtime has been provisioned, only the available simple generators and sync functions can work. An unavailable remote operation never creates a task for your laptop. The desktop may be fully offline after a cloud submission is acknowledged.
 
@@ -132,10 +114,10 @@ sequenceDiagram
 | Test | Evidence to look for |
 | --- | --- |
 | Sign-in | Test connection verifies the event feed and intended checkpoint. |
-| Two-way sync | Desktop confirms the fourth test checkpoint. Edit a second disposable note on both devices and verify conflicts preserve the drafts. |
+| Two-way sync | Confirm the same checkpoint digest on both devices. Edit a second disposable note on both devices and verify conflicts preserve the drafts. |
 | Hosted execution | A real job advances through processing and review. Verify the output digest, approve the displayed revision and check the file on desktop. |
 | Local-first fallback | Run a supported operation with the local tool available, then with it absent in a test checkout. Check the backend and output bytes. A denied operation must stay denied. |
-| Subscription and Editor | Verify the cloud login and submit a cloud-only edit with the Mac off. Review its diff, then collect the Editor compile result, Console and nonzero passing test counts. |
+| Provider and Editor | Verify the cloud login and submit a cloud-only edit with the Mac off. Review its diff, then collect the Editor compile result, Console and nonzero passing test counts. |
 | Recovery | Background and reopen the signed phone, then disconnect and reconnect desktop. Confirm no duplicate jobs, missing files or overwritten changes. |
 
 A simulator run, an isolated service test and a released client are different checks. Before shipping, repeat this list on the signed device, actual computer and deployed service.

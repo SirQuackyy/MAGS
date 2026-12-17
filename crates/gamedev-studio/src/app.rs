@@ -7,6 +7,7 @@ pub(crate) mod cloud_records;
 mod ai_playtest;
 mod accessibility;
 mod backlog;
+mod runner_prompt;
 mod budget;
 mod balance;
 
@@ -153,6 +154,7 @@ pub struct StudioApp {
     confirm_install: Option<String>,
     issues: Vec<studio_core::forge::Issue>,
     attachments: Vec<PathBuf>,
+    launch_check: Option<runner_prompt::Pending>,
     forge: forge::ForgeState,
     new_project_path: Entity<TextInput>,
     pipeline: &'static str,
@@ -500,6 +502,7 @@ impl StudioApp {
             confirm_install: None,
             issues: vec![],
             attachments: vec![],
+            launch_check: None,
             forge,
             balance,
             new_project_path,
@@ -662,6 +665,12 @@ impl StudioApp {
             v.discarded |= s.db.meta_get(&format!("discarded:{}", idea.id)).ok().flatten().is_some();
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
+            if s.rechecking_integration(&idea.id) {
+                v.phase_v2 = "rechecking".into();
+                v.merge = None;
+                v.diff = None;
+                continue;
+            } else if v.phase_v2=="rechecking" { v.phase_v2.clear(); }
             let ready = !v.discarded && s.db.meta_get(&format!("merge-done:{}", idea.id)).ok().flatten().is_some();
             if ready && !v.merge.as_ref().is_some_and(|m| m.1) {
                 v.merge = Some(("Integration checks passed.".to_owned(), true));
@@ -770,8 +779,12 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
+        if self.launch_check.is_some() {
+            self.backend.log(Level::Warn, "runner", "Finish reviewing the pending request first.");
+            return;
+        }
         let refs = std::mem::take(&mut self.attachments);
-        self.backend.spawn("submit", async move { studio.submit_with_refs(text, labels, refs).await.map(|_| ()) });
+        self.review_launch(studio.paths.root.clone(), runner_prompt::Action::Submit(text, labels, refs), cx);
         cx.notify();
     }
 
@@ -786,7 +799,11 @@ impl StudioApp {
 
     fn gate(&mut self, d: GateDecision, cx: &mut Context<Self>) {
         let (Some(studio), Some(idea)) = (self.backend.studio(), self.model.selected_idea.clone()) else { return };
-        self.backend.spawn("gate", async move { studio.decide_gate(idea, d).await });
+        if matches!(d, GateDecision::Approve) {
+            self.review_launch(studio.paths.root.clone(), runner_prompt::Action::Approve(idea), cx);
+        } else {
+            self.backend.spawn("gate", async move { studio.decide_gate(idea, d).await });
+        }
         cx.notify();
     }
 
@@ -1891,6 +1908,7 @@ impl Render for StudioApp {
             .text_color(rgb(TEXT))
             .font_family(UI)
             .child(top)
+            .children(self.launch_banner(cx))
             .children(tool_banner)
             .children(budget_banner)
             .children(jam_banner)

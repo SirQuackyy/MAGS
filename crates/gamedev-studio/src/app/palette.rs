@@ -319,7 +319,7 @@ impl StudioApp {
                     self.discard(i);
                 }
             }
-            Cmd::Autopilot => self.toggle_autopilot(),
+            Cmd::Autopilot => self.toggle_autopilot(cx),
             Cmd::PlanGdd => {
                 self.plan_from_gdd();
                 self.tab = Tab::Backlog;

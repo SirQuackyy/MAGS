@@ -86,19 +86,32 @@ struct EditorButton: ButtonStyle {
 struct EditorStrip: View {
     let labels: [String]
     @Binding var index: Int
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal,showsIndicators:true) {
+                    choices.fixedSize(horizontal:true,vertical:false)
+                }
+                .onAppear { proxy.scrollTo(index,anchor:.center) }
+                .onChange(of:index) { _,next in proxy.scrollTo(next,anchor:.center) }
+            }
+        } else { choices }
+    }
+    private var choices: some View {
         HStack(spacing:0) {
             ForEach(labels.indices,id:\.self) { i in
                 Button { index = i } label: {
                     Text(labels[i]).font(.footnote.weight(index == i ? .semibold : .regular))
-                        .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.86).multilineTextAlignment(.center)
+                        .padding(.horizontal,typeSize.isAccessibilitySize ? 14:2)
                         .foregroundStyle(index == i ? Color.white : .quiet)
                         .frame(maxWidth:.infinity,minHeight:44)
                         .background(index == i ? Color.panel : .clear)
                         .overlay(alignment:.bottom) {
                             if index == i { Color.linkBlue.frame(height:2) }
                         }
-                }.buttonStyle(.plain).accessibilityAddTraits(i == index ? .isSelected : [])
+                }.id(i).buttonStyle(.plain).accessibilityAddTraits(i == index ? .isSelected : [])
             }
         }.background(Color.chrome)
     }
@@ -121,11 +134,20 @@ struct EditorHeader: View {
             Button { editor.sheet = .repository } label: {
                 HStack(spacing:5) {
                     Image(systemName:"arrow.triangle.branch")
-                    Text(editor.branch ?? "Git").lineLimit(1).truncationMode(.middle)
+                    if let branch=editor.branch, !branch.hasPrefix("mags/snapshots/"), branch.count<=10 {
+                        Text(branch).lineLimit(1).truncationMode(.middle)
+                    }
                 }.font(.caption.weight(.medium)).padding(.horizontal,9).padding(.vertical,7)
                     .background(Color.panel,in:RoundedRectangle(cornerRadius:7))
-                    .frame(maxWidth:110,minHeight:44,alignment:.trailing).contentShape(Rectangle())
+                    .frame(minWidth:44,maxWidth:70,minHeight:44,alignment:.trailing).contentShape(Rectangle())
             }.accessibilityLabel("Repository and branches, \(editor.branch ?? "open Git")")
+            Button { editor.sheet = .desktops } label: {
+                Image(systemName:"desktopcomputer").font(.title3).frame(width:44,height:44)
+                    .overlay(alignment:.topTrailing) {
+                        if s.deviceError {dot(.orange)}
+                        else if s.deviceCheck != nil {dot(s.onlineFeeds.isEmpty ? .secondary : .signal)}
+                    }
+            }.accessibilityLabel("Computers, \(s.onlineFeeds.count) connected to this project")
             Button { editor.sheet = .accounts } label: {
                 Image(systemName:trouble ? "exclamationmark.icloud" : s.syncing ? "arrow.triangle.2.circlepath.icloud" : "icloud")
                     .font(.title3).frame(width:44,height:44)

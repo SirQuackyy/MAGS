@@ -15,7 +15,11 @@ async fn main() -> Result<()> {
     cfg.harness.auto_open_pr = false;
     cfg.autopilot.auto_merge_to_main = false;
     let (events, rx) = events::channel();
-    let studio = Studio::open(root, cfg, events).await?;
+    let studio = Studio::open_for_review(root, cfg, events)?;
+    if let Some(file)=std::env::var_os("MAGS_REVIEWED_QA_FOLLOWUP"){
+        let raw=std::fs::read_to_string(file)?;
+        studio.stage_qa_followup(idea,&raw)?;
+    }
     let checked = studio.clone().check_finished_merge(idea).await;
     while let Ok(e) = rx.try_recv() {
         match e {

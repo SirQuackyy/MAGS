@@ -339,15 +339,46 @@ static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static ACCESS: std::sync::Mutex<Option<(String, String, Instant)>> = std::sync::Mutex::new(None);
 #[cfg(any(windows, target_os = "macos"))]
 fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
+    // All project workers share the same rotating grant. Serialize read,
+    // refresh and atomic publication, including the one-time legacy import.
+    let dir=studio_core::config::studio_config_dir().context("configuration unavailable")?;
+    std::fs::create_dir_all(&dir)?;
+    let guard=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("account-refresh.lock"))?;
+    guard.lock()?;
+    #[cfg(target_os = "macos")]
+    let store = crate::device_session::Store::new(&dir)?;
+    #[cfg(windows)]
     let key = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?;
+    #[cfg(windows)]
+    let shared = keyring::Entry::new("studio.mags.cloud.v2", "access-lease")?;
     let mut cache = ACCESS.lock().map_err(|_| anyhow::anyhow!("locked"))?;
-    let saved = if flow.is_none() {
-        Some(key.get_password()?)
+    #[cfg(target_os = "macos")]
+    let (saved, lease) = if flow.is_some() {
+        (None, None)
+    } else if let Some(bytes) = store.read()? {
+        let (refresh, lease): (String, Option<String>) = serde_json::from_slice(&bytes)?;
+        (Some(refresh), lease)
     } else {
-        None
+        // Only import an already authorized legacy grant. No prompts, ACL
+        // changes, browser sessions, fallback accounts or plaintext storage.
+        let _silent = crate::keychain::SilentAccess::begin()?;
+        let refresh = keyring::Entry::new("studio.mags.cloud.v2", "refresh")?
+            .get_password().map_err(|_|anyhow::anyhow!("Sign in once to save a device-bound session on this Mac"))?;
+        let lease = keyring::Entry::new("studio.mags.cloud.v2", "access-lease")?.get_password().ok();
+        if !logout {
+            store.save(&serde_json::to_vec(&(&refresh,&lease))?)?;
+        }
+        (Some(refresh), lease)
     };
+    #[cfg(windows)]
+    let (saved, lease) = if flow.is_none() {
+        (Some(key.get_password()?), shared.get_password().ok())
+    } else { (None, None) };
     if logout {
-        key.delete_credential()?;
+        #[cfg(target_os = "macos")]
+        store.sign_out()?;
+        #[cfg(windows)]
+        { key.delete_credential()?; let _=shared.delete_credential(); }
     }
     let fingerprint = |s: &str| B64.encode(Sha256::digest(s.as_bytes()));
     if let (Some((token, digest, until)), Some(refresh)) = (cache.as_ref(), saved.as_ref()) {
@@ -360,6 +391,18 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
         }
     }
     *cache = None;
+    let clock=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    if !logout {
+        if let Some(refresh)=saved.as_deref(){
+            if let Some((value,hash,until))=lease.and_then(|v|serde_json::from_str::<(String,String,u64)>(&v).ok()){
+                let ttl=until.saturating_sub(clock());
+                if hash==fingerprint(refresh) && (1..=3600).contains(&ttl){
+                    *cache=Some((value.clone(),hash.clone(),Instant::now()+Duration::from_secs(ttl)));
+                    return Ok((value,hash))
+                }
+            }
+        }
+    }
     let grant = if let Some(flow) = flow {
         flow.0
     } else if let Some(refresh) = saved.as_deref().and_then(|s| s.strip_prefix("native:")) {
@@ -383,6 +426,7 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
         .context("missing refresh")?;
     let digest = fingerprint(next);
     if !logout {
+        #[cfg(windows)]
         if saved.as_deref() != Some(next) {
             key.set_password(next)?;
         }
@@ -391,6 +435,11 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(String, String)> {
             .unwrap_or(120)
             .min(3600)
             .saturating_sub(75);
+        let lease=serde_json::to_string(&(&token,&digest,clock()+secs))?;
+        #[cfg(windows)]
+        let _=shared.set_password(&lease);
+        #[cfg(target_os = "macos")]
+        store.save(&serde_json::to_vec(&(next, Some(lease)))?)?;
         *cache = Some((
             token.clone(),
             digest.clone(),
@@ -619,7 +668,7 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
         ensure!(!engine.draining() && binding(root) == Some((a.clone(), p.clone())));
         Ok(())
     };
-    let me = call(&token, "me", None)?;
+    let mut me = call(&token, "me", None)?;
     check_project(&me, &a, &p)?;
     if !me["devices"]
         .as_array()
@@ -628,9 +677,13 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
         .any(|d| d["current"] == true)
     {
         call(&token, "devices", Some(json!({"name":"MAGS desktop"})))?;
+        me = call(&token,"me",None)?;
+        check_project(&me,&a,&p)?;
     }
     let path = format!("projects/{p}/studio");
-    let state = call(&token, &path, None)?;
+    let target=me["devices"].as_array().and_then(|ds|ds.iter().find(|d|d["current"]==true))
+        .and_then(|d|d["id"].as_str()).context("unregistered desktop")?;
+    let state = call(&token, &path, Some(json!({"op":"inspect","target":target})))?;
     ensure!(state["projectId"] == p);
     // The old compact summary has a single writer. The complete Companion
     // protocol uses independent feed IDs, receipts and leases on each Mac.
@@ -639,7 +692,9 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
         session()?;
         return Ok(());
     }
-    let mut body = json!({"op":"publish","revision":state["revision"]});
+    let configured=engine.project_auto_enabled();
+    let automatic=||engine.db.meta_get("account-auto-hold").map(|v|configured && v.as_deref()!=Some("yes"));
+    let mut body = json!({"op":"publish","target":target,"revision":state["revision"],"auto":automatic()?,"autoCapable":configured});
     let req = &state["request"];
     let held = studio_core::config::account_migration_held(root);
     if !held && state["current"] == true && state["online"] == true && req["state"] == "waiting" {
@@ -652,10 +707,17 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
         let stamp = take("stamp")?;
         ensure!(
             Uuid::parse_str(&id)?.to_string() == id
-                && matches!(op.as_str(), "pause-workflow" | "resume-workflow")
+                && matches!(op.as_str(), "pause-workflow" | "resume-workflow" | "pause-auto" | "resume-auto")
         );
         ensure!(req["expires"].as_i64().unwrap_or(0) > studio_core::db::now_ms() / 1000);
         session()?;
+        if matches!(op.as_str(),"pause-auto"|"resume-auto"){
+            ensure!(idea=="automation" && configured);
+            engine.db.meta_set("account-auto-hold", if op=="pause-auto" {"yes"} else {"no"})?;
+            body["receipt"]=json!(id);
+            body["state"]=json!("started");
+            body["auto"]=json!(automatic()?);
+        }else{
         rt.block_on(
             engine
                 .clone()
@@ -666,6 +728,7 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
             .db
             .meta_get(&format!("mags-desktop-run:{id}"))?
             .unwrap_or_else(|| "failed".into()));
+        }
     }
     let mut rows = engine.db.account_activity()?;
     if held {
@@ -676,6 +739,7 @@ pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {
     let runs = json!(rows);
     if state["current"] == true
         && state["online"] == true
+        && state["auto"]==body["auto"] && state["autoCapable"]==body["autoCapable"]
         && state["runs"] == runs
         && body.get("receipt").is_none()
         && state["saved"].as_i64().unwrap_or(0) > studio_core::db::now_ms() / 1000 - 38
@@ -708,4 +772,102 @@ mod project_tests {
         me["projects"][0]["projectId"] = json!("../me");
         assert!(projects(&me).is_err());
     }
+}
+
+#[cfg(target_os="macos")]
+pub(super) fn inventory(roots:&[std::path::PathBuf])->Result<Vec<std::path::PathBuf>>{
+    let _guard=GUARD.lock().map_err(|_|anyhow::anyhow!("locked"))?;
+    let (token,_)=authorize(None,false)?;
+    let me=call(&token,"me",None)?;
+    let owner=me["accountId"].as_str().context("account")?;
+    let mut ids=Vec::<String>::new();
+    let mut local=Vec::new();
+    for root in roots {
+        let Some((a,p))=binding(root) else{continue};
+        if a!=owner || check_project(&me,&a,&p).is_err() || ids.contains(&p) ||
+           studio_core::config::account_migration_held(root) ||
+           !root.join(".gamedev-studio/studio.db").symlink_metadata().is_ok_and(|s|s.is_file()) {continue}
+        ids.push(p);
+        local.push(root.clone());
+    }
+    let label=std::process::Command::new("/usr/sbin/scutil").args(["--get","ComputerName"]).output().ok()
+        .filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).trim().chars().take(80).collect::<String>())
+        .filter(|s|!s.is_empty()).unwrap_or_else(||"Mac".into());
+    call(&token,"devices",Some(json!({"name":label,"localProjects":ids})))?;
+    Ok(local)
+}
+
+#[derive(Clone)]
+pub struct OtherRun {
+    pub name: String,
+    pub project: String,
+    pub target: String,
+    pub task: Option<(String, String)>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn competing_work(
+    current: &(String, String),
+    siblings: &[String],
+    pause: &[OtherRun],
+) -> Result<Vec<OtherRun>> {
+    // Release the credential lock before waiting. Another scheduler may be
+    // running on this very process and needs the same lock to acknowledge.
+    let token = {
+        let _guard = GUARD.lock().map_err(|_| anyhow::anyhow!("locked"))?;
+        authorize(None, false)?.0
+    };
+    let me = call(&token, "me", None)?;
+    check_project(&me, &current.0, &current.1)?;
+    let target = me["devices"].as_array().context("devices")?.iter()
+        .find(|d| d["current"] == true).and_then(|d| d["id"].as_str()).context("device")?;
+    let inspect = |pid: &str| call(&token, &format!("projects/{pid}/studio"),
+        Some(json!({"op":"inspect","target":target})));
+    for other in pause {
+        ensure!(other.target == target && siblings.contains(&other.project) && other.project != current.1);
+        check_project(&me, &current.0, &other.project)?;
+        let state = inspect(&other.project)?;
+        ensure!(state["online"] == true && state["current"] == true);
+        let ticket = Uuid::new_v4().to_string();
+        let mut request = json!({"op":"pause-auto","target":target,"requestId":ticket,"revision":state["revision"]});
+        if let Some((id, stamp)) = &other.task {
+            request["op"] = json!("pause-workflow");
+            request["idea"] = json!(id);
+            request["stamp"] = json!(stamp);
+        }
+        let mut reply = call(&token, &format!("projects/{}/studio",other.project),Some(request))?;
+        let start = Instant::now();
+        loop {
+            let receipt = &reply["request"];
+            ensure!(receipt["id"] == ticket && start.elapsed() < Duration::from_secs(65));
+            if receipt["state"] == "started" { break; }
+            ensure!(receipt["state"] == "waiting");
+            std::thread::sleep(Duration::from_secs(2));
+            reply = inspect(&other.project)?;
+        }
+    }
+    let mut out = Vec::new();
+    for p in projects(&me)? {
+        if p.id == current.1 || !siblings.contains(&p.id) || p.status != "READY" { continue; }
+        let state = inspect(&p.id)?;
+        let copy = me["runners"].as_array().and_then(|all|all.iter().find(|r|r["id"]==target))
+            .and_then(|r|r["copies"].as_array()).is_some_and(|cs|cs.iter().any(|c|c["project"]==p.id));
+        if state["online"] != true {
+            ensure!(!copy,"Runner is still connecting");
+            continue;
+        }
+        ensure!(state["current"] == true && state["projectId"] == p.id);
+        let describe = |name, task| OtherRun {name, project:p.id.clone(), target:target.into(), task};
+        if state["auto"] == true { out.push(describe(format!("{} · Auto",p.name),None)); }
+        for r in state["runs"].as_array().context("runs")? {
+            if r["paused"] == true || r["running"].as_u64().unwrap_or(0)==0 { continue; }
+            out.push(describe(format!("{} · {}",p.name,field(r,"title")?),Some((field(r,"idea")?,field(r,"stamp")?))));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn competing_work(_: &(String,String), _: &[String], _: &[OtherRun]) -> Result<Vec<OtherRun>> {
+    bail!("unsupported platform")
 }

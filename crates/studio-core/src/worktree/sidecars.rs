@@ -232,8 +232,7 @@ pub(crate) fn resolve_dependency_index(
         return Ok(());
     }
     let bases = repo.merge_bases(a.id(), b.id())?;
-    ensure!(bases.len() == 1, "Ambiguous prerequisite ancestry");
-    let base = repo.find_commit(bases[0])?.tree()?;
+    ensure!(!bases.is_empty(), "Unrelated prerequisite histories");
     let left = a.tree()?;
     let right = b.tree()?;
     let mut notes = Vec::new();
@@ -248,6 +247,7 @@ pub(crate) fn resolve_dependency_index(
         );
         let path = std::str::from_utf8(&ours.path)?.to_owned();
         if path.ends_with(".cs.meta") {
+            ensure!(bases.len() == 1, "Ambiguous script metadata ancestry");
             sidecars.push(path);
             continue;
         }
@@ -260,7 +260,7 @@ pub(crate) fn resolve_dependency_index(
         ensure!(
             ancestor.path == ours.path
                 && ancestor.mode == ours.mode
-                && base.get_path(p)?.id() == ancestor.id
+                && (bases.len() > 1 || repo.find_commit(bases[0])?.tree()?.get_path(p)?.id() == ancestor.id)
                 && left.get_path(p)?.id() == ours.id
                 && right.get_path(p)?.id() == theirs.id,
             "Changed note inputs"
@@ -268,10 +268,14 @@ pub(crate) fn resolve_dependency_index(
         let load = |id| -> Result<String> {
             Ok(std::str::from_utf8(repo.find_blob(id)?.content())?.to_string())
         };
-        let (before, one, two) = (load(ancestor.id)?, load(ours.id)?, load(theirs.id)?);
-        let text = super::automatic::append_both(&before, &one, &two)
-            .or_else(|| super::automatic::join_sections(&before, &one, &two))
-            .context("Overlapping note edits")?;
+        let (one, two) = (load(ours.id)?, load(theirs.id)?);
+        let text = if bases.len() == 1 {
+            let before = load(ancestor.id)?;
+            super::automatic::join_sections(&before, &one, &two)
+                .or_else(|| super::automatic::append_both(&before, &one, &two))
+        } else {
+            super::automatic::parallel_notes(repo, &path, &one, &two, a.id(), b.id())
+        }.context("Overlapping note edits")?;
         notes.push((path, repo.blob(text.as_bytes())?));
     }
     if !sidecars.is_empty() {

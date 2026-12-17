@@ -270,7 +270,7 @@ impl Studio {
             }
         }
     }
-    fn advanced_integration(&self, id: &str) -> Result<bool> {
+    pub(super) fn advanced_integration(&self, id: &str) -> Result<bool> {
         if self.db.manually_paused(id, None)? {
             return Ok(false);
         }
@@ -645,6 +645,67 @@ mod tests {
 
 
     #[tokio::test]
+    async fn integration_poll_finishes_once_after_transient_holds_clear() {
+        let (dir,s,id)=fixture().await;
+        let root=dir.path();
+        let original=git(root,&["rev-parse","HEAD"]).unwrap();
+        s.cfg.write().autopilot.enabled=true;
+        s.cfg.write().autopilot.auto_merge_to_main=false;
+        assert!(!s.finish_ready().unwrap());
+        s.cfg.write().autopilot.auto_merge_to_main=true;
+        // Consent and the binary form part of a candidate's proof. A changed
+        // policy requires a new verification before it may be applied.
+        assert!(!s.finish_ready().unwrap());
+        s.refresh_integrations().await;
+        s.verified(&id).unwrap();
+        for marker in ["mags-pause","merge-recheck","merge-repair","merge-blocked","main-merge-undone"] {
+            let key=format!("{marker}:{id}");
+            s.db.meta_set(&key,"1").unwrap();
+            assert!(!s.finish_ready().unwrap(),"{marker}");
+            s.db.meta_delete(&key).unwrap();
+        }
+        let quick=format!("quick-edit:{id}");
+        s.db.meta_set(&quick,"1").unwrap();
+        assert!(!s.finish_ready().unwrap());
+        s.db.meta_delete(&quick).unwrap();
+        let file=root.join(SCRIPT);
+        let saved=fs::read(&file).unwrap();
+        fs::write(&file,"local uncommitted changes").unwrap();
+        assert!(!s.finish_ready().unwrap());
+        assert_eq!(git(root,&["rev-parse","HEAD"]).unwrap(),original);
+        assert_eq!(fs::read_to_string(&file).unwrap(),"local uncommitted changes");
+        fs::write(&file,saved).unwrap();
+        assert!(s.finish_ready().unwrap());
+        assert!(s.main_merge_commit(&id).is_some());
+        assert!(!s.finish_ready().unwrap());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn updated_verifier_rechecks_only_empty_inspection_and_keeps_user_choices() {
+        let (_dir,s,id)=fixture().await;
+        s.cfg.write().autopilot.enabled=true;
+        let blocked=format!("merge-blocked:{id}");
+        let repair=format!("merge-repair:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, "merge-gate violations: Required executable checks: Missing or changed EditMode log. Recheck the merge.").unwrap();
+        s.db.meta_set(&format!("unity-verifier:{id}"),"unity-verified-v4").unwrap();
+        let mut v=serde_json::json!({"id":id,"stage":"inspected","reason":"rules","role":"","files":[],
+            "binding":"previous","snapshot":"saved","backup":null,"at":123,"agent":"","qa":false,
+            "advice":[],"choices":["task"],"task":"","draft":null,"composer":true});
+        s.db.meta_set(&repair,&v.to_string()).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&repair).unwrap(),Some(v.to_string()));
+        assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        v["choices"]=serde_json::json!([]);
+        s.db.meta_set(&repair,&v.to_string()).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.db.meta_get(&repair).unwrap().is_none());
+        assert!(s.verified(&id).is_ok());
+    }
+
+    #[tokio::test]
     async fn updated_verifier_rechecks_legacy_blocks_without_replaying_tasks_or_applying() {
         let (dir,s,id)=fixture().await;
         let base=git(dir.path(),&["rev-parse","HEAD"]).unwrap();
@@ -665,7 +726,16 @@ mod tests {
         s.db.meta_set(&marker,super::super::verification::POLICY).unwrap();
         s.recheck_legacy_verification().await.unwrap();
         assert!(s.db.meta_get(&blocked).unwrap().is_some());
-        s.db.meta_delete(&marker).unwrap();
+        // A previous verifier lost its log after a successful repair. Only
+        // terminal repair history may coexist with a fresh executable check.
+        s.db.meta_set(&marker,"unity-verified-v4").unwrap();
+        let repair=format!("merge-repair:{id}");
+        for held in ["invalid", "{}", r#"{"stage":"working"}"#, r#"{"stage":"review"}"#] {
+            s.db.meta_set(&repair,held).unwrap();
+            s.recheck_legacy_verification().await.unwrap();
+            assert!(s.db.meta_get(&blocked).unwrap().is_some());
+        }
+        s.db.meta_set(&repair,r#"{"stage":"passed"}"#).unwrap();
         s.recheck_legacy_verification().await.unwrap();
         assert!(s.db.meta_get(&blocked).unwrap().is_none());
         assert!(s.verified(&id).is_ok());
@@ -824,6 +894,35 @@ mod tests {
         assert_eq!(git(&s.paths.root,&["rev-parse",&worktree::integration_branch(&id)])?.trim(),old.head);
         assert_eq!(fs::read_to_string(s.paths.root.join(SCRIPT))?,"class A {}\n");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn opening_a_project_does_not_wait_for_or_publish_stale_checks() {
+        let (dir, s, id) = fixture().await;
+        let stale = s.merge_offer(&id).unwrap();
+        fs::write(dir.path().join("other.txt"), "new work").unwrap();
+        commit_all(dir.path(), "advance project").unwrap();
+        let before = s.db.tasks(&id).unwrap();
+        s.shutdown().await;
+        drop(s);
+        let (tx, _rx) = crate::events::channel();
+        let scoped = Studio::open_for_review(dir.path(), StudioConfig::default(), tx).unwrap();
+        assert!(scoped.background.lock().is_empty());
+        assert!(scoped.merge_offer(&id).is_err());
+        assert!(scoped.advanced_integration(&id).unwrap());
+        assert!(Studio::open_for_review(dir.path(),StudioConfig::default(),crate::events::channel().0).is_err());
+        drop(scoped);
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await.unwrap();
+        assert!(!s.background.lock().is_empty());
+        assert!(s.merge_offer(&id).is_err());
+        assert!(s.advanced_integration(&id).unwrap());
+        s.refresh_integrations().await;
+        let fresh = s.merge_offer(&id).unwrap();
+        assert_ne!(stale.base, fresh.base);
+        assert!(s.main_merge_commit(&id).is_none());
+        assert_eq!(s.db.tasks(&id).unwrap()[0].0.attempts, before[0].0.attempts);
+        s.shutdown().await;
     }
 
     #[tokio::test]

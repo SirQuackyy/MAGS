@@ -111,7 +111,7 @@ fn run_merge_queue(
     base: &str,
     accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
 ) -> Result<MergeReport> {
-    run_reviewed_queue(mgr, idea, roles_in_order, base, accepted_dirs, &mgr.ensure_integration(idea)?, |_| Ok(()))
+    run_reviewed_queue(mgr, idea, roles_in_order, base, accepted_dirs, &mgr.ensure_integration(idea)?, false, |_| Ok(()))
 }
 
 /// A reviewed role patch must wait until the task, plugin and role audits have
@@ -123,6 +123,7 @@ pub(crate) fn run_reviewed_queue(
     base: &str,
     accepted_dirs: &std::collections::BTreeMap<Role, Vec<String>>,
     integ: &worktree::WorktreeInfo,
+    allow_generated: bool,
     apply: impl FnOnce(&[(Role, String, String)]) -> Result<()>,
 ) -> Result<MergeReport> {
     let mut audited = vec![];
@@ -140,6 +141,7 @@ pub(crate) fn run_reviewed_queue(
             .into_iter()
             .filter(|f| !gate_allows(&guard, idea, &dirs, f))
             .filter(|f| !saved_package_copy(&wt, base, f).unwrap_or(false))
+            .filter(|f| !crate::journal_merge::inherited(&wt, base, idea, f).unwrap_or(false))
             .collect();
         if !bad.is_empty() {
             report.gate_violations.extend(bad.iter().map(|f| format!("{role}: {f}")));
@@ -160,7 +162,7 @@ pub(crate) fn run_reviewed_queue(
     // Role branches can agree while the project has advanced. Integrate
     // that exact commit in the managed checkout before checking the result.
     if report.conflicts.is_empty() && report.gate_violations.is_empty() {
-        integrate_project(mgr.repo_root(), &integ.path, &mut report)?;
+        integrate_project(mgr.repo_root(), &integ.path, &mut report, allow_generated)?;
     }
     // shipped save formats need a migration + fixture when the save type changes
     { let changed=worktree::changed_files(&integ.path,base)?;
@@ -169,7 +171,7 @@ pub(crate) fn run_reviewed_queue(
     Ok(report)
 }
 
-fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport) -> Result<()> {
+fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport, allow_generated: bool) -> Result<()> {
     use anyhow::ensure;
     let project = git2::Repository::open(root)?;
     let branch = project.head()?;
@@ -197,6 +199,20 @@ fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport) -> 
         }
         paths.sort();
         paths.dedup();
+        // Keep the project's importer identities. The private index verifies
+        // all real ancestors and rejects any referenced, edited or new script.
+        // Compare the rest of the tree with Git's own merge before adopting it.
+        if allow_generated {
+            if let Some(result)=generated_candidate(checkout,&repo,&parent,&incoming,&paths)? {
+                ensure!(project.head()?.name()==branch.name() && project.head()?.peel_to_commit()?.id()==target
+                    && repo.head()?.peel_to_commit()?.id()==parent.id(), "Project changed during rehearsal");
+                worktree::git(checkout,&["merge","--ff-only","--no-autostash","--no-overwrite-ignore",&result.to_string()])?;
+                ensure!(repo.head()?.peel_to_commit()?.id()==result && project.head()?.peel_to_commit()?.id()==target,
+                    "Candidate changed during integration");
+                report.merged.push("project-base".into());
+                return Ok(());
+            }
+        }
         report.conflicts.push(("project-base".into(), paths));
         return Ok(());
     }
@@ -214,6 +230,33 @@ fn integrate_project(root: &Path, checkout: &Path, report: &mut MergeReport) -> 
         "Project changed while preparing integration. Recheck the merge.");
     report.merged.push("project-base".into());
     Ok(())
+}
+
+fn generated_candidate(root: &Path, repo: &git2::Repository, parent: &git2::Commit,
+                       project: &git2::Commit, paths: &[String]) -> Result<Option<git2::Oid>> {
+    if paths.is_empty() || paths.iter().any(|p| !(p.ends_with(".cs.meta") || p.ends_with("/MEMORY.md"))) {
+        return Ok(None);
+    }
+    let mut index=repo.merge_commits(project,parent,None)?;
+    if !index.has_conflicts() || worktree::resolve_dependency_index(root,repo,&mut index,project,parent).is_err() {
+        return Ok(None);
+    }
+    let resolved=repo.find_tree(index.write_tree_to(repo)?)?;
+    let output=studio_proc::std_command(studio_proc::Tool::Git.default_program())
+        .current_dir(root).args(["-c","merge.unityyamlmerge.driver=false","merge-tree","--write-tree",
+            "--name-only","-z",&parent.id().to_string(),&project.id().to_string()]).output()?;
+    if output.status.code()!=Some(1) {return Ok(None)}
+    let mut words=std::str::from_utf8(&output.stdout)?.split('\0');
+    let expected=repo.find_tree(words.next().unwrap_or_default().parse()?)?;
+    let mut reported=words.take_while(|v| !v.is_empty()).collect::<Vec<_>>();
+    reported.sort_unstable();
+    if reported!=paths || repo.diff_tree_to_tree(Some(&expected),Some(&resolved),None)?.deltas().any(|d| {
+        [d.old_file(),d.new_file()].iter().any(|f|
+            f.path().and_then(Path::to_str).is_none_or(|p|!paths.iter().any(|v|v==p)))
+    }) {return Ok(None)}
+    let sig=git2::Signature::now("MAGS","studio@localhost")?;
+    Ok(Some(repo.commit(None,&sig,&sig,"Preserve project import identities and additive role notes",
+        &resolved,&[parent,project])?))
 }
 
 /// Files changed by the branch's own first-parent commits and merge resolutions since
@@ -367,6 +410,42 @@ pub fn default_branch(repo: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_only_generated_project_inputs_and_keep_project_identity() -> Result<()> {
+        use crate::worktree::{git,commit_all,tests::init_repo};
+        let dir=init_repo();
+        let root=dir.path();
+        let file="Assets/_Project/Scripts/A.cs.meta";
+        let notes=".gamedev-agent/qa-telemetry/MEMORY.md";
+        std::fs::create_dir_all(root.join(notes).parent().unwrap())?;
+        std::fs::write(root.join(notes),"## Journal\n- original\n")?;
+        commit_all(root,"setup")?;
+        git(root,&["checkout","-qb","candidate"])?;
+        let save=|name:&str,c:char|->Result<()>{
+            std::fs::write(root.join(file),format!("fileFormatVersion: 2\nguid: {}\n",c.to_string().repeat(32)))?;
+            std::fs::write(root.join(notes),format!("## Journal\n- original\n- {name}\n"))?;
+            commit_all(root,name)?;
+            Ok(())
+        };
+        save("candidate",'a')?;
+        git(root,&["checkout","-q","main"])?;
+        save("project",'b')?;
+        let repo=git2::Repository::open(root)?;
+        let parent=repo.revparse_single("candidate")?.peel_to_commit()?;
+        let incoming=repo.head()?.peel_to_commit()?;
+        let paths=vec![notes.to_string(),file.to_string()];
+        let merged=generated_candidate(root,&repo,&parent,&incoming,&paths)?.unwrap();
+        let tree=repo.find_commit(merged)?.tree()?;
+        assert_eq!(tree.get_path(Path::new(file))?.id(),incoming.tree()?.get_path(Path::new(file))?.id());
+        let text=repo.find_blob(tree.get_path(Path::new(notes))?.id())?;
+        assert_eq!(text.content(),b"## Journal\n- original\n- project\n- candidate\n");
+        assert_eq!(repo.head()?.peel_to_commit()?.id(),incoming.id());
+        std::fs::write(root.join("Assets/link.txt"),"a".repeat(32))?;
+        commit_all(root,"external reference")?;
+        assert!(generated_candidate(root,&repo,&parent,&repo.head()?.peel_to_commit()?,&paths)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn parses_issue_json() {

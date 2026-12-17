@@ -321,7 +321,22 @@ impl CodexAppServer {
     }
 
     fn broadcast_global(&self, ev: ServerEvent) {
-        self.global_subs.lock().retain(|tx| !tx.is_closed() && ((tx.capacity()<32 && ev.disposable()) || tx.try_send(ev.clone()).is_ok()));
+        // Global observers feed timeline and usage displays. A slow SQLite
+        // write must not detach the observer for the lifetime of the worker.
+        // Leave headroom for control events. Per-turn delivery and durable
+        // terminal receipts are independent of this bounded display channel.
+        let priority = match &ev {
+            ServerEvent::Notification { method, .. } => matches!(method.as_str(),
+                method::TURN_STARTED | method::TURN_COMPLETED | method::ERROR
+                | method::ACCOUNT_LOGIN_COMPLETED | method::ACCOUNT_RATE_LIMITS_UPDATED),
+            ServerEvent::Stderr(_) => false,
+            _ => true,
+        };
+        self.global_subs.lock().retain(|tx| {
+            if tx.is_closed() { return false; }
+            if !priority && tx.capacity() <= 32 { return true; }
+            !matches!(tx.try_send(ev.clone()), Err(mpsc::error::TrySendError::Closed(_)))
+        });
     }
 
     pub fn is_alive(&self) -> bool {
@@ -612,6 +627,29 @@ mod tests {
         let (count,leaks)=db.with(|c|c.query_row("SELECT count(*),sum(subject LIKE '%private%' OR digest LIKE '%secret%') FROM transport_receipts_v2",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))).unwrap();
         assert_eq!((count,leaks),(2,0));
     }
+    #[tokio::test]
+    async fn global_timeline_recovers_after_full_queue_without_detaching() {
+        let (client, _server) = pair();
+        let mut observer = client.subscribe_all();
+        let event = |m: &str| ServerEvent::Notification {
+            method: m.into(), params: serde_json::json!({"threadId":"T"}),
+        };
+        for _ in 0..1024 { client.broadcast_global(event("item/completed")); }
+        assert!(observer.capacity() >= 32);
+        client.broadcast_global(event(method::ACCOUNT_RATE_LIMITS_UPDATED));
+        for _ in 0..300 { client.broadcast_global(event(method::TURN_COMPLETED)); }
+        let mut usage = false;
+        while let Ok(ev) = observer.try_recv() {
+            usage |= matches!(ev, ServerEvent::Notification { method, .. } if method == method::ACCOUNT_RATE_LIMITS_UPDATED);
+        }
+        assert!(usage && !observer.is_closed());
+        client.broadcast_global(event(method::TURN_STARTED));
+        assert!(matches!(observer.try_recv(), Ok(ServerEvent::Notification { method, .. }) if method == method::TURN_STARTED));
+        drop(observer);
+        client.broadcast_global(event("item/completed"));
+        assert!(client.global_subs.lock().is_empty());
+    }
+
     #[tokio::test]
     async fn progress_flood_preserves_terminal_capacity() {
         let (client,_server)=pair();

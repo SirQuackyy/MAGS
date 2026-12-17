@@ -158,7 +158,7 @@ impl Studio {
         self.note_capacity(failure);
         let reason = if resource_wait::file_pressure(failure) {
             "The agent server reached its open-file limit before planning could start. MAGS can retry the original blueprint when capacity returns."
-        } else if resource_wait::resource(failure).is_some() {
+        } else if resource_wait::planning_disconnect(failure) || resource_wait::resource(failure).is_some() {
             "The planning service was temporarily unavailable. Check its connection before retrying this blueprint."
         } else {
             "The planner stopped before it could publish a verified blueprint. Inspect the desktop backlog for the failed step before retrying."
@@ -345,8 +345,10 @@ impl Studio {
                 let note=it.note.as_deref().unwrap_or_default();
                 let interrupted=note=="Planning interrupted. Re-queue the blueprint.";
                 if !(interrupted || resource_wait::file_pressure(note) ||
-                    resource_wait::resource(note)==Some("agent connection")) || !self.planning_only(it) {continue;}
-                if it.finished_ms.is_some_and(|t|crate::db::now_ms().saturating_sub(t)<30_000){continue;}
+                    resource_wait::planning_disconnect(note)) || !self.planning_only(it) {continue;}
+                let count=self.db.meta_get(&format!("planner-backoff:{id}"))?
+                    .and_then(|n|n.parse::<u32>().ok()).unwrap_or(0).min(5);
+                if it.finished_ms.is_some_and(|t|crate::db::now_ms().saturating_sub(t)<30_000_i64 << count){continue;}
                 let Ok(d)=g.inspect(self,&g.key(id)) else{continue;};
                 if !p.plan_ahead && (!d.waits.is_empty() || self.active_features()?>=p.max_parallel_features.max(1)) {continue;}
                 self.retry_planner(it,id)?;

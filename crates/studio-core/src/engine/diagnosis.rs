@@ -185,7 +185,22 @@ impl Studio {
         let mut advice = fallback(&reason);
         let mut source = "Suggested recovery";
         let policy = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
-        let allow_agent = resource.is_none()
+        // The journal resolver already ran synchronously on the exact Git
+        // inputs. A model cannot resolve its refusal by retrying those inputs.
+        let journal = self.load_dag(idea)?.get(task).is_some_and(|node| {
+            node.deps.iter().any(|dep|reason == format!(
+                "harness error: merge conflict pulling {dep} into {task}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",node.role.dir()))
+        });
+        if journal {
+            advice = Advice {
+                cause:"Two task branches changed the same role notes. The worker has not started this step. MAGS could not prove that combining the notes would preserve both histories.".into(),
+                repair:"Keep both branches. Review the edited or reordered entries in the role journal. MAGS checks the saved inputs again before automatically resuming eligible work.".into(),
+                verify:"Confirm that both original entries and their section headings survive and that Git can combine the inputs without a conflict.".into(),
+                needs_input:true,
+            };
+            source="Project notes need review";
+        }
+        let allow_agent = !journal && resource.is_none()
             && !protected(&reason)
             && !self.budget.blocks_idea(idea)
             && !matches!(
@@ -237,6 +252,8 @@ impl Studio {
             "Waiting for the resource. MAGS will retry automatically when available."
         } else if auto {
             "MAGS will try the proposed fix in this task and verify it."
+        } else if journal {
+            "Review the conflicting notes on the owning Mac. Retry failed tasks resumes this step and its dependents."
         } else if human {
             "Resolve the required decision or permission, then approve a retry."
         } else if !policy.enabled || policy.stop_on_failure {

@@ -119,7 +119,7 @@ impl StudioApp {
             .when(self.model.health.get("unity").is_some_and(|p| p.detail.contains("update to")), |d|
                 d.child(command("update-bridge", "Update Unity bridge", Cmd::UpdateBridge, cx)))
             .child(command("issues-page", "Pitches & issues", Cmd::Tab(Tab::Pitches), cx))
-            .child(command("ap", if self.backend.config().autopilot.enabled { "Autopilot on" } else { "Autopilot off" }, Cmd::Tab(Tab::Backlog), cx))
+            .child(command("ap", if self.project_auto_active() { "Autopilot on" } else { "Autopilot off" }, Cmd::Tab(Tab::Backlog), cx))
     }
 
     pub(in crate::app) fn film_controls(&self,id:&str,cx:&mut Context<Self>) -> gpui::Div {

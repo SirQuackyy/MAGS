@@ -437,6 +437,12 @@ func rejects(_ block:() throws -> Void) {
             let mixed=DesktopProgress.rows([primary,second],live:[live(screen,"merged"),live(session,"running")])
             check(DesktopProgress.activeCount(mixed,online:[screen,session])==1)
             check(mixed.first?.feed==session && mixed.last?.row.state=="merged")
+            check(mixed.last?.row.nodes?.first?.id=="qa")
+            check(mixed.first?.row.stamp==125 && mixed.first?.row.nodes?.count==1)
+            let detail=LiveRun(id:active.id,title:active.title,state:"running",source:active.source,stamp:126,
+                               nodes:[LiveNode(id:"next",title:"Next",role:"qa",status:"running",deps:[],summary:nil)])
+            let newest=DesktopProgress.rows([primary,second],live:[detail,active])
+            check(newest.first?.row.nodes?.first?.id=="next" && newest.last?.row.nodes?.first?.id=="qa")
             check(DesktopProgress.rows([],live:[active,cloud]).count==1)
             check(DesktopProgress.rows([primary],live:[live(screen,"merged")]).filter(\.running).isEmpty)
             check(DesktopProgress.rows([primary],live:[live(screen,"done",99)]).first?.running==true)

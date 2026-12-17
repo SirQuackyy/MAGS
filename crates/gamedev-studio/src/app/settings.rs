@@ -1,7 +1,7 @@
 //! Settings: everything in `%APPDATA%\gamedev-studio\config.toml`, editable in-app.
 
 #[path = "account.rs"]
-mod account;
+pub(super) mod account;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -209,8 +209,11 @@ impl StudioApp {
             if std::env::var_os("MAGS_CHECK_DRAW").is_none(){self.account_action(account::Action::Resume,cx);}
         }
         if !self.settings.account.signed_in || self.settings.account_busy{return}
-        let Some(studio)=self.backend.studio() else{return};
-        SessionHost{backend:self.backend.clone(),connections:self.settings.connections.clone()}.tick(&studio.paths.root);
+        let host=SessionHost{backend:self.backend.clone(),connections:self.settings.connections.clone()};
+        // A tab switch must never disconnect another loaded project.
+        for (root, studio, _, _) in self.backend.engines.loaded(){
+            if !studio.draining(){host.tick(&root)}
+        }
     }
     pub(super) fn sync_label(&self)->String{
         if !self.settings.account.signed_in{return "Sign in".into()}
@@ -448,7 +451,11 @@ impl StudioApp {
             toggle("s-pr", "Open PR automatically when QA passes", d.harness.auto_open_pr, |c| c.harness.auto_open_pr = !c.harness.auto_open_pr),
         ];
         let ap_toggles = vec![
-            toggle("s-ap-on", "Autopilot enabled (works through the Backlog)", d.autopilot.enabled, |c| c.autopilot.enabled = !c.autopilot.enabled),
+            if self.backend.studio().is_some_and(|s|account::has_binding(&s.paths.root)) {
+                button("s-ap-project", "Manage project Autopilot in Backlog", ACCENT).on_click(cx.listener(|this,_,_,cx| {this.tab=super::Tab::Backlog;cx.notify();}))
+            } else {
+                toggle("s-ap-on", "Autopilot enabled (works through the Backlog)", d.autopilot.enabled, |c| c.autopilot.enabled = !c.autopilot.enabled)
+            },
             toggle("s-ap-ahead", "Prepare blueprints while other workflows run", d.autopilot.plan_ahead, |c| c.autopilot.plan_ahead = !c.autopilot.plan_ahead),
             toggle("s-ap-approve", "Auto-approve blueprints of any size after dependency and review checks", d.autopilot.auto_approve_blueprints, |c| c.autopilot.auto_approve_blueprints = !c.autopilot.auto_approve_blueprints),
             toggle("s-ap-accept", "Auto-accept assets that passed with zero warnings", d.autopilot.auto_accept_passing_assets, |c| c.autopilot.auto_accept_passing_assets = !c.autopilot.auto_accept_passing_assets),
@@ -679,6 +686,11 @@ pub(crate) struct SessionHost {
 }
 impl SessionHost {
     pub(crate) fn new(backend:std::sync::Arc<crate::backend::Backend>)->Self{Self{backend,connections:Default::default()}}
+    #[cfg(target_os="macos")]
+    pub(crate) fn inventory(paths:&[std::path::PathBuf])->anyhow::Result<Vec<std::path::PathBuf>>{
+        account::inventory(paths)
+    }
+    pub(crate) fn identity(root:&std::path::Path)->Option<(String,String)>{account::binding(root)}
     pub(crate) fn bound(root:&std::path::Path)->bool{account::has_binding(root)}
     #[cfg(target_os="macos")]
     pub(crate) fn connect(root:&std::path::Path,expected:&str,project:&str)->anyhow::Result<()> {
@@ -700,7 +712,7 @@ impl SessionHost {
         Ok(())
     }
     pub(crate) fn tick(&self,root:&std::path::Path){
-        let Some(studio)=self.backend.studio().filter(|s|s.paths.root==root && !s.draining()) else{return};
+        let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
         if account::binding(root).is_none(){return}
         #[cfg(target_os="macos")]
         if !studio_core::config::account_migration_held(root) {
@@ -731,7 +743,7 @@ impl SessionHost {
 #[cfg(target_os="macos")]
 impl SessionHost {
     fn companion(&self,root:&std::path::Path) {
-        let Some(studio)=self.backend.studio().filter(|s|s.paths.root==root && !s.draining()) else{return};
+        let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
         let Some(expected)=account::binding(root) else{return};
         let Ok(exe)=std::env::current_exe() else{return};
         let Some(contents)=exe.parent().and_then(|p|p.parent()) else{return};
@@ -769,7 +781,7 @@ impl SessionHost {
                     let line=tokio::time::timeout(std::time::Duration::from_secs(3),lines.next_line()).await;
                     anyhow::ensure!(account::binding(&root).as_ref()==Some(&expected)
                         && !studio_core::config::account_migration_held(&root)
-                        && b.studio().is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
+                        && b.engines.get(&root).is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
                         && state.lock().unwrap().get(&root).is_some_and(|v|v.companion_open&&v.connected));
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
@@ -809,7 +821,7 @@ impl SessionHost {
                         continue;
                     }
                     if let Some(raw) = line.strip_prefix("MAGS_SETTINGS ") {
-                        if watching && raw.len()<=8192 && b.studio().is_some_and(|s|s.paths.root==root && std::sync::Arc::ptr_eq(&s,&studio)) {
+                        if watching && raw.len()<=8192 && b.engines.get(&root).is_some_and(|s|s.paths.root==root && std::sync::Arc::ptr_eq(&s,&studio)) {
                             sync_failures=b.receive_settings(raw);
                         }
                         continue;
@@ -820,7 +832,7 @@ impl SessionHost {
                         if nonce.len() == 36 && nonce.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
-                                if let Some(active) = b.studio().filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                if let Some(active) = b.engines.get(&root).filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
                                     response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
                                     response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
                                     response["settingsFailed"]=serde_json::json!(&sync_failures);
@@ -858,7 +870,7 @@ impl SessionHost {
                     }
                     if let Some(raw)=line.strip_prefix("MAGS_CLOUD_FILM "){
                         if watching && raw.len()<=1024 {
-                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)){
+                            if let (Some(active),Ok(v))=(b.engines.get(&root).filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)){
                                 let _=crate::backend::film::cloud_receipt(&active,&v);
                             }
                         }
@@ -866,7 +878,7 @@ impl SessionHost {
                     }
                     if let Some(raw) = line.strip_prefix("MAGS_DEVLOG ") {
                         if watching && raw.len()<=32768 {
-                            if let (Some(active),Ok(v))=(b.studio().filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
+                            if let (Some(active),Ok(v))=(b.engines.get(&root).filter(|s|s.paths.root==root && std::sync::Arc::ptr_eq(s,&studio)),serde_json::from_str::<serde_json::Value>(raw)) {
                                 let field=|k:&str|v[k].as_str().unwrap_or("").to_owned();
                                 b.film(active,field("idea"),field("id"),field("mode"),field("previous"),v["options"].clone(),false);
                             }
@@ -880,7 +892,7 @@ impl SessionHost {
                                 let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
                                 let id = field("id");
                                 let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-');
-                                if let Some(active) = b.studio().filter(|s| valid && s.paths.root == root && std::sync::Arc::ptr_eq(s,&studio)) {
+                                if let Some(active) = b.engines.get(&root).filter(|s| valid && s.paths.root == root && std::sync::Arc::ptr_eq(s,&studio)) {
                                     b.spawn("phone workflow",active.companion_request(id,field("op"),field("prompt"),field("idea"),field("revision")));
                                 }
                             }
@@ -894,7 +906,7 @@ impl SessionHost {
                             let valid = id.len()==36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c==b'-')
                                 && !idea.is_empty() && idea.len()<=128 && idea.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
                                 && rev.len()==64 && rev.bytes().all(|c| c.is_ascii_hexdigit());
-                            if let Some(studio)=b.studio().filter(|s| valid && s.paths.root==root) {
+                            if let Some(studio)=b.engines.get(&root).filter(|s| valid && s.paths.root==root) {
                                 b.spawn("retry",studio.retry_failed_request((*idea).to_owned(),Some(((*id).to_owned(),(*rev).to_owned()))));
                             }
                         }

@@ -40,8 +40,20 @@ impl StudioApp {
         self.backend.save_config(cfg);
     }
 
-    pub(super) fn toggle_autopilot(&mut self) {
-        let on = !self.backend.config().autopilot.enabled;
+    pub(super) fn project_auto_active(&self) -> bool {
+        self.backend.studio().map_or_else(|| self.backend.config().autopilot.enabled, |s| s.project_auto_active())
+    }
+
+    pub(super) fn toggle_autopilot(&mut self, cx:&mut Context<Self>) {
+        let on = !self.project_auto_active();
+        if let Some(s)=self.backend.studio().filter(|s|super::SessionHost::bound(&s.paths.root)) {
+            if on {
+                self.review_launch(s.paths.root.clone(), super::runner_prompt::Action::Auto, cx);
+            } else if s.db.meta_set("account-auto-enabled","no").is_err() {
+                self.backend.log(Level::Error,"autopilot","Could not save the project setting.");
+            }
+            return;
+        }
         self.set_autopilot(|a| a.enabled = on);
         self.backend.log(Level::Info, "autopilot", if on { "autopilot ON — working through the backlog" } else { "autopilot OFF — running items finish, nothing new starts" });
     }
@@ -83,7 +95,8 @@ impl StudioApp {
 
     pub(super) fn backlog_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let ap = self.backend.config().autopilot;
+        let mut ap = self.backend.config().autopilot;
+        ap.enabled = self.project_auto_active();
         let (_, detail) = self.model.autopilot.clone();
         let items = self.backlog.clone();
         let proposals = self.model.proposals.clone();
@@ -286,7 +299,7 @@ impl StudioApp {
                     .items_center()
                     .gap_2()
                     .child(primary("ap-toggle", if ap.enabled { "■ Autopilot ON — click to stop" } else { "▶ Start autopilot" }, if ap.enabled { WARN } else { OK }).on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_autopilot();
+                        this.toggle_autopilot(cx);
                         cx.notify();
                     })))
                     .child(div().flex_1().text_xs().text_color(rgb(if ap.enabled { ACCENT } else { MUTED })).truncate().child(if ap.enabled { detail } else { format!("off · {queued} queued") })),

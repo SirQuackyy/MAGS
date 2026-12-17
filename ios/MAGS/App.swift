@@ -33,6 +33,7 @@ import UniformTypeIdentifiers
 }
 
 private struct ActiveWorkspace:View {
+    @EnvironmentObject var account:AccountCloud
     @ObservedObject var studio:Studio
     @EnvironmentObject var alerts:PhoneAlerts
     @Environment(\.scenePhase) var phase
@@ -42,6 +43,13 @@ private struct ActiveWorkspace:View {
             .task(id:"\(phase == .active)-\(studio.space?.scope ?? "")-\(alerts.revision)"){
                 guard phase == .active,studio.paired else{return}
                 await alerts.refresh(studio)
+            }
+            .task(id:phase) {
+                guard phase == .active else{return}
+                repeat {
+                    try? await account.loadRunners()
+                    do {try await Task.sleep(for:.seconds(20))} catch{return}
+                } while !Task.isCancelled
             }
             .onAppear { studio.monitor(phase == .active) }
             .onDisappear { studio.monitor(false) }
@@ -566,6 +574,7 @@ private struct AccountLanding:View {
             if account.owner == nil {
                 NativeAccountForm(account:account)
             } else {
+                MacSignInButton()
                 if !settingsOnly {
                 HStack {Text("Your studio").font(.title.bold());Spacer()
                     Button("Refresh"){Task{await account.perform{try await account.refresh()}}}
@@ -641,7 +650,9 @@ private struct AccountLanding:View {
                     Divider()
                 }
                 Text("Connected devices").font(.headline)
-                Text(account.devices.joined(separator:" · ")).foregroundStyle(.secondary)
+                ForEach(Array(account.devices.enumerated()),id:\.offset) {_,name in
+                    Label(name,systemImage:name.lowercased().contains("phone") ? "iphone":"desktopcomputer").foregroundStyle(.secondary)
+                }
                 Divider()
                 Text("Provider keys").font(.headline)
                 Picker("Provider",selection:$provider){

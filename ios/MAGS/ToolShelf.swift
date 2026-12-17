@@ -53,14 +53,14 @@ struct ToolShelf:View {
                     HStack {
                         Text("Tools").font(.title2.bold())
                         Spacer()
-                        StageLabel(title:"Studio & cloud")
-                        Button {Task {await load()}} label:{Image(systemName:"arrow.clockwise").frame(width:40,height:40)}
+                        if !tools.isEmpty {Text("\(tools.count) tools").font(.subheadline).foregroundStyle(Color.quiet)}
+                        Button {Task {await load()}} label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
                             .accessibilityLabel("Refresh available tools")
                     }
                     HStack {
                         Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
                         TextField("Find a tool or agent…",text:$query).font(.body).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        if !query.isEmpty { Button {query=""} label: {Image(systemName:"xmark.circle.fill")}.accessibilityLabel("Clear search") }
+                        if !query.isEmpty { Button {query=""} label: {Image(systemName:"xmark.circle.fill").frame(width:44,height:44)}.accessibilityLabel("Clear search") }
                     }.padding(.horizontal,12).frame(minHeight:44).background(Color.chrome,in:RoundedRectangle(cornerRadius:8))
                     if let scope=studio.space?.scope {
                         NavigationLink {
@@ -94,7 +94,7 @@ struct ToolShelf:View {
                         HStack {
                             Text("Pinned").font(.headline)
                             Spacer()
-                            Button("All \(tools.count) tools"){browsing=true}.frame(minHeight:36)
+                            Button("Browse all"){browsing=true}.frame(minHeight:44)
                         }
                         VStack(spacing:0) {
                             ForEach(ToolListing.pinned,id:\.self) { key in

@@ -144,13 +144,36 @@ fn mac_hubs() -> Vec<PathBuf> {
     hubs
 }
 
+// Several review and scheduler paths can verify the same large Editor at
+// once. Share only an in-flight operation. No completed signature is cached.
+#[cfg(any(target_os = "macos",test))]
+fn pending_editor_check(exe: &Path) -> std::sync::Arc<std::sync::OnceLock<bool>> {
+    use std::sync::{Arc,LazyLock,OnceLock,Weak};
+    use std::collections::HashMap;
+    type Checks=HashMap<PathBuf,Weak<OnceLock<bool>>>;
+    static CHECKS:LazyLock<parking_lot::Mutex<Checks>>=LazyLock::new(Default::default);
+    let mut checks=CHECKS.lock();
+    if let Some(check)=checks.get(exe).and_then(Weak::upgrade) {
+        if check.get().is_none() { return check; }
+    }
+    checks.retain(|_,v|v.strong_count()!=0);
+    let check=Arc::new(OnceLock::new());
+    checks.insert(exe.to_owned(),Arc::downgrade(&check));
+    check
+}
+
 #[cfg(target_os = "macos")]
 fn signed_editor(exe: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let Some(app) = exe.ancestors().nth(3) else { return false };
     if !app.is_absolute() || !exe.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) { return false; }
-    let valid = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict"]).arg(app).output().is_ok_and(|o| o.status.success());
+    use std::os::unix::fs::MetadataExt;
+    let identity = || exe.metadata().ok().map(|m| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()));
+    let Some(before)=identity() else {return false};
+    let check=pending_editor_check(exe);
+    let valid = *check.get_or_init(|| std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"]).arg(app).output().is_ok_and(|o| o.status.success())
+        && identity()==Some(before)) && identity()==Some(before);
     if !valid { tracing::warn!("Skipping Unity bundle that failed code signature verification: {}", app.display()); }
     valid
 }
@@ -581,6 +604,22 @@ fn which_exists(prog: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_signature_reads_never_cache_a_finished_verdict() {
+        let dir=tempfile::tempdir().unwrap();
+        let a=dir.path().join("A");
+        let b=dir.path().join("B");
+        let first=pending_editor_check(&a);
+        let concurrent=pending_editor_check(&a);
+        assert!(std::sync::Arc::ptr_eq(&first,&concurrent));
+        assert!(!std::sync::Arc::ptr_eq(&first,&pending_editor_check(&b)));
+        first.set(true).unwrap();
+        let next=pending_editor_check(&a);
+        assert!(next.get().is_none());
+        next.set(false).unwrap();
+        assert!(pending_editor_check(&a).get().is_none());
+    }
 
     #[test]
     fn mac_matches_project_editor_and_respects_explicit_bundles() {

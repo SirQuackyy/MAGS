@@ -47,6 +47,7 @@ mod dispatch;
 mod parallel_tasks;
 mod evidence;
 mod qa_hold;
+mod followup;
 mod slots;
 mod project_graph;
 mod verification;
@@ -205,10 +206,28 @@ impl Studio {
         cfg: StudioConfig,
         events: EventTx,
     ) -> Result<Arc<Self>> {
+        Self::open_mode(lease, cfg, events, true)
+    }
+
+    /// The operator requested one check. Keep the normal exclusive project
+    /// lease and evidence guards, without starting unrelated background work.
+    pub fn open_for_review(root: &Path, cfg: StudioConfig, events: EventTx) -> Result<Arc<Self>> {
+        let lease = ProjectLease::try_acquire(root)?
+            .context("Another MAGS engine owns this project")?;
+        Self::open_mode(lease, cfg, events, false)
+    }
+
+    fn open_mode(lease: ProjectLease, cfg: StudioConfig, events: EventTx, background: bool) -> Result<Arc<Self>> {
         let paths = ProjectPaths::new(&lease.paths.root);
         let root = lease.paths.root.clone();
         let db = Db::open(&paths.db_path())?;
-        db.meta_delete("service-drain-v2")?;
+        if background { db.meta_delete("service-drain-v2")?; }
+        // Import an existing user's choice once. A later toggle on another
+        // project must never start this checkout's queued work.
+        if background && crate::config::account_binding_path(&root).is_some_and(|p| p.is_file())
+            && db.meta_get("account-auto-enabled")?.is_none() {
+            db.meta_set("account-auto-enabled", if cfg.autopilot.enabled {"yes"} else {"no"})?;
+        }
         let parallel = cfg.harness.max_parallel_agents.max(1);
         let (cancel_tx, _) = watch::channel(false);
         let studio = Arc::new(Self {
@@ -246,17 +265,41 @@ impl Studio {
         if crate::config::account_migration_held(&root) {
             studio.gate.pause_manual("Project migration in progress");
         }
+        if !background { return Ok(studio); }
         // Upgrade incomplete inspections before publishing the first phone snapshot.
         studio.recover_empty_inspections();
         studio.recover_planning()?;
         studio.db.reconcile_retries()?;
-        studio.refresh_integrations().await;
+        // A stale merge can require a cold Unity import and both test suites.
+        // Let the integration poller do that work after account sync and the
+        // scheduler can start. merge_offer and merge_to_main always verify pins.
         studio.start_pollers();
         let owner=studio.paths.root.clone();
         tokio::task::spawn_blocking(move ||{
             if let Err(e)=crate::unity::prewarm::start(&owner){tracing::warn!("Unity prewarm disabled: {e}");}
         });
         Ok(studio)
+    }
+
+    fn automation_configured(&self, default: bool) -> bool {
+        match self.db.meta_get("account-auto-enabled") {
+            Ok(Some(v)) => v == "yes",
+            Ok(None) => default,
+            Err(_) => false,
+        }
+    }
+
+    pub fn project_auto_enabled(&self) -> bool {
+        self.automation_configured(self.cfg.read().autopilot.enabled)
+    }
+
+    pub fn project_auto_active(&self) -> bool {
+        self.automation_with_default(self.cfg.read().autopilot.enabled)
+    }
+
+    fn automation_with_default(&self, default: bool) -> bool {
+        self.automation_configured(default) && self.db.meta_get("account-auto-hold")
+            .is_ok_and(|v| v.as_deref() != Some("yes"))
     }
 
     pub fn config(&self) -> StudioConfig {
@@ -599,11 +642,14 @@ impl Studio {
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 if s.shutting_down.load(std::sync::atomic::Ordering::Acquire) {break;}
                 s.sweep_sessions();
-                if !s.draining() && s.running.lock().is_empty() && s.executing.lock().is_empty() {
+                if s.draining() { continue; }
+                // A long-running feature must not starve a different, completed
+                // candidate. Use the ordinary reservations and Unity queue.
+                if let Err(e) = s.service_integrations().await {
+                    s.log(Level::Warn, "revalidation", format!("{e:#}"));
+                }
+                if s.running.lock().is_empty() && s.executing.lock().is_empty() {
                     s.refresh_integrations().await;
-                    if let Err(e) = s.recheck_legacy_verification().await {
-                        s.log(Level::Warn, "revalidation", format!("{e:#}"));
-                    }
                 }
             }
         }));
@@ -1390,6 +1436,10 @@ impl Studio {
     /// One pass of the backlog runner: settle running items, auto-approve /
     /// auto-accept per policy, launch the next item, write the report when done.
     async fn autopilot_tick(self: Arc<Self>) -> Result<()> {
+        if self.db.meta_get("account-auto-hold")?.as_deref()==Some("yes") {
+            self.autopilot_detail(false,"Paused from a connected device");
+            return Ok(());
+        }
         let p = self.cfg.read().autopilot.clone();
         let p = self.team_autopilot_policy(p);
         let now = crate::db::now_ms();
@@ -1445,7 +1495,16 @@ impl Studio {
                 continue;
             }
             match autopilot::idea_outcome(row.gate, &tasks, merge_done, executing) {
-                Outcome::InProgress => {}
+                Outcome::InProgress => {
+                    // A remote retry may commit after resume_incomplete() ran.
+                    // Rejoin the original DAG. execute() reserves the workflow
+                    // before dispatch, and reserve_task fences each worker.
+                    if row.gate==GateState::Approved && !executing && !merge_done
+                        && self.can_reattach(&idea, &tasks)? {
+                        self.log(Level::Info,"scheduler",format!("{idea} · continuing pending tasks from saved checkpoints"));
+                        tokio::spawn(self.clone().execute(idea.clone()));
+                    }
+                }
                 Outcome::NeedsHuman(why) => {
                     if row.gate!=GateState::AwaitingApproval {needs_human.push(format!("{idea}: {why}"));}
                 }
@@ -2094,8 +2153,12 @@ impl Studio {
                     let (source,_)=self.task_checkout(idea,dn)?;
                     let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
                     if source==wt {
-                        anyhow::ensure!(worktree::git(&wt,&["rev-parse","HEAD"])?.trim()==branch,
-                            "Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.");
+                        let tip=worktree::git(&wt,&["rev-parse","HEAD"])?;
+                        if tip.trim()!=branch {
+                            self.verify_legacy_resume(idea,&node,&wt,&branch,tip.trim())
+                                .context("Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.")?;
+                            upstream.push(format!("Resuming the saved output for {task_id} at {}. Inspect existing artifacts and finish only missing evidence. Never repeat generation or payment.",tip.trim()));
+                        }
                     }else{
                         let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
                         if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
@@ -2589,7 +2652,7 @@ impl Studio {
         let prepared=(||->Result<_>{
             let tasks = self.db.tasks(idea)?;
             anyhow::ensure!(tasks.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
-            qa_hold::require_clear(&tasks)?;
+            self.checked_followup(idea)?;
             let c=self.worktrees.candidate(idea)?;
             self.prepare_private(idea,&c)?;
             let repo=git2::Repository::open(&self.paths.root)?;
@@ -2643,6 +2706,7 @@ impl Studio {
             }
         }
         match forge::run_reviewed_queue(&self.worktrees, idea, &order, &base, &accepted_dirs, &candidate,
+            self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts),
             |audited| self.integrate_patch(idea, audited, true)) {
             Ok(mut r) => {
                 let before_checks=self.remember_private(idea,&candidate)

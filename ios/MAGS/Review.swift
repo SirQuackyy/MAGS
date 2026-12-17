@@ -299,7 +299,7 @@ struct Files:View {
                 HStack {
                     Image(systemName:"magnifyingglass").foregroundStyle(Color.quiet)
                     TextField("Find a file or folder…",text:$search).font(.body).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    if !search.isEmpty { Button {search=""} label:{ Image(systemName:"xmark.circle.fill") }.accessibilityLabel("Clear search") }
+                    if !search.isEmpty { Button {search=""} label:{ Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }.accessibilityLabel("Clear search") }
                 }.padding(.horizontal,12).frame(minHeight:44).background(Color.chrome,in:RoundedRectangle(cornerRadius:8))
                 if let receipt=s.noteReceipt { Label(receipt,systemImage:"checkmark.circle").foregroundStyle(Color.signal).font(.footnote) }
                 if let issue=s.noteStorageError { Text(issue).foregroundStyle(.orange) }
@@ -351,7 +351,7 @@ struct Files:View {
                         Divider()
                     }
                 }
-                if dirs.isEmpty && entries.isEmpty {ContentUnavailableView(search.isEmpty ? "No files here" : "No matching files",systemImage:"folder")}
+                if dirs.isEmpty && entries.isEmpty {ContentUnavailableView(search.isEmpty ? "No files here" : "No matching files",systemImage:"folder",description:Text(search.isEmpty ? "Pull down to sync the latest project files." : "Try a filename or part of its path."))}
                 NavigationLink {RepositoryPanel(scope:base.scope)} label:{Label("Repository, branches and commits",systemImage:"arrow.triangle.branch").frame(minHeight:44)}
             }.padding(.horizontal,15).padding(.vertical,10)
         }.refreshable {await s.sync()}.scrollDismissesKeyboard(.interactively)
