@@ -1950,7 +1950,11 @@ struct WorkflowMergeChecks:View {
                 }label:{Label("Review changes and merge",systemImage:"arrow.triangle.merge").font(.headline)}
             } else if active.mergeBlocked {
                 NavigationLink {
-                    List { MergeRecovery(feed:feed,scope:scope,idea:run.id,paused:active.manualPause==true)
+                    List {
+                        if let message=active.mergeBlockerMessage {
+                            Label(message,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                        MergeRecovery(feed:feed,scope:scope,idea:run.id,paused:active.manualPause==true)
                         .id(scope+feed+run.id+String(retry)) }.navigationTitle("Merge blocker").workInspector()
                 } label:{ PrimaryLinkLabel(title:"View blocker") }
             } else if active.mergeState=="merged" {

@@ -1024,6 +1024,16 @@ struct DesktopActivity: Decodable, Identifiable {
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
         var planningFailure: String? = nil
+        var mergeBlocker: String? = nil
+        var mergeBlockerMessage: String? {
+            switch mergeBlocker {
+            case "verification-disk-space":return "Unity ran out of space while preparing verification. Free storage on the Mac, then recheck the merge."
+            case "verification-compile":return "The Unity compile check failed. Open the verification log on the Mac, then recheck."
+            case "verification-edit-mode":return "Unity EditMode verification failed. Review the test results on the Mac, then recheck."
+            case "verification-play-mode":return "Unity PlayMode verification failed. Review the test results on the Mac, then recheck."
+            default:return nil
+            }
+        }
         var unconfirmedRequests: Int? = nil
         var usageRetryAt: Int64? = nil
         var retryingPlan: Bool? = nil
@@ -2135,7 +2145,7 @@ struct RepairDetail:Decodable {
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
         if missingConflictDetails {return "repair-inspect"}
-        if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
+        if agent=="recheck" || (files.isEmpty && (stage=="inspected" || (stage=="remaining" && reason=="rules"))) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
     }

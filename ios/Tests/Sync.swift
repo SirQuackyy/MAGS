@@ -254,6 +254,18 @@ struct SignIn {
             let state=try await notifier.notificationSettings(scope:scope,device:device,op:op,token:token,sound:false)
             precondition(state=="on")
         }
+        let project=UUID().uuidString.lowercased()
+        let accountProvider=try Profile.accountProject(project)
+        let accountNotifier=Transport(profile:accountProvider,token:"fixture") { req in
+            let url=req.url!
+            precondition(url.host==URL(string:Profile.awsAccount.api)?.host)
+            precondition(url.path=="/v1/projects/"+project+"/notifications/"+scope)
+            let fields=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(fields["token"] as? String==token && fields["device"] as? String==device)
+            return (Data(#"{"state":"on"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        let accountState=try await accountNotifier.notificationSettings(scope:scope,device:device,op:"register",token:token)
+        precondition(accountState=="on")
         do{
             _=try await Transport(profile:p,token:"fixture"){_ in fatalError("Untrusted push origin")}.notificationSettings(scope:scope,device:device,op:"register",token:token)
             fatalError("Accepted unrelated service")

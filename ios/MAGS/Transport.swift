@@ -73,7 +73,9 @@ struct Transport {
     func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
                               reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String {
         guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
-              profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
+              (profile.api == "https://mags-private-staging.2521andy.workers.dev" ||
+               (profile.api == Profile.awsAccount.api && profile.origin == Profile.awsAccount.origin &&
+                profile.clientId == Profile.awsAccount.clientId && UUID(uuidString:profile.projectID) != nil)) else { throw Issue.invalid }
         var fields:[String:Any]=["op":op,"device":device]
         if op=="register" {
             guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }

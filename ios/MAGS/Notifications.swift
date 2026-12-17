@@ -27,6 +27,7 @@ struct AlertDestination:Identifiable {
     @Published var activity:Bool=UserDefaults.standard.object(forKey:"push.activity") as? Bool ?? true
     @Published var sound:Bool=UserDefaults.standard.object(forKey:"push.sound") as? Bool ?? true
     private var token:String?
+    private var appleRegistrationTimedOut=false
     private var device:String {CompanionIdentity.installation}
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
         let center=UNUserNotificationCenter.current()
@@ -49,9 +50,12 @@ struct AlertDestination:Identifiable {
     func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken data:Data){
         guard enabled else{return}
         let next=data.map{String(format:"%02x",$0)}.joined()
+        appleRegistrationTimedOut=false
         if token != next {token=next;revision+=1}
     }
     func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error){
+        guard enabled else{return}
+        appleRegistrationTimedOut=true
         token=nil;registered=nil;progress="Apple registration failed. Check your connection and try again."
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,
@@ -78,8 +82,14 @@ struct AlertDestination:Identifiable {
             await inspect()
             guard granted else{progress="Allow notifications in iPhone Settings.";return}
             enabled=true;UserDefaults.standard.set(true,forKey:"push.enabled")
-            progress="Connecting to Apple…";revision+=1
+            reconnect()
         }catch{progress="Couldn’t request permission. Try again."}
+    }
+    func reconnect(){
+        appleRegistrationTimedOut=false
+        registered=nil
+        progress=nil
+        revision+=1
     }
     func changed(){
         let d=UserDefaults.standard
@@ -114,15 +124,33 @@ struct AlertDestination:Identifiable {
             return
         }
         if permission == .denied {await turnOff(studio);return}
-        guard let scope=studio.space?.scope else{return}
-        UIApplication.shared.registerForRemoteNotifications()
-        guard let token else {progress="Waiting for Apple registration…";return}
+        guard let scope=studio.space?.scope else{
+            registered=nil
+            progress="Open a connected workspace to finish setup."
+            return
+        }
+        guard let token else {
+            if appleRegistrationTimedOut {return}
+            progress="Waiting for Apple registration…"
+            UIApplication.shared.registerForRemoteNotifications()
+            do {try await Task.sleep(for:.seconds(15))}catch{return}
+            guard enabled,self.token==nil,!appleRegistrationTimedOut else{return}
+            appleRegistrationTimedOut=true
+            progress="Apple registration timed out. Check your network, then tap Reconnect notifications."
+            return
+        }
+        registered=nil
+        progress="Connecting alerts to this workspace…"
         do{
             let api=try await studio.client()
             try Task.checkCancellation()
             let state=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token,
                                                           reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
-            guard !Task.isCancelled,enabled,scope==studio.space?.scope,state=="on" else{return}
+            guard !Task.isCancelled,enabled,scope==studio.space?.scope else{return}
+            guard state=="on" else {
+                progress="The service did not enable alerts. Tap Reconnect notifications to retry."
+                return
+            }
             UserDefaults.standard.set(false,forKey:"push.removePending")
             registered=scope;progress=nil
         }catch{
@@ -167,7 +195,8 @@ struct NotificationPreferences:View {
             }.listRowBackground(Color.edge)
             Section {
                 Label(alerts.enabled && alerts.registered==studio.space?.scope && alerts.registered != nil ? "Connected to \(studio.workspaceName)" :
-                        alerts.enabled ? "Connecting…" : "Notifications off",systemImage:alerts.enabled ? "bell.badge.fill":"bell.slash")
+                        !alerts.enabled ? "Notifications off" :
+                        alerts.progress?.hasSuffix("…")==true ? "Connecting…" : "Alerts need setup",systemImage:alerts.enabled ? "bell.badge.fill":"bell.slash")
                     .font(.headline)
                 if alerts.permission == .denied {
                     Text("Allow MAGS notifications in Settings, then return here to connect this workspace.")
@@ -201,7 +230,7 @@ struct NotificationPreferences:View {
                         Text(text).font(.callout)
                         Button("Check test status"){Task{await alerts.test(studio,check:true)}}.disabled(alerts.sendingTest)
                     }
-                    Button("Reconnect notifications"){alerts.revision+=1}
+                    Button("Reconnect notifications"){alerts.reconnect()}
                     Button("Turn off on this iPhone",role:.destructive){Task{await alerts.turnOff(studio)}}
                 }
             }
